@@ -382,16 +382,6 @@ button,input,select,textarea{font-family:inherit}
       ]},
       {title:'3. 一次性动作', rows:[
         {t:'sw', k:'reset_task', l:'重置数据', d:'保存后将重置所有待定/暂停/监控等任务数据，执行后自动复位'}
-      ]},
-      {title:'4. 高级与连接设置', rows:[
-        {t:'sw', k:'onlyonce', l:'立即运行一次', d:'保存配置后立即执行一次全量巡检'},
-        {t:'step', k:'new_sub_watch_interval', l:'新订阅与下载极速监听（秒）', d:'5~60 秒轻量监听新订阅与下载，0=关闭', unit:'秒', min:0, max:60, step:1},
-        {t:'step', k:'pending_lock_episodes', l:'待定保护锁定集数', d:'待定剧集保活并锁高总集数防提前完结', unit:'集', min:0, max:9999, step:1},
-        {t:'sw', k:'mark_user_note', l:'备注添加 [待定] 标识', d:'待定保护期间在订阅备注前加 [待定]，解除时自动剥离'},
-        {t:'text', k:'mp_api_url', l:'本机 MP API 地址', d:'默认 http://127.0.0.1:13000', placeholder:'http://127.0.0.1:13000'},
-        {t:'text', k:'mp_api_token', l:'MP API Token（留空自动读取）', d:'留空自动读取 /config/app.env 中的 API_TOKEN', placeholder:'留空自动读取'},
-        {t:'text', k:'tmdb_api_domain', l:'TMDB API 域名（留空自动读取）', d:'留空自动读取 /config/app.env 中的 TMDB_API_DOMAIN', placeholder:'留空自动读取'},
-        {t:'text', k:'tmdb_api_key', l:'TMDB API Key（留空自动读取）', d:'留空自动使用系统内置或 /config/app.env 配置', placeholder:'留空自动读取'}
       ]}
     ]},
     {id:'cleanup', label:'订阅清理', icon:'trash', title:'订阅清理', subtitle:'下载监控、删种、Tracker 与整理记录清理', sections:[
