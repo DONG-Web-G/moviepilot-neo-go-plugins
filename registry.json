@@ -32,8 +32,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/subscribe-assistant-enhanced/subscribe-assistant-enhanced-linux-amd64.tar.gz",
-          "size": 0,
-          "sha256": "746046b6a4ee2718fc7e10b10a7412d4a927ddc45fd33ca9f6f951370652eb1e"
+          "size": 6204036,
+          "sha256": "593530e206df3632f3ff6f9ff576df9d546d0629f181312afd936d196bf4033e"
         }
       }
     },
@@ -49,8 +49,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz",
-          "size": 0,
-          "sha256": "12ea66ba3f4b95afade2cd2246f84d272760a6f390067019329b50f3127c5446"
+          "size": 6183553,
+          "sha256": "a5a2d12911c86956d418325651299ed6a9992e0b99f6649676770de674f7b291"
         }
       }
     },
