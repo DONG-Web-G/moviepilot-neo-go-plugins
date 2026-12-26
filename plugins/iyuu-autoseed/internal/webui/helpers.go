@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -133,6 +134,68 @@ func AsBool(m map[string]any, key string, def bool) bool {
 	case json.Number:
 		if n, err := b.Float64(); err == nil {
 			return n != 0
+		}
+	}
+	return def
+}
+
+// AsInt extracts int from arbitrary config map value.
+func AsInt(m map[string]any, key string, def int) int {
+	if m == nil {
+		return def
+	}
+	v, ok := m[key]
+	if !ok || v == nil {
+		return def
+	}
+	switch n := v.(type) {
+	case int:
+		return n
+	case int64:
+		return int(n)
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) || n > math.MaxInt32*math.MaxInt32 || n < -math.MaxInt32*math.MaxInt32 {
+			return def
+		}
+		return int(n)
+	case json.Number:
+		if parsed, err := n.Int64(); err == nil {
+			return int(parsed)
+		}
+	case string:
+		if parsed, err := strconv.Atoi(strings.TrimSpace(n)); err == nil {
+			return parsed
+		}
+	}
+	return def
+}
+
+// AsFloat extracts float64 from arbitrary config map value.
+func AsFloat(m map[string]any, key string, def float64) float64 {
+	if m == nil {
+		return def
+	}
+	v, ok := m[key]
+	if !ok || v == nil {
+		return def
+	}
+	switch n := v.(type) {
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) {
+			return def
+		}
+		return n
+	case int:
+		return float64(n)
+	case int64:
+		return float64(n)
+	case json.Number:
+		if parsed, err := n.Float64(); err == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) {
+			return parsed
+		}
+	case string:
+		if parsed, err := strconv.ParseFloat(strings.TrimSpace(n), 64); err == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) {
+			return parsed
 		}
 	}
 	return def

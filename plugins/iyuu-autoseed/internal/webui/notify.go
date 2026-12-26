@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"fmt"
 	"strings"
 )
 
@@ -65,4 +66,17 @@ func MDTable(headers []string, rows [][]string) string {
 		sb.WriteString(" |\n")
 	}
 	return sb.String()
+}
+
+// MDLink formats a Markdown link [label](url) safely when url is present.
+func MDLink(label, url string, maxRunes int) string {
+	text := MDCell(label, maxRunes)
+	u := strings.TrimSpace(url)
+	if u == "" {
+		return text
+	}
+	// Escape brackets in link label
+	text = strings.ReplaceAll(text, "[", "【")
+	text = strings.ReplaceAll(text, "]", "】")
+	return fmt.Sprintf("[%s](%s)", text, u)
 }

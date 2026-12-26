@@ -121,8 +121,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz",
-          "size": 6700888,
-          "sha256": "86b7d8b512e9c6bdd2cb66c3221147bc0ef41082239846565ae56b8d737ee3de"
+          "size": 6701028,
+          "sha256": "150aca773e4d076932f55dd4b6d41d9806d135c3777ecaf94b1172b6f238ae5e"
         }
       },
       "permissions": [
