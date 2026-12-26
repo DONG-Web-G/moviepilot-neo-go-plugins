@@ -1,32 +1,10 @@
 {
   "schema_version": 1,
   "name": "MoviePilot Neo Go 插件",
-  "updated_at": "2026-12-26T06:35:00Z",
+  "updated_at": "2026-12-26T07:40:00Z",
   "plugins": [
-    {
-      "id": "LibraryScraper",
-      "name": "媒体库刮削",
-      "version": "3.1.2",
-      "api_version": 1,
-      "runtime": "binary",
-      "description": "定时对媒体库进行刮削，补齐缺失元数据和图片。",
-      "author": "DONG-Web-G",
-      "author_url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins",
-      "label": "媒体库,刮削",
-      "min_core_version": "1.0.14",
-      "permissions": [
-        "config:read",
-        "config:write",
-        "kv:read",
-        "kv:write"
-      ],
-      "artifacts": {
-        "linux/amd64": {
-          "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/library-scraper/LibraryScraper-3.1.2-linux-amd64.tar.gz",
-          "size": 6336569,
-          "sha256": "b446415b65476e45809870f5632e4ddeb9a73033ffb8471e37de78b1be4d7f94"
-        }
-      }
-    }
+    {"id":"LibraryScraper","name":"媒体库刮削","version":"3.1.2","api_version":1,"runtime":"binary","description":"定时对媒体库进行刮削，补齐缺失元数据和图片。","author":"DONG-Web-G","author_url":"https://github.com/DONG-Web-G/moviepilot-neo-go-plugins","artifacts":{"linux/amd64":{"url":"https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/library-scraper/LibraryScraper-3.1.2-linux-amd64.tar.gz","size":6336569,"sha256":"b446415b65476e45809870f5632e4ddeb9a73033ffb8471e37de78b1be4d7f94"}}},
+    {"id":"subscribe-assistant-enhanced","name":"订阅助手增强版","version":"0.1.0","api_version":1,"runtime":"binary","description":"订阅生命周期、下载巡检、暂停恢复、完结核验与通知。","author":"DONG-Web-G","author_url":"https://github.com/DONG-Web-G/moviepilot-neo-go-plugins","artifacts":{"linux/amd64":{"url":"https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/subscribe-assistant-enhanced/subscribe-assistant-enhanced-linux-amd64.tar.gz","size":0,"sha256":"746046b6a4ee2718fc7e10b10a7412d4a927ddc45fd33ca9f6f951370652eb1e"}}},
+    {"id":"torrent-transfer","name":"自动转移做种","version":"0.1.0","api_version":1,"runtime":"binary","description":"下载任务跨下载器转移与路径映射。","author":"DONG-Web-G","author_url":"https://github.com/DONG-Web-G/moviepilot-neo-go-plugins","artifacts":{"linux/amd64":{"url":"https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz","size":0,"sha256":"12ea66ba3f4b95afade2cd2246f84d272760a6f390067019329b50f3127c5446"}}}
   ]
 }

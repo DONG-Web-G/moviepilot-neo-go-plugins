@@ -1,0 +1,13 @@
+api_version: 1
+runtime: binary
+id: torrent-transfer
+storage_namespace: torrent-transfer
+name: 自动转移做种
+version: 0.1.0
+binary: torrent-transfer
+permissions: [config:read, config:write, kv:read, kv:write, downloader:read, downloader:write, notify:send]
+cron_jobs:
+  - id: transfer
+    name: 自动转移巡检
+    expr: "0 */15 * * * *"
+    action: 巡检

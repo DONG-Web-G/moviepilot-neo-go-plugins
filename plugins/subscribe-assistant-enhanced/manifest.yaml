@@ -1,0 +1,36 @@
+api_version: 1
+runtime: binary
+id: subscribe-assistant-enhanced
+storage_namespace: subscribe-assistant-enhanced
+name: 订阅助手增强版
+label: 订阅助手增强版
+version: 0.1.0
+binary: subscribe-assistant-enhanced
+permissions:
+  - config:read
+  - config:write
+  - kv:read
+  - kv:write
+  - subscribe:read
+  - subscribe:write
+  - downloader:read
+  - downloader:write
+  - transfer:read
+  - media:recognize
+  - metadata:read
+  - mediaserver:read
+  - notify:send
+events:
+  - transfer.complete
+  - subscribe.matched
+  - download.added
+  - media.scraped
+hooks:
+  - episode.remap
+cron_jobs:
+  - id: inspection
+    name: 订阅巡检
+    expr: "0 */15 * * * *"
+    action: 巡检
+ui:
+  render_mode: json_schema
