@@ -220,11 +220,11 @@ func TestBuildCardModes(t *testing.T) {
 		}
 	})
 
-	t.Run("lockscreen preview stays clean text", func(t *testing.T) {
+	t.Run("lockscreen preview line is removed", func(t *testing.T) {
 		card := buildCard(base, RenderInput{Title: "T", Text: "第一行\n第二行 <b>x</b>", RichMessage: "<p>富文本正文</p>", RichFormat: "html"})
 		head := card.HTML[:strings.Index(card.HTML, "<meta")]
-		if !strings.HasPrefix(head, "第一行 第二行 &lt;b&gt;x&lt;/b&gt;") || strings.Contains(head, "<b>") {
-			t.Fatalf("锁屏摘要异常: %q", head)
+		if head != "" {
+			t.Fatalf("卡片正文前不应再输出锁屏摘要小字: %q", head)
 		}
 	})
 }

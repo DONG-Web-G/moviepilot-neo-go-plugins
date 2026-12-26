@@ -298,15 +298,10 @@ func buildCard(cfg Config, in RenderInput) *Card {
 }
 
 func lockScreenPreview(text string, hasPicture bool) string {
-	compact := collapseWhitespace(text)
-	if compact == "" {
-		if hasPicture {
-			compact = "[海报图文消息]"
-		} else {
-			compact = "点击查看详情"
-		}
-	}
-	return escapeHTML(clipUnits(compact, 72)) + "\n\u200b\n\u200b\n\u200b\n"
+	// 卡片正文前不再嵌入额外锁屏摘要小字，避免手机上出现标题下方的重复小字行。
+	_ = text
+	_ = hasPicture
+	return ""
 }
 
 // renderCardDocument 生成一档完整的 HTML 消息文档（锁屏摘要 + 卡片样式 + 内容）。
