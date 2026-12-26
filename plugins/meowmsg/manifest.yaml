@@ -1,0 +1,106 @@
+api_version: 1
+runtime: binary
+id: MeowMsg
+storage_namespace: MeowMsg
+name: MeoW消息通知
+version: 1.0.0
+min_core_version: "1.0.0"
+description: 参考 MeoW 2.13.0 功能在 Neo SDK 上重新设计的 MeoW 通知插件：富文本/HTTPS 图片卡片、413 分档降级、历史统计、消息类型过滤、测试发送与每日统计。
+author: DONG-Web-G
+author_url: https://github.com/DONG-Web-G
+label: 消息,通知,MeoW
+order: 40
+auth_level: 1
+binary: meowmsg
+permissions:
+  - config:read
+  - config:write
+  - kv:read
+  - kv:write
+  - notify:read
+  - notify:send
+  - metadata:read
+events:
+  - notice.message
+  - transfer.complete
+  - subscribe.matched
+  - download.added
+  - media.scraped
+exports:
+  - send_notice
+workflow_actions:
+  - id: send_notice
+    name: 发送 MeoW 通知
+    description: 向插件当前绑定的 MeoW 昵称发送一条通知，支持富文本、HTTPS 图片与纯文本，排版与降级由插件配置决定。
+    action: /workflow/send_notice
+    input_schema:
+      type: object
+      properties:
+        title:
+          type: string
+          description: 通知标题
+        text:
+          type: string
+          description: 通知正文（纯文本；多行「字段：值」在「富文本优先」模式下会排成表格）
+        rich_message:
+          type: string
+          description: 可选富文本内容，直接传入已生成的内容，不执行模板渲染
+        rich_message_format:
+          type: string
+          enum: [markdown, html]
+          description: 富文本格式，默认 markdown
+        image:
+          type: string
+          description: 可选 HTTPS 图片或海报地址
+        link:
+          type: string
+          description: 可选点击跳转链接（http/https）
+        category:
+          type: string
+          description: MeoW 分类名，最多 10 个字，默认使用插件配置的默认分类
+        render_mode:
+          type: string
+          enum: [auto, rich, html, text]
+          description: 可选排版模式覆盖
+        layout_mode:
+          type: string
+          enum: [auto, portrait, landscape]
+          description: 可选图文布局覆盖
+mcp_tools:
+  - name: send_notice
+    description: 向 MeoW 插件绑定的昵称推送一条通知（支持标题、正文、富文本与 HTTPS 图片），收件人固定为插件配置，不随会话用户变化。
+    action: /mcp/send_notice
+    input_schema:
+      type: object
+      required: [title, text]
+      properties:
+        title:
+          type: string
+          description: 通知标题
+        text:
+          type: string
+          description: 通知正文
+        rich_message:
+          type: string
+          description: 可选富文本内容（不执行模板渲染）
+        rich_message_format:
+          type: string
+          enum: [markdown, html]
+          description: 富文本格式，默认 markdown
+        image:
+          type: string
+          description: 可选 HTTPS 图片地址
+        link:
+          type: string
+          description: 可选点击跳转链接
+        category:
+          type: string
+          description: 可选 MeoW 分类名（最多 10 个字）
+cron_jobs:
+  - id: daily_stats
+    name: 每日推送统计
+    expr: "0 55 23 * * *"
+    action: 统计
+    description: 每天 23:55 汇总当日推送与累计受理统计；开启「每日统计报告」后同时向 MeoW 推送统计卡片。
+ui:
+  mode: json_schema
