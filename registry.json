@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "name": "MoviePilot Neo Go 插件",
+  "updated_at": "2026-12-26T06:35:00Z",
+  "plugins": [
+    {
+      "id": "LibraryScraper",
+      "name": "媒体库刮削",
+      "version": "3.1.2",
+      "api_version": 1,
+      "runtime": "binary",
+      "description": "定时对媒体库进行刮削，补齐缺失元数据和图片。",
+      "author": "jxxghp",
+      "author_url": "https://github.com/jxxghp",
+      "label": "媒体库,刮削",
+      "min_core_version": "1.0.14",
+      "permissions": ["config:read", "config:write", "kv:read", "kv:write"],
+      "artifacts": {
+        "linux/amd64": {
+          "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/library-scraper/LibraryScraper-3.1.2-linux-amd64.tar.gz",
+          "size": 6336556,
+          "sha256": "7fb6cc12e461aae4407ab4cc2ca30287609327b8c09c4d93a5b7e106b71298d5"
+        }
+      }
+    }
+  ]
+}
