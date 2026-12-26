@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -387,7 +386,7 @@ func (p *Plugin) buildPanelState() webui.PanelState {
 	return webui.PanelState{
 		PluginID: "TorrentTransfer",
 		Title:    "自动转移做种",
-		Subtitle: "从源下载器（如 QB）筛选保种任务，经 /BT_backup 自动转移至目标下载器（如 TR）继续做种",
+		Subtitle: "复用宿主下载器配置：从源下载器筛选已完成保种任务，经宿主转种至目标下载器继续做种",
 		Version:  "1.0.4",
 		Enabled:  cfg.Enabled,
 		CanRun:   true,
@@ -409,8 +408,8 @@ func (p *Plugin) buildPanelState() webui.PanelState {
 			{Key: "includelabels", Label: "包含标签（逗号分隔）", Type: "text", Default: "保种"},
 			{Key: "nolabels", Label: "排除标签（逗号分隔）", Type: "text", Default: "MOVIEPILOT"},
 			{Key: "add_torrent_tags", Label: "目标添加标签", Type: "text", Default: "转移做种"},
-			{Key: "from_downloader", Label: "源下载器", Type: "select", Default: "", Options: downloaderOptions(host)},
-			{Key: "to_downloader", Label: "目标下载器", Type: "select", Default: "", Options: downloaderOptions(host)},
+			{Key: "from_downloader", Label: "源下载器（宿主复用）", Type: "select", Default: "", Options: downloaderOptions(host)},
+			{Key: "to_downloader", Label: "目标下载器（宿主复用）", Type: "select", Default: "", Options: downloaderOptions(host)},
 			{Key: "frompath", Label: "源路径替换前缀（可选）", Type: "text"},
 			{Key: "topath", Label: "目标路径替换前缀（可选）", Type: "text"},
 			{Key: "nopaths", Label: "排除路径关键字（逗号分隔）", Type: "text"},
@@ -436,22 +435,71 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 	host := p.host
 	p.mu.RUnlock()
 
-	fromDL, err := downloader.New(downloader.Config{Type: cfg.FromType, Host: cfg.FromHost, Username: cfg.FromUser, Password: cfg.FromPass})
-	if err != nil {
-		return "", fmt.Errorf("初始化源下载器失败: %w", err)
+	var srcList, dstList []downloader.Torrent
+	var fromDL, toDL interface {
+		ListTorrents(context.Context) ([]downloader.Torrent, error)
+		AddTorrent(context.Context, downloader.AddOptions) error
+		DeleteTorrents(context.Context, []string, bool) error
 	}
-	toDL, err := downloader.New(downloader.Config{Type: cfg.ToType, Host: cfg.ToHost, Username: cfg.ToUser, Password: cfg.ToPass})
-	if err != nil {
-		return "", fmt.Errorf("初始化目标下载器失败: %w", err)
-	}
-
-	srcList, err := fromDL.ListTorrents(ctx)
-	if err != nil {
-		return "", fmt.Errorf("获取源下载器种子失败: %w", err)
-	}
-	dstList, err := toDL.ListTorrents(ctx)
-	if err != nil {
-		return "", fmt.Errorf("获取目标下载器种子失败: %w", err)
+	if host != nil && cfg.FromDownloader != "" && cfg.ToDownloader != "" {
+		if strings.EqualFold(cfg.FromDownloader, cfg.ToDownloader) {
+			return "", fmt.Errorf("源下载器与目标下载器不能是同一实例")
+		}
+		snaps, serr := host.ListDownloaders(ctx)
+		if serr != nil {
+			return "", fmt.Errorf("获取宿主下载器失败: %w", serr)
+		}
+		var fromFound, toFound bool
+		for _, snap := range snaps {
+			switch {
+			case snap.Name == cfg.FromDownloader:
+				fromFound = true
+				srcList = torrentsFromSnapshot(snap)
+			case snap.Name == cfg.ToDownloader:
+				toFound = true
+				dstList = torrentsFromSnapshot(snap)
+			}
+		}
+		if !fromFound {
+			return "", fmt.Errorf("未找到源下载器: %s", cfg.FromDownloader)
+		}
+		if !toFound {
+			return "", fmt.Errorf("未找到目标下载器: %s", cfg.ToDownloader)
+		}
+		if cfg.FromType == "" {
+			for _, snap := range snaps {
+				if snap.Name == cfg.FromDownloader {
+					cfg.FromType = snap.Type
+					break
+				}
+			}
+		}
+		if cfg.ToType == "" {
+			for _, snap := range snaps {
+				if snap.Name == cfg.ToDownloader {
+					cfg.ToType = snap.Type
+					break
+				}
+			}
+		}
+	} else {
+		var err error
+		fromDL, err = downloader.New(downloader.Config{Type: cfg.FromType, Host: cfg.FromHost, Username: cfg.FromUser, Password: cfg.FromPass})
+		if err != nil {
+			return "", fmt.Errorf("初始化源下载器失败: %w", err)
+		}
+		toDL, err = downloader.New(downloader.Config{Type: cfg.ToType, Host: cfg.ToHost, Username: cfg.ToUser, Password: cfg.ToPass})
+		if err != nil {
+			return "", fmt.Errorf("初始化目标下载器失败: %w", err)
+		}
+		srcList, err = fromDL.ListTorrents(ctx)
+		if err != nil {
+			return "", fmt.Errorf("获取源下载器种子失败: %w", err)
+		}
+		dstList, err = toDL.ListTorrents(ctx)
+		if err != nil {
+			return "", fmt.Errorf("获取目标下载器种子失败: %w", err)
+		}
 	}
 	dstHashes := map[string]bool{}
 	dstSeedStates := map[string]torrentState{}
@@ -494,7 +542,7 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 		hashKey := strings.ToLower(strings.TrimSpace(t.Hash))
 		if dstHashes[hashKey] {
 			if target, ok := dstSeedStates[hashKey]; ok && target.readyToSeed() && cfg.DeleteDuplicate {
-				if derr := fromDL.DeleteTorrents(ctx, []string{t.Hash}, false); derr == nil {
+				if derr := p.deleteSourceOrHost(ctx, host, cfg, fromDL, t.Hash); derr == nil {
 					dupRemoved++
 					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "已去重删除源", Detail: "目标下载器已存在且完整"})
 					detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "♻️ 去重删源", "目标下载器已存在且完整"})
@@ -540,7 +588,7 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 			}
 		}
 		tags := mergeTags(t.Tags, addTags)
-		if aerr := p.addViaHostOrClient(ctx, host, cfg, toDL, downloader.AddOptions{
+		if aerr := p.transferViaHostOrClient(ctx, host, cfg, toDL, downloader.AddOptions{
 			TorrentBytes: tBytes,
 			FileName:     hash + ".torrent",
 			SavePath:     savePath,
@@ -559,7 +607,7 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 		transferred++
 		detail := "已转移至目标下载器"
 		if cfg.DeleteSource {
-			if derr := fromDL.DeleteTorrents(ctx, []string{t.Hash}, false); derr == nil {
+			if derr := p.deleteSourceOrHost(ctx, host, cfg, fromDL, t.Hash); derr == nil {
 				detail = "已转移并删除源任务（保留数据文件）"
 			} else {
 				detail = "已转移，删除源任务失败: " + derr.Error()
@@ -678,6 +726,95 @@ func mergeTags(a, b []string) []string {
 	return out
 }
 
+func torrentsFromSnapshot(snap pluginsdk.DownloaderSnapshot) []downloader.Torrent {
+	out := make([]downloader.Torrent, 0, len(snap.Torrents))
+	for _, m := range snap.Torrents {
+		out = append(out, downloader.Torrent{
+			Hash:     toStringAny(m["hash"]),
+			Name:     toStringAny(m["name"]),
+			SavePath: firstString(m, "save_path", "savePath", "download_dir"),
+			State:    toStringAny(m["state"]),
+			Progress: percentAny(m["progress"]),
+			Tags:     tagsAny(m["tags"]),
+		})
+	}
+	return out
+}
+
+func (p *Plugin) deleteSourceOrHost(ctx context.Context, host *pluginsdk.HostClient, cfg Config, fallback interface {
+	DeleteTorrents(context.Context, []string, bool) error
+}, hash string) error {
+	if host != nil && cfg.FromDownloader != "" {
+		ok, msg, err := host.DeleteTorrent(ctx, pluginsdk.DeleteTorrentRequest{Downloader: cfg.FromDownloader, Hash: hash, DeleteFiles: false})
+		if err != nil {
+			return err
+		}
+		if !ok {
+			if msg == "" {
+				msg = "宿主未删除种子"
+			}
+			return errors.New(msg)
+		}
+		return nil
+	}
+	if fallback == nil {
+		return errors.New("缺少可用源下载器")
+	}
+	return fallback.DeleteTorrents(ctx, []string{hash}, false)
+}
+
+func toStringAny(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return fmt.Sprint(v)
+}
+func firstString(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if s := strings.TrimSpace(toStringAny(m[k])); s != "" && s != "<nil>" {
+			return s
+		}
+	}
+	return ""
+}
+func tagsAny(v any) []string {
+	switch x := v.(type) {
+	case []string:
+		return x
+	case []any:
+		out := make([]string, 0, len(x))
+		for _, e := range x {
+			out = append(out, toStringAny(e))
+		}
+		return out
+	case string:
+		return webui.SplitCSV(x)
+	}
+	return nil
+}
+func percentAny(v any) float64 {
+	switch x := v.(type) {
+	case float64:
+		if x > 1 {
+			return x / 100
+		}
+		return x
+	case int:
+		if x > 1 {
+			return float64(x) / 100
+		}
+		return float64(x)
+	case string:
+		var f float64
+		fmt.Sscanf(x, "%f", &f)
+		if f > 1 {
+			f /= 100
+		}
+		return f
+	}
+	return 0
+}
+
 type torrentState struct {
 	progress float64
 	state    string
@@ -688,29 +825,33 @@ func (s torrentState) readyToSeed() bool {
 	return s.progress >= 0.999 && state != "error" && state != "missingfiles" && !strings.HasPrefix(state, "check")
 }
 
-func (p *Plugin) addViaHostOrClient(ctx context.Context, host *pluginsdk.HostClient, cfg Config, fallback interface {
+func (p *Plugin) transferViaHostOrClient(ctx context.Context, host *pluginsdk.HostClient, cfg Config, fallback interface {
 	AddTorrent(context.Context, downloader.AddOptions) error
 }, opts downloader.AddOptions) error {
-	if host == nil || cfg.ToDownloader == "" || cfg.ToDownloader == cfg.FromDownloader {
+	if fallback == nil {
+		return errors.New("缺少可用目标下载器")
+	}
+	if host == nil || cfg.FromDownloader == "" || cfg.ToDownloader == "" {
 		return fallback.AddTorrent(ctx, opts)
 	}
-	resp, err := host.AddTorrent(ctx, pluginsdk.AddTorrentRequest{
-		Downloader:    cfg.ToDownloader,
-		TorrentBase64: base64.StdEncoding.EncodeToString(opts.TorrentBytes),
-		FileName:      opts.FileName,
-		SavePath:      opts.SavePath,
-		Tags:          opts.Tags,
-		Paused:        opts.Paused,
-		SkipChecking:  opts.SkipChecking,
+	resp, err := host.TransferTorrent(ctx, pluginsdk.TransferTorrentRequest{
+		SourceDownloader: cfg.FromDownloader,
+		TargetDownloader: cfg.ToDownloader,
+		Hash:             strings.TrimSuffix(opts.FileName, ".torrent"),
+		SavePath:         opts.SavePath,
+		Paused:           opts.Paused,
+		SkipChecking:     opts.SkipChecking,
+		Tags:             opts.Tags,
 	})
 	if err != nil {
 		return err
 	}
-	if resp != nil && !resp.Success && !resp.AlreadyExists {
-		return fmt.Errorf("宿主添加种子失败: %s", resp.Message)
-	}
-	if resp != nil && resp.Unconfirmed {
-		return errors.New("宿主未确认新任务归属，请人工检查")
+	if resp != nil && !resp.Success {
+		msg := resp.Message
+		if msg == "" {
+			msg = "宿主转种失败"
+		}
+		return fmt.Errorf("宿主转种失败: %s", msg)
 	}
 	return nil
 }
