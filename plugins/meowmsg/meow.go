@@ -154,6 +154,11 @@ func (p *Plugin) deliverCard(ctx context.Context, cfg Config, card *Card, record
 			}
 			httpCode := res.StatusCode
 			code, source = httpCode, "HTTP"
+			if httpCode == 0 {
+				uncertain = true
+				detail = "未确认，宿主无响应，请先查看 MeoW"
+				break
+			}
 
 			switch {
 			case httpCode == http.StatusRequestEntityTooLarge:

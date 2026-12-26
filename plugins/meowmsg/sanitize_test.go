@@ -36,6 +36,8 @@ func TestSanitizeHTML(t *testing.T) {
 		{"ol start digits", `<ol start="3"><li>x</li></ol>`, `<ol start="3"><li>x</li></ol>`},
 		{"ol start rejects junk", `<ol start="3x"><li>x</li></ol>`, `<ol><li>x</li></ol>`},
 		{"keeps relative text and entities", `A &amp; B`, `A &amp; B`},
+		{"unicode lowercase does not panic", `<script>Ⱥ</script>ok`, `ok`},
+		{"self closing allowed tag is balanced", `<div/>x`, `<div></div>x`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

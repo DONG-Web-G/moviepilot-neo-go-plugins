@@ -48,10 +48,11 @@ type tmdbCacheEntry struct {
 
 // Plugin 实现 pluginsdk.Plugin / UISchemaPlugin / EventPlugin / RuntimeStatusPlugin。
 type Plugin struct {
-	mu       sync.RWMutex
-	host     hostAPI
-	cfg      Config
-	manifest pluginsdk.Manifest
+	mu           sync.RWMutex
+	host         hostAPI
+	cfg          Config
+	manifest     pluginsdk.Manifest
+	manifestOnce sync.Once
 
 	// 宿主能力探测结果
 	capsKnown   bool
@@ -66,8 +67,6 @@ type Plugin struct {
 	queue       chan pluginsdk.PluginEvent
 	stopCh      chan struct{}
 	workerDone  chan struct{}
-	workerOnce  sync.Once
-	stopOnce    sync.Once
 	asyncEvents bool
 
 	// TMDB 元数据短期缓存
@@ -136,20 +135,24 @@ func builtinManifest() pluginsdk.Manifest {
 
 // Manifest 优先从同目录 manifest.yaml 读取（运行态与测试单源真值），缺失时回退内置清单。
 func (p *Plugin) Manifest() pluginsdk.Manifest {
-	if p.manifest.ID != "" {
-		return p.manifest
-	}
-	if dir := strings.TrimSpace(os.Getenv(pluginsdk.EnvPluginDir)); dir != "" {
-		if m, err := pluginsdk.LoadManifestFile(filepath.Join(dir, "manifest.yaml")); err == nil && m != nil {
-			p.manifest = *m
-			return p.manifest
+	p.manifestOnce.Do(func() {
+		if p.manifest.ID != "" {
+			return
 		}
-	}
-	if m, err := pluginsdk.LoadManifestFile("manifest.yaml"); err == nil && m != nil {
-		p.manifest = *m
-		return p.manifest
-	}
-	p.manifest = builtinManifest()
+		if dir := strings.TrimSpace(os.Getenv(pluginsdk.EnvPluginDir)); dir != "" {
+			if m, err := pluginsdk.LoadManifestFile(filepath.Join(dir, "manifest.yaml")); err == nil && m != nil {
+				p.manifest = *m
+				return
+			}
+		}
+		if m, err := pluginsdk.LoadManifestFile("manifest.yaml"); err == nil && m != nil {
+			p.manifest = *m
+			return
+		}
+		p.manifest = builtinManifest()
+	})
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	return p.manifest
 }
 
@@ -178,10 +181,11 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 		pluginsdk.LogWarn("MeoW 读取历史数据失败，将以空状态启动", map[string]any{"error": lErr.Error()})
 	}
 	cancel()
+	p.mu.Lock()
 	p.store = store
+	p.mu.Unlock()
 
 	p.detectCapabilities(ctx, req.HostFeatures)
-	p.asyncEvents = true
 	p.startWorker()
 
 	pluginsdk.LogInfo("MeoW 插件初始化完成", map[string]any{
@@ -235,14 +239,20 @@ func (p *Plugin) detectCapabilities(ctx context.Context, initFeatures []string) 
 }
 
 func (p *Plugin) Stop(context.Context) error {
-	p.stopOnce.Do(func() {
-		if p.stopCh != nil {
-			close(p.stopCh)
-		}
-	})
-	if p.workerDone != nil {
+	p.mu.Lock()
+	stopCh := p.stopCh
+	workerDone := p.workerDone
+	p.stopCh = nil
+	p.queue = nil
+	p.workerDone = nil
+	p.asyncEvents = false
+	p.mu.Unlock()
+	if stopCh != nil {
+		close(stopCh)
+	}
+	if workerDone != nil {
 		select {
-		case <-p.workerDone:
+		case <-workerDone:
 		case <-time.After(1500 * time.Millisecond):
 			pluginsdk.LogWarn("MeoW 停止时事件 worker 未在 1.5 秒内结束，剩余事件将被丢弃", nil)
 		}
@@ -267,6 +277,12 @@ func (p *Plugin) setConfig(cfg Config) {
 	p.mu.Lock()
 	p.cfg = cfg
 	p.mu.Unlock()
+}
+
+func (p *Plugin) getStore() *Store {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.store
 }
 
 func (p *Plugin) hasFeature(feature string) bool {
@@ -379,8 +395,8 @@ func (p *Plugin) overview() Overview {
 		Enabled: cfg.Enabled, Server: cfg.Server, Nickname: cfg.Nickname,
 		RenderMode: cfg.RenderMode, LayoutMode: cfg.LayoutMode, Strategy: strategyLabel(cfg),
 	}
-	if p.store != nil {
-		count, partial, stats := p.store.Today()
+	if store := p.getStore(); store != nil {
+		count, partial, stats := store.Today()
 		ov.Today, ov.TodayPartial = count, partial
 		ov.TodayDisplay = strconv.Itoa(count)
 		if partial {
@@ -390,7 +406,7 @@ func (p *Plugin) overview() Overview {
 		ov.Total = stats.Success + stats.Failed
 		ov.Rate = rateText(stats.Success, stats.Failed)
 		ov.LastTime = stats.LastTime
-		history, _, _ := p.store.Snapshot()
+		history, _, _ := store.Snapshot()
 		ov.CardRatio = cardRatio(history)
 	}
 	ov.Warnings = p.readyIssues(cfg)
@@ -419,21 +435,33 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 	case "/history":
 		return pluginsdk.OK(p.historyData())
 	case "/history/clear":
-		msg, err := p.store.RequestClear(ctx)
+		store := p.getStore()
+		if store == nil {
+			return pluginsdk.Fail("历史存储未初始化")
+		}
+		msg, err := store.RequestClear(ctx)
 		if err != nil {
 			return pluginsdk.Fail(err.Error())
 		}
 		pluginsdk.LogInfo("MeoW 已登记清空请求", nil)
 		return pluginsdk.OK(nil, msg)
 	case "/history/clear/confirm":
-		msg, err := p.store.ConfirmClear(ctx)
+		store := p.getStore()
+		if store == nil {
+			return pluginsdk.Fail("历史存储未初始化")
+		}
+		msg, err := store.ConfirmClear(ctx)
 		if err != nil {
 			return pluginsdk.Fail(err.Error())
 		}
 		pluginsdk.LogInfo("MeoW 推送记录已清空", map[string]any{"message": msg})
 		return pluginsdk.OK(nil, msg)
 	case "/history/clear/cancel":
-		if err := p.store.CancelClear(ctx); err != nil {
+		store := p.getStore()
+		if store == nil {
+			return pluginsdk.Fail("历史存储未初始化")
+		}
+		if err := store.CancelClear(ctx); err != nil {
 			return pluginsdk.Fail(err.Error())
 		}
 		return pluginsdk.OK(nil, "已取消清空")
@@ -555,8 +583,8 @@ func (p *Plugin) handleSend(ctx context.Context, body []byte) *pluginsdk.ActionR
 		Image:             firstString(m, "image", "poster", "send_image"),
 		Link:              firstString(m, "link", "send_link"),
 		Category:          firstString(m, "category", "send_category"),
-		RenderMode:        strings.ToLower(firstString(m, "render_mode", "send_render_mode")),
-		LayoutMode:        strings.ToLower(firstString(m, "layout_mode", "send_layout_mode")),
+		RenderMode:        strings.ToLower(firstString(m, "send_render_mode", "render_mode")),
+		LayoutMode:        strings.ToLower(firstString(m, "send_layout_mode", "layout_mode")),
 	}
 	if req.RenderMode == "follow" || req.RenderMode == "" {
 		req.RenderMode = ""
@@ -617,7 +645,11 @@ func firstString(m map[string]any, keys ...string) string {
 // ---- 历史 / 统计视图 ----
 
 func (p *Plugin) historyRows() []map[string]any {
-	history, _, _ := p.store.Snapshot()
+	store := p.getStore()
+	if store == nil {
+		return []map[string]any{}
+	}
+	history, _, _ := store.Snapshot()
 	rows := make([]map[string]any, 0, len(history))
 	for _, it := range history {
 		rows = append(rows, map[string]any{
@@ -631,8 +663,13 @@ func (p *Plugin) historyRows() []map[string]any {
 
 func (p *Plugin) historyData() map[string]any {
 	cfg := p.config()
-	_, stats, _ := p.store.Snapshot()
-	count, partial, _ := p.store.Today()
+	var stats Stats
+	var count int
+	var partial bool
+	if store := p.getStore(); store != nil {
+		_, stats, _ = store.Snapshot()
+		count, partial, _ = store.Today()
+	}
 	data := map[string]any{
 		"stats": map[string]any{
 			"success": stats.Success, "failed": stats.Failed, "today": count, "today_partial": partial,
@@ -644,8 +681,10 @@ func (p *Plugin) historyData() map[string]any {
 		"render_mode": cfg.RenderMode, "layout_mode": cfg.LayoutMode,
 		"strategy": strategyLabel(cfg),
 	}
-	if c, secs, active := p.store.PendingRemaining(); active {
-		data["pending_clear"] = map[string]any{"count": c, "expires_in": secs}
+	if store := p.getStore(); store != nil {
+		if c, secs, active := store.PendingRemaining(); active {
+			data["pending_clear"] = map[string]any{"count": c, "expires_in": secs}
+		}
 	}
 	return data
 }
@@ -653,37 +692,50 @@ func (p *Plugin) historyData() map[string]any {
 // ---- 事件处理 ----
 
 func (p *Plugin) startWorker() {
-	p.workerOnce.Do(func() {
-		p.queue = make(chan pluginsdk.PluginEvent, 64)
-		p.stopCh = make(chan struct{})
-		p.workerDone = make(chan struct{})
-		go func() {
-			defer close(p.workerDone)
-			for {
-				select {
-				case <-p.stopCh:
-					if n := len(p.queue); n > 0 {
-						pluginsdk.LogWarn("MeoW 停止时仍有未处理事件被丢弃", map[string]any{"dropped": n})
-					}
-					return
-				case ev := <-p.queue:
-					ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-					if err := p.processEvent(ctx, ev); err != nil {
-						pluginsdk.LogWarn("MeoW 事件处理失败", map[string]any{"type": ev.Type, "error": err.Error()})
-					}
-					cancel()
+	queue := make(chan pluginsdk.PluginEvent, 64)
+	stopCh := make(chan struct{})
+	done := make(chan struct{})
+	p.mu.Lock()
+	p.queue = queue
+	p.stopCh = stopCh
+	p.workerDone = done
+	p.asyncEvents = true
+	p.mu.Unlock()
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stopCh:
+				if n := len(queue); n > 0 {
+					pluginsdk.LogWarn("MeoW 停止时仍有未处理事件被丢弃", map[string]any{"dropped": n})
 				}
+				return
+			case ev := <-queue:
+				ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+				if err := p.processEvent(ctx, ev); err != nil {
+					pluginsdk.LogWarn("MeoW 事件处理失败", map[string]any{"type": ev.Type, "error": err.Error()})
+				}
+				cancel()
 			}
-		}()
-	})
+		}
+	}()
 }
 
 func (p *Plugin) enqueue(ev pluginsdk.PluginEvent) bool {
-	if p.queue == nil {
+	p.mu.RLock()
+	queue := p.queue
+	stopCh := p.stopCh
+	p.mu.RUnlock()
+	if queue == nil {
 		return false
 	}
 	select {
-	case p.queue <- ev:
+	case <-stopCh:
+		return false
+	default:
+	}
+	select {
+	case queue <- ev:
 		return true
 	default:
 		return false
@@ -705,13 +757,17 @@ func (p *Plugin) OnEvent(_ context.Context, ev pluginsdk.PluginEvent) error {
 	if !p.shouldHandleEvent(cfg, ev) {
 		return nil
 	}
-	if !p.asyncEvents || p.queue == nil {
+	p.mu.RLock()
+	async := p.asyncEvents && p.queue != nil
+	p.mu.RUnlock()
+	if !async {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
 		return p.processEvent(ctx, ev)
 	}
 	if !p.enqueue(ev) {
-		pluginsdk.LogWarn("MeoW 事件队列已满，丢弃事件", map[string]any{"type": ev.Type})
+		pluginsdk.LogWarn("MeoW 事件队列已满或已停止，丢弃事件", map[string]any{"type": ev.Type})
+		return errors.New("MeoW 事件队列不可用")
 	}
 	return nil
 }

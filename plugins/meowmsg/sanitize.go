@@ -211,6 +211,10 @@ func sanitizeHTML(in string) string {
 		}
 		out.WriteString(">")
 		if _, isVoid := voidHTMLTags[name]; isVoid || selfClosing {
+			// 对非 void 的 XHTML 风格自闭合标签也输出闭合标签，避免生成未闭合结构。
+			if selfClosing {
+				out.WriteString("</" + name + ">")
+			}
 			continue
 		}
 		stack = append(stack, name)
@@ -221,9 +225,22 @@ func sanitizeHTML(in string) string {
 	return out.String()
 }
 
+// asciiLower 仅转换 ASCII 字母，保持字符串字节布局不变，避免 strings.ToLower
+// 对非 ASCII/Unicode 字符改变长度后导致切片下标与原串错位。
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
+}
+
 // skipElementContent 跳过危险容器标签（含嵌套同名标签）的全部内容，返回结束标签之后的位置。
 func skipElementContent(in string, from int, name string) int {
-	lower := strings.ToLower(in)
+	// 使用等长 ASCII 小写副本进行标签探测，保证 lower 的下标可安全切回原串。
+	lower := asciiLower(in)
 	openNeedle := "<" + name
 	closeNeedle := "</" + name
 	depth := 1

@@ -25,14 +25,13 @@ func TestMeowMsgConformance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	binPath := filepath.Join(cwd, filepath.FromSlash(m.Binary))
+	binPath := filepath.Join(t.TempDir(), filepath.FromSlash(m.Binary))
 	cmd := exec.Command("go", "build", "-o", binPath, ".")
 	cmd.Dir = cwd
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, bErr := cmd.CombinedOutput(); bErr != nil {
 		t.Fatalf("编译插件失败: %v\n%s", bErr, string(out))
 	}
-	defer os.Remove(binPath)
 
 	conformance.Assert(t, cwd, conformance.Options{CoreVersion: "v2.0.0-go"})
 }
