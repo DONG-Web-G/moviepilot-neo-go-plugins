@@ -167,8 +167,8 @@ func TestBuildCardModes(t *testing.T) {
 		cfg.BodyFontSize = 16
 		card := buildCard(cfg, RenderInput{Title: "T", Text: "说明", Image: "https://cdn.example.com/a.jpg"})
 
-		if !strings.Contains(card.HTML, "width:80%") || strings.Contains(card.HTML, "max-width:320px") {
-			t.Fatalf("宽度参数未按百分比渲染或仍被固定最大宽度限制: %s", card.HTML)
+		if !strings.Contains(card.HTML, `class="cw"`) || !strings.Contains(card.HTML, ".cw{width:80%") || !strings.Contains(card.HTML, "width:min(100%,320px)") {
+			t.Fatalf("卡片宽度与富文本宽度参数未分别渲染: %s", card.HTML)
 		}
 		if !strings.Contains(card.HTML, "font:5vw/1.55") {
 			t.Fatalf("字号换算不符合 body_font_size/card_width: %s", card.HTML)

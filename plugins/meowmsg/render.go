@@ -325,7 +325,7 @@ func renderCardDocument(cfg Config, layout, picture, bodyHTML string, actions []
 		}
 		content.WriteString(`</div>`)
 	}
-	return preview + `<meta name="viewport" content="width=device-width,initial-scale=1"><base target="_blank"><style>` + cardCSS(cfg, layout, hasPicture, bodyHTML, actions, compact) + `</style><div class="c">` + content.String() + `</div>`
+	return preview + `<meta name="viewport" content="width=device-width,initial-scale=1"><base target="_blank"><style>` + cardCSS(cfg, layout, hasPicture, bodyHTML, actions, compact) + `</style><div class="c"><div class="cw">` + content.String() + `</div></div>`
 }
 
 // cardCSS 只下发本条消息实际用到的规则（与 MeoW 2.13.0 相同的「按需精简 CSS」思路），
@@ -334,10 +334,13 @@ func cardCSS(cfg Config, layout string, hasPicture bool, markup string, actions 
 	// 按配置校准宽度计算字号：在 card_width 校准视口下，正文应为 body_font_size px。
 	fontPX := float64(cfg.BodyFontSize) * 100.0 / float64(cfg.CardWidth)
 	contentW := strconv.Itoa(cfg.RichWidth) + "%"
+	cardW := float64(cfg.CardWidth)
 	var b strings.Builder
 	b.WriteString("html{overflow-x:hidden}body{margin:0}")
-	// 使用百分比宽度而非固定像素作为最大宽度，避免在手机/桌面不同视口下被锁死为 260px。
-	b.WriteString(".c{width:" + contentW + ";max-width:100%;margin:0 auto;font:" + fmtFloat(fontPX) + "vw/" + fmtFloat(lineHeightFactor) + " -apple-system,'PingFang SC','Microsoft YaHei',sans-serif;color:#222;overflow-wrap:anywhere;word-break:break-word}")
+	// card_width 控制卡片外框宽度，rich_width 控制卡片内部富文本宽度；
+	// 字号按校准宽度换算，避免参数只改名或只参与估算却不影响实际输出。
+	b.WriteString(".c{width:min(100%," + fmtFloat(cardW) + "px);margin:0 auto;font:" + fmtFloat(fontPX) + "vw/" + fmtFloat(lineHeightFactor) + " -apple-system,'PingFang SC','Microsoft YaHei',sans-serif;color:#222;overflow-wrap:anywhere;word-break:break-word}")
+	b.WriteString(".cw{width:" + contentW + ";margin:0 auto}")
 	b.WriteString(".s{white-space:" + map[bool]string{true: "normal", false: "pre-wrap"}[compact] + "}")
 	if hasPicture {
 		if layout == "portrait" {
@@ -414,7 +417,7 @@ func fmtFloat(v float64) string {
 // ---- 高度估算（近似值，见 README「与 MeoW 2.13.0 的差异」）----
 
 func emPX(cfg Config) float64 {
-	return viewportEstimate * float64(cfg.BodyFontSize) * float64(cfg.RichWidth) / float64(cfg.CardWidth) / 100.0
+	return viewportEstimate * float64(cfg.BodyFontSize) / float64(cfg.CardWidth)
 }
 
 func textWidthEm(line string) float64 {
@@ -435,7 +438,7 @@ func textWidthEm(line string) float64 {
 func estimateCardHeight(cfg Config, layout, markup string, actions []CardAction) int {
 	em := emPX(cfg)
 	lh := em * lineHeightFactor
-	cardW := viewportEstimate * float64(cfg.RichWidth) / 100.0
+	cardW := viewportEstimate * float64(cfg.CardWidth) / 100.0
 	pad := em * 0.7
 
 	portrait := layout == "portrait"
