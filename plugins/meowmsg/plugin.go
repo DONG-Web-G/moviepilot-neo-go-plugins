@@ -802,6 +802,9 @@ func (p *Plugin) sendCard(ctx context.Context, cfg Config, in RenderInput) (*pus
 	} else {
 		pluginsdk.LogWarn("MeoW 通知未送达", fields)
 	}
+	if !out.OK {
+		return &out, errors.New("MeoW 通知未送达")
+	}
 	return &out, nil
 }
 
@@ -935,6 +938,9 @@ func tmdbPoster(posterPath string) string {
 
 // fetchTMDB 调用宿主 TMDB 元数据能力（metadata:read），带 10 分钟内存缓存；失败返回 nil（静默降级）。
 func (p *Plugin) fetchTMDB(ctx context.Context, mediaType string, tmdbID int) *pluginsdk.TMDBMetadataResponse {
+	if p.host == nil {
+		return nil
+	}
 	key := fmt.Sprintf("%s:%d", mediaType, tmdbID)
 	now := p.now()
 	p.metaMu.Lock()
