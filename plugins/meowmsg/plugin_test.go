@@ -1169,3 +1169,79 @@ func TestFormatHelpers(t *testing.T) {
 		t.Errorf("rateText(2,1) = %q", got)
 	}
 }
+
+func TestSubscribeAddedAndDownloadAliases(t *testing.T) {
+	p, host := newReadyPlugin(t, map[string]any{
+		"event_subscribe": true,
+		"event_download":  true,
+		"msgtypes":        []string{"订阅", "资源下载"},
+	}, nil)
+	ctx := context.Background()
+
+	host.fetchFn = func(req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error) {
+		return &pluginsdk.NetFetchResponse{StatusCode: 200, ContentType: "application/json", Body: `{"status":200,"data":true,"msg":"ok"}`}, nil
+	}
+
+	if err := p.OnEvent(ctx, pluginsdk.PluginEvent{
+		Type: "subscribe.added",
+		Payload: map[string]any{
+			"subscribe_id": float64(42),
+			"name":         "西虹市首富",
+			"year":         "2018",
+			"type":         "电影",
+			"tmdbid":       float64(47018),
+		},
+	}); err != nil {
+		t.Fatalf("subscribe.added 应兼容处理: %v", err)
+	}
+	subBody := decodeLastBody(t, host)
+	subMsg, _ := subBody["msg"].(string)
+	if subBody["title"] != "订阅命中" || subBody["category"] != "订阅" || !strings.Contains(subMsg, "西虹市首富") || !strings.Contains(subMsg, "订阅 ID</th><td>42") {
+		t.Fatalf("订阅通知异常: title=%v category=%v msg=%s", subBody["title"], subBody["category"], subMsg)
+	}
+
+	if err := p.OnEvent(ctx, pluginsdk.PluginEvent{
+		Type: "subscribe.complete",
+		Payload: map[string]any{
+			"subscribe_id": float64(43),
+			"title":        "羞羞的铁拳",
+			"year":         "2017",
+			"media_type":   "movie",
+			"tmdb_id":      float64(437063),
+			"season":       float64(1),
+			"site":         "测试站",
+		},
+	}); err != nil {
+		t.Fatalf("subscribe.complete 应兼容处理: %v", err)
+	}
+	compBody := decodeLastBody(t, host)
+	compMsg, _ := compBody["msg"].(string)
+	if !strings.Contains(compMsg, "羞羞的铁拳") || !strings.Contains(compMsg, "测试站") {
+		t.Fatalf("subscribe.complete 通知异常: %s", compMsg[:minInt(len(compMsg), 300)])
+	}
+
+	if err := p.OnEvent(ctx, pluginsdk.PluginEvent{
+		Type: pluginsdk.EventDownloadAdded,
+		Payload: map[string]any{
+			"title_year":    "西虹市首富 (2018)",
+			"torrent_title": "Hello Mr Billionaire 2018 2160p WEB-DL",
+			"site_name":     "MoeCat",
+			"size":          float64(2147483648),
+		},
+	}); err != nil {
+		t.Fatalf("download.added 应兼容宿主字段: %v", err)
+	}
+	dlBody := decodeLastBody(t, host)
+	dlMsg, _ := dlBody["msg"].(string)
+	if dlBody["title"] != "已添加下载任务" || !strings.Contains(dlMsg, "西虹市首富") ||
+		!strings.Contains(dlMsg, "Hello Mr Billionaire") || !strings.Contains(dlMsg, "MoeCat") {
+		t.Fatalf("下载通知未兼容 title_year/torrent_title/site_name: %s", dlMsg[:minInt(len(dlMsg), 300)])
+	}
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}

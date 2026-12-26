@@ -19,7 +19,7 @@ import (
 const (
 	manifestID  = "MeowMsg"
 	pluginTitle = "MeoW消息通知"
-	pluginVer   = "1.0.15"
+	pluginVer   = "1.0.16"
 )
 
 // hostAPI 是本插件实际使用的 HostClient 能力子集；*pluginsdk.HostClient 天然实现该接口。
@@ -646,6 +646,15 @@ func firstString(m map[string]any, keys ...string) string {
 	return ""
 }
 
+func firstAny(m map[string]any, keys ...string) any {
+	for _, k := range keys {
+		if v, ok := m[k]; ok && v != nil {
+			return v
+		}
+	}
+	return nil
+}
+
 // ---- 历史 / 统计视图 ----
 
 func (p *Plugin) historyRows() []map[string]any {
@@ -750,7 +759,7 @@ func (p *Plugin) enqueue(ev pluginsdk.PluginEvent) bool {
 func (p *Plugin) OnEvent(_ context.Context, ev pluginsdk.PluginEvent) error {
 	switch ev.Type {
 	case pluginsdk.EventNoticeMessage, pluginsdk.EventTransferComplete, pluginsdk.EventSubscribeMatched,
-		pluginsdk.EventDownloadAdded, pluginsdk.EventMediaScraped:
+		"subscribe.added", "subscribe.complete", pluginsdk.EventDownloadAdded, pluginsdk.EventMediaScraped:
 	default:
 		return nil
 	}
@@ -815,7 +824,7 @@ func (p *Plugin) shouldHandleEvent(cfg Config, ev pluginsdk.PluginEvent) bool {
 		return categoryAllowed(cfg, noticeCategory(d.MType))
 	case pluginsdk.EventTransferComplete:
 		return cfg.EventTransfer && categoryAllowed(cfg, "整理入库")
-	case pluginsdk.EventSubscribeMatched:
+	case pluginsdk.EventSubscribeMatched, "subscribe.added", "subscribe.complete":
 		return cfg.EventSubscribe && categoryAllowed(cfg, "订阅")
 	case pluginsdk.EventDownloadAdded:
 		return cfg.EventDownload && categoryAllowed(cfg, "资源下载")
@@ -842,7 +851,7 @@ func (p *Plugin) processEvent(ctx context.Context, ev pluginsdk.PluginEvent) err
 		return err
 	case pluginsdk.EventTransferComplete:
 		return p.handleTransferEvent(ctx, cfg, ev.Payload)
-	case pluginsdk.EventSubscribeMatched:
+	case pluginsdk.EventSubscribeMatched, "subscribe.added", "subscribe.complete":
 		return p.handleSubscribeEvent(ctx, cfg, ev.Payload)
 	case pluginsdk.EventDownloadAdded:
 		return p.handleDownloadEvent(ctx, cfg, ev.Payload)
@@ -1072,13 +1081,13 @@ func (p *Plugin) handleTransferEvent(ctx context.Context, cfg Config, payload ma
 func (p *Plugin) handleSubscribeEvent(ctx context.Context, cfg Config, payload map[string]any) error {
 	d := pluginsdk.SubscribeMatchedEventData{
 		SubscribeID:  toInt64(payload["subscribe_id"]),
-		Title:        toStr(payload["title"]),
+		Title:        firstString(payload, "title", "name", "title_year"),
 		Year:         toStr(payload["year"]),
-		MediaType:    normalizeMediaType(toStr(payload["media_type"])),
-		TMDBID:       int(toInt64(payload["tmdb_id"])),
+		MediaType:    normalizeMediaType(firstString(payload, "media_type", "type")),
+		TMDBID:       int(toInt64(firstAny(payload, "tmdb_id", "tmdbid"))),
 		Season:       toIntPtr(payload["season"]),
-		TorrentTitle: toStr(payload["torrent_title"]),
-		Site:         toStr(payload["site"]),
+		TorrentTitle: firstString(payload, "torrent_title", "original_name"),
+		Site:         firstString(payload, "site", "site_name"),
 	}
 	if d.Title == "" && d.TorrentTitle == "" {
 		return nil
@@ -1095,11 +1104,19 @@ func (p *Plugin) handleSubscribeEvent(ctx context.Context, cfg Config, payload m
 }
 
 func (p *Plugin) handleDownloadEvent(ctx context.Context, cfg Config, payload map[string]any) error {
+	// 宿主 download.added 的字段与插件 DTO 存在别名（title_year / torrent_title / site_name 等），
+	// 这里做兼容读取；标题字段按 title → name → title_year 取第一个非空值，种子标题单独展示。
+	title := firstString(payload, "title", "name", "title_year")
+	torrentTitle := firstString(payload, "torrent_title", "original_name")
+	if title == "" {
+		title = torrentTitle
+		torrentTitle = ""
+	}
 	d := pluginsdk.DownloadAddedEventData{
-		DownloadHash: toStr(payload["download_hash"]),
-		Downloader:   toStr(payload["downloader"]),
-		Title:        toStr(payload["title"]),
-		SavePath:     toStr(payload["save_path"]),
+		DownloadHash: firstString(payload, "download_hash", "hash"),
+		Downloader:   firstString(payload, "downloader"),
+		Title:        title,
+		SavePath:     firstString(payload, "save_path", "path"),
 		Size:         toInt64(payload["size"]),
 		SubscribeID:  toInt64(payload["subscribe_id"]),
 	}
@@ -1108,6 +1125,8 @@ func (p *Plugin) handleDownloadEvent(ctx context.Context, cfg Config, payload ma
 	}
 	pairs := [][2]string{}
 	addField(&pairs, "任务", d.Title)
+	addField(&pairs, "种子", torrentTitle)
+	addField(&pairs, "站点", firstString(payload, "site", "site_name"))
 	addField(&pairs, "下载器", d.Downloader)
 	addField(&pairs, "大小", formatBytes(d.Size))
 	addField(&pairs, "保存路径", d.SavePath)
