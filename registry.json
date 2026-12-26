@@ -96,8 +96,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/meowmsg/meowmsg-linux-amd64.tar.gz",
-          "size": 6689813,
-          "sha256": "0b4f43b801a4e503b5b14ee3c69bc1039358bfd4f240d36ceb09b387193a7e4e"
+          "size": 6692500,
+          "sha256": "b70f7ab315b1da332d843d53c24d9cfdd2bf11c26d0f89622c3df70ea7f5d9e6"
         }
       },
       "permissions": [
