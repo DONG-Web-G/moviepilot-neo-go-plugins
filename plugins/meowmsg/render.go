@@ -332,15 +332,16 @@ func renderCardDocument(cfg Config, layout, picture, bodyHTML string, actions []
 // 避免样式挤占 MeoW 单条消息 4096 UTF-16 单元的消息包预算。
 func cardCSS(cfg Config, layout string, hasPicture bool, markup string, actions []CardAction, compact bool) string {
 	// 按配置校准宽度计算字号：在 card_width 校准视口下，正文应为 body_font_size px。
-	fontPX := float64(cfg.BodyFontSize) * 100.0 / float64(cfg.CardWidth)
 	contentW := strconv.Itoa(cfg.RichWidth) + "%"
-	cardW := float64(cfg.CardWidth)
+	cardW := fmtFloat(float64(cfg.CardWidth))
+	// 关键：CSS vw 相对整个页面，而不是卡片宽度；手机卡片宽度远低于
+	// card_width 时会造成字号巨大、表格被压成逐字竖排。这里统一使用 vw
+	// 但按实际卡片最大宽度限幅，并用内容宽度控制内边距，保证参数既可见又不破版。
+	fontVW := float64(cfg.BodyFontSize) * 100.0 / 360.0
 	var b strings.Builder
-	b.WriteString("html{overflow-x:hidden}body{margin:0}")
-	// card_width 控制卡片外框宽度，rich_width 控制卡片内部富文本宽度；
-	// 字号按校准宽度换算，避免参数只改名或只参与估算却不影响实际输出。
-	b.WriteString(".c{width:min(100%," + fmtFloat(cardW) + "px);margin:0 auto;font:" + fmtFloat(fontPX) + "vw/" + fmtFloat(lineHeightFactor) + " -apple-system,'PingFang SC','Microsoft YaHei',sans-serif;color:#222;overflow-wrap:anywhere;word-break:break-word}")
-	b.WriteString(".cw{width:" + contentW + ";margin:0 auto}")
+	b.WriteString("html,body{overflow-x:hidden}body{margin:0}")
+	b.WriteString(".c{width:" + contentW + ";max-width:" + cardW + "px;margin:0 auto;font:" + fmtFloat(fontVW) + "vw/" + fmtFloat(lineHeightFactor) + " -apple-system,'PingFang SC','Microsoft YaHei',sans-serif;color:#222;overflow-wrap:anywhere;word-break:break-word}")
+	b.WriteString(".cw{width:100%;margin:0 auto}")
 	b.WriteString(".s{white-space:" + map[bool]string{true: "normal", false: "pre-wrap"}[compact] + "}")
 	if hasPicture {
 		if layout == "portrait" {
