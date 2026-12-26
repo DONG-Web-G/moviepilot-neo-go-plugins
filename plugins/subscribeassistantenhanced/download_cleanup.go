@@ -1218,6 +1218,35 @@ func (p *Plugin) handleTransferStageHistoryCleanup(ctx context.Context, cfg Conf
 	}
 }
 
+// migrateCleanupSnapshotIdentitiesInStore mirrors SubscriptionCleanup.migrate_snapshot_identities:
+// legacy cleanup snapshots with only tmdbid gain canonical media_source/media_id without re-keying.
+func migrateCleanupSnapshotIdentitiesInStore(ctx context.Context, store *TaskStore) int {
+	if store == nil {
+		return 0
+	}
+	migrated := 0
+	_ = store.UpdateCleanupHistories(ctx, func(m map[string]CleanupSnapshot) bool {
+		changed := false
+		for k, snap := range m {
+			if strings.TrimSpace(snap.MediaSource) != "" && strings.TrimSpace(snap.MediaID) != "" {
+				continue
+			}
+			tid, ok := parsePositiveIntValue(snap.LegacyTMDBID)
+			if !ok {
+				continue
+			}
+			snap.MediaSource = "themoviedb"
+			snap.MediaID = strconv.Itoa(tid)
+			snap.LegacyTMDBID = nil
+			m[k] = snap
+			migrated++
+			changed = true
+		}
+		return changed
+	})
+	return migrated
+}
+
 func cleanupExpiredHistorySnapshots(ctx context.Context, store *TaskStore, now time.Time) int {
 	if store == nil {
 		return 0

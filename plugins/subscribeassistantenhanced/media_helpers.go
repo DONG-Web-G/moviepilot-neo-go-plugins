@@ -157,7 +157,7 @@ func formatSubscribe(sub *SubscribeRecord) string {
 	}
 	name := strings.TrimSpace(sub.Name)
 	if name == "" {
-		name = fmt.Sprintf("订阅 %d", sub.ID)
+		name = "未命名订阅"
 	}
 	if isTVSub(sub) && sub.Season != nil {
 		return fmt.Sprintf("%s S%d", name, *sub.Season)

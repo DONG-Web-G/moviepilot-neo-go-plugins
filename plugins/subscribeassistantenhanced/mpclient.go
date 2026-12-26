@@ -22,6 +22,7 @@ import (
 // DownloadHistoryRow mirrors MP-Go /api/v1/history/download records.
 type DownloadHistoryRow struct {
 	ID           int64  `json:"id"`
+	SubscribeID  int64  `json:"subscribe_id,omitempty"`
 	Path         string `json:"path,omitempty"`
 	Type         string `json:"type,omitempty"`
 	Title        string `json:"title,omitempty"`
@@ -36,6 +37,7 @@ type DownloadHistoryRow struct {
 	DownloadHash string `json:"download_hash,omitempty"`
 	TorrentName  string `json:"torrent_name,omitempty"`
 	TorrentDesc  string `json:"torrent_description,omitempty"`
+	TorrentSite  string `json:"torrent_site,omitempty"`
 	EpisodeGroup string `json:"episode_group,omitempty"`
 	Note         any    `json:"note,omitempty"`
 }

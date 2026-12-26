@@ -72,19 +72,28 @@ func (p *Plugin) relatedNonPackDownloadHistories(ctx context.Context, sub *Subsc
 		if normalizeMediaType(r.Type) != mt {
 			continue
 		}
-		// Match by source JSON if present, else by TMDBID/title + season
+		// Match by Neo subscribe_id, else source JSON (upstream Subscribe|<json>), else TMDBID/title + season.
+		// subscribe_id/source are authoritative: a mismatch must not fall through to the TMDBID/title heuristic.
 		matched := false
-		if noteMap, ok := r.Note.(map[string]any); ok {
-			if srcStr, ok := noteMap["source"].(string); ok && strings.HasPrefix(srcStr, "Subscribe|") {
-				var srcObj map[string]any
-				if json.Unmarshal([]byte(strings.TrimPrefix(srcStr, "Subscribe|")), &srcObj) == nil {
-					if int64(parseFlexInt(srcObj, "id", 0)) == sub.ID {
-						matched = true
+		authoritative := false
+		if r.SubscribeID > 0 {
+			authoritative = true
+			matched = r.SubscribeID == sub.ID
+		}
+		if !authoritative {
+			if noteMap, ok := r.Note.(map[string]any); ok {
+				if srcStr, ok := noteMap["source"].(string); ok && strings.HasPrefix(srcStr, "Subscribe|") {
+					var srcObj map[string]any
+					if json.Unmarshal([]byte(strings.TrimPrefix(srcStr, "Subscribe|")), &srcObj) == nil {
+						if srcID := int64(parseFlexInt(srcObj, "id", 0)); srcID > 0 {
+							authoritative = true
+							matched = srcID == sub.ID
+						}
 					}
 				}
 			}
 		}
-		if !matched {
+		if !authoritative {
 			if sub.TMDBID > 0 && r.TMDBID == sub.TMDBID {
 				matched = true
 			} else if strings.EqualFold(strings.TrimSpace(r.Title), strings.TrimSpace(sub.Name)) {

@@ -139,6 +139,9 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 	if migrated := migrateSnapshotIdentitiesInStore(ctx, p.store); migrated > 0 {
 		p.recordAudit(ctx, "自动纠错", "完成快照迁移", fmt.Sprintf("已迁移 %d 条 V2 完成快照的媒体身份", migrated), "")
 	}
+	if migrated := migrateCleanupSnapshotIdentitiesInStore(ctx, p.store); migrated > 0 {
+		p.recordAudit(ctx, "订阅清理", "清理快照迁移", fmt.Sprintf("已迁移 %d 条 V2 清理快照的媒体身份", migrated), "")
+	}
 
 	if !nextCfg.SiteTotalProbeEnabled {
 		clearAllSiteLeases(ctx, p.store)
@@ -437,10 +440,15 @@ func (p *Plugin) syncRecentDownloads(ctx context.Context, cfg Config, activeSubs
 			var histRow DownloadHistoryRow
 			if r, ok := histByHash[t.Hash]; ok {
 				histRow = r
-				for _, s := range activeSubs {
-					if (s.TMDBID > 0 && r.TMDBID == s.TMDBID) || strings.EqualFold(strings.TrimSpace(r.Title), strings.TrimSpace(s.Name)) {
-						matchedSub = s
-						break
+				if r.SubscribeID > 0 {
+					// Neo downloadhistory.subscribe_id is authoritative; never rematch by title/TMDBID.
+					matchedSub = activeSubs[r.SubscribeID]
+				} else {
+					for _, s := range activeSubs {
+						if (s.TMDBID > 0 && r.TMDBID == s.TMDBID) || strings.EqualFold(strings.TrimSpace(r.Title), strings.TrimSpace(s.Name)) {
+							matchedSub = s
+							break
+						}
 					}
 				}
 			}
@@ -456,7 +464,7 @@ func (p *Plugin) syncRecentDownloads(ctx context.Context, cfg Config, activeSubs
 					eps = parseTitleEpisodes(firstNonEmpty(histRow.TorrentName, t.Title))
 				}
 				p.registerDownloadAdded(ctx, cfg, matchedSub, t.Hash, dlName,
-					firstNonEmpty(histRow.TorrentName, t.Title), histRow.TorrentDesc, "", "", "", eps)
+					firstNonEmpty(histRow.TorrentName, t.Title), histRow.TorrentDesc, "", "", histRow.TorrentSite, eps)
 				p.handleDownloadAddedResume(ctx, cfg, matchedSub)
 				p.handleDownloadStageHistoryCleanup(ctx, cfg, matchedSub, firstNonEmpty(histRow.TorrentName, t.Title), eps)
 				if refreshed, ok := p.store.ReadTorrents(ctx)[t.Hash]; ok {
@@ -472,6 +480,23 @@ func (p *Plugin) syncRecentDownloads(ctx context.Context, cfg Config, activeSubs
 
 // ==================== Events & Remote Commands ====================
 
+// payloadText returns the first non-empty string value for the given payload keys.
+// Neo's pluginhost download.added DTO currently keeps only a subset of the host payload;
+// reading all known aliases keeps us aligned once the host forwards them.
+func payloadText(payload map[string]any, keys ...string) string {
+	for _, k := range keys {
+		v, ok := payload[k]
+		if !ok || v == nil {
+			continue
+		}
+		s := strings.TrimSpace(fmt.Sprint(v))
+		if s != "" && s != "<nil>" {
+			return s
+		}
+	}
+	return ""
+}
+
 func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 	cfg := p.currentConfig()
 	if !cfg.Enabled {
@@ -479,17 +504,16 @@ func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 	}
 	switch ev.Type {
 	case pluginsdk.EventDownloadAdded:
-		hash := strings.ToLower(strings.TrimSpace(fmt.Sprint(ev.Payload["download_hash"])))
-		if hash == "<nil>" {
-			hash = ""
-		}
-		dlName := strings.TrimSpace(fmt.Sprint(ev.Payload["downloader"]))
-		if dlName == "<nil>" {
-			dlName = ""
-		}
-		title := strings.TrimSpace(fmt.Sprint(ev.Payload["title"]))
-		if title == "<nil>" {
-			title = ""
+		hash := strings.ToLower(payloadText(ev.Payload, "download_hash", "hash"))
+		dlName := payloadText(ev.Payload, "downloader")
+		title := payloadText(ev.Payload, "title", "torrent_title", "original_name")
+		desc := payloadText(ev.Payload, "description", "torrent_description")
+		siteName := payloadText(ev.Payload, "site_name", "site", "torrent_site")
+		pageURL := payloadText(ev.Payload, "page_url")
+		enclosure := payloadText(ev.Payload, "enclosure")
+		evEps := parseHistoryEpisodes(payloadText(ev.Payload, "download_episodes", "episodes"))
+		if len(evEps) == 0 {
+			evEps = parseTitleEpisodes(title)
 		}
 		subID := toInt64Any(ev.Payload["subscribe_id"])
 		go func() {
@@ -497,9 +521,12 @@ func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 			defer cancel()
 			if subID > 0 {
 				if sub, err := p.api.GetSubscribe(bgCtx, subID); err == nil && sub != nil {
-					eps := parseTitleEpisodes(title)
+					eps := evEps
+					if len(eps) == 0 {
+						eps = parseTitleEpisodes(title)
+					}
 					if cfg.PendingDownloadEnabled || cfg.DownloadMonitorEnabled {
-						p.registerDownloadAdded(bgCtx, cfg, sub, hash, dlName, title, "", "", "", "", eps)
+						p.registerDownloadAdded(bgCtx, cfg, sub, hash, dlName, title, desc, enclosure, pageURL, siteName, eps)
 					}
 					p.handleDownloadAddedResume(bgCtx, cfg, sub)
 					p.handleDownloadStageHistoryCleanup(bgCtx, cfg, sub, title, eps)

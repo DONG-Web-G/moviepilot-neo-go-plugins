@@ -459,6 +459,7 @@ type TransferHistoryEntry struct {
 
 type CleanupSnapshot struct {
 	SubscribeID    int64                  `json:"subscribe_id"`
+	LegacyTMDBID   any                    `json:"tmdbid,omitempty"`
 	SubscribeDesc  string                 `json:"subscribe_desc,omitempty"`
 	SubscribeImage string                 `json:"subscribe_image,omitempty"`
 	Username       string                 `json:"username,omitempty"`
