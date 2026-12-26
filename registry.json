@@ -59,7 +59,7 @@
       ]
     },
     {
-      "id": "torrent-transfer",
+      "id": "TorrentTransfer",
       "name": "自动转移做种",
       "version": "1.0.3",
       "api_version": 1,
