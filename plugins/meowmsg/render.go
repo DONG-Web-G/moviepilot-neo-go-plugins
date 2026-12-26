@@ -333,17 +333,13 @@ func renderCardDocument(cfg Config, layout, picture, bodyHTML string, actions []
 func cardCSS(cfg Config, layout string, hasPicture bool, markup string, actions []CardAction, compact bool) string {
 	// 按配置校准宽度计算字号：在 card_width 校准视口下，正文应为 body_font_size px。
 	contentW := strconv.Itoa(cfg.RichWidth) + "%"
-	cardW := fmtFloat(float64(cfg.CardWidth))
-	// 关键：CSS vw 相对整个页面，而不是卡片宽度；手机卡片宽度远低于
-	// card_width 时会造成字号巨大、表格被压成逐字竖排。这里统一使用 vw
-	// 但按实际卡片最大宽度限幅，并用内容宽度控制内边距，保证参数既可见又不破版。
+	// 对齐上游 2.13.0：富文本直接按视口百分比排布，根字号固定 1vw，
+	// 字号 = body_font_size / card_width * 100 * rich_width / 100。
 	fontVW := float64(cfg.BodyFontSize) * 100.0 / float64(cfg.CardWidth) * float64(cfg.RichWidth) / 100.0
 	var b strings.Builder
-	// 对齐上游 2.13.0：锁屏摘要保持在 HTML 不可见区，防止 WebView 将
-	// 字号/行高继承到正文；富文本使用视口百分比字号，并限制卡片最大宽度。
-	b.WriteString("html{overflow-x:hidden}")
+	b.WriteString("html{font-size:1vw;overflow-x:hidden}")
 	b.WriteString("body{margin:0;font-size:0;line-height:0;color:transparent}")
-	b.WriteString(".c{width:" + contentW + ";max-width:" + cardW + "px;margin:0 auto;font:" + fmtFloat(fontVW) + "vw/" + fmtFloat(lineHeightFactor) + " -apple-system,'PingFang SC','Microsoft YaHei',sans-serif;color:#222;overflow-wrap:anywhere;word-break:break-word;-webkit-text-size-adjust:100%;font-size-adjust:none}")
+	b.WriteString(".c{width:" + contentW + ";max-width:100%;margin:0 auto;font:" + fmtFloat(fontVW) + "vw/" + fmtFloat(lineHeightFactor) + " -apple-system,'PingFang SC','Microsoft YaHei',sans-serif;color:#222;overflow-wrap:anywhere;word-break:break-word;-webkit-text-size-adjust:100%;font-size-adjust:none;padding:" + fmtFloat(fontVW) + "vw 0}")
 	b.WriteString(".cw{width:100%;margin:0 auto}")
 	b.WriteString(".s{white-space:" + map[bool]string{true: "normal", false: "pre-wrap"}[compact] + "}")
 	if hasPicture {

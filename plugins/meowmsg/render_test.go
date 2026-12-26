@@ -167,7 +167,7 @@ func TestBuildCardModes(t *testing.T) {
 		cfg.BodyFontSize = 16
 		card := buildCard(cfg, RenderInput{Title: "T", Text: "说明", Image: "https://cdn.example.com/a.jpg"})
 
-		if !strings.Contains(card.HTML, `class="cw"`) || !strings.Contains(card.HTML, ".c{width:80%;max-width:320px") {
+		if !strings.Contains(card.HTML, `class="cw"`) || !strings.Contains(card.HTML, "html{font-size:1vw") || !strings.Contains(card.HTML, ".c{width:80%;max-width:100%") {
 			t.Fatalf("卡片宽度与富文本宽度参数未分别渲染: %s", card.HTML)
 		}
 		if !strings.Contains(card.HTML, "font:4vw/1.55") {
