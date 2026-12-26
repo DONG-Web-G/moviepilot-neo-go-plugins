@@ -1,0 +1,2768 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	htmlpkg "html"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
+	"github.com/DONG-Web-G/moviepilot-neo-go-plugins/plugins/iyuu-autoseed/internal/bencode"
+	"github.com/DONG-Web-G/moviepilot-neo-go-plugins/plugins/iyuu-autoseed/internal/cookiecloud"
+	"github.com/DONG-Web-G/moviepilot-neo-go-plugins/plugins/iyuu-autoseed/internal/downloader"
+	"github.com/DONG-Web-G/moviepilot-neo-go-plugins/plugins/iyuu-autoseed/internal/webui"
+)
+
+const (
+	iyuuBaseURL  = "https://2025.iyuu.cn"
+	iyuuVersion  = "8.2.0"
+	kvHistoryKey = "history"
+	kvCacheKey   = "reseed_done_hashes"
+	kvErrKey     = "reseed_error_hashes"      // 临时失败缓存（可重试）
+	kvPermErrKey = "reseed_perm_error_hashes" // 永久失败缓存（种子不存在等，不再重试）
+	kvRateKey    = "site_rate_times"          // 单站取种限频：各站最近 24h 取种时间戳
+	maxHistory   = 200
+	maxDoneSet   = 10000 // 已辅种缓存上限，避免 KV 无限膨胀
+	maxErrCache  = 2000  // 失败缓存上限
+	maxDetail    = 200   // 单次运行明细行上限
+	// siteRequestGap 同一站点的候选下载最小间隔，降低被站点流控的概率。
+	siteRequestGap = 1200 * time.Millisecond
+)
+
+type Config struct {
+	Enabled         bool   `json:"enabled"`
+	Notify          bool   `json:"notify"`
+	Cron            string `json:"cron"`
+	Token           string `json:"token"`
+	SkipVerify      bool   `json:"skipverify"`
+	AutoStart       bool   `json:"auto_start"`
+	ReuseSavePath   bool   `json:"reuse_save_path"`
+	AddHostToTag    bool   `json:"addhosttotag"`
+	LabelsAfterSeed string `json:"labelsafterseed"`
+	NoLabels        string `json:"nolabels"`
+	NoPaths         string `json:"nopaths"` // 不辅种数据文件目录，每行一个（V3 语义）
+	Size            string `json:"size"`    // 辅种体积大于(GB)，空为不限（V3 语义）
+	// V3 配置项（与截图布局一致）
+	ClearCache     bool   `json:"clearcache"`            // 清除缓存后运行（一次性）
+	OnlyOnce       bool   `json:"onlyonce"`              // 立即运行一次（一次性）
+	DeleteMissing  bool   `json:"delete_missing_seeds"`  // 清理本地文件缺失的死辅种(保留文件)
+	MissingProtect string `json:"missing_protect_hours"` // 死辅种清理保护期(小时)
+	SeparateDown   string `json:"separate_downloader"`   // 主辅分离：单独指定辅种下载器
+	SiteRateLimit  string `json:"site_rate_limit"`       // 单站取种限频
+	CategoryAfter  string `json:"categoryafterseed"`     // 辅种后增加分类
+	CategoryReuse  bool   `json:"category_reuse"`        // 分类复用(仅QB有效)
+	// 始终复用 Neo 宿主已配置的下载器（宿主桥接），插件内不再提供地址/账号/密码。
+	HostDownloaders string `json:"host_downloaders"` // 可选：选中的宿主下载器名称（逗号分隔，空=全部）
+	HostSites       string `json:"host_sites"`       // 可选：选中的宿主站点 ID（逗号分隔，空=全部）
+	// UseHostSites 为 true 时复用宿主站点配置（自动注入站点 Cookie / API Key）。
+	UseHostSites        bool   `json:"use_host_sites"`
+	CookieCloudURL      string `json:"cookiecloud_url"`
+	CookieCloudUUID     string `json:"cookiecloud_uuid"`
+	CookieCloudPassword string `json:"cookiecloud_password"`
+	SitePasskeys        string `json:"site_passkeys"` // 每行: 域名|passkey|可选token
+}
+
+type HistoryItem struct {
+	Time     string `json:"time"`
+	Site     string `json:"site"`
+	Torrent  string `json:"torrent"`
+	InfoHash string `json:"info_hash"`
+	Status   string `json:"status"`
+}
+
+type Plugin struct {
+	mu         sync.RWMutex
+	runMu      sync.Mutex
+	recheckMu  sync.Mutex // checkRecheck 串行化（对应 V3 的 _is_recheck_running）
+	host       *pluginsdk.HostClient
+	cfg        Config
+	history    []HistoryItem
+	doneSet    map[string]bool
+	errSet     map[string]bool // 临时失败缓存（可重试）
+	permErrSet map[string]bool // 永久失败缓存（种子不存在等，不再重试）
+	recheckSet map[string]bool // V3: _recheck_torrents 待校验种子
+	// recheckOwner 记录待校验种子所在的下载器名称（宿主的可读名称 / 直连模式为类型名）。
+	recheckOwner map[string]string
+	// autoRechecked 对应 V3 的 _auto_rechecked：已补发过 recheck 的种子，避免每个周期重复补发。
+	autoRechecked map[string]bool
+	lastRun       string
+
+	// 运行期计数（对齐 V3 auto_seed 的 total/realtotal/exist/success/fail/cached）
+	runStats runStats
+}
+
+// runStats 对应 V3 的六个统计字段。
+type runStats struct {
+	Total     int // 服务器返回可辅种总数（候选总数）
+	RealTotal int // 实际可辅种数（通过站点/范围检查后进入下载的）
+	Exist     int // 已存在
+	Success   int // 成功
+	Fail      int // 失败
+	Cached    int // 加入失败缓存的数量
+}
+
+var (
+	_ pluginsdk.Plugin              = (*Plugin)(nil)
+	_ pluginsdk.UISchemaPlugin      = (*Plugin)(nil)
+	_ pluginsdk.HTTPProxyPlugin     = (*Plugin)(nil)
+	_ pluginsdk.CronPlugin          = (*Plugin)(nil)
+	_ pluginsdk.RuntimeStatusPlugin = (*Plugin)(nil)
+)
+
+func NewPlugin() *Plugin {
+	return &Plugin{
+		cfg: Config{
+			Enabled:         false,
+			Notify:          true,
+			Cron:            "23 4 * * *",
+			SkipVerify:      false,
+			AutoStart:       false,
+			ReuseSavePath:   true,
+			AddHostToTag:    true,
+			LabelsAfterSeed: "已整理,辅种",
+			MissingProtect:  "6",
+			UseHostSites:    true,
+			CookieCloudURL:  "http://127.0.0.1:13000/cookiecloud",
+		},
+		doneSet:       map[string]bool{},
+		errSet:        map[string]bool{},
+		permErrSet:    map[string]bool{},
+		recheckSet:    map[string]bool{},
+		recheckOwner:  map[string]string{},
+		autoRechecked: map[string]bool{},
+	}
+}
+
+func (p *Plugin) Manifest() pluginsdk.Manifest {
+	if exeDir := strings.TrimSpace(os.Getenv(pluginsdk.EnvPluginDir)); exeDir != "" {
+		if m, err := pluginsdk.LoadManifestFile(filepath.Join(exeDir, "manifest.yaml")); err == nil && m != nil {
+			return *m
+		}
+	}
+	if m, err := pluginsdk.LoadManifestFile("manifest.yaml"); err == nil && m != nil {
+		return *m
+	}
+	return pluginsdk.Manifest{
+		APIVersion:       pluginsdk.CurrentAPIVersion,
+		Runtime:          pluginsdk.RuntimeBinary,
+		ID:               "IYUUAutoSeed",
+		StorageNamespace: "IYUUAutoSeed",
+		Name:             "IYUU自动辅种",
+		Version:          "1.0.15",
+		Binary:           "iyuuautoseed",
+		Permissions: []string{
+			"kv:read", "kv:write", "config:read", "config:write", "notify:send",
+			"downloader:read", "downloader:write", "site:read", "site:fetch", "ui:esm",
+		},
+	}
+}
+
+func (p *Plugin) applyConfigMap(m map[string]any) {
+	if m == nil {
+		return
+	}
+	// 用默认值兜底：设置为空时回退默认值，避免"清空后配置不生效"
+	def := NewPlugin().cfg
+	p.cfg.Enabled = webui.AsBool(m, "enabled", p.cfg.Enabled)
+	p.cfg.Notify = webui.AsBool(m, "notify", p.cfg.Notify)
+	p.cfg.Cron = nonEmptyOr(strings.TrimSpace(webui.AsString(m, "cron", "")), def.Cron)
+	p.cfg.Token = strings.TrimSpace(webui.AsString(m, "token", p.cfg.Token))
+	p.cfg.SkipVerify = webui.AsBool(m, "skipverify", p.cfg.SkipVerify)
+	p.cfg.AutoStart = webui.AsBool(m, "auto_start", p.cfg.AutoStart)
+	p.cfg.ReuseSavePath = webui.AsBool(m, "reuse_save_path", p.cfg.ReuseSavePath)
+	p.cfg.AddHostToTag = webui.AsBool(m, "addhosttotag", p.cfg.AddHostToTag)
+	p.cfg.LabelsAfterSeed = nonEmptyOr(strings.TrimSpace(webui.AsString(m, "labelsafterseed", "")), def.LabelsAfterSeed)
+	p.cfg.NoLabels = strings.TrimSpace(webui.AsString(m, "nolabels", ""))
+	p.cfg.NoPaths = strings.TrimSpace(webui.AsString(m, "nopaths", ""))
+	p.cfg.Size = strings.TrimSpace(webui.AsString(m, "size", ""))
+	p.cfg.ClearCache = webui.AsBool(m, "clearcache", p.cfg.ClearCache)
+	p.cfg.OnlyOnce = webui.AsBool(m, "onlyonce", p.cfg.OnlyOnce)
+	p.cfg.DeleteMissing = webui.AsBool(m, "delete_missing_seeds", p.cfg.DeleteMissing)
+	p.cfg.MissingProtect = nonEmptyOr(strings.TrimSpace(webui.AsString(m, "missing_protect_hours", "")), def.MissingProtect)
+	p.cfg.SeparateDown = csvNorm(webui.AsString(m, "separate_downloader", ""))
+	p.cfg.SiteRateLimit = strings.TrimSpace(webui.AsString(m, "site_rate_limit", ""))
+	p.cfg.CategoryAfter = strings.TrimSpace(webui.AsString(m, "categoryafterseed", ""))
+	p.cfg.CategoryReuse = webui.AsBool(m, "category_reuse", p.cfg.CategoryReuse)
+	p.cfg.HostDownloaders = csvNorm(webui.AsString(m, "host_downloaders", ""))
+	p.cfg.HostSites = csvNorm(webui.AsString(m, "host_sites", ""))
+	p.cfg.UseHostSites = webui.AsBool(m, "use_host_sites", p.cfg.UseHostSites)
+	p.cfg.CookieCloudURL = nonEmptyOr(strings.TrimSpace(webui.AsString(m, "cookiecloud_url", "")), def.CookieCloudURL)
+	p.cfg.CookieCloudUUID = strings.TrimSpace(webui.AsString(m, "cookiecloud_uuid", p.cfg.CookieCloudUUID))
+	p.cfg.CookieCloudPassword = strings.TrimSpace(webui.AsString(m, "cookiecloud_password", p.cfg.CookieCloudPassword))
+	p.cfg.SitePasskeys = strings.TrimSpace(webui.AsString(m, "site_passkeys", p.cfg.SitePasskeys))
+}
+
+func (p *Plugin) configMapLocked() map[string]any {
+	return map[string]any{
+		"enabled":               p.cfg.Enabled,
+		"notify":                p.cfg.Notify,
+		"cron":                  p.cfg.Cron,
+		"token":                 p.cfg.Token,
+		"skipverify":            p.cfg.SkipVerify,
+		"auto_start":            p.cfg.AutoStart,
+		"reuse_save_path":       p.cfg.ReuseSavePath,
+		"addhosttotag":          p.cfg.AddHostToTag,
+		"labelsafterseed":       p.cfg.LabelsAfterSeed,
+		"nolabels":              p.cfg.NoLabels,
+		"nopaths":               p.cfg.NoPaths,
+		"size":                  p.cfg.Size,
+		"clearcache":            p.cfg.ClearCache,
+		"onlyonce":              p.cfg.OnlyOnce,
+		"delete_missing_seeds":  p.cfg.DeleteMissing,
+		"missing_protect_hours": p.cfg.MissingProtect,
+		"separate_downloader":   p.cfg.SeparateDown,
+		"site_rate_limit":       p.cfg.SiteRateLimit,
+		"categoryafterseed":     p.cfg.CategoryAfter,
+		"category_reuse":        p.cfg.CategoryReuse,
+		"host_downloaders":      splitCSVList(p.cfg.HostDownloaders),
+		"host_sites":            splitCSVList(p.cfg.HostSites),
+		"use_host_sites":        p.cfg.UseHostSites,
+		"cookiecloud_url":       p.cfg.CookieCloudURL,
+		"cookiecloud_uuid":      p.cfg.CookieCloudUUID,
+		"cookiecloud_password":  p.cfg.CookieCloudPassword,
+		"site_passkeys":         p.cfg.SitePasskeys,
+	}
+}
+
+func (p *Plugin) cronJobsLocked() []pluginsdk.CronJobSpec {
+	if !p.cfg.Enabled || strings.TrimSpace(p.cfg.Cron) == "" {
+		return nil
+	}
+	// 与 V3 对齐：除主任务外每 3 分钟检查一次待校验种子（无待校验任务时立即返回）。
+	return []pluginsdk.CronJobSpec{
+		{ID: "IYUUAutoSeedJob", Name: "IYUU 定时自动辅种", Expr: p.cfg.Cron, Action: "/run"},
+		{ID: "IYUUAutoSeedRecheckJob", Name: "IYUU 校验完成检查", Expr: "*/3 * * * *", Action: "/recheck"},
+	}
+}
+
+func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req pluginsdk.InitRequest) (*pluginsdk.InitResponse, error) {
+	p.mu.Lock()
+	p.host = host
+	p.applyConfigMap(req.Config)
+	en := p.cfg.Enabled
+	crons := p.cronJobsLocked()
+	p.mu.Unlock()
+	if host != nil {
+		var saved []HistoryItem
+		if found, err := host.KVGet(ctx, kvHistoryKey, &saved); err == nil && found {
+			p.mu.Lock()
+			p.history = saved
+			p.mu.Unlock()
+		}
+		var cache map[string]bool
+		if found, err := host.KVGet(ctx, kvCacheKey, &cache); err == nil && found && cache != nil {
+			p.mu.Lock()
+			p.doneSet = cache
+			trimBoolSet(p.doneSet, maxDoneSet)
+			p.mu.Unlock()
+		}
+		var errCache map[string]bool
+		if found, err := host.KVGet(ctx, kvErrKey, &errCache); err == nil && found && errCache != nil {
+			p.mu.Lock()
+			p.errSet = errCache
+			trimBoolSet(p.errSet, maxErrCache)
+			p.mu.Unlock()
+		}
+		var permCache map[string]bool
+		if found, err := host.KVGet(ctx, kvPermErrKey, &permCache); err == nil && found && permCache != nil {
+			p.mu.Lock()
+			p.permErrSet = permCache
+			trimBoolSet(p.permErrSet, maxErrCache)
+			p.mu.Unlock()
+		}
+	}
+	if p.consumeOneShot(ctx) {
+		p.runOnceAsync()
+	}
+	m := p.Manifest()
+	return &pluginsdk.InitResponse{OK: true, Enabled: en, SidebarNav: m.SidebarNav, CronJobs: crons}, nil
+}
+
+func (p *Plugin) Stop(_ context.Context) error { return nil }
+
+func (p *Plugin) RuntimeStatus(_ context.Context) (bool, []pluginsdk.SidebarNavItem, []pluginsdk.CronJobSpec) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	m := p.Manifest()
+	if !p.cfg.Enabled {
+		return false, nil, nil
+	}
+	return true, m.SidebarNav, p.cronJobsLocked()
+}
+
+func (p *Plugin) OnCron(ctx context.Context, jobID string) error {
+	p.mu.RLock()
+	en := p.cfg.Enabled
+	p.mu.RUnlock()
+	if !en {
+		return nil
+	}
+	if strings.Contains(jobID, "RecheckJob") {
+		return p.checkRecheck(ctx)
+	}
+	_, err := p.runReseed(ctx)
+	return err
+}
+
+func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest) *pluginsdk.ActionResponse {
+	switch req.Action {
+	case "/run":
+		msg, err := p.runReseed(ctx)
+		if err != nil {
+			return pluginsdk.Fail(err.Error())
+		}
+		return pluginsdk.OK(map[string]any{"message": msg}, msg)
+	case "/config":
+		if req.Method == http.MethodPost || req.Method == http.MethodPut {
+			var body map[string]any
+			if err := json.Unmarshal(req.Body, &body); err != nil {
+				return pluginsdk.Fail("无效 JSON")
+			}
+			if err := p.saveConfig(ctx, body); err != nil {
+				return pluginsdk.Fail("保存配置失败: " + err.Error())
+			}
+			p.mu.RLock()
+			m := p.configMapLocked()
+			p.mu.RUnlock()
+			return pluginsdk.OK(m, "配置已保存并生效")
+		}
+		p.mu.RLock()
+		m := p.configMapLocked()
+		p.mu.RUnlock()
+		return pluginsdk.OK(m)
+	case "/clear":
+		p.clearHistory(ctx)
+		return pluginsdk.OK(nil, "已清空运行记录")
+	case "/recheck":
+		if err := p.checkRecheck(ctx); err != nil {
+			return pluginsdk.Fail(err.Error())
+		}
+		return pluginsdk.OK(nil, "已检查待校验任务")
+	case "/diag":
+		info, derr := p.collectDiag(ctx)
+		if derr != nil {
+			return pluginsdk.Fail(derr.Error())
+		}
+		return pluginsdk.OK(info, "下载器诊断完成")
+	default:
+		return pluginsdk.Fail("未知操作: " + req.Action)
+	}
+}
+
+func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
+	p.mu.Lock()
+	p.applyConfigMap(body)
+	cfgMap := p.configMapLocked()
+	host := p.host
+	p.mu.Unlock()
+	if host != nil {
+		if err := host.ConfigSave(ctx, cfgMap); err != nil {
+			return err
+		}
+	}
+	// 「清除缓存后运行 / 立即运行一次」是一次性开关：保存后立即处理并触发一次运行。
+	if p.consumeOneShot(ctx) {
+		p.runOnceAsync()
+	}
+	return nil
+}
+
+func (p *Plugin) ServeProxyHTTP(w http.ResponseWriter, r *http.Request) {
+	clean := "/" + strings.TrimLeft(strings.TrimSpace(r.URL.Path), "/")
+	switch {
+	case clean == "/ping" && r.Method == http.MethodGet:
+		webui.WriteOK(w, map[string]any{"pong": true}, "ok")
+	case clean == "/state" && r.Method == http.MethodGet:
+		p.serveState(w, r)
+	case clean == "/config" && (r.Method == http.MethodPost || r.Method == http.MethodPut):
+		var body map[string]any
+		if err := webui.DecodeBody(r, &body); err != nil {
+			webui.WriteErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := p.saveConfig(r.Context(), body); err != nil {
+			webui.WriteErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		webui.WriteOK(w, nil, "配置已保存")
+	case clean == "/run" && r.Method == http.MethodPost:
+		msg, err := p.runReseed(r.Context())
+		if err != nil {
+			webui.WriteErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		webui.WriteOK(w, map[string]any{"message": msg}, msg)
+	case clean == "/clear" && r.Method == http.MethodPost:
+		p.clearHistory(r.Context())
+		webui.WriteOK(w, nil, "已清空历史")
+	case clean == "/diag" && (r.Method == http.MethodGet || r.Method == http.MethodPost):
+		info, derr := p.collectDiag(r.Context())
+		if derr != nil {
+			webui.WriteErr(w, http.StatusInternalServerError, derr.Error())
+			return
+		}
+		webui.WriteOK(w, info, "下载器诊断完成")
+	default:
+		webui.WriteErr(w, http.StatusNotFound, "未知路径")
+	}
+}
+
+func (p *Plugin) clearHistory(ctx context.Context) {
+	// 与运行流程串行，避免清空后被正在运行的任务写回旧缓存。
+	p.runMu.Lock()
+	defer p.runMu.Unlock()
+	p.mu.Lock()
+	p.history = nil
+	p.doneSet = map[string]bool{}
+	p.errSet = map[string]bool{}
+	p.permErrSet = map[string]bool{}
+	p.recheckSet = map[string]bool{}
+	p.recheckOwner = map[string]string{}
+	p.autoRechecked = map[string]bool{}
+	p.runStats = runStats{}
+	p.lastRun = ""
+	host := p.host
+	p.mu.Unlock()
+	if host != nil {
+		_ = host.KVSet(ctx, kvHistoryKey, []HistoryItem{})
+		_ = host.KVSet(ctx, kvCacheKey, map[string]bool{})
+		_ = host.KVSet(ctx, kvPermErrKey, map[string]bool{})
+		_ = host.KVSet(ctx, kvErrKey, map[string]bool{})
+	}
+}
+
+func (p *Plugin) UISchema(ctx context.Context) (*pluginsdk.UISchema, error) {
+	return p.buildPanelState(ctx).ToUISchema(), nil
+}
+
+func (p *Plugin) serveState(w http.ResponseWriter, r *http.Request) {
+	webui.WriteOK(w, p.buildPanelState(r.Context()), "ok")
+}
+
+func (p *Plugin) buildPanelState(ctx context.Context) webui.PanelState {
+	p.mu.RLock()
+	cfg := p.cfg
+	cfgMap := p.configMapLocked()
+	host := p.host
+	hist := append([]HistoryItem(nil), p.history...)
+	cacheCnt := len(p.doneSet)
+	stats := p.runStats
+	pendingRecheck := len(p.recheckSet)
+	lastRun := p.lastRun
+	p.mu.RUnlock()
+
+	// 动态选项：下载器来自宿主下载器列表，辅种站点来自宿主站点列表（脱敏名称/ID）。
+	var dlOptions []webui.SelectOption
+	var siteOptions []webui.SelectOption
+	if host != nil {
+		if snaps, derr := host.ListDownloaders(ctx); derr == nil {
+			for _, s := range snaps {
+				name := strings.TrimSpace(s.Name)
+				if name == "" {
+					continue
+				}
+				label := name
+				if typ := strings.TrimSpace(s.Type); typ != "" {
+					label = fmt.Sprintf("%s (%s)", name, typ)
+				}
+				dlOptions = append(dlOptions, webui.SelectOption{Label: label, Value: name})
+			}
+			sort.Slice(dlOptions, func(i, j int) bool { return dlOptions[i].Value < dlOptions[j].Value })
+		}
+		if sites, serr := host.ListSites(ctx); serr == nil {
+			for _, s := range sites {
+				if !s.Enabled {
+					continue
+				}
+				siteOptions = append(siteOptions, webui.SelectOption{
+					Label: fmt.Sprintf("%s (%d)", s.Name, s.ID),
+					Value: strconv.FormatInt(s.ID, 10),
+				})
+			}
+			sort.Slice(siteOptions, func(i, j int) bool {
+				a, _ := strconv.ParseInt(siteOptions[i].Value, 10, 64)
+				b, _ := strconv.ParseInt(siteOptions[j].Value, 10, 64)
+				return a < b
+			})
+		}
+	}
+
+	rows := make([]map[string]any, 0, len(hist))
+	for _, h := range hist {
+		rows = append(rows, map[string]any{
+			"time":      h.Time,
+			"site":      h.Site,
+			"torrent":   h.Torrent,
+			"info_hash": h.InfoHash,
+			"status":    h.Status,
+		})
+	}
+	return webui.PanelState{
+		PluginID: "IYUUAutoSeed",
+		Title:    "IYUU自动辅种",
+		Subtitle: "对接新版 2025.iyuu.cn API，批量匹配下载器做种 info_hash 并执行跨站自动辅种",
+		Version:  "1.0.15",
+		Enabled:  cfg.Enabled,
+		Notice:   "注意：详细配置说明和注意事项请参考：README",
+		CanRun:   true,
+		KPIs: []webui.KPI{
+			{Label: "历史辅种缓存", Value: cacheCnt},
+			{Label: "历史记录", Value: len(hist)},
+			{Label: "待校验任务", Value: pendingRecheck},
+			{Label: "上次成功 / 失败", Value: fmt.Sprintf("%d / %d", stats.Success, stats.Fail)},
+			{Label: "最近执行", Value: nonEmptyOr(lastRun, "尚未执行")},
+		},
+		// 字段顺序与分组对齐 V3 插件配置布局：开关 → Token/周期 → 下载器/辅种站点 →
+		// 体积/标签 → 目录 → 一组开关 → 凭据补充。
+		// 字段顺序与分栏对齐 V3 插件配置弹窗（12 列栅格；开关 → Token/周期 → 下载器/站点/体积 →
+		// 标签/开关 → 目录 → 开关组）。Passkey 与 CookieCloud 入口已移除（运行时仍兼容旧配置）。
+		// 字段顺序、标签与分栏严格对齐 V3 配置弹窗截图（12 列栅格）：
+		// 开关行 → Token/执行周期 → 死辅种清理 → 下载器/主辅分离/体积 → 辅种站点 →
+		// 单站取种限频 → 标签/分类 → 不辅种目录 → 开关组 → 沿用原种路径。
+		Fields: []webui.FieldSpec{
+			{Key: "enabled", Label: "启用插件", Type: "boolean", Default: false, Span: 3},
+			{Key: "notify", Label: "发送通知", Type: "boolean", Default: true, Span: 3},
+			{Key: "clearcache", Label: "清除缓存后运行", Type: "boolean", Default: false, Span: 3},
+			{Key: "onlyonce", Label: "立即运行一次", Type: "boolean", Default: false, Span: 3},
+			{Key: "token", Label: "IYUU Token", Type: "password", Span: 7},
+			{Key: "cron", Label: "执行周期", Type: "cron", Default: "23 4 * * *", Placeholder: "分 时 日 月 周，如 37 0 * * *", Span: 5},
+			{Key: "delete_missing_seeds", Label: "清理本地文件缺失的死辅种(保留文件)", Type: "boolean", Default: false, Span: 6},
+			{Key: "missing_protect_hours", Label: "死辅种清理保护期(小时)", Type: "text", Default: "6", Span: 6},
+			{Key: "host_downloaders", Label: "下载器", Type: "multiselect", Full: true, Span: 4, Options: dlOptions},
+			{Key: "separate_downloader", Label: "主辅分离", Type: "multiselect", Full: true, Span: 4, Options: dlOptions, Placeholder: "不启用"},
+			{Key: "size", Label: "辅种体积大于(GB)", Type: "text", Placeholder: "0", Span: 4},
+			{Key: "host_sites", Label: "辅种站点", Type: "multiselect", Full: true, Span: 12, Options: siteOptions},
+			{Key: "site_rate_limit", Label: "单站取种限频", Type: "textarea", Full: true, Span: 12,
+				Hint: "每行：站点ID或* 最小间隔秒数 每轮上限 滚动24小时上限。留空沿用原策略。达限跳过，规则错误暂停取种，详见 README。"},
+			{Key: "nolabels", Label: "不辅种标签", Type: "text", Span: 4},
+			{Key: "labelsafterseed", Label: "辅种后增加标签", Type: "text", Default: "已整理,辅种", Span: 4},
+			{Key: "categoryafterseed", Label: "辅种后增加分类", Type: "text", Span: 4},
+			{Key: "nopaths", Label: "不辅种数据文件目录", Type: "textarea", Full: true, Span: 12},
+			{Key: "addhosttotag", Label: "将站点名添加到标签中", Type: "boolean", Default: true, Span: 3},
+			{Key: "skipverify", Label: "跳过校验(仅QB有效)", Type: "boolean", Default: false, Span: 3},
+			{Key: "auto_start", Label: "自动开始(跳过校验有效)", Type: "boolean", Default: false, Span: 3},
+			{Key: "category_reuse", Label: "分类复用(仅QB有效)", Type: "boolean", Default: false, Span: 3},
+			{Key: "reuse_save_path", Label: "沿用原种路径(仅QB有效)", Type: "boolean", Default: true, Span: 3},
+		},
+		Config: cfgMap,
+		HistoryColumns: []webui.Column{
+			{Key: "time", Label: "时间"},
+			{Key: "site", Label: "目标站点"},
+			{Key: "torrent", Label: "种子"},
+			{Key: "info_hash", Label: "InfoHash"},
+			{Key: "status", Label: "状态"},
+		},
+		History: rows,
+	}
+}
+
+type iyuuSite struct {
+	ID           int    `json:"id"`
+	Site         string `json:"site"`
+	Nickname     string `json:"nickname"`
+	BaseURL      string `json:"base_url"`
+	DownloadPage string `json:"download_page"`
+	APIKey       string `json:"apikey"`
+	RSS          string `json:"rss"`
+	Cookie       string `json:"cookie"`
+	// IsHTTPS 兼容 0/1 与 true/false 两种上游表示；null 视为未提供。
+	IsHTTPS json.RawMessage `json:"is_https"`
+
+	httpsFlag int8 // 0=未提供 1=false 2=true，解析后缓存
+}
+
+// parseHTTPS 返回 (是否 https, 是否有显式值)。
+func (s *iyuuSite) parseHTTPS() (bool, bool) {
+	if s.httpsFlag == 0 {
+		raw := strings.TrimSpace(string(s.IsHTTPS))
+		// JSON 字符串形式（"1" / "true"）先脱引号再判断
+		if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
+			raw = raw[1 : len(raw)-1]
+		}
+		switch strings.ToLower(raw) {
+		case "", "null":
+			s.httpsFlag = 0
+		case "true", "1":
+			s.httpsFlag = 2
+		case "false", "0":
+			s.httpsFlag = 1
+		default:
+			// 数字字符串，非 0 视为 true
+			if n, err := strconv.Atoi(raw); err == nil {
+				if n != 0 {
+					s.httpsFlag = 2
+				} else {
+					s.httpsFlag = 1
+				}
+			} else {
+				s.httpsFlag = 0
+			}
+		}
+	}
+	switch s.httpsFlag {
+	case 2:
+		return true, true
+	case 1:
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+func iyuuReq(ctx context.Context, cli *http.Client, token, method, path string, body any, out any) error {
+	var rdr io.Reader
+	if body != nil {
+		raw, _ := json.Marshal(body)
+		rdr = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, iyuuBaseURL+path, rdr)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("token", token)
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return err
+	}
+	// HTTP 状态码先判：5xx/4xx 直接返回，避免把网关卡页当 JSON 解析报误导性错误。
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("IYUU 接口 HTTP %d: %s", resp.StatusCode, truncateForLog(string(raw), 200))
+	}
+	var env struct {
+		Code int             `json:"code"`
+		Msg  string          `json:"msg"`
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return fmt.Errorf("IYUU 响应解析失败 (HTTP %d): %s", resp.StatusCode, truncateForLog(string(raw), 200))
+	}
+	if env.Code != 0 {
+		return fmt.Errorf("IYUU 接口返回 code=%d: %s", env.Code, env.Msg)
+	}
+	if out != nil && len(env.Data) > 0 && string(env.Data) != "null" {
+		return json.Unmarshal(env.Data, out)
+	}
+	return nil
+}
+
+// truncateForLog 截断字符串用于日志/错误信息（按 rune 安全截断）。
+func truncateForLog(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return s
+	}
+	rs := []rune(s)
+	if len(rs) <= maxRunes {
+		return s
+	}
+	return string(rs[:maxRunes])
+}
+
+// ---------------- 下载器目标抽象（宿主桥接 / 直连） ----------------
+
+// targetDownloader 封装宿主已配置的下载器（通过 HostClient 桥接）：
+// 列出种子、添加种子、重检、开始做种全部由宿主完成，插件不接触下载器地址/账号/密码，
+// 也不直接访问下载器 Web API。
+type targetDownloader struct {
+	Name string
+	Type string // qbittorrent | transmission
+	host *pluginsdk.HostClient
+	// Torrents 列表快照已包含种子，缓存于此避免重复拉取。
+	Torrents []downloader.Torrent
+}
+
+func (t *targetDownloader) displayName() string {
+	if t.Name != "" {
+		return t.Name
+	}
+	if t.Type != "" {
+		return t.Type
+	}
+	return "downloader"
+}
+
+func (t *targetDownloader) listTorrents(ctx context.Context) ([]downloader.Torrent, error) {
+	return t.Torrents, nil
+}
+
+// addTorrent 返回 (added, already, err)，语义与 downloader.Client.AddTorrent 一致。
+func (t *targetDownloader) addTorrent(ctx context.Context, opts downloader.AddOptions) (bool, bool, error) {
+	resp, err := t.host.AddTorrent(ctx, pluginsdk.AddTorrentRequest{
+		Downloader:    t.Name,
+		TorrentBase64: base64.StdEncoding.EncodeToString(opts.TorrentBytes),
+		FileName:      opts.FileName,
+		SavePath:      opts.SavePath,
+		Category:      opts.Category,
+		Tags:          opts.Tags,
+		Paused:        opts.Paused,
+		SkipChecking:  opts.SkipChecking,
+	})
+	if err != nil {
+		return false, false, err
+	}
+	if resp == nil {
+		return false, false, errors.New("宿主未返回添加结果")
+	}
+	if resp.AlreadyExists {
+		return false, true, nil
+	}
+	if !resp.Success {
+		msg := strings.TrimSpace(resp.Message)
+		if msg == "" {
+			msg = "宿主返回添加失败"
+		}
+		return false, false, errors.New(msg)
+	}
+	return true, false, nil
+}
+
+func (t *targetDownloader) recheck(ctx context.Context, hashes []string) error {
+	if len(hashes) == 0 {
+		return nil
+	}
+	res, err := t.host.ControlTorrents(ctx, pluginsdk.ControlTorrentsRequest{
+		Downloader: t.Name,
+		Hashes:     hashes,
+		Action:     pluginsdk.DownloaderActionRecheck,
+	})
+	if err != nil {
+		return err
+	}
+	if res != nil && !res.Success {
+		msg := strings.TrimSpace(res.Message)
+		if msg == "" {
+			msg = "宿主未确认重检操作"
+		}
+		return errors.New(msg)
+	}
+	return nil
+}
+
+func (t *targetDownloader) start(ctx context.Context, hashes []string) error {
+	if len(hashes) == 0 {
+		return nil
+	}
+	res, err := t.host.ControlTorrents(ctx, pluginsdk.ControlTorrentsRequest{
+		Downloader: t.Name,
+		Hashes:     hashes,
+		Action:     pluginsdk.DownloaderActionStart,
+	})
+	if err != nil {
+		return err
+	}
+	if res != nil && !res.Success {
+		msg := strings.TrimSpace(res.Message)
+		if msg == "" {
+			msg = "宿主未确认开始操作"
+		}
+		return errors.New(msg)
+	}
+	return nil
+}
+
+// hostDownloaderAllowed 判断宿主下载器是否在用户限定的名称列表中（空=全部允许）。
+func hostDownloaderAllowed(filter, name string) bool {
+	names := webui.SplitCSV(filter)
+	if len(names) == 0 {
+		return true
+	}
+	for _, n := range names {
+		if strings.EqualFold(strings.TrimSpace(n), strings.TrimSpace(name)) {
+			return true
+		}
+	}
+	return false
+}
+
+func anyToString(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case json.Number:
+		return x.String()
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	case bool:
+		return strconv.FormatBool(x)
+	case nil:
+		return ""
+	default:
+		return fmt.Sprint(v)
+	}
+}
+
+func anyToFloat(v any) float64 {
+	switch x := v.(type) {
+	case float64:
+		return x
+	case int:
+		return float64(x)
+	case int64:
+		return float64(x)
+	case json.Number:
+		if f, err := x.Float64(); err == nil {
+			return f
+		}
+	case string:
+		if f, err := strconv.ParseFloat(strings.TrimSpace(x), 64); err == nil {
+			return f
+		}
+	}
+	return 0
+}
+
+func anyToInt64(v any) int64 {
+	switch x := v.(type) {
+	case float64:
+		return int64(x)
+	case int:
+		return int64(x)
+	case int64:
+		return x
+	case json.Number:
+		if n, err := x.Int64(); err == nil {
+			return n
+		}
+	case string:
+		if n, err := strconv.ParseInt(strings.TrimSpace(x), 10, 64); err == nil {
+			return n
+		}
+	}
+	return 0
+}
+
+// hostTorrentFromMap 将宿主下载器快照中的 torrent map 转成内部 Torrent 结构。
+// 宿主快照的 progress 为 0-100 百分比，这里统一归一化为 0-1。
+func hostTorrentFromMap(m map[string]any) (downloader.Torrent, bool) {
+	if m == nil {
+		return downloader.Torrent{}, false
+	}
+	hash := strings.ToLower(strings.TrimSpace(anyToString(m["hash"])))
+	if hash == "" {
+		return downloader.Torrent{}, false
+	}
+	progress := anyToFloat(m["progress"])
+	if progress > 1.0001 {
+		progress /= 100
+	}
+	if progress < 0 {
+		progress = 0
+	}
+	if progress > 1 {
+		progress = 1
+	}
+	t := downloader.Torrent{
+		Hash:        hash,
+		Name:        anyToString(m["name"]),
+		SavePath:    anyToString(m["save_path"]),
+		ContentPath: anyToString(m["content_path"]),
+		Category:    anyToString(m["category"]),
+		Size:        anyToInt64(m["size"]),
+		Progress:    progress,
+		State:       strings.ToLower(strings.TrimSpace(anyToString(m["state"]))),
+		Tracker:     anyToString(m["tracker"]),
+		AddedOn:     anyToInt64(m["added_on"]),
+	}
+	switch tv := m["tags"].(type) {
+	case []any:
+		for _, x := range tv {
+			if s := strings.TrimSpace(anyToString(x)); s != "" {
+				t.Tags = append(t.Tags, s)
+			}
+		}
+	case []string:
+		for _, s := range tv {
+			if s = strings.TrimSpace(s); s != "" {
+				t.Tags = append(t.Tags, s)
+			}
+		}
+	case string:
+		t.Tags = webui.SplitCSV(tv)
+	}
+	return t, true
+}
+
+// isPausedTorrentState 统一判断种子是否处于暂停态：
+// 宿主快照归一化为 paused；直连模式 qB 为 pausedUP/stoppedUP/pausedDL/stoppedDL，TR 为 stopped。
+func isPausedTorrentState(state string) bool {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "paused", "stopped", "pausedup", "pauseddl", "stoppedup", "stoppeddl":
+		return true
+	}
+	return false
+}
+
+// resolveTargets 解析本次运行使用的宿主下载器目标（全部启用项，或按 host_downloaders 限定名称）。
+func (p *Plugin) resolveTargets(ctx context.Context, cfg Config, host *pluginsdk.HostClient) ([]*targetDownloader, error) {
+	if host == nil {
+		return nil, errors.New("宿主桥接不可用，无法读取宿主下载器")
+	}
+	snaps, err := host.ListDownloaders(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("读取宿主下载器失败（需 downloader:read 权限）: %w", err)
+	}
+	var targets []*targetDownloader
+	for _, s := range snaps {
+		name := strings.TrimSpace(s.Name)
+		if name == "" || !hostDownloaderAllowed(cfg.HostDownloaders, name) {
+			continue
+		}
+		if strings.TrimSpace(s.Error) != "" {
+			continue
+		}
+		tgt := &targetDownloader{
+			Name: name,
+			Type: downloader.NormalizeType(s.Type),
+			host: host,
+		}
+		for _, tm := range s.Torrents {
+			if tv, ok := hostTorrentFromMap(tm); ok {
+				tgt.Torrents = append(tgt.Torrents, tv)
+			}
+		}
+		targets = append(targets, tgt)
+	}
+	if len(targets) == 0 {
+		return nil, errors.New("宿主没有可用的下载器：请先在 Neo 中配置并启用 qBittorrent/Transmission")
+	}
+	return targets, nil
+}
+
+// collectDiag 返回当前下载器解析结果（只读，不添加/不修改任何种子），用于排查宿主下载器复用是否生效。
+func (p *Plugin) collectDiag(ctx context.Context) (map[string]any, error) {
+	p.mu.RLock()
+	cfg := p.cfg
+	host := p.host
+	p.mu.RUnlock()
+	targets, err := p.resolveTargets(ctx, cfg, host)
+	if err != nil {
+		return nil, err
+	}
+	mode := "host"
+	items := make([]map[string]any, 0, len(targets))
+	for _, tgt := range targets {
+		item := map[string]any{"name": tgt.displayName(), "type": tgt.Type}
+		list, lerr := tgt.listTorrents(ctx)
+		if lerr != nil {
+			item["error"] = lerr.Error()
+		} else {
+			completed := 0
+			for _, tr := range list {
+				if tr.Progress >= 0.999 {
+					completed++
+				}
+			}
+			item["count"] = len(list)
+			item["completed"] = completed
+		}
+		items = append(items, item)
+	}
+	info := map[string]any{"mode": mode, "targets": items}
+	if cfg.UseHostSites && host != nil {
+		if sites, serr := host.ListSites(ctx); serr != nil {
+			info["sites_error"] = serr.Error()
+		} else {
+			enabled, cookie, apiKey := 0, 0, 0
+			for _, s := range sites {
+				if !s.Enabled {
+					continue
+				}
+				enabled++
+				if s.HasCookie {
+					cookie++
+				}
+				if s.HasAPIKey {
+					apiKey++
+				}
+			}
+			info["host_sites"] = map[string]any{
+				"total": len(sites), "enabled": enabled,
+				"with_cookie": cookie, "with_apikey": apiKey,
+			}
+		}
+	}
+	return info, nil
+}
+
+// consumeOneShot 处理一次性开关「清除缓存后运行 / 立即运行一次」：
+// 清除缓存后运行 → 清空成功/临时失败/永久失败缓存；两个开关都会被重置为 false 并写回配置。
+// 返回 true 表示需要立即执行一次辅种。
+func (p *Plugin) consumeOneShot(ctx context.Context) bool {
+	p.mu.Lock()
+	clear := p.cfg.ClearCache
+	once := p.cfg.OnlyOnce
+	if clear {
+		p.doneSet = map[string]bool{}
+		p.errSet = map[string]bool{}
+		p.permErrSet = map[string]bool{}
+		p.cfg.ClearCache = false
+	}
+	if once {
+		p.cfg.OnlyOnce = false
+	}
+	cfgMap := p.configMapLocked()
+	host := p.host
+	p.mu.Unlock()
+	if !clear && !once {
+		return false
+	}
+	if host != nil {
+		_ = host.ConfigSave(ctx, cfgMap)
+		if clear {
+			_ = host.KVSet(ctx, kvCacheKey, map[string]bool{})
+			_ = host.KVSet(ctx, kvErrKey, map[string]bool{})
+			_ = host.KVSet(ctx, kvPermErrKey, map[string]bool{})
+		}
+	}
+	return once
+}
+
+func (p *Plugin) runOnceAsync() {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		_, _ = p.runReseed(ctx)
+	}()
+}
+
+// siteRateRule 单站取种限频规则：最小间隔 / 每轮上限 / 滚动 24 小时上限；<=0 表示不限制。
+type siteRateRule struct {
+	Interval time.Duration
+	PerRun   int
+	Daily    int
+}
+
+// parseSiteRateRules 解析「单站取种限频」配置：
+// 每行：站点ID或* 最小间隔秒数 每轮上限 滚动24小时上限。
+// 规则格式错误的站点记入 bad（暂停该站点取种）；"*" 表示默认规则。
+func parseSiteRateRules(raw string) (rules map[string]siteRateRule, bad map[string]bool) {
+	rules = map[string]siteRateRule{}
+	bad = map[string]bool{}
+	for _, line := range webui.SplitLines(raw) {
+		fields := strings.Fields(strings.ReplaceAll(line, ",", " "))
+		if len(fields) == 0 {
+			continue
+		}
+		id := strings.TrimSpace(fields[0])
+		if id == "" {
+			continue
+		}
+		if len(fields) != 4 {
+			bad[id] = true
+			continue
+		}
+		iv, e1 := strconv.Atoi(fields[1])
+		pr, e2 := strconv.Atoi(fields[2])
+		dl, e3 := strconv.Atoi(fields[3])
+		if e1 != nil || e2 != nil || e3 != nil || iv < 0 || pr < 0 || dl < 0 {
+			bad[id] = true
+			continue
+		}
+		rules[id] = siteRateRule{Interval: time.Duration(iv) * time.Second, PerRun: pr, Daily: dl}
+	}
+	return rules, bad
+}
+
+// siteRuleFor 取站点生效规则：站点专属规则优先，缺失时退回 "*" 默认规则。
+func siteRuleFor(rules map[string]siteRateRule, sid int) (siteRateRule, bool) {
+	if r, ok := rules[strconv.Itoa(sid)]; ok {
+		return r, true
+	}
+	if r, ok := rules["*"]; ok {
+		return r, true
+	}
+	return siteRateRule{}, false
+}
+
+// cleanupDeadSeeds 清理本地文件缺失的死辅种（仅移除下载器任务，保留文件）。
+// 安全保护：仅当下载器保存根目录在本进程可见（os.Stat 成功）时才检查缺失，
+// 避免插件容器看不到下载目录时误删全部任务；保护期内新加入的种子不处理。
+func (p *Plugin) cleanupDeadSeeds(ctx context.Context, targets []*targetDownloader, protectHours int) {
+	if p.host == nil {
+		return
+	}
+	if protectHours < 0 {
+		protectHours = 0
+	}
+	protectSec := int64(protectHours) * 3600
+	now := time.Now().Unix()
+	visible := map[string]bool{}
+	for _, tgt := range targets {
+		list, err := tgt.listTorrents(ctx)
+		if err != nil {
+			continue
+		}
+		for _, tr := range list {
+			if tr.Progress < 0.999 {
+				continue
+			}
+			if tr.SavePath == "" {
+				continue
+			}
+			canSee, seen := visible[tr.SavePath]
+			if !seen {
+				if st, serr := os.Stat(tr.SavePath); serr == nil && st.IsDir() {
+					canSee = true
+				}
+				visible[tr.SavePath] = canSee
+			}
+			if !canSee {
+				// 保存根目录本身不可见：大概率是插件与下载器不在同一文件系统命名空间，跳过以保证安全。
+				continue
+			}
+			checkPath := strings.TrimSpace(tr.ContentPath)
+			if checkPath == "" {
+				checkPath = path.Join(tr.SavePath, tr.Name)
+			}
+			if checkPath == "" {
+				continue
+			}
+			if _, serr := os.Stat(checkPath); serr == nil || !os.IsNotExist(serr) {
+				continue
+			}
+			// 文件缺失 → 死辅种；保护期内不处理（AddedOn 未知时同样跳过）。
+			if tr.AddedOn <= 0 || now-tr.AddedOn < protectSec {
+				continue
+			}
+			ok, _, derr := p.host.DeleteTorrent(ctx, pluginsdk.DeleteTorrentRequest{
+				Downloader:  tgt.displayName(),
+				Hash:        tr.Hash,
+				DeleteFiles: false,
+			})
+			if derr != nil {
+				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: "下载器", Torrent: tr.Name, InfoHash: tr.Hash, Status: "清理死辅种失败: " + truncateForLog(derr.Error(), 100)})
+				continue
+			}
+			if ok {
+				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: "下载器", Torrent: tr.Name, InfoHash: tr.Hash, Status: "已清理死辅种(保留文件)"})
+			}
+		}
+	}
+}
+
+func (p *Plugin) runReseed(ctx context.Context) (string, error) {
+	p.runMu.Lock()
+	defer p.runMu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	// 「清除缓存后运行 / 立即运行一次」为一次性开关，运行时先消费掉。
+	p.consumeOneShot(ctx)
+	p.mu.RLock()
+	cfg := p.cfg
+	host := p.host
+	p.mu.RUnlock()
+
+	if cfg.Token == "" {
+		return "", fmt.Errorf("未配置 IYUU Token")
+	}
+
+	allTargets, err := p.resolveTargets(ctx, cfg, host)
+	if err != nil {
+		return "", err
+	}
+	// 下载器选择：host_downloaders 为空表示全部；勾选后仅使用勾选的下载器。
+	var scanTargets []*targetDownloader
+	for _, tgt := range allTargets {
+		if hostDownloaderAllowed(cfg.HostDownloaders, tgt.displayName()) {
+			scanTargets = append(scanTargets, tgt)
+		}
+	}
+	if len(scanTargets) == 0 {
+		return "", fmt.Errorf("所选下载器不存在，请重新选择下载器")
+	}
+	// 主辅分离：可多选「辅种下载器」，新辅种统一加入这些下载器；它们不参与来源扫描
+	// （若排除后没有其它来源下载器，则来源扫描回退为原勾选，允许辅种下载器同时作为来源）。
+	var separateTargets []*targetDownloader
+	if raw := strings.TrimSpace(cfg.SeparateDown); raw != "" {
+		seenSep := map[*targetDownloader]bool{}
+		for _, name := range webui.SplitCSV(raw) {
+			var found *targetDownloader
+			for _, tgt := range allTargets {
+				if strings.EqualFold(tgt.displayName(), name) {
+					found = tgt
+					break
+				}
+			}
+			if found == nil {
+				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: "下载器", Torrent: name, InfoHash: "", Status: "主辅分离下载器不存在，已忽略该配置"})
+				continue
+			}
+			if !seenSep[found] {
+				seenSep[found] = true
+				separateTargets = append(separateTargets, found)
+			}
+		}
+		if len(separateTargets) > 0 {
+			filtered := make([]*targetDownloader, 0, len(scanTargets))
+			for _, tgt := range scanTargets {
+				if !seenSep[tgt] {
+					filtered = append(filtered, tgt)
+				}
+			}
+			if len(filtered) == 0 {
+				for _, tgt := range allTargets {
+					if !seenSep[tgt] {
+						filtered = append(filtered, tgt)
+					}
+				}
+			}
+			if len(filtered) > 0 {
+				scanTargets = filtered
+			}
+		}
+	}
+	scanSet := make(map[*targetDownloader]bool, len(scanTargets))
+	for _, tgt := range scanTargets {
+		scanSet[tgt] = true
+	}
+
+	// 清理本地文件缺失的死辅种（仅删除任务，保留文件）。
+	if cfg.DeleteMissing {
+		protectHours := 6
+		if v, perr := strconv.Atoi(strings.TrimSpace(cfg.MissingProtect)); perr == nil && v >= 0 {
+			protectHours = v
+		}
+		p.cleanupDeadSeeds(ctx, allTargets, protectHours)
+	}
+
+	noLabels := map[string]bool{}
+	for _, l := range webui.SplitCSV(cfg.NoLabels) {
+		noLabels[strings.ToLower(l)] = true
+	}
+	// V3: 体积过滤（GB），辅种体积小于设定值则跳过
+	var minSizeGB float64
+	if s := strings.TrimSpace(cfg.Size); s != "" {
+		if f, ferr := strconv.ParseFloat(s, 64); ferr == nil && f > 0 {
+			minSizeGB = f
+		}
+	}
+	// V3: 不辅种数据文件目录（每行一个），保存路径前缀命中则跳过
+	var noPaths []string
+	if np := strings.TrimSpace(cfg.NoPaths); np != "" {
+		for _, line := range webui.SplitLines(np) {
+			if l := strings.TrimSpace(line); l != "" {
+				noPaths = append(noPaths, l)
+			}
+		}
+	}
+
+	// V3 在扫描阶段会跳过已有失败缓存的源种子，减少无谓的 API 查询。
+	p.mu.RLock()
+	srcErrCached := make(map[string]bool)
+	for h := range p.errSet {
+		srcErrCached[h] = true
+	}
+	for h := range p.permErrSet {
+		srcErrCached[h] = true
+	}
+	p.mu.RUnlock()
+
+	existingHashes := map[string]downloader.Torrent{}
+	hashOwner := map[string]*targetDownloader{}
+	seenQuery := map[string]bool{}
+	var queryHashes []string
+	for _, target := range allTargets {
+		torrents, lerr := target.listTorrents(ctx)
+		if lerr != nil {
+			p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: "下载器", Torrent: target.displayName(), InfoHash: "", Status: "读取种子列表失败: " + truncateForLog(lerr.Error(), 100)})
+			continue
+		}
+		for _, tr := range torrents {
+			th := strings.ToLower(strings.TrimSpace(tr.Hash))
+			if th == "" {
+				continue
+			}
+			tr.Hash = th
+			if _, exists := existingHashes[th]; !exists {
+				existingHashes[th] = tr
+				hashOwner[th] = target
+			}
+			// 非来源下载器（未勾选或主辅分离下载器）只登记已存在集合，不参与 IYUU 查询。
+			if !scanSet[target] {
+				continue
+			}
+			if seenQuery[th] {
+				continue
+			}
+			// V3：已有失败缓存的源种子不参与本次 IYUU 查询。
+			if srcErrCached[th] {
+				continue
+			}
+			if tr.Progress < 0.999 {
+				continue
+			}
+			skip := false
+			for _, tg := range tr.Tags {
+				if noLabels[strings.ToLower(tg)] {
+					skip = true
+					break
+				}
+			}
+			if skip {
+				continue
+			}
+			// V3: 保存路径过滤
+			if len(noPaths) > 0 && tr.SavePath != "" {
+				for _, np := range noPaths {
+					if pathWithin(tr.SavePath, np) {
+						skip = true
+						break
+					}
+				}
+				if skip {
+					continue
+				}
+			}
+			// V3: 体积过滤（t.Size 字节）
+			if minSizeGB > 0 {
+				if float64(tr.Size)/1024/1024/1024 < minSizeGB {
+					continue
+				}
+			}
+			seenQuery[th] = true
+			queryHashes = append(queryHashes, th)
+		}
+	}
+	if len(queryHashes) == 0 {
+		nowStr := time.Now().Format("2006-01-02 15:04:05")
+		p.mu.Lock()
+		p.lastRun = nowStr
+		p.runStats = runStats{}
+		p.mu.Unlock()
+		return "下载器中无满足条件的已完成种子", nil
+	}
+
+	cli := &http.Client{Timeout: 60 * time.Second}
+	var sitesResp struct {
+		Sites []iyuuSite `json:"sites"`
+	}
+	if err := iyuuReq(ctx, cli, cfg.Token, http.MethodGet, "/reseed/sites/index", nil, &sitesResp); err != nil {
+		return "", fmt.Errorf("拉取 IYUU 站点清单失败: %w", err)
+	}
+	siteMap := map[int]iyuuSite{}
+	var allSids []int
+	for _, s := range sitesResp.Sites {
+		siteMap[s.ID] = s
+		allSids = append(allSids, s.ID)
+	}
+
+	var reportResp struct {
+		SidSHA1 string `json:"sid_sha1"`
+	}
+	if err := iyuuReq(ctx, cli, cfg.Token, http.MethodPost, "/reseed/sites/reportExisting", map[string]any{"sid_list": allSids}, &reportResp); err != nil {
+		return "", fmt.Errorf("IYUU 汇报站点失败: %w", err)
+	}
+
+	// Parse passkeys & optional CookieCloud
+	passkeys := map[string]string{}
+	for _, line := range webui.SplitLines(cfg.SitePasskeys) {
+		parts := strings.Split(line, "|")
+		if len(parts) >= 2 {
+			passkeys[strings.ToLower(strings.TrimSpace(parts[0]))] = strings.TrimSpace(parts[1])
+		}
+	}
+	var ccPayload *cookiecloud.Payload
+	ccErrMsg := ""
+	if cfg.CookieCloudUUID != "" && cfg.CookieCloudPassword != "" {
+		cc := cookiecloud.NewClient(cfg.CookieCloudURL, cfg.CookieCloudUUID, cfg.CookieCloudPassword)
+		if pl, cerr := cc.Fetch(ctx); cerr == nil {
+			ccPayload = pl
+		} else {
+			ccErrMsg = cerr.Error()
+		}
+	}
+	// 复用宿主站点配置：仅读取脱敏元数据（域名/是否启用/是否配置 Cookie/API Key），凭据不离开宿主。
+	var hostSites []pluginsdk.SiteSummary
+	hostSiteErr := ""
+	if cfg.UseHostSites && host != nil {
+		listed, lerr := host.ListSites(ctx)
+		if lerr != nil {
+			hostSiteErr = lerr.Error()
+		} else {
+			hostSites = listed
+		}
+	}
+	// 用户勾选的辅种站点（宿主站点 ID）；为空表示不限制。
+	selectedSiteIDs := parseIDSetCSV(cfg.HostSites)
+
+	// Query in batches of 200（与 V3 chunk_size 一致）
+	addedCnt := 0
+	matchedCnt := 0 // V3 realtotal：通过站点/凭证校验后进入下载的候选数
+	totalCnt := 0   // V3 total：进入下载尝试阶段的候选数（过滤掉已存在/已缓存后）
+	cachedCnt := 0  // V3 cached：本次加入失败缓存的条数
+	failedCnt := 0
+	apiFailedCnt := 0
+	existCnt := 0
+	var detailRows [][]string
+	baseTags := webui.SplitCSV(cfg.LabelsAfterSeed)
+	lastSiteReq := map[int]time.Time{} // 按站点限速
+	// 单站取种限频：规则来自「单站取种限频」配置；空=沿用默认固定间隔。
+	rateRules, rateBad := parseSiteRateRules(cfg.SiteRateLimit)
+	var rateTimes map[string][]int64
+	if len(rateRules) > 0 && host != nil {
+		saved := map[string][]int64{}
+		if found, kerr := host.KVGet(ctx, kvRateKey, &saved); kerr == nil && found && saved != nil {
+			rateTimes = saved
+		}
+	}
+	if rateTimes == nil {
+		rateTimes = map[string][]int64{}
+	}
+	// 清理超过 24h 的滚动计数
+	pruneNow := time.Now().Unix()
+	for k, arr := range rateTimes {
+		kept := make([]int64, 0, len(arr))
+		for _, ts := range arr {
+			if pruneNow-ts < 86400 {
+				kept = append(kept, ts)
+			}
+		}
+		if len(kept) == 0 {
+			delete(rateTimes, k)
+		} else {
+			rateTimes[k] = kept
+		}
+	}
+	rateRun := map[string]int{} // 本轮各站点已取种次数
+	const batchSize = 200
+
+	// 对齐 V3：sid_sha1 过期（站点哈希值 require）时重新上报站点并重试一次。
+	refreshSidSHA1 := func() error {
+		var rr struct {
+			SidSHA1 string `json:"sid_sha1"`
+		}
+		if err := iyuuReq(ctx, cli, cfg.Token, http.MethodPost, "/reseed/sites/reportExisting", map[string]any{"sid_list": allSids}, &rr); err != nil {
+			return err
+		}
+		if strings.TrimSpace(rr.SidSHA1) != "" {
+			reportResp.SidSHA1 = rr.SidSHA1
+		}
+		return nil
+	}
+
+	for i := 0; i < len(queryHashes); i += batchSize {
+		end := i + batchSize
+		if end > len(queryHashes) {
+			end = len(queryHashes)
+		}
+		batch := append([]string(nil), queryHashes[i:end]...)
+		sort.Strings(batch)
+		jsonBytes, _ := json.Marshal(batch)
+		sum := sha1.Sum(jsonBytes)
+		var reseedData map[string]struct {
+			Torrent []struct {
+				SID       int    `json:"sid"`
+				TorrentID any    `json:"torrent_id"`
+				InfoHash  string `json:"info_hash"`
+			} `json:"torrent"`
+		}
+		queryBatch := func() error {
+			reseedData = nil
+			return iyuuReq(ctx, cli, cfg.Token, http.MethodPost, "/reseed/index/index", map[string]any{
+				"hash":      string(jsonBytes),
+				"sha1":      hex.EncodeToString(sum[:]),
+				"sid_sha1":  reportResp.SidSHA1,
+				"timestamp": time.Now().Unix(),
+				"version":   iyuuVersion,
+			}, &reseedData)
+		}
+		err := queryBatch()
+		if err != nil && (strings.Contains(err.Error(), "站点哈希值") || strings.Contains(strings.ToLower(err.Error()), "sid_sha1")) {
+			if rerr := refreshSidSHA1(); rerr == nil {
+				err = queryBatch()
+			}
+		}
+		if err != nil {
+			// 不再静默吞掉：记入 apiFailedCnt 并写入一条历史记录
+			apiFailedCnt++
+			p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: "IYUU API", Torrent: fmt.Sprintf("批次 %d/%d", i/batchSize+1, (len(queryHashes)+batchSize-1)/batchSize), InfoHash: "", Status: "查询失败: " + truncateForLog(err.Error(), 120)})
+			continue
+		}
+		for srcHash, item := range reseedData {
+			srcKey := strings.ToLower(strings.TrimSpace(srcHash))
+			srcT, srcOK := existingHashes[srcKey]
+			if !srcOK {
+				srcT.Name = srcHash
+			}
+			// 辅种目标：配置了主辅分离时统一加入指定下载器；否则跟随源种子所在下载器。
+			owner := hashOwner[srcKey]
+			if owner == nil {
+				owner = allTargets[0]
+			}
+
+			for _, cand := range item.Torrent {
+				nh := strings.ToLower(strings.TrimSpace(cand.InfoHash))
+				if nh == "" || cand.SID <= 0 {
+					continue
+				}
+				// 配置了主辅分离时不按全局已存在跳过（候选可能只在来源下载器里，仍需加入辅种下载器）。
+				if len(separateTargets) == 0 {
+					if _, exists := existingHashes[nh]; exists {
+						existCnt++
+						continue
+					}
+				}
+				p.mu.RLock()
+				alreadyDone := p.doneSet[nh]
+				alreadyErr := p.errSet[nh]
+				alreadyPermErr := p.permErrSet[nh]
+				p.mu.RUnlock()
+				if alreadyDone || alreadyErr || alreadyPermErr {
+					continue
+				}
+				// V3：进入 __download_torrent 即计入 total。
+				totalCnt++
+				site, ok := siteMap[cand.SID]
+				if !ok {
+					// V3：站点/下载页信息缺失 → 临时失败缓存。
+					failedCnt++
+					cachedCnt++
+					p.recordErr(ctx, nh)
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: "IYUU API", Torrent: srcT.Name, InfoHash: nh, Status: fmt.Sprintf("站点信息缺失 (sid=%d)", cand.SID)})
+					continue
+				}
+				// 站点地址解析：优先 base_url，缺失时退回 site 字段（兼容上游只有 site 的场景）
+				dom := strings.ToLower(strings.TrimSpace(site.BaseURL))
+				if dom == "" {
+					dom = strings.ToLower(strings.TrimSpace(site.Site))
+				}
+				if dom == "" {
+					continue
+				}
+				pk := matchPasskey(dom, passkeys)
+				ck := ""
+				if ccPayload != nil {
+					ck = cookiecloud.ExtractDomainCookieString(ccPayload, dom)
+				}
+				var hs *hostSiteInfo
+				if cfg.UseHostSites && len(hostSites) > 0 {
+					hs = matchHostSite(dom, hostSites)
+				}
+				// 勾选了辅种站点时，仅对选中的宿主站点辅种。
+				if hs == nil {
+					if len(selectedSiteIDs) > 0 {
+						continue
+					}
+				} else if !siteSelectionAllows(selectedSiteIDs, hs.ID) {
+					continue
+				}
+				specialKind := specialSiteKind(site)
+				hostCookie := hs != nil && hs.HasCookie
+				hostAPIKey := hs != nil && hs.HasAPIKey
+				canGeneric := pk != "" || ck != ""
+				canSpecial := false
+				switch specialKind {
+				case "mteam":
+					canSpecial = strings.TrimSpace(site.APIKey) != "" || hostAPIKey
+				case "monika":
+					canSpecial = strings.TrimSpace(site.RSS) != ""
+				case "gpw", "detail":
+					canSpecial = ck != "" || hostCookie
+				}
+				if !canGeneric && !canSpecial {
+					continue
+				}
+				matchedCnt++
+				tid := ""
+				if cand.TorrentID != nil {
+					tid = strings.TrimSpace(fmt.Sprint(cand.TorrentID))
+				}
+				if tid == "" || tid == "<nil>" {
+					failedCnt++
+					cachedCnt++
+					p.recordErr(ctx, nh)
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: "缺少 torrent_id，无法构造下载链接"})
+					continue
+				}
+				// 单站取种限频：规则错误的站点暂停取种；达限（每轮/滚动24h）直接跳过。
+				sidKey := strconv.Itoa(cand.SID)
+				if rateBad["*"] || rateBad[sidKey] {
+					continue
+				}
+				rateRule, hasRateRule := siteRuleFor(rateRules, cand.SID)
+				if hasRateRule {
+					if rateRule.PerRun > 0 && rateRun[sidKey] >= rateRule.PerRun {
+						continue
+					}
+					if rateRule.Daily > 0 && len(rateTimes[sidKey]) >= rateRule.Daily {
+						continue
+					}
+				}
+				dlURL := buildIYUUDownloadURL(site, tid, pk)
+				// 专用站点下载链接（对齐 V3）：M-Team API、Monika RSS、GPW、特殊站点详情页。
+				if special, serr := p.buildSpecialDownloadURL(ctx, cli, host, hs, site, tid, ck); serr != nil {
+					failedCnt++
+					cachedCnt++
+					p.recordErr(ctx, nh)
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: "专用下载链接失败: " + truncateForLog(serr.Error(), 120)})
+					continue
+				} else if special != "" {
+					dlURL = special
+				}
+				if dlURL == "" {
+					failedCnt++
+					cachedCnt++
+					p.recordErr(ctx, nh)
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: "无法构造下载链接"})
+					continue
+				}
+				// V3: __is_special_site 为真时统一追加 https=1（hdsky.me 除外）
+				if siteNeedsHTTPSParam(dom) {
+					dlURL = applyHTTPSParam(dlURL)
+				}
+				// 站点请求间隔：配置了单站取种限频则该站用规则间隔，否则沿用默认 siteRequestGap。
+				gap := siteRequestGap
+				if hasRateRule && rateRule.Interval > 0 {
+					gap = rateRule.Interval
+				}
+				if last, ok := lastSiteReq[cand.SID]; ok {
+					if wait := gap - time.Since(last); wait > 0 {
+						select {
+						case <-time.After(wait):
+						case <-ctx.Done():
+							return "", ctx.Err()
+						}
+					}
+				}
+				nowReq := time.Now()
+				lastSiteReq[cand.SID] = nowReq
+				rateRun[sidKey]++
+				rateTimes[sidKey] = append(rateTimes[sidKey], nowReq.Unix())
+
+				// 修复：检查 NewRequestWithContext 的错误，避免 cli.Do(nil) panic
+				tReq, nerr := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
+				if nerr != nil {
+					failedCnt++
+					cachedCnt++
+					p.recordPermErr(ctx, nh) // V3：链接无法打开/构造失败 → 永久缓存
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: "下载链接无效: " + truncateForLog(nerr.Error(), 80)})
+					continue
+				}
+				if ck != "" {
+					tReq.Header.Set("Cookie", ck)
+				}
+				tReq.Header.Set("User-Agent", "Mozilla/5.0")
+				tResp, terr := cli.Do(tReq)
+				if terr != nil {
+					failedCnt++
+					cachedCnt++
+					// V3：网络错误/无法打开链接 → 临时缓存，可重试
+					p.recordErr(ctx, nh)
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: "下载种子失败: " + truncateForLog(terr.Error(), 120)})
+					continue
+				}
+				tBytes, rerr := io.ReadAll(io.LimitReader(tResp.Body, 8<<20))
+				tResp.Body.Close()
+				if rerr != nil || tResp.StatusCode >= 400 {
+					// V3：种子不存在/无法下载（HTTP≥400 或读取失败）→ 永久缓存，不再重试
+					failedCnt++
+					cachedCnt++
+					p.recordPermErr(ctx, nh)
+					status := "下载种子失败"
+					if tResp.StatusCode >= 400 {
+						status = fmt.Sprintf("种子下载失败 (HTTP %d)", tResp.StatusCode)
+					} else {
+						status = "读取种子内容失败: " + truncateForLog(rerr.Error(), 80)
+					}
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: status})
+					continue
+				}
+				if !isValidTorrent(tBytes) {
+					// V3：下载到的内容不是合法种子（如登录页/错误页）等价于"添加失败"→ 临时缓存，可重试
+					failedCnt++
+					cachedCnt++
+					p.recordErr(ctx, nh)
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: "种子内容无效（非 bencode）"})
+					continue
+				}
+				tags := append([]string(nil), baseTags...)
+				if cfg.AddHostToTag && dom != "" {
+					tags = append(tags, dom)
+				}
+				savePath := ""
+				if cfg.ReuseSavePath {
+					savePath = srcT.SavePath
+				}
+				// 辅种后增加分类；开启「分类复用(仅QB有效)」时优先沿用源种子分类。
+				category := strings.TrimSpace(cfg.CategoryAfter)
+				// 加入目标：配置了主辅分离时加入全部选中的辅种下载器；否则加入源种子所在下载器。
+				addTargets := separateTargets
+				if len(addTargets) == 0 {
+					addTargets = []*targetDownloader{owner}
+				}
+				addedTargets := make([]*targetDownloader, 0, len(addTargets))
+				alreadyAll := true
+				attempted := false
+				var lastErr error
+				for _, tgt := range addTargets {
+					categoryTgt := category
+					if cfg.CategoryReuse && tgt.Type == "qbittorrent" && strings.TrimSpace(srcT.Category) != "" {
+						categoryTgt = strings.TrimSpace(srcT.Category)
+					}
+					added, already, aerr := tgt.addTorrent(ctx, downloader.AddOptions{
+						TorrentBytes: tBytes,
+						FileName:     fmt.Sprintf("iyuu_%s_%s.torrent", site.Site, tid),
+						InfoHash:     nh,
+						SavePath:     savePath,
+						Category:     categoryTgt,
+						Tags:         tags,
+						Paused:       !cfg.AutoStart,
+						SkipChecking: cfg.SkipVerify,
+					})
+					if aerr != nil {
+						lastErr = aerr
+						alreadyAll = false
+						continue
+					}
+					attempted = true
+					if added {
+						alreadyAll = false
+						addedTargets = append(addedTargets, tgt)
+						existingHashes[nh] = downloader.Torrent{Hash: nh, Name: srcT.Name}
+						hashOwner[nh] = tgt
+					} else if already {
+						existingHashes[nh] = downloader.Torrent{Hash: nh, Name: srcT.Name}
+						hashOwner[nh] = tgt
+					} else {
+						alreadyAll = false
+					}
+				}
+				if len(addedTargets) == 0 {
+					if attempted && alreadyAll {
+						existCnt++
+						continue
+					}
+					failedCnt++
+					cachedCnt++
+					// V3：添加失败 → 临时缓存
+					p.recordErr(ctx, nh)
+					status := "添加失败"
+					if lastErr != nil {
+						status = "添加失败: " + truncateForLog(lastErr.Error(), 120)
+					}
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: status})
+					if len(detailRows) < maxDetail {
+						detailRows = append(detailRows, []string{
+							webui.MDCell(site.Nickname, 12),
+							webui.MDCell(srcT.Name, 32),
+							"❌ 失败",
+						})
+					}
+					continue
+				}
+				addedCnt++
+				p.markDone(ctx, nh)
+				// V3：_skipverify=true 时故意不自动开始（由用户二次确认）；
+				// _skipverify=false 时追加校验任务，qB 立即 recheck，由 check_recheck 完成后开始做种。
+				if !cfg.SkipVerify {
+					for _, tgt := range addedTargets {
+						p.addRecheck(ctx, tgt.displayName(), nh)
+						if tgt.Type == "qbittorrent" {
+							if rerr := tgt.recheck(ctx, []string{nh}); rerr != nil {
+								p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: "校验请求失败: " + truncateForLog(rerr.Error(), 100)})
+							}
+						}
+					}
+				}
+				if lastErr != nil {
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: "部分下载器添加失败: " + truncateForLog(lastErr.Error(), 100)})
+				}
+				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: "辅种成功"})
+				if len(detailRows) < maxDetail {
+					detailRows = append(detailRows, []string{
+						webui.MDCell(site.Nickname, 12),
+						webui.MDCell(srcT.Name, 32),
+						"✅ 辅种成功",
+					})
+				}
+			}
+		}
+	}
+
+	if ccErrMsg != "" {
+		p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: "CookieCloud", Torrent: "-", InfoHash: "", Status: "CookieCloud 获取失败: " + truncateForLog(ccErrMsg, 120)})
+	}
+	if hostSiteErr != "" {
+		p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: "宿主站点", Torrent: "-", InfoHash: "", Status: "读取宿主站点失败: " + truncateForLog(hostSiteErr, 120)})
+	}
+
+	// V3: auto_seed 结束前触发一次校验检查（补发 recheck / 校验完成自动开始）
+	if cerr := p.checkRecheck(ctx); cerr != nil {
+		p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: "下载器", Torrent: "-", InfoHash: "", Status: "校验检查失败: " + truncateForLog(cerr.Error(), 120)})
+	}
+
+	nowStr := time.Now().Format("2006-01-02 15:04:05")
+	p.mu.Lock()
+	p.lastRun = nowStr
+	p.runStats = runStats{
+		Total:     totalCnt,
+		RealTotal: matchedCnt,
+		Exist:     existCnt,
+		Success:   addedCnt,
+		Fail:      failedCnt,
+		Cached:    cachedCnt,
+	}
+	p.mu.Unlock()
+
+	msg := fmt.Sprintf("IYUU 辅种完成：扫描 %d 种子，返回可辅种 %d 条，实际辅种 %d 条，成功 %d 条，失败 %d 条", len(queryHashes), totalCnt, matchedCnt, addedCnt, failedCnt)
+	if existCnt > 0 {
+		msg += fmt.Sprintf("，已存在 %d 条", existCnt)
+	}
+	if apiFailedCnt > 0 {
+		msg += fmt.Sprintf("，接口失败 %d 批", apiFailedCnt)
+	}
+	// 单次运行明细行上限，避免大库时内存堆积
+	if len(detailRows) > maxDetail {
+		detailRows = detailRows[:maxDetail]
+	}
+	// V3 的通知条件：success 或 fail 任一非零即发（这里失败含接口失败）
+	if cfg.Notify && host != nil && (addedCnt > 0 || failedCnt > 0 || apiFailedCnt > 0) {
+		dlLabel := ""
+		names := make([]string, 0, len(allTargets))
+		for _, tgt := range allTargets {
+			names = append(names, tgt.displayName())
+		}
+		sort.Strings(names)
+		if len(names) > 0 {
+			dlLabel = "宿主下载器: " + strings.Join(names, ", ")
+		}
+		var sb strings.Builder
+		sb.WriteString(webui.MDTable(
+			[]string{"服务器返回可辅种总数", "实际可辅种数", "已存在", "成功", "失败"},
+			[][]string{{
+				fmt.Sprintf("**%d 条**", totalCnt),
+				fmt.Sprintf("%d 条", matchedCnt),
+				fmt.Sprintf("%d 条", existCnt),
+				fmt.Sprintf("%d 条", addedCnt),
+				fmt.Sprintf("%d 条", failedCnt),
+			}},
+		))
+		if cachedCnt > 0 {
+			sb.WriteString(fmt.Sprintf("\n%d 条失败记录已加入缓存", cachedCnt))
+		}
+		if apiFailedCnt > 0 {
+			sb.WriteString(fmt.Sprintf("\n⚠️ IYUU 接口请求失败 **%d** 批（已跳过该批）", apiFailedCnt))
+		}
+		if ccErrMsg != "" {
+			sb.WriteString(fmt.Sprintf("\n⚠️ CookieCloud 获取失败：%s", webui.MDCell(ccErrMsg, 120)))
+		}
+		if len(detailRows) > 0 {
+			sb.WriteString("\n")
+			show := detailRows
+			if len(show) > 15 {
+				show = show[:15]
+			}
+			sb.WriteString(webui.MDTable([]string{"辅种站点", "种子名称", "状态"}, show))
+			if len(detailRows) > 15 {
+				sb.WriteString(fmt.Sprintf("\n另有 **%d** 条记录未展开，详见插件「运行记录」。", len(detailRows)-15))
+			}
+		}
+		sb.WriteString(fmt.Sprintf("\n⏰ %s · 下载器 `%s`", nowStr, dlLabel))
+		_, _ = host.SendMessage(ctx, pluginsdk.NotifyMessageRequest{
+			MType: "站点",
+			Title: "🌱 IYUU 自动辅种完成",
+			Text:  sb.String(),
+		})
+	}
+	// 批量写回缓存；即使请求 ctx 已取消也要落盘，避免本次历史/缓存丢失。
+	_ = p.flushCaches(context.WithoutCancel(ctx))
+	if len(rateRules) > 0 && host != nil {
+		_ = host.KVSet(context.WithoutCancel(ctx), kvRateKey, rateTimes)
+	}
+	return msg, nil
+}
+
+var (
+	reAnchorHref = regexp.MustCompile(`(?is)<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')`)
+	reFormAction = regexp.MustCompile(`(?is)<form\b[^>]*\baction\s*=\s*(?:"([^"]*)"|'([^']*)')`)
+	// Monika RSS 中的 rsskey：/rss/<数字>.<key>
+	reMonikaRSS = regexp.MustCompile(`(?i)/rss/\d+\.(\w+)`)
+)
+
+// ---------------- 宿主站点复用 ----------------
+
+// hostSiteInfo 表示宿主中匹配到的站点（仅脱敏元数据与布尔凭据状态，不含 Cookie/APIKey 明文）。
+type hostSiteInfo struct {
+	ID        int64
+	Name      string
+	Domain    string
+	HasCookie bool
+	HasAPIKey bool
+}
+
+func normalizeSiteDomain(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.TrimPrefix(s, "http://")
+	s = strings.TrimPrefix(s, "https://")
+	if i := strings.IndexAny(s, "/?#"); i >= 0 {
+		s = s[:i]
+	}
+	if i := strings.IndexByte(s, ':'); i >= 0 {
+		s = s[:i]
+	}
+	return strings.Trim(s, ".")
+}
+
+// matchHostSite 按域名把 IYUU 站点匹配到宿主站点：
+// 优先精确匹配或“宿主域名是 IYUU 域名子域”（host 以 "."+hd 结尾），取最长匹配；
+// 两者都没有时才回退到“IYUU 域名是宿主域名子域”，避免把父域误配到更具体的子域站点。
+func matchHostSite(domain string, sites []pluginsdk.SiteSummary) *hostSiteInfo {
+	host := normalizeSiteDomain(domain)
+	if host == "" {
+		return nil
+	}
+	var fallback *hostSiteInfo
+	fallbackLen := -1
+	var best *hostSiteInfo
+	bestLen := -1
+	for _, s := range sites {
+		if !s.Enabled {
+			continue
+		}
+		hd := normalizeSiteDomain(s.Domain)
+		if hd == "" {
+			continue
+		}
+		info := &hostSiteInfo{ID: s.ID, Name: s.Name, Domain: s.Domain, HasCookie: s.HasCookie, HasAPIKey: s.HasAPIKey}
+		switch {
+		case host == hd || strings.HasSuffix(host, "."+hd):
+			if len(hd) > bestLen {
+				bestLen = len(hd)
+				best = info
+			}
+		case strings.HasSuffix(hd, "."+host):
+			if len(hd) > fallbackLen {
+				fallbackLen = len(hd)
+				fallback = info
+			}
+		}
+	}
+	if best != nil {
+		return best
+	}
+	return fallback
+}
+
+// specialSiteKind 返回站点需要的专用下载链接处理类型（与 V3 __get_download_url 分支一致）。
+func specialSiteKind(site iyuuSite) string {
+	dom := strings.ToLower(site.BaseURL + " " + site.Site)
+	switch {
+	case strings.Contains(dom, "m-team."):
+		return "mteam"
+	case strings.Contains(dom, "monikadesign."):
+		return "monika"
+	case strings.Contains(dom, "greatposterwall."):
+		return "gpw"
+	}
+	if siteScrapesDetailPage(site) {
+		return "detail"
+	}
+	return ""
+}
+
+// buildSpecialDownloadURL 处理 V3 __get_download_url 中的特殊站点分支：
+// M-Team（宿主 API Key 代发或站点 apikey）、Monika（RSS key 拼接）、GPW（详情页取链接）、
+// 以及需要抓取详情页的特殊站点（hdchina/hdsky/hdcity/totheglory 或模板含 hash=/authkey=）。
+func (p *Plugin) buildSpecialDownloadURL(ctx context.Context, cli *http.Client, host *pluginsdk.HostClient, hs *hostSiteInfo, site iyuuSite, tid, cookie string) (string, error) {
+	dom := strings.ToLower(site.BaseURL + " " + site.Site)
+	base := siteBaseURL(site)
+	switch {
+	case strings.Contains(dom, "m-team."):
+		return mteamDownloadURL(ctx, cli, host, hs, site, base, tid)
+	case strings.Contains(dom, "monikadesign."):
+		return monikaDownloadURL(site, base, tid)
+	case strings.Contains(dom, "greatposterwall."):
+		return gpwDownloadURL(ctx, cli, host, hs, base, tid, cookie)
+	}
+	if siteScrapesDetailPage(site) {
+		if base == "" {
+			return "", fmt.Errorf("站点未配置地址，无法抓取详情页")
+		}
+		return scrapeDetailDownloadURL(ctx, cli, host, hs, base, tid, cookie)
+	}
+	return "", nil
+}
+
+func siteBaseURL(site iyuuSite) string {
+	base := strings.TrimRight(strings.TrimSpace(site.BaseURL), "/")
+	if base == "" {
+		base = strings.TrimRight(strings.TrimSpace(site.Site), "/")
+	}
+	if base == "" {
+		return ""
+	}
+	scheme := "https"
+	if h, ok := site.parseHTTPS(); ok && !h {
+		scheme = "http"
+	}
+	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
+		base = scheme + "://" + base
+	}
+	return base
+}
+
+func parseMTeamToken(body string) (string, error) {
+	var v struct {
+		Data string `json:"data"`
+		Msg  string `json:"message"`
+	}
+	if err := json.Unmarshal([]byte(body), &v); err != nil {
+		return "", fmt.Errorf("M-Team API 响应解析失败: %w", err)
+	}
+	if strings.TrimSpace(v.Data) == "" {
+		if m := strings.TrimSpace(v.Msg); m != "" {
+			return "", fmt.Errorf("M-Team API 未返回下载链接: %s", truncateForLog(m, 80))
+		}
+		return "", fmt.Errorf("M-Team API 未返回下载链接")
+	}
+	return v.Data, nil
+}
+
+func mteamDownloadURL(ctx context.Context, cli *http.Client, host *pluginsdk.HostClient, hs *hostSiteInfo, site iyuuSite, base, tid string) (string, error) {
+	// 优先复用宿主站点的 API Key：由宿主代发请求并注入 x-api-key，凭据不离开宿主。
+	if host != nil && hs != nil && hs.HasAPIKey {
+		res, err := host.SiteFetch(ctx, pluginsdk.SiteFetchRequest{
+			SiteID:         hs.ID,
+			Method:         http.MethodPost,
+			Target:         pluginsdk.SiteFetchTargetAPI,
+			URL:            "/api/torrent/genDlToken?id=" + url.QueryEscape(tid),
+			TimeoutSeconds: 30,
+		})
+		if err != nil {
+			return "", fmt.Errorf("宿主代发 M-Team API 失败: %w", err)
+		}
+		if res == nil {
+			return "", fmt.Errorf("宿主未返回 M-Team API 响应")
+		}
+		if res.StatusCode < 200 || res.StatusCode >= 300 {
+			return "", fmt.Errorf("M-Team API 返回 HTTP %d", res.StatusCode)
+		}
+		return parseMTeamToken(res.Body)
+	}
+	if strings.TrimSpace(site.APIKey) == "" {
+		return "", fmt.Errorf("M-Team 未配置 apikey（宿主站点也未配置 API Key）")
+	}
+	// 与 V3 一致：把站点域名的子域替换为 api.m-team（例如 m-team.cc → api.m-team.cc）。
+	apiURL := "https://api.m-team.cc/"
+	if base != "" {
+		if u, err := url.Parse(base); err == nil {
+			hostName := u.Hostname()
+			if i := strings.Index(hostName, ".m-team."); i >= 0 {
+				apiURL = "https://api.m-team." + hostName[i+len(".m-team."):] + "/"
+			}
+		}
+	}
+	form := url.Values{"id": {tid}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL+"api/torrent/genDlToken", strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json, text/plain, */*")
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+	req.Header.Set("x-api-key", site.APIKey)
+	resp, err := cli.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if rerr != nil {
+		return "", rerr
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("M-Team API 返回 HTTP %d", resp.StatusCode)
+	}
+	return parseMTeamToken(string(raw))
+}
+
+func monikaDownloadURL(site iyuuSite, base, tid string) (string, error) {
+	rss := strings.TrimSpace(site.RSS)
+	if rss == "" {
+		return "", fmt.Errorf("Monika 未配置 rss 链接")
+	}
+	m := reMonikaRSS.FindStringSubmatch(rss)
+	if len(m) < 2 || m[1] == "" {
+		return "", fmt.Errorf("Monika rss 链接中未解析到 rsskey")
+	}
+	if base == "" {
+		return "", fmt.Errorf("Monika 未配置站点地址")
+	}
+	return base + "/torrents/download/" + url.PathEscape(tid) + "." + m[1], nil
+}
+
+func gpwDownloadURL(ctx context.Context, cli *http.Client, host *pluginsdk.HostClient, hs *hostSiteInfo, base, tid, cookie string) (string, error) {
+	if base == "" {
+		return "", fmt.Errorf("GPW 未配置站点地址")
+	}
+	page := base + "/torrents.php?torrentid=" + url.QueryEscape(tid) + "&hit=1"
+	html, err := fetchPageHTML(ctx, cli, host, hs, page, cookie)
+	if err != nil {
+		return "", fmt.Errorf("GPW 页面请求失败: %w", err)
+	}
+	idRe := regexp.MustCompile(`(?:^|[?&])id=` + regexp.QuoteMeta(tid) + `(?:&|$)`)
+	var firstCandidate string
+	for _, l := range extractAnchorLinks(html) {
+		if !strings.Contains(l, "torrents.php?action=download") && !strings.Contains(l, "download.php") && !strings.Contains(l, "/dl/") {
+			continue
+		}
+		if idRe.MatchString(l) {
+			return resolveAgainst(page, l), nil
+		}
+		if firstCandidate == "" {
+			firstCandidate = l
+		}
+	}
+	if firstCandidate != "" {
+		return "", fmt.Errorf("GPW 页面未找到与 torrent_id=%s 匹配的下载链接", tid)
+	}
+	return "", fmt.Errorf("GPW 页面未找到下载链接")
+}
+
+// siteScrapesDetailPage 对应 V3 __get_download_url 内的 __is_special_site：
+// 站点域名命中固定名单，或下载页模板本身带 hash=/authkey= 参数时需要抓取详情页取种。
+func siteScrapesDetailPage(site iyuuSite) bool {
+	base := strings.ToLower(site.BaseURL + " " + site.Site)
+	for _, kw := range []string{"hdchina.org", "hdsky.me", "hdcity.in", "totheglory.im"} {
+		if strings.Contains(base, kw) {
+			return true
+		}
+	}
+	dp := strings.ToLower(site.DownloadPage)
+	return strings.Contains(dp, "hash=") || strings.Contains(dp, "authkey=")
+}
+
+// scrapeDetailDownloadURL 对齐 V3 __get_torrent_url_from_page 的 xpath 选择顺序：
+// form[action 含 download.php?id=] → a[href 含 download.php?hash=] →
+// a[href 含 download.php?id=] → a[href 含 /dl/]。
+func scrapeDetailDownloadURL(ctx context.Context, cli *http.Client, host *pluginsdk.HostClient, hs *hostSiteInfo, base, tid, cookie string) (string, error) {
+	page := base + "/details.php?id=" + url.QueryEscape(tid) + "&hit=1"
+	html, err := fetchPageHTML(ctx, cli, host, hs, page, cookie)
+	if err != nil {
+		return "", fmt.Errorf("详情页请求失败: %w", err)
+	}
+	for _, l := range extractFormActions(html) {
+		if strings.Contains(l, "download.php?id=") {
+			return resolveAgainst(page, l), nil
+		}
+	}
+	anchors := extractAnchorLinks(html)
+	for _, l := range anchors {
+		if strings.Contains(l, "download.php?hash=") {
+			return resolveAgainst(page, l), nil
+		}
+	}
+	for _, l := range anchors {
+		if strings.Contains(l, "download.php?id=") {
+			return resolveAgainst(page, l), nil
+		}
+	}
+	for _, l := range anchors {
+		if strings.Contains(l, "/dl/") {
+			return resolveAgainst(page, l), nil
+		}
+	}
+	return "", fmt.Errorf("详情页未找到下载链接")
+}
+
+// fetchPageHTML 抓取详情页 HTML：优先由宿主站点代发 GET（自动注入宿主 Cookie，凭据不离开宿主），
+// 宿主未配置 Cookie / 代发失败时回退为插件直连（可带 CookieCloud cookie）。
+func fetchPageHTML(ctx context.Context, cli *http.Client, host *pluginsdk.HostClient, hs *hostSiteInfo, pageURL, cookie string) ([]byte, error) {
+	var hostErr error
+	if host != nil && hs != nil && hs.HasCookie {
+		res, err := host.SiteFetch(ctx, pluginsdk.SiteFetchRequest{
+			SiteID:         hs.ID,
+			Method:         http.MethodGet,
+			Target:         pluginsdk.SiteFetchTargetWeb,
+			URL:            pageURL,
+			TimeoutSeconds: 30,
+		})
+		if err == nil && res != nil {
+			if res.StatusCode < 200 || res.StatusCode >= 300 {
+				return nil, fmt.Errorf("页面返回 HTTP %d", res.StatusCode)
+			}
+			return []byte(res.Body), nil
+		}
+		hostErr = err
+	}
+	b, derr := fetchPageBytes(ctx, cli, pageURL, cookie)
+	if derr != nil && hostErr != nil {
+		return nil, fmt.Errorf("%v；宿主代发也失败: %w", derr, hostErr)
+	}
+	return b, derr
+}
+
+func fetchPageBytes(ctx context.Context, cli *http.Client, pageURL, cookie string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	if cookie != "" {
+		req.Header.Set("Cookie", cookie)
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+	resp, err := cli.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	b, rerr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if rerr != nil {
+		return nil, rerr
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("页面返回 HTTP %d", resp.StatusCode)
+	}
+	return b, nil
+}
+
+func extractAnchorLinks(html []byte) []string {
+	return extractAttrValues(reAnchorHref, html)
+}
+
+func extractFormActions(html []byte) []string {
+	return extractAttrValues(reFormAction, html)
+}
+
+func extractAttrValues(re *regexp.Regexp, html []byte) []string {
+	ms := re.FindAllSubmatch(html, -1)
+	out := make([]string, 0, len(ms))
+	for _, m := range ms {
+		v := m[1]
+		if len(v) == 0 {
+			v = m[2]
+		}
+		s := strings.TrimSpace(htmlpkg.UnescapeString(string(v)))
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// resolveAgainst 将相对链接按页面地址解析为绝对 URL。
+func resolveAgainst(base, ref string) string {
+	ref = strings.TrimSpace(ref)
+	if strings.HasPrefix(ref, "http://") || strings.HasPrefix(ref, "https://") {
+		return ref
+	}
+	bu, err := url.Parse(base)
+	if err != nil {
+		if strings.HasPrefix(ref, "/") {
+			return strings.TrimRight(base, "/") + ref
+		}
+		return strings.TrimRight(base, "/") + "/" + ref
+	}
+	ru, err := url.Parse(ref)
+	if err != nil {
+		return ref
+	}
+	return bu.ResolveReference(ru).String()
+}
+
+func matchPasskey(domain string, passkeys map[string]string) string {
+	// 归一化：去掉协议前缀、路径、端口、前导点，统一小写
+	norm := func(s string) string {
+		s = strings.ToLower(strings.TrimSpace(s))
+		s = strings.TrimPrefix(s, "http://")
+		s = strings.TrimPrefix(s, "https://")
+		if i := strings.IndexAny(s, "/?#"); i >= 0 {
+			s = s[:i]
+		}
+		if i := strings.IndexByte(s, ':'); i >= 0 {
+			s = s[:i]
+		}
+		return strings.TrimPrefix(s, ".")
+	}
+	host := norm(domain)
+	if host == "" {
+		return ""
+	}
+	// 命中多个条目（如 example.com 与 a.example.com）时取最长（最具体）域名，保证结果确定。
+	bestKey := ""
+	bestVal := ""
+	for k, v := range passkeys {
+		kh := norm(k)
+		if kh == "" {
+			continue
+		}
+		// 只允许精确匹配或子域后缀匹配：hhanclub.net 匹配 a.hhanclub.net，不反向匹配
+		if host == kh || strings.HasSuffix(host, "."+kh) {
+			if len(kh) > len(bestKey) {
+				bestKey = kh
+				bestVal = v
+			}
+		}
+	}
+	return bestVal
+}
+
+// pathWithin 对齐 V3 的 os.path.normpath(save_path).startswith(os.path.normpath(nopath))，
+// 并补充目录边界判断（/downloads 不会误匹配 /downloads2）。
+func pathWithin(savePath, nopath string) bool {
+	norm := func(s string) string {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return ""
+		}
+		s = strings.ReplaceAll(s, "\\", "/")
+		// 保留 Windows 盘符前缀形式（D:/...）整体规范化
+		if len(s) >= 3 && s[1] == ':' && s[2] == '/' {
+			rest := path.Clean(s[2:])
+			if rest == "." {
+				return ""
+			}
+			return s[:2] + rest
+		}
+		c := path.Clean(s)
+		if c == "." {
+			return ""
+		}
+		return c
+	}
+	sp := norm(savePath)
+	np := norm(nopath)
+	if sp == "" || np == "" {
+		return false
+	}
+	if sp == np {
+		return true
+	}
+	if np == "/" {
+		return strings.HasPrefix(sp, "/")
+	}
+	if strings.HasSuffix(np, "/") {
+		return strings.HasPrefix(sp, np)
+	}
+	return strings.HasPrefix(sp, np+"/")
+}
+
+// applyHTTPSParam 对齐 V3 的 __is_special_site：除 hdsky.me 外统一追加 https=1。
+func applyHTTPSParam(torrentURL string) string {
+	if strings.Contains(torrentURL, "hdsky.me") {
+		return torrentURL
+	}
+	if strings.Contains(torrentURL, "?") {
+		return torrentURL + "&https=1"
+	}
+	return torrentURL + "?https=1"
+}
+
+// siteNeedsHTTPSParam 表示该站点是否需要 V3 处理的 https=1。
+func siteNeedsHTTPSParam(url string) bool {
+	if url == "" {
+		return false
+	}
+	return !strings.Contains(url, "hdsky.me")
+}
+
+// stripEmptyQueryParams 删除值为空的指定查询参数（如 passkey=、uid=），保留其他参数。
+func stripEmptyQueryParams(raw string, names ...string) string {
+	if raw == "" || len(names) == 0 {
+		return raw
+	}
+	base, query, hasQ := strings.Cut(raw, "?")
+	if !hasQ || query == "" {
+		return raw
+	}
+	keep := make([]string, 0, 4)
+	for _, seg := range strings.Split(query, "&") {
+		if seg == "" {
+			continue
+		}
+		k, v, _ := strings.Cut(seg, "=")
+		empty := v == ""
+		drop := false
+		if empty {
+			for _, n := range names {
+				if strings.EqualFold(k, n) {
+					drop = true
+					break
+				}
+			}
+		}
+		if !drop {
+			keep = append(keep, seg)
+		}
+	}
+	if len(keep) == 0 {
+		return base
+	}
+	return base + "?" + strings.Join(keep, "&")
+}
+
+// buildIYUUDownloadURL 对齐 V3 通用分支的模板替换：
+// 支持 {} / {id} / {passkey} / {uid} / {torrent_key} 占位符，清理空参数，
+// 并对缺少 passkey 参数的模板自动追加 passkey。
+func buildIYUUDownloadURL(site iyuuSite, tid, passkey string) string {
+	base := siteBaseURL(site)
+	page := strings.TrimLeft(strings.TrimSpace(site.DownloadPage), "/")
+	if page == "" {
+		page = "download.php?id={}"
+	}
+	isAbs := strings.HasPrefix(page, "http://") || strings.HasPrefix(page, "https://")
+	if base == "" && !isAbs {
+		return ""
+	}
+	// V3: replace("id={}", "id={id}").replace("/{}", "/{id}").replace("/{torrent_key}", "")
+	page = strings.ReplaceAll(page, "id={}", "id={id}")
+	page = strings.ReplaceAll(page, "/{}", "/{id}")
+	page = strings.ReplaceAll(page, "/{torrent_key}", "")
+	page = strings.ReplaceAll(page, "{torrent_key}", "")
+	page = strings.ReplaceAll(page, "{id}", url.QueryEscape(tid))
+	page = strings.ReplaceAll(page, "{}", url.QueryEscape(tid))
+	page = strings.ReplaceAll(page, "{passkey}", url.QueryEscape(passkey))
+	page = strings.ReplaceAll(page, "{uid}", "")
+	full := page
+	if !isAbs {
+		full = base + "/" + page
+	}
+	full = stripEmptyQueryParams(full, "passkey", "uid")
+	if passkey != "" && !strings.Contains(strings.ToLower(full), "passkey=") {
+		sep := "?"
+		if strings.Contains(full, "?") {
+			sep = "&"
+		}
+		full += sep + "passkey=" + url.QueryEscape(passkey)
+	}
+	return full
+}
+
+// isValidTorrent 完整校验种子内容：必须能解析出 info 字典且 info_hash 非空（兼容 vendored bencode 包）。
+func isValidTorrent(data []byte) bool {
+	if len(data) < 32 {
+		return false
+	}
+	_, _, err := bencode.ExtractInfoHash(data)
+	return err == nil
+}
+
+// trimBoolSet 限制 bool 集合大小：保留最近插入的 max 个条目（map 无序，按遍历顺序近似）。
+// 由于 Go map 无序且无法记录插入顺序，这里仅在超限时截断；精确性不影响功能。
+func trimBoolSet(m map[string]bool, max int) {
+	if len(m) <= max || max <= 0 {
+		return
+	}
+	drop := len(m) - max
+	n := 0
+	for k := range m {
+		if n >= drop {
+			break
+		}
+		delete(m, k)
+		n++
+	}
+}
+
+func (p *Plugin) markDone(ctx context.Context, hash string) {
+	p.mu.Lock()
+	if p.doneSet == nil {
+		p.doneSet = map[string]bool{}
+	}
+	p.doneSet[hash] = true
+	trimBoolSet(p.doneSet, maxDoneSet)
+	p.mu.Unlock()
+}
+
+func (p *Plugin) recordErr(ctx context.Context, hash string) {
+	if strings.TrimSpace(hash) == "" {
+		return
+	}
+	p.mu.Lock()
+	if p.errSet == nil {
+		p.errSet = map[string]bool{}
+	}
+	p.errSet[hash] = true
+	trimBoolSet(p.errSet, maxErrCache)
+	p.mu.Unlock()
+}
+
+func (p *Plugin) recordPermErr(ctx context.Context, hash string) {
+	if strings.TrimSpace(hash) == "" {
+		return
+	}
+	p.mu.Lock()
+	if p.permErrSet == nil {
+		p.permErrSet = map[string]bool{}
+	}
+	p.permErrSet[hash] = true
+	trimBoolSet(p.permErrSet, maxErrCache)
+	p.mu.Unlock()
+}
+
+// addRecheck 对齐 V3 的 _recheck_torrents：记录待校验种子及其所在下载器，供 checkRecheck 轮询。
+func (p *Plugin) addRecheck(ctx context.Context, dlName, hash string) {
+	if strings.TrimSpace(hash) == "" {
+		return
+	}
+	p.mu.Lock()
+	if p.recheckSet == nil {
+		p.recheckSet = map[string]bool{}
+	}
+	if p.recheckOwner == nil {
+		p.recheckOwner = map[string]string{}
+	}
+	p.recheckSet[hash] = true
+	p.recheckOwner[hash] = dlName
+	p.mu.Unlock()
+}
+
+func (p *Plugin) record(ctx context.Context, item HistoryItem) {
+	p.mu.Lock()
+	p.history = append([]HistoryItem{item}, p.history...)
+	if len(p.history) > maxHistory {
+		p.history = p.history[:maxHistory]
+	}
+	p.mu.Unlock()
+}
+
+// flushCaches 一次性把 history/doneSet/errSet/permErrSet 写回 KV，避免每条记录全量写入。
+func (p *Plugin) flushCaches(ctx context.Context) error {
+	p.mu.RLock()
+	cp := append([]HistoryItem(nil), p.history...)
+	done := make(map[string]bool, len(p.doneSet))
+	for k, v := range p.doneSet {
+		done[k] = v
+	}
+	errs := make(map[string]bool, len(p.errSet))
+	for k, v := range p.errSet {
+		errs[k] = v
+	}
+	permerrs := make(map[string]bool, len(p.permErrSet))
+	for k, v := range p.permErrSet {
+		permerrs[k] = v
+	}
+	host := p.host
+	p.mu.RUnlock()
+	if host == nil {
+		return nil
+	}
+	if err := host.KVSet(ctx, kvHistoryKey, cp); err != nil {
+		return err
+	}
+	if err := host.KVSet(ctx, kvCacheKey, done); err != nil {
+		return err
+	}
+	if err := host.KVSet(ctx, kvErrKey, errs); err != nil {
+		return err
+	}
+	return host.KVSet(ctx, kvPermErrKey, permerrs)
+}
+
+// checkRecheck 对齐 V3 check_recheck（支持宿主多下载器与直连单下载器）：
+//   - 待校验种子校验完成且处于暂停（progress>=99.9% 且状态 paused）→ 自动开始做种；
+//   - 暂停且进度为 0 且未补发过的 → 补发一次 recheck（autoRechecked 去重），避免重复刷校验；
+//   - 已不在任一目标下载器中的种子从待校验集合移除。
+func (p *Plugin) checkRecheck(ctx context.Context) error {
+	// 对应 V3 的 _is_recheck_running：已有检查在跑时直接跳过，避免并发重复操作。
+	if !p.recheckMu.TryLock() {
+		return nil
+	}
+	defer p.recheckMu.Unlock()
+
+	p.mu.RLock()
+	recheck := make(map[string]bool, len(p.recheckSet))
+	for k, v := range p.recheckSet {
+		recheck[k] = v
+	}
+	owners := make(map[string]string, len(p.recheckOwner))
+	for k, v := range p.recheckOwner {
+		owners[k] = v
+	}
+	alreadyRechecked := make(map[string]bool, len(p.autoRechecked))
+	for k := range p.autoRechecked {
+		alreadyRechecked[k] = true
+	}
+	cfg := p.cfg
+	host := p.host
+	p.mu.RUnlock()
+	if len(recheck) == 0 {
+		return nil
+	}
+
+	targets, err := p.resolveTargets(ctx, cfg, host)
+	if err != nil {
+		return err
+	}
+
+	// 拉取每个目标的当前种子列表，建立下载器 -> hash -> 种子 的索引。
+	lists := make(map[*targetDownloader]map[string]downloader.Torrent, len(targets))
+	for _, tgt := range targets {
+		list, lerr := tgt.listTorrents(ctx)
+		if lerr != nil {
+			continue
+		}
+		byHash := make(map[string]downloader.Torrent, len(list))
+		for _, tr := range list {
+			h := strings.ToLower(strings.TrimSpace(tr.Hash))
+			if h == "" {
+				continue
+			}
+			if _, exists := byHash[h]; !exists {
+				byHash[h] = tr
+			}
+		}
+		lists[tgt] = byHash
+	}
+
+	removeFromRecheck := func(h string) {
+		p.mu.Lock()
+		delete(p.recheckSet, h)
+		delete(p.recheckOwner, h)
+		delete(p.autoRechecked, h)
+		p.mu.Unlock()
+	}
+
+	startByTarget := map[*targetDownloader][]string{}
+	recheckByTarget := map[*targetDownloader][]string{}
+	for h := range recheck {
+		var (
+			tgt *targetDownloader
+			tr  downloader.Torrent
+			ok  bool
+		)
+		// 优先在登记的目标下载器里查找。
+		if name := strings.TrimSpace(owners[h]); name != "" {
+			for _, cand := range targets {
+				if cand.displayName() != name {
+					continue
+				}
+				if found, exists := lists[cand][h]; exists {
+					tgt, tr, ok = cand, found, true
+				}
+				break
+			}
+		}
+		if !ok {
+			for _, cand := range targets {
+				if found, exists := lists[cand][h]; exists {
+					tgt, tr, ok = cand, found, true
+					break
+				}
+			}
+		}
+		if !ok {
+			// 已被用户手动删除：从待校验集合移除。
+			removeFromRecheck(h)
+			continue
+		}
+		state := strings.ToLower(strings.TrimSpace(tr.State))
+		paused := isPausedTorrentState(state)
+		// 已在运行且进度完成（或正在做种）的种子无需继续保留待校验任务，避免集合无限增长。
+		if tr.Progress >= 0.999 && !paused {
+			removeFromRecheck(h)
+			continue
+		}
+		// 校验完成且处于暂停 → 开始做种（V3 __can_seeding 语义）。
+		if paused && tr.Progress >= 0.999 {
+			startByTarget[tgt] = append(startByTarget[tgt], h)
+			continue
+		}
+		// 暂停且进度为 0 → 补发一次 recheck（V3 qB 5.3+ skip_checking 失效补偿）。
+		if paused && tr.Progress <= 0.0001 && !alreadyRechecked[h] {
+			recheckByTarget[tgt] = append(recheckByTarget[tgt], h)
+		}
+	}
+
+	for tgt, hashes := range startByTarget {
+		if err := tgt.start(ctx, hashes); err != nil {
+			return err
+		}
+		p.mu.Lock()
+		for _, h := range hashes {
+			delete(p.recheckSet, h)
+			delete(p.recheckOwner, h)
+			delete(p.autoRechecked, h)
+		}
+		p.mu.Unlock()
+	}
+	for tgt, hashes := range recheckByTarget {
+		if err := tgt.recheck(ctx, hashes); err != nil {
+			return err
+		}
+		p.mu.Lock()
+		if p.autoRechecked == nil {
+			p.autoRechecked = map[string]bool{}
+		}
+		for _, h := range hashes {
+			p.autoRechecked[h] = true
+		}
+		p.mu.Unlock()
+	}
+	return nil
+}
+
+// parseIDSetCSV 解析逗号分隔的正整数 ID 集合（非法项忽略）。
+func parseIDSetCSV(raw string) map[int64]bool {
+	out := map[int64]bool{}
+	for _, token := range webui.SplitCSV(raw) {
+		if id, err := strconv.ParseInt(strings.TrimSpace(token), 10, 64); err == nil && id > 0 {
+			out[id] = true
+		}
+	}
+	return out
+}
+
+// siteSelectionAllows 判断某宿主站点是否被用户选中；未选择任何站点时不限制。
+func siteSelectionAllows(selected map[int64]bool, siteID int64) bool {
+	if len(selected) == 0 {
+		return true
+	}
+	return selected[siteID]
+}
+
+// csvNorm 把数组/逗号/换行混合输入统一为逗号分隔字符串。
+func csvNorm(raw string) string {
+	return strings.Join(webui.SplitCSV(raw), ",")
+}
+
+// splitCSVList 把逗号分隔字符串转为切片（空返回空切片，便于前端多选组件回显）。
+func splitCSVList(raw string) []string {
+	items := webui.SplitCSV(raw)
+	if items == nil {
+		return []string{}
+	}
+	return items
+}
+
+func nonEmptyOr(s, def string) string {
+	if strings.TrimSpace(s) == "" {
+		return def
+	}
+	return s
+}
+
+func main() {
+	if err := pluginsdk.Serve(NewPlugin()); err != nil {
+		fmt.Fprintf(os.Stderr, "IYUUAutoSeed 退出异常: %v\n", err)
+		os.Exit(1)
+	}
+}

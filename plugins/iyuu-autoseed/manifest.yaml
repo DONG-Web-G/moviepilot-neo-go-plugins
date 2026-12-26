@@ -1,0 +1,53 @@
+api_version: 1
+runtime: binary
+id: IYUUAutoSeed
+storage_namespace: IYUUAutoSeed
+name: IYUU自动辅种
+version: 1.0.15
+min_core_version: "1.0.0"
+description: 对接新版 IYUU 官方 API (2025.iyuu.cn)，自动复用 Neo 宿主已配置的下载器（无需填写地址/账号/密码，支持多下载器）与宿主站点信息（Cookie/API Key 由宿主代发），扫描做种 info_hash 批量查询可辅站点并自动下载辅种；支持跳过校验、复用路径、标签、体积/路径过滤与特殊站点适配（移植自 jxxghp/MoviePilot-Plugins）。
+author: ShowMak3r19 (port of jxxghp, CKun)
+author_url: https://github.com/jxxghp/MoviePilot-Plugins
+label: 辅种,IYUU,PT,下载器
+order: 49
+auth_level: 1
+binary: iyuuautoseed
+permissions:
+  - kv:read
+  - kv:write
+  - config:read
+  - config:write
+  - notify:send
+  - downloader:read
+  - downloader:write
+  - site:read
+  - site:fetch
+  - ui:esm
+resources:
+  max_memory_mb: 384
+http_proxy:
+  enabled: true
+  max_body_mb: 8
+  max_concurrency: 4
+cron_jobs:
+  - id: IYUUAutoSeedJob
+    name: IYUU 定时自动辅种
+    expr: "23 4 * * *"
+    action: /run
+    description: 定时扫描下载器做种并调用 IYUU 官方 API 执行跨站辅种
+  - id: IYUUAutoSeedRecheckJob
+    name: IYUU 校验完成检查
+    expr: "*/3 * * * *"
+    action: /recheck
+    description: 检查待校验种子，校验完成后自动开始做种（对齐 V3 check_recheck）
+sidebar_nav:
+  - nav_key: main
+    title: IYUU自动辅种
+    icon: repeat
+    section: automation
+    permission: manage
+    order: 49
+ui:
+  mode: hybrid
+  iframe_entry: ui/index.html
+  mount_protocol: iframe
