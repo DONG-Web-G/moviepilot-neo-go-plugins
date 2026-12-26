@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -373,28 +375,214 @@ func checkObservation(ctx context.Context, store *TaskStore, sub *SubscribeRecor
 
 // ==================== 2. Completion Verifier & Rebuilder (postcheck/verifier.py & rebuilder.py) ====================
 
-func snapshotKey(snap CompletionSnapshot) string {
-	sn := ""
-	if snap.Season != nil {
-		sn = strconv.Itoa(*snap.Season)
+// parsePositiveIntValue 解析正整数；布尔值、非整数、零、负数和非法文本返回 false（对齐上游 _parse_positive_int）。
+func parsePositiveIntValue(value any) (int, bool) {
+	if value == nil {
+		return 0, false
 	}
-	return strings.Join([]string{snap.MediaSource, snap.MediaID, sn, snap.EpisodeGroupID}, "|")
+	switch v := value.(type) {
+	case bool:
+		return 0, false
+	case int:
+		return v, v > 0
+	case int32:
+		return int(v), v > 0
+	case int64:
+		return int(v), v > 0
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v != math.Trunc(v) || v > math.MaxInt32 {
+			return 0, false
+		}
+		return int(v), true
+	case json.Number:
+		n, err := v.Int64()
+		if err != nil || n <= 0 {
+			return 0, false
+		}
+		return int(n), true
+	case string:
+		t := strings.TrimSpace(v)
+		if t == "" {
+			return 0, false
+		}
+		n, err := strconv.Atoi(t)
+		if err != nil || n <= 0 {
+			return 0, false
+		}
+		return n, true
+	}
+	return 0, false
+}
+
+func anyToString(value any) string {
+	if value == nil {
+		return ""
+	}
+	if s, ok := value.(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return strings.TrimSpace(fmt.Sprint(value))
+}
+
+// snapshotIdentity 读取完成快照规范媒体身份；缺失时仅接受有效正整数 tmdbid 回退为 themoviedb。
+func snapshotIdentity(snap CompletionSnapshot) (string, string) {
+	src := strings.TrimSpace(snap.MediaSource)
+	id := strings.TrimSpace(snap.MediaID)
+	if src != "" && id != "" {
+		return src, id
+	}
+	if tid, ok := parsePositiveIntValue(snap.LegacyTMDBID); ok {
+		return "themoviedb", strconv.Itoa(tid)
+	}
+	return "", ""
+}
+
+// snapshotTMDBID 仅从 TMDB 身份解析正整数 TMDB ID，非 TMDB 或非法身份返回 false。
+func snapshotTMDBID(snap CompletionSnapshot) (int, bool) {
+	src, id := snapshotIdentity(snap)
+	if src != "themoviedb" || id == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(id)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+func mappingNeedsIdentityMigration(mapping map[string]any) bool {
+	if mapping == nil {
+		return false
+	}
+	hasIdentity := anyToString(mapping["media_source"]) != "" && anyToString(mapping["media_id"]) != ""
+	if hasIdentity {
+		return false
+	}
+	_, ok := parsePositiveIntValue(mapping["tmdbid"])
+	return ok
+}
+
+func snapshotNeedsMigration(snap CompletionSnapshot) bool {
+	if strings.TrimSpace(snap.MediaSource) == "" || strings.TrimSpace(snap.MediaID) == "" {
+		if _, ok := parsePositiveIntValue(snap.LegacyTMDBID); ok {
+			return true
+		}
+	}
+	return mappingNeedsIdentityMigration(snap.SubscribeConfig)
+}
+
+// migrateSnapshotRecord 迁移单条完成快照的外层及嵌套 subscribe_config 身份字段，返回 (记录, 是否变更)。
+func migrateSnapshotRecord(snap CompletionSnapshot) (CompletionSnapshot, bool) {
+	changed := false
+	out := snap
+	if strings.TrimSpace(out.MediaSource) == "" || strings.TrimSpace(out.MediaID) == "" {
+		if tid, ok := parsePositiveIntValue(out.LegacyTMDBID); ok {
+			out.MediaSource = "themoviedb"
+			out.MediaID = strconv.Itoa(tid)
+			out.LegacyTMDBID = nil
+			changed = true
+		}
+	}
+	if mappingNeedsIdentityMigration(out.SubscribeConfig) {
+		tid, _ := parsePositiveIntValue(out.SubscribeConfig["tmdbid"])
+		cfg := make(map[string]any, len(out.SubscribeConfig))
+		for k, v := range out.SubscribeConfig {
+			cfg[k] = v
+		}
+		cfg["media_source"] = "themoviedb"
+		cfg["media_id"] = strconv.Itoa(tid)
+		delete(cfg, "tmdbid")
+		out.SubscribeConfig = cfg
+		changed = true
+	}
+	return out, changed
+}
+
+// snapshotKey 生成完成快照身份键；旧格式回退 tmdbid，损坏快照按内容指纹区分避免误删。
+func snapshotKey(snap CompletionSnapshot) string {
+	season := ""
+	if snap.Season != nil {
+		season = strconv.Itoa(*snap.Season)
+	}
+	src, id := snapshotIdentity(snap)
+	if src != "" && id != "" {
+		return strings.Join([]string{src, id, season, snap.EpisodeGroupID}, "|")
+	}
+	fingerprint := ""
+	if raw, err := json.Marshal(snap); err == nil {
+		fingerprint = string(raw)
+	} else {
+		fingerprint = fmt.Sprintf("%#v", snap)
+	}
+	return strings.Join([]string{"__corrupted__", fingerprint, season, snap.EpisodeGroupID}, "|")
+}
+
+// migrateSnapshotIdentitiesInStore 将旧格式完成快照迁移为 V3 规范媒体身份，返回迁移记录数。
+// 仅在存在待迁移记录时原子写盘；迁移后同键重复条目保留 completed_at 较新的一条。
+func migrateSnapshotIdentitiesInStore(ctx context.Context, store *TaskStore) int {
+	if store == nil {
+		return 0
+	}
+	list := store.ReadSnapshots(ctx)
+	need := false
+	for _, snap := range list {
+		if snapshotNeedsMigration(snap) {
+			need = true
+			break
+		}
+	}
+	if !need {
+		return 0
+	}
+	migrated := 0
+	_ = store.UpdateSnapshots(ctx, func(items []CompletionSnapshot) ([]CompletionSnapshot, bool) {
+		migrated = 0
+		deduped := make([]CompletionSnapshot, 0, len(items))
+		keyIndex := map[string]int{}
+		for _, snap := range items {
+			converted, changed := migrateSnapshotRecord(snap)
+			if changed {
+				migrated++
+			}
+			key := snapshotKey(converted)
+			if idx, exists := keyIndex[key]; exists {
+				if converted.CompletedAt >= deduped[idx].CompletedAt {
+					deduped[idx] = converted
+				}
+				continue
+			}
+			keyIndex[key] = len(deduped)
+			deduped = append(deduped, converted)
+		}
+		return deduped, true
+	})
+	return migrated
 }
 
 func formatSnapshotLabel(snap CompletionSnapshot) string {
+	seasonSuffix := ""
+	if snap.Season != nil {
+		seasonSuffix = fmt.Sprintf(" S%d", *snap.Season)
+	}
 	name := ""
 	if snap.SubscribeConfig != nil {
 		if n, ok := snap.SubscribeConfig["name"].(string); ok {
 			name = strings.TrimSpace(n)
 		}
 	}
-	if name == "" {
-		name = fmt.Sprintf("%s:%s", snap.MediaSource, snap.MediaID)
+	if name != "" {
+		probe := &SubscribeRecord{Name: name, Type: MediaTypeTV, Season: snap.Season}
+		return formatSubscribe(probe)
 	}
-	if snap.Season != nil {
-		return fmt.Sprintf("%s S%d", name, *snap.Season)
+	src := strings.TrimSpace(snap.MediaSource)
+	id := strings.TrimSpace(snap.MediaID)
+	if src != "" && id != "" {
+		return fmt.Sprintf("%s:%s%s", src, id, seasonSuffix)
 	}
-	return name
+	if tid, ok := parsePositiveIntValue(snap.LegacyTMDBID); ok {
+		return fmt.Sprintf("TMDB %d%s", tid, seasonSuffix)
+	}
+	return "未知媒体" + seasonSuffix
 }
 
 func extractSubscribeConfigForSnapshot(sub *SubscribeRecord) map[string]any {
@@ -506,6 +694,8 @@ func cleanupExpiredSnapshots(ctx context.Context, store *TaskStore, retentionDay
 	if store == nil {
 		return 0
 	}
+	// 先迁移旧格式完成快照，避免缺少规范媒体身份的快照被误判或误删。
+	migrateSnapshotIdentitiesInStore(ctx, store)
 	retentionSec := float64(max(1, retentionDays)) * 86400
 	nowSec := float64(now.Unix())
 	removed := 0
@@ -544,7 +734,8 @@ func isValidRebuiltSubscribe(sub *SubscribeRecord, snap CompletionSnapshot, reqS
 		return false
 	}
 	src, id := subscribeMediaIdentity(sub)
-	if src != snap.MediaSource || id != snap.MediaID {
+	snapSrc, snapID := snapshotIdentity(snap)
+	if snapSrc == "" || snapID == "" || src != snapSrc || id != snapID {
 		return false
 	}
 	if subscribeEpisodeGroup(sub) != snap.EpisodeGroupID {
@@ -575,11 +766,12 @@ func (p *Plugin) runCompletionVerifyAll(ctx context.Context, cfg Config) (checke
 	removeKeys := map[string]bool{}
 
 	for _, snap := range snaps {
-		if snap.MediaSource != "themoviedb" || snap.Season == nil {
+		tmdbID, ok := snapshotTMDBID(snap)
+		if !ok {
+			p.recordAudit(ctx, "自动纠错", formatSnapshotLabel(snap), "缺少有效 TMDB 媒体身份，已跳过本轮校验", "")
 			continue
 		}
-		tmdbID, err := strconv.Atoi(snap.MediaID)
-		if err != nil || tmdbID <= 0 {
+		if snap.Season == nil {
 			continue
 		}
 		checked++
@@ -592,10 +784,11 @@ func (p *Plugin) runCompletionVerifyAll(ctx context.Context, cfg Config) (checke
 			continue
 		}
 		// Match existing subscriptions for same (source, id, season, episode_group)
+		snapSrc, snapID := snapshotIdentity(snap)
 		var matched []*SubscribeRecord
 		for _, s := range existingSubs {
 			src, id := subscribeMediaIdentity(s)
-			if src == snap.MediaSource && id == snap.MediaID &&
+			if src == snapSrc && id == snapID &&
 				subscribeEpisodeGroup(s) == snap.EpisodeGroupID &&
 				((s.Season == nil && snap.Season == nil) || (s.Season != nil && snap.Season != nil && *s.Season == *snap.Season)) {
 				matched = append(matched, s)
@@ -635,55 +828,63 @@ func (p *Plugin) runCompletionVerifyAll(ctx context.Context, cfg Config) (checke
 		}
 
 		// Rebuild subscription for added episodes
+		normalizedSnap, _ := migrateSnapshotRecord(snap)
+		if src, id := snapshotIdentity(normalizedSnap); src == "" || id == "" {
+			p.recordAudit(ctx, "自动纠错", formatSnapshotLabel(normalizedSnap), "重建失败", "完成快照缺少有效媒体身份")
+			continue
+		}
 		payload := map[string]any{}
-		for k, v := range snap.SubscribeConfig {
+		for k, v := range normalizedSnap.SubscribeConfig {
 			switch k {
-			case "id", "media_source", "media_id", "best_version", "best_version_full":
+			case "id", "media_source", "media_id", "best_version", "best_version_full", "tmdbid":
 				continue
 			default:
 				payload[k] = v
 			}
 		}
+		if rawName, ok := payload["name"]; !ok || strings.TrimSpace(anyToString(rawName)) == "" {
+			payload["name"] = fmt.Sprintf("TMDB %d", tmdbID)
+		}
 		payload["type"] = MediaTypeTV
 		payload["tmdbid"] = tmdbID
-		payload["season"] = *snap.Season
-		if snap.EpisodeGroupID != "" {
-			payload["episode_group"] = snap.EpisodeGroupID
+		payload["season"] = *normalizedSnap.Season
+		if normalizedSnap.EpisodeGroupID != "" {
+			payload["episode_group"] = normalizedSnap.EpisodeGroupID
 		}
 		payload["best_version"] = wantBV
 		payload["best_version_full"] = false
 		payload["manual_total_episode"] = false
 		payload["start_episode"] = reqStart
 		payload["total_episode"] = curTotal
-		payload["lack_episode"] = curTotal - snap.TotalAtCompletion
+		payload["lack_episode"] = curTotal - normalizedSnap.TotalAtCompletion
 		payload["state"] = "N"
 		payload["username"] = pluginName
 
 		newID, cerr := p.api.CreateSubscribe(ctx, payload)
 		if cerr != nil {
-			p.recordAudit(ctx, "自动纠错", formatSnapshotLabel(snap), "重建失败", cerr.Error())
+			p.recordAudit(ctx, "自动纠错", formatSnapshotLabel(normalizedSnap), "重建失败", cerr.Error())
 			continue
 		}
 		if newID > 0 {
 			if created, gerr := p.api.GetSubscribe(ctx, newID); gerr == nil && created != nil {
-				if !isValidRebuiltSubscribe(created, snap, reqStart, curTotal, wantBV) {
+				if !isValidRebuiltSubscribe(created, normalizedSnap, reqStart, curTotal, wantBV) {
 					// Never leave an invalid duplicate subscription behind for the next verify round.
 					_ = p.api.DeleteSubscribe(ctx, newID)
-					p.recordAudit(ctx, "自动纠错", formatSnapshotLabel(snap), "重建校验失败已回滚", "新建订阅参数校验未通过")
+					p.recordAudit(ctx, "自动纠错", formatSnapshotLabel(normalizedSnap), "重建校验失败已回滚", "新建订阅参数校验未通过")
 					continue
 				}
 			}
 		}
 		rebuilt++
-		removeKeys[snapshotKey(snap)] = true
+		removeKeys[snapshotKey(normalizedSnap)] = true
 		actionText := "已自动重建订阅"
 		if removedFullBV {
 			actionText = "已移除旧洗版订阅并重建订阅"
 		}
-		p.recordAudit(ctx, "自动纠错", formatSnapshotLabel(snap), actionText,
-			fmt.Sprintf("TMDB 增集 %d→%d（新订阅 #%d）", snap.TotalAtCompletion, curTotal, newID))
+		p.recordAudit(ctx, "自动纠错", formatSnapshotLabel(normalizedSnap), actionText,
+			fmt.Sprintf("TMDB 增集 %d→%d（新订阅 #%d）", normalizedSnap.TotalAtCompletion, curTotal, newID))
 		if cfg.Notify {
-			p.notifyPostcheckRebuild(ctx, snap, curTotal, removedFullBV)
+			p.notifyPostcheckRebuild(ctx, normalizedSnap, curTotal, removedFullBV)
 		}
 	}
 

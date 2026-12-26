@@ -136,6 +136,10 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 	p.recGuard = NewRecognitionGuard(p.api, nextCfg.RecognitionGuardCacheMaxsize)
 	p.mu.Unlock()
 
+	if migrated := migrateSnapshotIdentitiesInStore(ctx, p.store); migrated > 0 {
+		p.recordAudit(ctx, "自动纠错", "完成快照迁移", fmt.Sprintf("已迁移 %d 条 V2 完成快照的媒体身份", migrated), "")
+	}
+
 	if !nextCfg.SiteTotalProbeEnabled {
 		clearAllSiteLeases(ctx, p.store)
 	}
@@ -1078,11 +1082,16 @@ func (p *Plugin) panelStateJSON(ctx context.Context) map[string]any {
 			}
 		}
 	}
+	downloadDirs := []DownloadDirectory{}
+	if dirs, err := p.api.DownloadDirectories(ctx); err == nil && len(dirs) > 0 {
+		downloadDirs = dirs
+	}
 	return map[string]any{
-		"plugin_id": pluginID,
-		"name":      pluginName,
-		"version":   pluginVersion,
-		"config":    cfg.ToMap(),
+		"plugin_id":            pluginID,
+		"name":                 pluginName,
+		"version":              pluginVersion,
+		"config":               cfg.ToMap(),
+		"download_directories": downloadDirs,
 		"overview": map[string]any{
 			"pending_count":        summary["pending_count"],
 			"monitored_torrents":   summary["monitored_torrents"],

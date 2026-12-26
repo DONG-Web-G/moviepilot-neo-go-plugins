@@ -427,7 +427,7 @@ button,input,select,textarea{font-family:inherit}
     {id:'pause', label:'订阅暂停', icon:'pause', title:'订阅暂停', subtitle:'按上映/开播时间与用户规则管理订阅暂停', sections:[
       {title:'1. 自动暂停', rows:[
         {t:'sw', k:'pause_enhanced_enabled', l:'自动暂停订阅', d:'自动标记订阅为暂停状态，避免无意义的请求'},
-        {t:'text', k:'auto_pause_users', l:'自动暂停新增订阅的用户（逗号分隔）', d:'名单内用户新增订阅时被自动暂停，多个用户用逗号分隔，为空时不启用', placeholder:''}
+        {t:'text', k:'auto_pause_users', l:'自动暂停新增订阅的用户（逗号分隔）', d:'名单内用户新增订阅时将自动暂停，多个用户用逗号分隔，为空时不启用', placeholder:''}
       ]},
       {title:'2. 上映与播出窗口', rows:[
         {t:'step', k:'airing_pause_days', l:'即将播出暂停天数', d:'已存在最新播出集，且下集距当前日期大于N天，则视为暂停，为0时不处理', unit:'天', min:0, max:999, step:1},
@@ -446,7 +446,7 @@ button,input,select,textarea{font-family:inherit}
       ]},
       {title:'2. 暂停订阅补搜', rows:[
         {t:'multi', k:'paused_probe_reasons', l:'暂停订阅补搜场景', d:'选择允许低频补搜的暂停原因', opts:optList('no_download','无下载','pre_air','上映/开播','airing_gap','播出间隔','auto_user','用户名','external','外部暂停','all','全部')},
-        {t:'step', k:'paused_probe_min_pause_days', l:'暂停满N天后补搜', d:'暂停达到天数后开始补搜，0表示不处理', unit:'天', min:0, max:9999, step:1},
+        {t:'step', k:'paused_probe_min_pause_days', l:'暂停满N天后补搜', d:'暂停达到天数后开始补搜，0 表示不处理', unit:'天', min:0, max:9999, step:1},
         {t:'select', k:'paused_probe_interval_hours', l:'补搜间隔（小时）', d:'同一订阅两次补搜的最小间隔', opts:optList('24','24小时','48','48小时','72','72小时','96','96小时','120','120小时','144','144小时')}
       ]}
     ]},
@@ -454,15 +454,17 @@ button,input,select,textarea{font-family:inherit}
       {title:'1. 洗版范围', rows:[
         {t:'select', k:'best_version_type', l:'洗版类型', d:'选择需要自动洗版的类型，关闭时不自动创建和巡检洗版订阅', opts:optList('no','关闭','all','全部','movie','电影','tv','剧集','tv_episode','剧集（分集下载）')},
         {t:'step', k:'best_version_movie_remaining_days', l:'电影洗版时限', d:'电影洗版订阅达到指定天数后自动终止，有下载则按最新时间计算，为0时不限', unit:'天', min:0, max:9999, step:1},
-        {t:'step', k:'best_version_tv_remaining_days', l:'剧集洗版时限', d:'剧集洗版订阅达到指定天数后自动终止，有下载则按最新时间计算，为0时不限', unit:'天', min:0, max:9999, step:1}
+        {t:'step', k:'best_version_tv_remaining_days', l:'全集洗版时限', d:'全集洗版订阅达到指定天数后自动终止，有下载则按最新时间计算，为0时不限', unit:'天', min:0, max:9999, step:1},
+        {t:'select', k:'best_version_movie_save_path', l:'电影洗版保存路径', d:'电影普通订阅完成后自动新增洗版订阅时使用的下载保存路径，留空沿用原订阅设置', dyn:'movie_save'},
+        {t:'select', k:'best_version_tv_save_path', l:'全集洗版保存路径', d:'剧集转为全集洗版或普通剧集完成后自动新增全集洗版时使用的下载保存路径，留空沿用原订阅设置', dyn:'tv_save'}
       ]},
       {title:'2. 转换与回填', rows:[
-        {t:'sw', k:'best_version_episode_to_full', l:'分集转全集', d:'订阅目标集数满足时，从分集洗版切换为全集洗版'},
+        {t:'sw', k:'best_version_episode_to_full', l:'分集转全集', d:'分集目标满足且无进行中下载时优先切换为全集洗版，转换成功后使用全集洗版时限（天）'},
         {t:'sw', k:'best_version_backfill_enabled', l:'回填已存在集', d:'新建或转分集洗版时回填媒体库已有集，避免重复下载'},
         {t:'sw', k:'backfill_best_version_now', l:'立即扫描存量并回填', d:'保存后对存量分集洗版订阅执行一次回填，执行后自动复位'}
       ]},
       {title:'3. 分集洗版', rows:[
-        {t:'step', k:'best_version_episode_remaining_days', l:'分集洗版时限', d:'分集洗版集数齐备后超过N天自动标记完成，为0时不限', unit:'天', min:0, max:9999, step:1}
+        {t:'step', k:'best_version_episode_remaining_days', l:'分集洗版时限', d:'分集洗版订阅达到指定天数后自动终止，有下载则按最新时间计算，为0时不限', unit:'天', min:0, max:9999, step:1}
       ]}
     ]},
     {id:'signal', label:'完结信号', icon:'shield', title:'完结信号', subtitle:'完结守卫、站点证据、波动节奏和自动纠错', sections:[
@@ -517,6 +519,40 @@ button,input,select,textarea{font-family:inherit}
     if (typeof v === 'string' && v.trim()) return v.split(/[,，\n]/).map(function(s){return s.trim();}).filter(Boolean);
     return [];
   }
+  function savePathOptions(mediaType, key){
+    var out = [['', '沿用原订阅设置']];
+    var dirs = (state && state.download_directories) || [];
+    var namesByPath = {}, order = [];
+    dirs.forEach(function(d){
+      if (!d || d.enabled === false) return;
+      var mt = String(d.media_type || '').trim();
+      if (mt && mt !== '全部' && mt !== mediaType) return;
+      var p = String(d.save_path || '').trim() || String(d.download_path || '').trim();
+      if (!p) return;
+      if (!Object.prototype.hasOwnProperty.call(namesByPath, p)) { namesByPath[p] = []; order.push(p); }
+      var n = String(d.name || '').trim();
+      if (n && n !== p && namesByPath[p].indexOf(n) < 0) namesByPath[p].push(n);
+    });
+    order.forEach(function(p){
+      var names = namesByPath[p];
+      out.push([p, names.length ? (names.join(' / ') + ' (' + p + ')') : p]);
+    });
+    var cur = cfg[key] === undefined || cfg[key] === null ? '' : String(cfg[key]).trim();
+    if (cur){
+      var found = false;
+      for (var i=0;i<out.length;i++) if (out[i][0] === cur) { found = true; break; }
+      if (!found) out.push([cur, cur]);
+    }
+    return out;
+  }
+  function resolveRow(r){
+    if (!r || !r.dyn) return r;
+    var copy = {};
+    Object.keys(r).forEach(function(k){ copy[k] = r[k]; });
+    copy.opts = savePathOptions(r.dyn === 'movie_save' ? '电影' : '电视剧', r.k);
+    copy.emptyLabel = '沿用原订阅设置';
+    return copy;
+  }
   function buildSwitch(r){
     var wrap = document.createElement('label'); wrap.className = 'sw';
     var cb = document.createElement('input'); cb.type='checkbox'; cb.checked = !!cfg[r.k];
@@ -543,6 +579,7 @@ button,input,select,textarea{font-family:inherit}
       var sel = multi ? arrVal(cfg[r.k]) : (cfg[r.k] === undefined || cfg[r.k] === '' ? [] : [String(cfg[r.k])]);
       var labels = sel.map(labelFor);
       if (labels.length){ txt.textContent = labels.join('，'); txt.className='ms-text'; txt.title = labels.join('，'); }
+      else if (r.emptyLabel){ txt.textContent = r.emptyLabel; txt.className='ms-text'; txt.title=''; }
       else { txt.textContent = '请选择'; txt.className='ms-text placeholder'; txt.title=''; }
       panel.querySelectorAll('.ms-item').forEach(function(it){
         var on = sel.indexOf(it.dataset.value) >= 0;
@@ -622,7 +659,8 @@ button,input,select,textarea{font-family:inherit}
     input.addEventListener('input', function(){ cfg[r.k]=input.value; });
     return input;
   }
-  function renderRow(r){
+  function renderRow(r0){
+    var r = resolveRow(r0);
     var row=document.createElement('div'); row.className='row';
     var info=document.createElement('div'); info.className='row-info';
     var l=document.createElement('div'); l.className='row-l'; l.textContent=r.l;

@@ -396,6 +396,7 @@ type ReleaseTokenRecord struct {
 type CompletionSnapshot struct {
 	MediaSource       string         `json:"media_source"`
 	MediaID           string         `json:"media_id"`
+	LegacyTMDBID      any            `json:"tmdbid,omitempty"` // V2 旧格式快照仅保存 tmdbid，启动/清理时迁移为规范媒体身份
 	Season            *int           `json:"season"`
 	EpisodeGroupID    string         `json:"episode_group_id,omitempty"`
 	ScopeSource       string         `json:"scope_source"`
@@ -576,4 +577,14 @@ type NormalizedTorrent struct {
 	QueueWaiting     bool
 	SavePath         string
 	ContentPath      string
+}
+
+// DownloadDirectory mirrors one entry of MoviePilot /api/v1/download/paths.
+type DownloadDirectory struct {
+	Name         string `json:"name"`
+	Storage      string `json:"storage"`
+	DownloadPath string `json:"download_path"`
+	SavePath     string `json:"save_path"`
+	MediaType    string `json:"media_type"`
+	Enabled      *bool  `json:"enabled,omitempty"`
 }

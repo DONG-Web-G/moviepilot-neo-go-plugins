@@ -58,7 +58,8 @@ var (
 	reRedactAuth   = regexp.MustCompile(`(?i)\b(?:authorization|auth)\s*(?::|=)?\s*(?:bearer|basic|digest|token)\s+[^\s&;,|]+`)
 	reRedactCookie = regexp.MustCompile(`(?i)\bcookie\s*(?::|=)\s*[^\r\n|]*[^\s\r\n|]|\bcookie\s+[\w.-]+\s*=[^\r\n|]*[^\s\r\n|]`)
 	reRedactSecret = regexp.MustCompile(`(?i)\b(?:token|passkey|apikey|api_key|authorization|auth|password|passwd|pwd|sid|session|cookie)\s*[:=]\s*[^&\s]+`)
-	reRedactPath   = regexp.MustCompile(`(?:/[^\s|；;，,]+){2,}`)
+	// 仅匹配边界起始的绝对路径，避免误伤标题里「类型:剧情/爱情/历史」等斜杠分隔文本（RE2 无 lookbehind，用前缀捕获实现等价语义）。
+	reRedactPath = regexp.MustCompile(`(^|[\s"'\[(\{=：:])(/[A-Za-z0-9._-]+(?:/[^\s|；;，,"')\]}]+)+|(?:/[^\s|；;，,"')\]}]+)+/[^\s|；;，,"')\]}]+\.[A-Za-z0-9]{1,8}|(?:/[^\s|；;，,"')\]}]+){3,})`)
 )
 
 type RecognitionStrategy struct {
@@ -316,8 +317,132 @@ func RedactAuditText(s string) string {
 	out = reRedactAuth.ReplaceAllString(out, "[redacted-secret]")
 	out = reRedactCookie.ReplaceAllString(out, "[redacted-secret]")
 	out = reRedactSecret.ReplaceAllString(out, "[redacted-secret]")
-	out = reRedactPath.ReplaceAllString(out, "[redacted-path]")
+	out = reRedactPath.ReplaceAllString(out, "${1}[redacted-path]")
 	return out
+}
+
+const (
+	notificationMaxCandidates      = 10
+	notificationCandidateMaxLength = 260
+	notificationDetailBudget       = 2800
+)
+
+// truncateLogValue mirrors shared/log.py:truncate_log_value (rune-based, "..." suffix).
+func truncateLogValue(value string, maxLength int) string {
+	if maxLength <= 0 {
+		maxLength = 160
+	}
+	runes := []rune(value)
+	if len(runes) <= maxLength {
+		return value
+	}
+	remain := maxLength - 3
+	if remain <= 0 {
+		return "..."
+	}
+	return string(runes[:remain]) + "..."
+}
+
+// candidateFingerprint mirrors recognition/audit.py:candidate_fingerprint.
+func candidateFingerprint(cand RecognitionCandidate) string {
+	raw := strings.Join([]string{cand.Enclosure, cand.PageURL, cand.SiteName, cand.Title}, "\n")
+	sum := sha1.Sum([]byte(raw))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+// sanitizeCandidateSummary mirrors recognition/audit.py:sanitize_candidate_summary:
+// prioritizes site + short fingerprint + complete redacted title, then appends description when budget allows.
+func sanitizeCandidateSummary(cand RecognitionCandidate, maxLength int, includeDescription bool) string {
+	if maxLength <= 0 {
+		maxLength = 260
+	}
+	site := strings.TrimSpace(cand.SiteName)
+	if site == "" {
+		site = "-"
+	}
+	prefix := site + " #" + candidateFingerprint(cand)
+	titleRaw := strings.TrimSpace(RedactAuditText(cand.Title))
+	descRaw := ""
+	if includeDescription {
+		descRaw = strings.TrimSpace(RedactAuditText(cand.Description))
+	}
+	if titleRaw == "" && descRaw == "" {
+		return truncateLogValue(prefix, maxLength)
+	}
+	base := prefix
+	titleBudget := maxLength - len([]rune(prefix)) - 1
+	if titleRaw != "" && titleBudget > 0 {
+		title := truncateLogValue(titleRaw, titleBudget)
+		base = prefix + " " + title
+	}
+	if descRaw != "" {
+		descBudget := maxLength - len([]rune(base)) - 1
+		if descBudget >= 12 {
+			if descBudget > 120 {
+				descBudget = 120
+			}
+			desc := truncateLogValue(descRaw, descBudget)
+			base = base + " " + desc
+		}
+	}
+	return truncateLogValue(base, maxLength)
+}
+
+// recognitionNotifyItem pairs a candidate with its decision for notification detail rendering.
+type recognitionNotifyItem struct {
+	Cand RecognitionCandidate
+	Dec  RecognitionDecision
+}
+
+// formatRecognitionNotificationDetailLines mirrors RecognitionGuard._format_notification_detail_lines:
+// organizes candidate lines by whole-entry budget, preferring complete redacted titles and truncating per line.
+func formatRecognitionNotificationDetailLines(items []recognitionNotifyItem) []string {
+	total := len(items)
+	detailLines := make([]string, 0, min(total, notificationMaxCandidates)+1)
+	usedChars := 0
+	for index, item := range items {
+		if index >= notificationMaxCandidates {
+			break
+		}
+		remainingAfter := total - index - 1
+		reserve := 0
+		if remainingAfter > 0 {
+			reserve = len([]rune(fmt.Sprintf("\n…另有 %d 条候选未展示", remainingAfter)))
+		}
+		prefix := fmt.Sprintf("- %s：%s；", item.Dec.Code, RedactAuditText(item.Dec.Reason))
+		summary := sanitizeCandidateSummary(item.Cand, notificationCandidateMaxLength, true)
+		line := prefix + summary
+		sep := 0
+		if len(detailLines) > 0 {
+			sep = 1
+		}
+		if usedChars+sep+len([]rune(line))+reserve > notificationDetailBudget {
+			compactSummary := sanitizeCandidateSummary(item.Cand, notificationCandidateMaxLength, false)
+			line = prefix + compactSummary
+		}
+		if usedChars+sep+len([]rune(line))+reserve > notificationDetailBudget {
+			if len(detailLines) == 0 {
+				maxSummary := notificationDetailBudget - reserve - len([]rune(prefix))
+				if maxSummary < 16 {
+					maxSummary = 16
+				}
+				ml := notificationCandidateMaxLength
+				if maxSummary < ml {
+					ml = maxSummary
+				}
+				fallbackSummary := sanitizeCandidateSummary(item.Cand, ml, false)
+				detailLines = append(detailLines, prefix+fallbackSummary)
+			}
+			break
+		}
+		detailLines = append(detailLines, line)
+		usedChars += sep + len([]rune(line))
+	}
+	omitted := total - len(detailLines)
+	if omitted > 0 {
+		detailLines = append(detailLines, fmt.Sprintf("…另有 %d 条候选未展示", omitted))
+	}
+	return detailLines
 }
 
 func sanitizePromotedSubtitle(subtitle string) (string, bool) {

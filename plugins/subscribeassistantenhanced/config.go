@@ -13,7 +13,7 @@ import (
 const (
 	pluginID            = "SubscribeAssistantEnhanced"
 	pluginName          = "订阅助手（增强版）"
-	pluginVersion       = "0.9.5"
+	pluginVersion       = "0.9.6"
 	defaultMPAPIURL     = "http://127.0.0.1:13000"
 	defaultTMDBDomain   = "api.themoviedb.org"
 	defaultTMDBAPIKey   = "db55323b8d3e4154498498a75642b381"
@@ -180,6 +180,8 @@ type Config struct {
 	BestVersionMovieRemainingDays   int    `json:"best_version_movie_remaining_days"`
 	BestVersionTVRemainingDays      int    `json:"best_version_tv_remaining_days"`
 	BestVersionEpisodeRemainingDays int    `json:"best_version_episode_remaining_days"`
+	BestVersionMovieSavePath        string `json:"best_version_movie_save_path"`
+	BestVersionTVSavePath           string `json:"best_version_tv_save_path"`
 	BestVersionEpisodeToFull        bool   `json:"best_version_episode_to_full"`
 	BestVersionBackfillEnabled      bool   `json:"best_version_backfill_enabled"`
 	BackfillBestVersionNow          bool   `json:"backfill_best_version_now"`
@@ -267,6 +269,8 @@ func DefaultConfig() Config {
 		BestVersionMovieRemainingDays:    0,
 		BestVersionTVRemainingDays:       0,
 		BestVersionEpisodeRemainingDays:  0,
+		BestVersionMovieSavePath:         "",
+		BestVersionTVSavePath:            "",
 		BestVersionEpisodeToFull:         false,
 		BestVersionBackfillEnabled:       false,
 		BackfillBestVersionNow:           false,
@@ -416,6 +420,8 @@ func (c Config) ToMap() map[string]any {
 		"best_version_movie_remaining_days":   c.BestVersionMovieRemainingDays,
 		"best_version_tv_remaining_days":      c.BestVersionTVRemainingDays,
 		"best_version_episode_remaining_days": c.BestVersionEpisodeRemainingDays,
+		"best_version_movie_save_path":        c.BestVersionMovieSavePath,
+		"best_version_tv_save_path":           c.BestVersionTVSavePath,
 		"best_version_episode_to_full":        c.BestVersionEpisodeToFull,
 		"best_version_backfill_enabled":       c.BestVersionBackfillEnabled,
 		"backfill_best_version_now":           c.BackfillBestVersionNow,
@@ -806,6 +812,12 @@ func ParseConfig(base Config, raw map[string]any) (Config, bool) {
 	cfg.BestVersionMovieRemainingDays = max(0, parseFlexInt(raw, "best_version_movie_remaining_days", cfg.BestVersionMovieRemainingDays))
 	cfg.BestVersionTVRemainingDays = max(0, parseFlexInt(raw, "best_version_tv_remaining_days", cfg.BestVersionTVRemainingDays))
 	cfg.BestVersionEpisodeRemainingDays = max(0, parseFlexInt(raw, "best_version_episode_remaining_days", cfg.BestVersionEpisodeRemainingDays))
+	if v, ok := raw["best_version_movie_save_path"]; ok && v != nil {
+		cfg.BestVersionMovieSavePath = strings.TrimSpace(fmt.Sprint(v))
+	}
+	if v, ok := raw["best_version_tv_save_path"]; ok && v != nil {
+		cfg.BestVersionTVSavePath = strings.TrimSpace(fmt.Sprint(v))
+	}
 	cfg.BestVersionEpisodeToFull = parseFlexBool(raw, "best_version_episode_to_full", cfg.BestVersionEpisodeToFull)
 	cfg.BestVersionBackfillEnabled = parseFlexBool(raw, "best_version_backfill_enabled", cfg.BestVersionBackfillEnabled)
 	cfg.BackfillBestVersionNow = parseFlexBool(raw, "backfill_best_version_now", false)

@@ -10,7 +10,7 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
 )
 
-const maxDiagnosticTextLength = 1500
+const maxDiagnosticTextLength = 3000
 
 var platformNameMap = map[string]string{
 	"iqiyi":              "爱奇艺",
@@ -565,11 +565,7 @@ func (p *Plugin) notifyRecognitionDecision(ctx context.Context, cfg Config, sub 
 	}
 	detailText := ""
 	if mode == "detail" || mode == "all" {
-		sum := RedactAuditText(cand.Title)
-		if rs := []rune(sum); len(rs) > 120 {
-			sum = string(rs[:120]) + "…"
-		}
-		detailText = fmt.Sprintf("- %s：%s；%s", dec.Code, RedactAuditText(dec.Reason), sum)
+		detailText = strings.Join(formatRecognitionNotificationDetailLines([]recognitionNotifyItem{{Cand: cand, Dec: dec}}), "\n")
 	}
 	p.sendStructuredNotify(ctx, notifyPayload{
 		NoticeType: NoticeRecognition,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -115,6 +116,126 @@ func (p *Plugin) relatedNonPackDownloadHistories(ctx context.Context, sub *Subsc
 }
 
 // startBestVersionOnComplete mirrors BestVersionOrchestrator.start_best_version().
+// splitStoragePrefix 拆分 "<storage>:/path" 形式的存储前缀；普通绝对路径返回空存储。
+func splitStoragePrefix(value string) (storage, pathPart string) {
+	idx := strings.Index(value, ":/")
+	if idx > 0 && !strings.ContainsAny(value[:idx], "/") {
+		return value[:idx], value[idx+1:]
+	}
+	return "", value
+}
+
+func sameStorage(a, b string) bool {
+	la := strings.ToLower(strings.TrimSpace(a))
+	lb := strings.ToLower(strings.TrimSpace(b))
+	if la == "" {
+		la = "local"
+	}
+	if lb == "" {
+		lb = "local"
+	}
+	return la == lb
+}
+
+// matchDownloadDirectorySavePath 按主程序下载目录配置校验并规范化洗版保存路径：
+// 1) 与目录名称（别名）精确匹配时返回该目录根路径；2) 否则按路径规则匹配已配置根目录及其子路径。
+// 返回值保留输入是否携带存储前缀的书写风格；不在允许目录范围内返回 false。
+func matchDownloadDirectorySavePath(dirs []DownloadDirectory, value string) (string, bool) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", false
+	}
+	for _, d := range dirs {
+		if d.Enabled != nil && !*d.Enabled {
+			continue
+		}
+		name := strings.TrimSpace(d.Name)
+		if name == "" || name != value {
+			continue
+		}
+		root := strings.TrimSpace(d.DownloadPath)
+		if root == "" {
+			root = strings.TrimSpace(d.SavePath)
+		}
+		if root == "" {
+			return "", false
+		}
+		rst, rp := splitStoragePrefix(root)
+		if rst == "" {
+			rst = strings.TrimSpace(d.Storage)
+		}
+		rp = path.Clean(rp)
+		if rst != "" && !strings.EqualFold(rst, "local") && !strings.Contains(root, ":/") {
+			return rst + ":" + rp, true
+		}
+		return rp, true
+	}
+	inputStorage, inputPath := splitStoragePrefix(value)
+	storage := inputStorage
+	if storage == "" {
+		storage = "local"
+	}
+	if !strings.HasPrefix(inputPath, "/") {
+		return "", false
+	}
+	normalized := path.Clean(inputPath)
+	if normalized == "." || normalized == "/" {
+		return "", false
+	}
+	for _, d := range dirs {
+		if d.Enabled != nil && !*d.Enabled {
+			continue
+		}
+		dirStorage := strings.TrimSpace(d.Storage)
+		if dirStorage == "" {
+			dirStorage = "local"
+		}
+		if !sameStorage(dirStorage, storage) {
+			continue
+		}
+		for _, candidate := range []string{d.DownloadPath, d.SavePath} {
+			candidate = strings.TrimSpace(candidate)
+			if candidate == "" {
+				continue
+			}
+			rst, rp := splitStoragePrefix(candidate)
+			if rst != "" && !sameStorage(rst, storage) {
+				continue
+			}
+			rp = path.Clean(rp)
+			if rp == "/" || !strings.HasPrefix(rp, "/") {
+				continue
+			}
+			if normalized == rp || strings.HasPrefix(normalized, rp+"/") {
+				if inputStorage != "" {
+					return inputStorage + ":" + normalized, true
+				}
+				return normalized, true
+			}
+		}
+	}
+	return "", false
+}
+
+// resolveBestVersionSavePath 校验并规范化洗版下载保存路径；空白或校验失败时降级沿用原订阅保存路径（返回空串）。
+func (p *Plugin) resolveBestVersionSavePath(ctx context.Context, rawPath, scene string) string {
+	value := strings.TrimSpace(rawPath)
+	if value == "" {
+		return ""
+	}
+	dirs, err := p.api.DownloadDirectories(ctx)
+	if err != nil {
+		p.recordAudit(ctx, "订阅洗版", scene, "读取下载目录失败，已沿用原订阅保存路径", fmt.Sprintf("配置值=%s；原因=%v", value, err))
+		return ""
+	}
+	if resolved, ok := matchDownloadDirectorySavePath(dirs, value); ok {
+		return resolved
+	}
+	p.recordAudit(ctx, "订阅洗版", scene, "洗版下载保存路径校验失败，已沿用原订阅保存路径",
+		fmt.Sprintf("配置值=%s 不在主程序下载目录范围内", value))
+	return ""
+}
+
 func (p *Plugin) startBestVersionOnComplete(ctx context.Context, cfg Config, sub *SubscribeRecord, mi *MediaInfo) {
 	if sub == nil || sub.BestVersion {
 		return
@@ -162,7 +283,15 @@ func (p *Plugin) startBestVersionOnComplete(ctx context.Context, cfg Config, sub
 	} else {
 		payload["current_priority"] = sub.CurrentPriority
 	}
-	if sub.SavePath != "" {
+	overrideSavePath := ""
+	if mt == MediaTypeMovie {
+		overrideSavePath = p.resolveBestVersionSavePath(ctx, cfg.BestVersionMovieSavePath, "电影洗版")
+	} else if mt == MediaTypeTV {
+		overrideSavePath = p.resolveBestVersionSavePath(ctx, cfg.BestVersionTVSavePath, "剧集洗版")
+	}
+	if overrideSavePath != "" {
+		payload["save_path"] = overrideSavePath
+	} else if sub.SavePath != "" {
 		payload["save_path"] = sub.SavePath
 	}
 	if len(sub.Sites) > 0 {
@@ -183,7 +312,11 @@ func (p *Plugin) startBestVersionOnComplete(ctx context.Context, cfg Config, sub
 		}
 		return
 	}
-	p.recordAudit(ctx, "订阅洗版", formatSubscribeDesc(sub), fmt.Sprintf("已添加洗版订阅 (#%d)", newID), "普通订阅完成后自动开启洗版")
+	auditReason := "普通订阅完成后自动开启洗版"
+	if overrideSavePath != "" {
+		auditReason += "，保存路径=" + overrideSavePath
+	}
+	p.recordAudit(ctx, "订阅洗版", formatSubscribeDesc(sub), fmt.Sprintf("已添加洗版订阅 (#%d)", newID), auditReason)
 	if cfg.Notify {
 		p.notifyBestVersion(ctx, sub, mi, fmt.Sprintf("%s 已添加洗版订阅", formatSubscribeDesc(sub)), fmt.Sprintf("新订阅 #%d", newID), "", false, 0)
 	}
@@ -236,6 +369,7 @@ func (p *Plugin) convertEpisodeBestVersionToFullIfReady(ctx context.Context, cfg
 	}
 
 	// Step 3: In-place patch preserving subscribe ID, completed_episodes & episode_priority
+	overrideSavePath := p.resolveBestVersionSavePath(ctx, cfg.BestVersionTVSavePath, "分集转全集洗版")
 	patch := map[string]any{
 		"best_version":         true,
 		"best_version_full":    true,
@@ -243,6 +377,9 @@ func (p *Plugin) convertEpisodeBestVersionToFullIfReady(ctx context.Context, cfg
 		"current_priority":     fullPriority,
 		"state":                "N",
 		"username":             pluginName,
+	}
+	if overrideSavePath != "" {
+		patch["save_path"] = overrideSavePath
 	}
 	if err := p.api.UpdateSubscribe(ctx, sub.ID, patch); err != nil {
 		p.recordAudit(ctx, "订阅洗版", formatSubscribe(sub), "分集转全集更新失败（保留原订阅）", err.Error())
@@ -256,7 +393,11 @@ func (p *Plugin) convertEpisodeBestVersionToFullIfReady(ctx context.Context, cfg
 	p.store.ClearTasks(ctx, sub.ID)
 
 	// Step 5: Audit & Notify
-	p.recordAudit(ctx, "订阅洗版", formatSubscribe(sub), "分集转全集洗版成功", fmt.Sprintf("触发来源：%s，优先级基线=%d", trigger, fullPriority))
+	convertReason := fmt.Sprintf("触发来源：%s，优先级基线=%d", trigger, fullPriority)
+	if overrideSavePath != "" {
+		convertReason += "，保存路径=" + overrideSavePath
+	}
+	p.recordAudit(ctx, "订阅洗版", formatSubscribe(sub), "分集转全集洗版成功", convertReason)
 	if cfg.Notify {
 		p.notifyBestVersion(ctx, sub, mi,
 			fmt.Sprintf("%s 分集洗版集数已符合目标集数，已从分集洗版转为全集洗版订阅", formatSubscribeDescWithMedia(sub, mi)),

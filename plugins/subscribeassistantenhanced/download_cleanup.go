@@ -597,6 +597,42 @@ func (p *Plugin) evaluateTorrentState(ctx context.Context, cfg Config, info Norm
 	return "timeout", reasonDetail
 }
 
+// locateTorrentInOtherDownloaders 在除原下载器外的其他已配置下载器快照中复核种子：
+// found=命中（返回下载器与种子信息）；absent=其他下载器均可达且无此种子；unknown=存在不可达下载器，本轮不计入缺失。
+func locateTorrentInOtherDownloaders(exclude, hash string, byDL map[string]map[string]NormalizedTorrent, dlErrors map[string]error) (string, NormalizedTorrent, string) {
+	names := make([]string, 0, len(byDL)+len(dlErrors))
+	seen := map[string]bool{}
+	for name := range byDL {
+		if name == exclude || seen[name] {
+			continue
+		}
+		names = append(names, name)
+		seen[name] = true
+	}
+	for name := range dlErrors {
+		if name == "*" || name == exclude || seen[name] {
+			continue
+		}
+		names = append(names, name)
+		seen[name] = true
+	}
+	sort.Strings(names)
+	queryFailed := false
+	for _, name := range names {
+		if _, bad := dlErrors[name]; bad {
+			queryFailed = true
+			continue
+		}
+		if info, ok := byDL[name][hash]; ok {
+			return name, info, "found"
+		}
+	}
+	if queryFailed {
+		return "", NormalizedTorrent{}, "unknown"
+	}
+	return "", NormalizedTorrent{}, "absent"
+}
+
 // runDownloadTimeoutCheck implements DownloadMonitor.run_timeout_check() with batch downloader snapshot & tri-state manual delete detection.
 func (p *Plugin) runDownloadTimeoutCheck(ctx context.Context, cfg Config) (checked, deleted, completedClean int) {
 	torrents := p.store.ReadTorrents(ctx)
@@ -704,6 +740,44 @@ func (p *Plugin) runDownloadTimeoutCheck(ctx context.Context, cfg Config) (check
 		// Case 2: Absent from downloader
 		if present == nil || *present {
 			continue // downloader unreachable -> indeterminate, do not bump missing_count
+		}
+		// 跨下载器复核：转移做种把种子移到其他下载器时，不应判为手动删除。
+		if otherName, otherInfo, otherStatus := locateTorrentInOtherDownloaders(task.Downloader, normHash, byDL, dlErrors); otherStatus == "found" {
+			if task.MissingCount > 0 {
+				_ = p.store.UpdateTorrents(ctx, func(m map[string]TorrentTask) bool {
+					if t, ok := m[hash]; ok && t.MissingCount > 0 {
+						t.MissingCount = 0
+						m[hash] = t
+						return true
+					}
+					return false
+				})
+			}
+			if otherInfo.Completed {
+				p.recordAudit(ctx, "下载监控", formatSubscribeLabel(nil, task.SubscribeID),
+					fmt.Sprintf("种子已转移至下载器 %s 且已完成", otherName),
+					fmt.Sprintf("hash=%s，将从订阅下载任务中移除", normHash))
+				p.cleanLocalTorrentTask(ctx, cfg, task.SubscribeID, normHash)
+				completedClean++
+			} else {
+				dstName := otherName
+				_ = p.store.UpdateTorrents(ctx, func(m map[string]TorrentTask) bool {
+					if t, ok := m[hash]; ok {
+						t.Downloader = dstName
+						t.MissingCount = 0
+						m[hash] = t
+						return true
+					}
+					return false
+				})
+				p.recordAudit(ctx, "下载监控", formatSubscribeLabel(nil, task.SubscribeID),
+					fmt.Sprintf("种子已转移至下载器 %s", otherName),
+					fmt.Sprintf("hash=%s，已更新跟踪下载器", normHash))
+			}
+			continue
+		} else if otherStatus == "unknown" {
+			// 其他下载器不可达或查询失败，本轮不计入缺失
+			continue
 		}
 		if !manualEnabled {
 			p.cleanLocalTorrentTask(ctx, cfg, task.SubscribeID, normHash)

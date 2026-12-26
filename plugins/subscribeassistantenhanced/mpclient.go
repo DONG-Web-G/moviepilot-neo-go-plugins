@@ -52,6 +52,7 @@ type HostAPI interface {
 	RecomputeSubscribeProgress(ctx context.Context, id int64) error
 	GetSubscribeDecisions(ctx context.Context, id int64) (*SubscribeDecisionSummary, error)
 	ListSubscribeHistory(ctx context.Context, mtype string, limit int) ([]*SubscribeRecord, error)
+	DownloadDirectories(ctx context.Context) ([]DownloadDirectory, error)
 	GetDefaultTVSubscribeMode(ctx context.Context) (bestVersion bool, bestVersionFull bool)
 
 	FetchMediaInfo(ctx context.Context, sub *SubscribeRecord) (*MediaInfo, error)
@@ -994,6 +995,51 @@ func (c *MPClient) ListTransferHistory(ctx context.Context, title string, count 
 	}
 	if json.Unmarshal(raw, &env) == nil {
 		return env.Data.List, nil
+	}
+	return nil, nil
+}
+
+func (c *MPClient) DownloadDirectories(ctx context.Context) ([]DownloadDirectory, error) {
+	// 优先走宿主目录能力桥（storage:read），不依赖主程序 API Token。
+	if h := c.hostClient(); h != nil {
+		if dirs, err := h.ListDirectories(ctx); err == nil {
+			out := make([]DownloadDirectory, 0, len(dirs))
+			for _, d := range dirs {
+				dl := strings.TrimSpace(d.DownloadPath)
+				if dl == "" {
+					continue
+				}
+				out = append(out, DownloadDirectory{
+					Name:         d.Name,
+					Storage:      d.Storage,
+					DownloadPath: dl,
+					SavePath:     dl,
+					MediaType:    d.MediaType,
+				})
+			}
+			if len(out) > 0 {
+				return out, nil
+			}
+		}
+	}
+	// 回退主程序 /api/v1/download/paths（包含 save_path 字段）。
+	raw, code, err := c.doMP(ctx, http.MethodGet, "/api/v1/download/paths", nil)
+	if err != nil {
+		return nil, err
+	}
+	if code != http.StatusOK {
+		return nil, fmt.Errorf("GET /api/v1/download/paths HTTP %d: %s", code, strings.TrimSpace(string(raw)))
+	}
+	var dirs []DownloadDirectory
+	if json.Unmarshal(raw, &dirs) == nil {
+		return dirs, nil
+	}
+	var env struct {
+		Success bool                `json:"success"`
+		Data    []DownloadDirectory `json:"data"`
+	}
+	if json.Unmarshal(raw, &env) == nil {
+		return env.Data, nil
 	}
 	return nil, nil
 }

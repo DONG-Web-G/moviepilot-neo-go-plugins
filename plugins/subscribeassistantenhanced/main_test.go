@@ -40,6 +40,8 @@ type mockHostAPI struct {
 	notifies               []pluginsdk.NotifyMessageRequest
 	defaultTVBV            bool
 	defaultTVBVF           bool
+	downloadDirs           []DownloadDirectory
+	downloadDirsErr        error
 }
 
 func newMockHostAPI() *mockHostAPI {
@@ -122,6 +124,9 @@ func (m *mockHostAPI) UpdateSubscribe(_ context.Context, id int64, patch map[str
 	}
 	if v, ok := patch["username"].(string); ok {
 		s.Username = v
+	}
+	if v, ok := patch["save_path"].(string); ok {
+		s.SavePath = v
 	}
 	return nil
 }
@@ -306,6 +311,15 @@ func (m *mockHostAPI) DeleteTransferHistory(_ context.Context, id int64, src, de
 		Dest bool
 	}{id, src, dest})
 	return nil
+}
+
+func (m *mockHostAPI) DownloadDirectories(_ context.Context) ([]DownloadDirectory, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.downloadDirsErr != nil {
+		return nil, m.downloadDirsErr
+	}
+	return append([]DownloadDirectory(nil), m.downloadDirs...), nil
 }
 
 func (m *mockHostAPI) ListLastSearchCandidates(_ context.Context) ([]DecisionCandidateBrief, error) {
