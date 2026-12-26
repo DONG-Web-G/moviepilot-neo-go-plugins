@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "MoviePilot Neo Go 插件",
-  "updated_at": "2026-12-26T07:40:00Z",
+  "updated_at": "2026-12-26T10:58:01Z",
   "plugins": [
     {
       "id": "LibraryScraper",
