@@ -266,7 +266,6 @@ button,input,select,textarea{font-family:inherit}
   </div>
 </div>
 <div class="toast" id="toast"></div>
-<script src="./plugin_bridge.js"></script>
 <script>
 (function(){
   'use strict';
@@ -302,23 +301,38 @@ button,input,select,textarea{font-family:inherit}
         if (k.indexOf('--') === 0) { try { root.style.setProperty(k, String(d.tokens[k])); } catch(e){} }
       });
     }
-    setTimeout(notifyResize, 0);
+    setTimeout(syncHeight, 0);
   }
-  var lastH = 0;
-  function notifyResize(){
-    var root = document.documentElement;
-    var avail = parseFloat((getComputedStyle(root).getPropertyValue('--mp-panel-available-height') || '').trim());
-    var h;
-    if (isFinite(avail) && avail > 200) {
-      // 使用宿主提供的可用视口高度，铺满页面底部，避免 iframe 下方出现大片空白。
-      h = Math.min(4096, Math.max(480, Math.floor(avail)));
-    } else {
-      var app = document.querySelector('.app');
-      h = Math.max(480, Math.ceil((app && app.scrollHeight) || document.documentElement.scrollHeight || 720));
+  /* 唯一的高度上报通道（不要再引入第二个上报者，否则两个来源互相覆盖会把 iframe 卡在中间高度）：
+     1) 桌面端：铺满宿主可用视口（--mp-panel-available-height），内容超出由内部列滚动；
+     2) 窄屏（<=820px）：按内容真实高度上报，让宿主页面整体滚动；
+     3) 以 iframe 实际高度 window.innerHeight 与目标高度对账，不一致就补发：
+        宿主漏收消息、被其它消息覆盖、或 SPA 重挂载把高度打回初始值时都会自动纠正。 */
+  var lastSentHeight = 0, lastSentAt = 0;
+  function targetHeight(){
+    var avail = parseFloat((getComputedStyle(document.documentElement).getPropertyValue('--mp-panel-available-height') || '').trim());
+    var app = document.querySelector('.app');
+    var contentH = 0;
+    if (app) contentH = Math.ceil(Math.max(app.scrollHeight || 0, app.getBoundingClientRect().height || 0));
+    if (window.matchMedia && window.matchMedia('(max-width: 820px)').matches) {
+      return Math.min(4096, Math.max(320, contentH || 480));
     }
-    if (Math.abs(h - lastH) < 2) return;
-    lastH = h;
-    window.parent.postMessage({channel:'mp-plugin-bridge', version:1, type:'resize', height:h}, '*');
+    if (isFinite(avail) && avail > 200) {
+      return Math.min(4096, Math.max(320, Math.floor(avail)));
+    }
+    return 720;
+  }
+  function syncHeight(){
+    var target = targetHeight();
+    var applied = Math.round(window.innerHeight || 0);
+    var now = Date.now();
+    if (Math.abs(target - applied) < 2) return; // 宿主已按目标高度显示，无需重复上报
+    if (target === lastSentHeight && now - lastSentAt < 2000) return; // 同一目标最多每 2s 重试一次
+    lastSentHeight = target;
+    lastSentAt = now;
+    try {
+      window.parent.postMessage({channel:'mp-plugin-bridge', version:1, type:'resize', height: target}, '*');
+    } catch(e){}
   }
   function toast(msg, isErr){
     var t = document.getElementById('toast');
@@ -656,7 +670,7 @@ button,input,select,textarea{font-family:inherit}
       content.appendChild(card);
     });
     var main=document.getElementById('main'); main.scrollTop=0;
-    setTimeout(notifyResize, 20);
+    setTimeout(syncHeight, 20);
   }
   function openModal(e){
     editKey = e.k;
@@ -684,6 +698,7 @@ button,input,select,textarea{font-family:inherit}
       '<div class="rrow"><div class="rl">'+iconSvg('hourglass')+'<span>待定订阅</span></div><div class="rv">'+esc(ov.pending_count||0)+'</div></div>'+
       '<div class="rrow"><div class="rl">'+iconSvg('layers')+'<span>下载任务</span></div><div class="rv">'+esc(ov.monitored_torrents||0)+'</div></div>'+
       '<div class="rrow"><div class="rl">'+iconSvg('power')+'<span>已启用能力</span></div><div class="rv">'+esc(ov.enabled_capabilities||'0/9')+'</div></div>';
+    setTimeout(syncHeight, 20);
   }
   function load(){
     return api('/state','GET').then(function(res){
@@ -708,8 +723,7 @@ button,input,select,textarea{font-family:inherit}
     }).catch(function(e){ toast('运行失败：' + e.message, true); }).finally(function(){ btn.disabled=false; sp.textContent=old; });
   });
   document.getElementById('btn-close').addEventListener('click', function(){
-    try { if (window.mpPluginBridge && window.mpPluginBridge.navigate) { window.mpPluginBridge.navigate('/plugins'); return; } } catch(e){}
-    try { window.history.back(); } catch(e){}
+    callBridge('navigate', {to:'/plugins'}, 3000).catch(function(){ try { window.history.back(); } catch(e){} });
   });
   document.getElementById('modal-cancel').addEventListener('click', closeModal);
   document.getElementById('modal-ok').addEventListener('click', function(){
@@ -719,8 +733,14 @@ button,input,select,textarea{font-family:inherit}
   document.getElementById('overlay').addEventListener('click', function(ev){ if (ev.target === this) closeModal(); });
   document.addEventListener('click', function(){ document.querySelectorAll('.ms.open').forEach(function(o){ o.classList.remove('open'); }); });
   document.addEventListener('keydown', function(ev){ if (ev.key === 'Escape'){ closeModal(); document.querySelectorAll('.ms.open').forEach(function(o){ o.classList.remove('open'); }); } });
-  window.addEventListener('resize', function(){ setTimeout(notifyResize, 60); });
-  if (typeof ResizeObserver === 'function'){ try { new ResizeObserver(function(){ notifyResize(); }).observe(document.querySelector('.app')); } catch(e){} }
+  window.addEventListener('resize', function(){ setTimeout(syncHeight, 60); });
+  window.addEventListener('orientationchange', function(){ setTimeout(syncHeight, 120); });
+  window.addEventListener('pageshow', function(){ setTimeout(syncHeight, 30); });
+  window.addEventListener('focus', function(){ setTimeout(syncHeight, 30); });
+  document.addEventListener('visibilitychange', function(){ if (!document.hidden) setTimeout(syncHeight, 30); });
+  if (typeof ResizeObserver === 'function'){ try { new ResizeObserver(function(){ syncHeight(); }).observe(document.querySelector('.app')); } catch(e){} }
+  // 兜底对账：即使上面的所有事件都错过（宿主重挂载、消息被覆盖等），也会在 1s 内自动纠正到目标高度。
+  setInterval(function(){ if (!document.hidden) syncHeight(); }, 1000);
   function handshake(n){
     try { window.parent.postMessage({channel:'mp-plugin-bridge', version:1, type:'ready'}, '*'); } catch(e){}
     callBridge('getTheme', {}, 4000).then(function(r){ if (r) applyTheme(r); }).catch(function(){});
