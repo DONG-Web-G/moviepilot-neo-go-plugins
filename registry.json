@@ -18,7 +18,13 @@
           "size": 6336569,
           "sha256": "b446415b65476e45809870f5632e4ddeb9a73033ffb8471e37de78b1be4d7f94"
         }
-      }
+      },
+      "permissions": [
+        "config:read",
+        "config:write",
+        "kv:read",
+        "kv:write"
+      ]
     },
     {
       "id": "subscribe-assistant-enhanced",
@@ -35,7 +41,22 @@
           "size": 6204036,
           "sha256": "593530e206df3632f3ff6f9ff576df9d546d0629f181312afd936d196bf4033e"
         }
-      }
+      },
+      "permissions": [
+        "config:read",
+        "config:write",
+        "kv:read",
+        "kv:write",
+        "subscribe:read",
+        "subscribe:write",
+        "downloader:read",
+        "downloader:write",
+        "transfer:read",
+        "media:recognize",
+        "metadata:read",
+        "mediaserver:read",
+        "notify:send"
+      ]
     },
     {
       "id": "torrent-transfer",
@@ -52,7 +73,16 @@
           "size": 6183553,
           "sha256": "a5a2d12911c86956d418325651299ed6a9992e0b99f6649676770de674f7b291"
         }
-      }
+      },
+      "permissions": [
+        "config:read",
+        "config:write",
+        "kv:read",
+        "kv:write",
+        "downloader:read",
+        "downloader:write",
+        "notify:send"
+      ]
     },
     {
       "id": "MeowMsg",
@@ -69,7 +99,16 @@
           "size": 6720705,
           "sha256": "941ca311416b6e3f375432e78207b4791883b0c6afa26504a635f75058006b52"
         }
-      }
+      },
+      "permissions": [
+        "config:read",
+        "config:write",
+        "kv:read",
+        "kv:write",
+        "notify:read",
+        "notify:send",
+        "metadata:read"
+      ]
     }
   ]
 }
