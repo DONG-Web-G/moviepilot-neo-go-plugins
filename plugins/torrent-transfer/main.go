@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -111,7 +113,7 @@ func (p *Plugin) Manifest() pluginsdk.Manifest {
 		ID:               "TorrentTransfer",
 		StorageNamespace: "TorrentTransfer",
 		Name:             "自动转移做种",
-		Version:          "1.0.3",
+		Version:          "1.0.4",
 		Binary:           "torrenttransfer",
 	}
 }
@@ -386,7 +388,7 @@ func (p *Plugin) buildPanelState() webui.PanelState {
 		PluginID: "TorrentTransfer",
 		Title:    "自动转移做种",
 		Subtitle: "从源下载器（如 QB）筛选保种任务，经 /BT_backup 自动转移至目标下载器（如 TR）继续做种",
-		Version:  "1.0.3",
+		Version:  "1.0.4",
 		Enabled:  cfg.Enabled,
 		CanRun:   true,
 		KPIs: []webui.KPI{
@@ -452,8 +454,11 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("获取目标下载器种子失败: %w", err)
 	}
 	dstHashes := map[string]bool{}
+	dstSeedStates := map[string]torrentState{}
 	for _, t := range dstList {
-		dstHashes[strings.ToLower(strings.TrimSpace(t.Hash))] = true
+		h := strings.ToLower(strings.TrimSpace(t.Hash))
+		dstHashes[h] = true
+		dstSeedStates[h] = torrentState{progress: t.Progress, state: t.State}
 	}
 
 	incSet := toLowerSet(webui.SplitCSV(cfg.IncludeLabels))
@@ -467,7 +472,8 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		if t.Progress < 0.999 {
+		st := torrentState{progress: t.Progress, state: t.State}
+		if !st.readyToSeed() {
 			continue
 		}
 		if matchesExcludePath(t.SavePath, noPaths) {
@@ -485,13 +491,20 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 		}
 
 		// Already in target downloader
-		if dstHashes[strings.ToLower(strings.TrimSpace(t.Hash))] {
-			if cfg.DeleteDuplicate {
+		hashKey := strings.ToLower(strings.TrimSpace(t.Hash))
+		if dstHashes[hashKey] {
+			if target, ok := dstSeedStates[hashKey]; ok && target.readyToSeed() && cfg.DeleteDuplicate {
 				if derr := fromDL.DeleteTorrents(ctx, []string{t.Hash}, false); derr == nil {
 					dupRemoved++
-					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "已去重删除源", Detail: "目标下载器已存在"})
-					detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "♻️ 去重删源", "目标下载器已存在"})
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "已去重删除源", Detail: "目标下载器已存在且完整"})
+					detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "♻️ 去重删源", "目标下载器已存在且完整"})
+				} else {
+					failed++
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "去重删源失败", Detail: derr.Error()})
 				}
+			} else if !dstSeedStates[hashKey].readyToSeed() {
+				failed++
+				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "目标未就绪", Detail: "目标下载器存在但尚未完成校验"})
 			}
 			continue
 		}
@@ -527,9 +540,9 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 			}
 		}
 		tags := mergeTags(t.Tags, addTags)
-		if aerr := toDL.AddTorrent(ctx, downloader.AddOptions{
+		if aerr := p.addViaHostOrClient(ctx, host, cfg, toDL, downloader.AddOptions{
 			TorrentBytes: tBytes,
-			FileName:     t.Hash + ".torrent",
+			FileName:     hash + ".torrent",
 			SavePath:     savePath,
 			Tags:         tags,
 			Paused:       !cfg.AutoStart,
@@ -541,7 +554,8 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 			continue
 		}
 
-		dstHashes[strings.ToLower(strings.TrimSpace(t.Hash))] = true
+		dstHashes[hashKey] = true
+		dstSeedStates[hashKey] = torrentState{progress: 1, state: "seeding"}
 		transferred++
 		detail := "已转移至目标下载器"
 		if cfg.DeleteSource {
@@ -586,7 +600,9 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 				sb.WriteString(fmt.Sprintf("\n另有 **%d** 条记录未展开，详见插件「运行记录」。", len(detailRows)-15))
 			}
 		}
-		sb.WriteString(fmt.Sprintf("\n⏰ %s · 方向 `%s → %s`", nowStr, cfg.FromType, cfg.ToType))
+		fromLabel := chooseDownloaderLabel(cfg.FromDownloader, cfg.FromType)
+		toLabel := chooseDownloaderLabel(cfg.ToDownloader, cfg.ToType)
+		sb.WriteString(fmt.Sprintf("\n⏰ %s · 方向 `%s → %s`", nowStr, fromLabel, toLabel))
 		_, _ = host.SendMessage(ctx, pluginsdk.NotifyMessageRequest{
 			MType: "下载器",
 			Title: title,
@@ -660,6 +676,53 @@ func mergeTags(a, b []string) []string {
 		}
 	}
 	return out
+}
+
+type torrentState struct {
+	progress float64
+	state    string
+}
+
+func (s torrentState) readyToSeed() bool {
+	state := strings.ToLower(strings.TrimSpace(s.state))
+	return s.progress >= 0.999 && state != "error" && state != "missingfiles" && !strings.HasPrefix(state, "check")
+}
+
+func (p *Plugin) addViaHostOrClient(ctx context.Context, host *pluginsdk.HostClient, cfg Config, fallback interface {
+	AddTorrent(context.Context, downloader.AddOptions) error
+}, opts downloader.AddOptions) error {
+	if host == nil || cfg.ToDownloader == "" || cfg.ToDownloader == cfg.FromDownloader {
+		return fallback.AddTorrent(ctx, opts)
+	}
+	resp, err := host.AddTorrent(ctx, pluginsdk.AddTorrentRequest{
+		Downloader:    cfg.ToDownloader,
+		TorrentBase64: base64.StdEncoding.EncodeToString(opts.TorrentBytes),
+		FileName:      opts.FileName,
+		SavePath:      opts.SavePath,
+		Tags:          opts.Tags,
+		Paused:        opts.Paused,
+		SkipChecking:  opts.SkipChecking,
+	})
+	if err != nil {
+		return err
+	}
+	if resp != nil && !resp.Success && !resp.AlreadyExists {
+		return fmt.Errorf("宿主添加种子失败: %s", resp.Message)
+	}
+	if resp != nil && resp.Unconfirmed {
+		return errors.New("宿主未确认新任务归属，请人工检查")
+	}
+	return nil
+}
+
+func chooseDownloaderLabel(name, typ string) string {
+	if strings.TrimSpace(name) != "" {
+		return strings.TrimSpace(name)
+	}
+	if strings.TrimSpace(typ) != "" {
+		return strings.TrimSpace(typ)
+	}
+	return "未知下载器"
 }
 
 func validTorrentHash(s string) bool {
