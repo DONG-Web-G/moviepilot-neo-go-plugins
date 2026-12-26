@@ -12,13 +12,13 @@ import (
 	"time"
 
 	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
-	"github.com/ShowMak3r19/MoviePilot-Plugins/plugins.go/internal/downloader"
-	"github.com/ShowMak3r19/MoviePilot-Plugins/plugins.go/internal/webui"
+	"github.com/DONG-Web-G/moviepilot-neo-go-plugins/torrent-transfer/internal/downloader"
+	"github.com/DONG-Web-G/moviepilot-neo-go-plugins/torrent-transfer/internal/webui"
 )
 
 const (
-	kvHistoryKey = "history"
-	maxHistory   = 350
+	kvHistoryKey    = "history"
+	maxHistory      = 350
 	maxTorrentBytes = 10 << 20
 )
 
@@ -29,13 +29,13 @@ type Config struct {
 	FromDownloader     string `json:"from_downloader"`
 	ToDownloader       string `json:"to_downloader"`
 	FromType           string `json:"from_type"` // legacy fallback
-	ToType             string `json:"to_type"` // legacy fallback
+	ToType             string `json:"to_type"`   // legacy fallback
 	FromHost           string `json:"from_host"` // legacy fallback
-	ToHost             string `json:"to_host"` // legacy fallback
+	ToHost             string `json:"to_host"`   // legacy fallback
 	FromUser           string `json:"from_user"` // legacy fallback
 	FromPass           string `json:"from_pass"` // legacy fallback
-	ToUser             string `json:"to_user"` // legacy fallback
-	ToPass             string `json:"to_pass"` // legacy fallback
+	ToUser             string `json:"to_user"`   // legacy fallback
+	ToPass             string `json:"to_pass"`   // legacy fallback
 	FromTorrentPath    string `json:"fromtorrentpath"`
 	FromPath           string `json:"frompath"`
 	ToPath             string `json:"topath"`
@@ -69,7 +69,7 @@ type Plugin struct {
 
 var (
 	_ pluginsdk.Plugin              = (*Plugin)(nil)
-	_ pluginsdk.UISchemaPlugin = (*Plugin)(nil)
+	_ pluginsdk.UISchemaPlugin      = (*Plugin)(nil)
 	_ pluginsdk.HTTPProxyPlugin     = (*Plugin)(nil)
 	_ pluginsdk.CronPlugin          = (*Plugin)(nil)
 	_ pluginsdk.RuntimeStatusPlugin = (*Plugin)(nil)
@@ -327,13 +327,13 @@ func (p *Plugin) ServeProxyHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Plugin) clearHistory(ctx context.Context) {
-		p.mu.Lock()
-		p.history = nil
-		host := p.host
-		p.mu.Unlock()
-		if host != nil {
-			_ = host.KVSet(ctx, kvHistoryKey, []HistoryItem{})
-		}
+	p.mu.Lock()
+	p.history = nil
+	host := p.host
+	p.mu.Unlock()
+	if host != nil {
+		_ = host.KVSet(ctx, kvHistoryKey, []HistoryItem{})
+	}
 }
 
 func (p *Plugin) UISchema(_ context.Context) (*pluginsdk.UISchema, error) {
@@ -345,10 +345,21 @@ func (p *Plugin) serveState(w http.ResponseWriter) {
 }
 
 func downloaderOptions(host *pluginsdk.HostClient) []webui.SelectOption {
-	if host == nil { return nil }
-	list, err := host.ListDownloaders(context.Background()); if err != nil { return nil }
+	if host == nil {
+		return nil
+	}
+	list, err := host.ListDownloaders(context.Background())
+	if err != nil {
+		return nil
+	}
 	out := make([]webui.SelectOption, 0, len(list))
-	for _, d := range list { label := d.Name; if label == "" { label = d.Type }; out = append(out, webui.SelectOption{Label: label, Value: d.Name}) }
+	for _, d := range list {
+		label := d.Name
+		if label == "" {
+			label = d.Type
+		}
+		out = append(out, webui.SelectOption{Label: label, Value: d.Name})
+	}
 	return out
 }
 
@@ -396,7 +407,7 @@ func (p *Plugin) buildPanelState() webui.PanelState {
 			{Key: "includelabels", Label: "包含标签（逗号分隔）", Type: "text", Default: "保种"},
 			{Key: "nolabels", Label: "排除标签（逗号分隔）", Type: "text", Default: "MOVIEPILOT"},
 			{Key: "add_torrent_tags", Label: "目标添加标签", Type: "text", Default: "转移做种"},
-				{Key: "from_downloader", Label: "源下载器", Type: "select", Default: "", Options: downloaderOptions(host)},
+			{Key: "from_downloader", Label: "源下载器", Type: "select", Default: "", Options: downloaderOptions(host)},
 			{Key: "to_downloader", Label: "目标下载器", Type: "select", Default: "", Options: downloaderOptions(host)},
 			{Key: "frompath", Label: "源路径替换前缀（可选）", Type: "text"},
 			{Key: "topath", Label: "目标路径替换前缀（可选）", Type: "text"},
@@ -610,13 +621,21 @@ func toLowerSet(items []string) map[string]bool {
 }
 
 func hasAnyTag(tags []string, set map[string]bool) bool {
-	for _, t := range tags { if set[strings.ToLower(strings.TrimSpace(t))] { return true } }
+	for _, t := range tags {
+		if set[strings.ToLower(strings.TrimSpace(t))] {
+			return true
+		}
+	}
 	return false
 }
 
 func hasAllTags(tags []string, set map[string]bool) bool {
 	seen := toLowerSet(tags)
-	for tag := range set { if !seen[tag] { return false } }
+	for tag := range set {
+		if !seen[tag] {
+			return false
+		}
+	}
 	return true
 }
 
@@ -644,8 +663,14 @@ func mergeTags(a, b []string) []string {
 }
 
 func validTorrentHash(s string) bool {
-	if len(s) != 40 && len(s) != 64 { return false }
-	for _, r := range s { if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) { return false } }
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for _, r := range s {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+			return false
+		}
+	}
 	return true
 }
 
