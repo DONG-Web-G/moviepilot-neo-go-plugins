@@ -70,8 +70,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz",
-          "size": 6559331,
-          "sha256": "0a21787e899739410fd843798755bb051c84fb676e7d8d2d5b6fed624e73ff30"
+          "size": 6559318,
+          "sha256": "2a0a097c4d6b707db782eb5b4a2ebac74205972454a1422a00d6957a66ccc9d5"
         }
       },
       "permissions": [
