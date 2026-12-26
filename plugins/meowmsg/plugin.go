@@ -19,7 +19,7 @@ import (
 const (
 	manifestID  = "MeowMsg"
 	pluginTitle = "MeoW消息通知"
-	pluginVer   = "1.0.2"
+	pluginVer   = "1.0.3"
 )
 
 // hostAPI 是本插件实际使用的 HostClient 能力子集；*pluginsdk.HostClient 天然实现该接口。
@@ -519,7 +519,7 @@ func testInput(cfg Config, now time.Time) RenderInput {
 	pairs := [][2]string{
 		{"类别", "电视剧 · 国漫"},
 		{"体量", "2.8 GB · 1 个文件"},
-		{"排版", fmt.Sprintf("%d px · 宽度 %d%%", cfg.BodyFontSize, cfg.RichWidth)},
+		{"排版", fmt.Sprintf("%d px · 宽度 %d%% · 移动端自动适配", cfg.BodyFontSize, cfg.RichWidth)},
 		{"状态", "已整理到媒体库"},
 	}
 	lines := []string{

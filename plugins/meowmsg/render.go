@@ -339,11 +339,11 @@ func cardCSS(cfg Config, layout string, hasPicture bool, markup string, actions 
 	fontVW := float64(cfg.BodyFontSize) * float64(cfg.RichWidth) / float64(cfg.CardWidth)
 	var b strings.Builder
 	b.WriteString("html{overflow-x:hidden}body{margin:0}")
-	b.WriteString(".c{width:" + strconv.Itoa(cfg.RichWidth) + "%;margin:0 auto;font:" + fmtFloat(fontVW) + "vw/" + fmtFloat(lineHeightFactor) + " -apple-system,'PingFang SC','Microsoft YaHei',sans-serif;color:#222;overflow-wrap:anywhere;word-break:break-word}")
+	b.WriteString(".c{width:" + strconv.Itoa(cfg.RichWidth) + "%;max-width:" + strconv.Itoa(cfg.CardWidth) + "px;margin:0 auto;font:" + fmtFloat(fontVW) + "vw/" + fmtFloat(lineHeightFactor) + " -apple-system,'PingFang SC','Microsoft YaHei',sans-serif;color:#222;overflow-wrap:anywhere;word-break:break-word}")
 	b.WriteString(".s{white-space:" + map[bool]string{true: "normal", false: "pre-wrap"}[compact] + "}")
 	if hasPicture {
 		if layout == "portrait" {
-			b.WriteString(".r{display:flex;align-items:flex-start;gap:.7em}.r .p{width:7.4em;aspect-ratio:2/3;object-fit:cover;height:auto;border-radius:.4em;flex:none}.r .t{flex:1;min-width:0}")
+			b.WriteString(".r{display:flex;align-items:flex-start;gap:.75em}.r .p{width:7.9em;aspect-ratio:2/3;object-fit:cover;height:auto;border-radius:.5em;flex:none}.r .t{flex:1;min-width:0}")
 		} else if layout == "landscape" {
 			b.WriteString(".p{display:block;width:100%;max-height:15em;object-fit:cover;border-radius:.5em;margin:0 0 .6em}")
 		}
@@ -441,7 +441,7 @@ func estimateCardHeight(cfg Config, layout, markup string, actions []CardAction)
 	pad := em * 0.7
 
 	portrait := layout == "portrait"
-	posterW := 7.4 * em
+	posterW := 7.9 * em
 	posterH := posterW * 1.5
 	gap := 0.75 * em
 	textW := cardW

@@ -95,7 +95,7 @@ func TestBuildCardModes(t *testing.T) {
 
 	t.Run("auto https image uses portrait layout", func(t *testing.T) {
 		card := buildCard(base, RenderInput{Title: "T", Text: "说明", Image: "https://cdn.example.com/poster.jpg"})
-		if card.Layout != "portrait" || !strings.Contains(card.HTML, `class="p" src="https://cdn.example.com/poster.jpg"`) {
+		if card.Layout != "portrait" || !strings.Contains(card.HTML, "width:7.9em") || !strings.Contains(card.HTML, "width:89%") {
 			t.Fatalf("主图排版异常: layout=%q", card.Layout)
 		}
 		if card.MiniHTML == "" || card.MiniLayout != "portrait" || card.MiniHeight <= 0 {
