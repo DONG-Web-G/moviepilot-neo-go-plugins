@@ -351,20 +351,29 @@ func (p *Plugin) clearAllOwnedPending(ctx context.Context, cfg Config, sub *Subs
 	return dbChanged || task.State == "P", nil
 }
 
-func (p *Plugin) clearPendingForPause(ctx context.Context, subID int64, reason string) bool {
-	if subID <= 0 {
+func (p *Plugin) clearPendingForPause(ctx context.Context, cfg Config, sub *SubscribeRecord, reason string) bool {
+	if sub == nil || sub.ID <= 0 {
 		return false
 	}
-	sid := strconv.FormatInt(subID, 10)
+	sid := strconv.FormatInt(sub.ID, 10)
+	task, ok := p.store.GetSubscribeTask(ctx, sub.ID)
+	if !ok {
+		return false
+	}
+	sources := normalizePendingSources(task)
+	if task.State != "P" && len(sources) == 0 {
+		return false
+	}
+	// MP-Go adaptation: pending is implemented by locking total_episode + [待定] note instead of DB state P.
+	// Restore that protection before pause takes over, otherwise the locked total and note tag survive resume.
+	restored := true
+	if _, err := p.releaseMPGoPendingProtection(ctx, cfg, sub, 0, &task); err != nil {
+		restored = false
+	}
 	nowSec := float64(p.now().Unix())
-	cleared := false
 	_ = p.store.UpdateSubscribes(ctx, func(m map[string]SubscribeTask) bool {
 		t, ok := m[sid]
 		if !ok {
-			return false
-		}
-		sources := normalizePendingSources(t)
-		if t.State != "P" && len(sources) == 0 {
 			return false
 		}
 		t.PendingSources = map[string]PendingSourceEntry{}
@@ -373,11 +382,14 @@ func (p *Plugin) clearPendingForPause(ctx context.Context, subID int64, reason s
 		t.Reason = reason
 		t.Since = 0
 		t.ExitAt = nowSec
-		cleared = true
+		t.UnindexedPending = false
+		if restored {
+			t.LockedTotal = 0
+		}
 		m[sid] = t
 		return true
 	})
-	return cleared
+	return true
 }
 
 // ==================== 2. PauseManager (pause/manager.py) ====================
@@ -510,7 +522,7 @@ func (p *Plugin) pauseSubscribe(ctx context.Context, cfg Config, sub *SubscribeR
 	}
 	isRefresh := current != nil && current.Reason == rec.Reason
 
-	p.clearPendingForPause(ctx, sub.ID, "订阅暂停覆盖待定")
+	p.clearPendingForPause(ctx, cfg, sub, "订阅暂停覆盖待定")
 
 	sid := strconv.FormatInt(sub.ID, 10)
 	since := rec.Since
@@ -1199,6 +1211,10 @@ func (p *Plugin) tryEnterPendingFromJudge(ctx context.Context, cfg Config, sub *
 
 	if !shouldPend {
 		return LifecycleResult{}
+	}
+	// 新增态（N）进入待定前先调度一次延迟补搜，保证首轮搜索在待定归属写入前排队（对齐上游 enter_pending_from_judge）。
+	if strings.EqualFold(strings.TrimSpace(sub.State), "N") {
+		p.scheduleDelayedSubscribeSearch(sub.ID, "新增待定处理")
 	}
 	tmdbEps := len(eps)
 	if cnt, ok := getTVSeasonEpisodeCount(mi, subscribeSeason(sub), eps); ok && cnt > tmdbEps {

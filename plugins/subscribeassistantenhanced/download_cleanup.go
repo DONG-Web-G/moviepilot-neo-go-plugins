@@ -587,8 +587,22 @@ func (p *Plugin) evaluateTorrentState(ctx context.Context, cfg Config, info Norm
 		})
 	}
 
-	reasonDetail := fmt.Sprintf("有效观察 %.0f 分钟内进度增长 %.1f%%（< %d%%，当前 %.1f%%，连续第 %d/%d 次）",
-		effectiveElapsed/60.0, diffPct, cfg.DownloadProgressThreshold, info.Progress*100.0, failCount, retryLimit)
+	// get_timeout_reason: 下载时长、排队宽限、超时窗口内进度增长、连续低进度次数（对齐上游 DownloadMonitor.get_timeout_reason）
+	startedAt := task.Time
+	if startedAt <= 0 {
+		startedAt = task.BaselineAt
+	}
+	if startedAt <= 0 {
+		startedAt = nowSec
+	}
+	downloadHours := maxFloat(0, nowSec-startedAt) / 3600.0
+	timeoutHours := timeoutSec / 3600.0
+	queueGraceText := ""
+	if queueGrace > 0 {
+		queueGraceText = fmt.Sprintf("排队宽限 %.2f/%g 小时，", queueGrace/3600.0, maxQueueGrace/3600.0)
+	}
+	reasonDetail := fmt.Sprintf("订阅种子，下载时长 %.2f 小时，%s超时窗口 %g 小时内进度增长 %.2f%%，低于 %g%%（低进度删除 %d/%d 次）",
+		downloadHours, queueGraceText, timeoutHours, diffPct, float64(cfg.DownloadProgressThreshold), failCount, retryLimit)
 
 	// 11. Manual review vs Timeout deletion
 	if failCount >= retryLimit {
@@ -873,7 +887,7 @@ func (p *Plugin) handleTorrentDeleted(
 	// 6. Schedule delayed supplement search
 	delaySec := 0.0
 	if searchEnabled && sub != nil && sub.ID > 0 {
-		delaySec = p.scheduleDelayedSubscribeSearch(sub.ID, "种子删除补搜")
+		delaySec = p.scheduleDelayedSubscribeSearch(sub.ID, "种子删除处理")
 	}
 
 	// 7. Record audit & send NOTICE_DOWNLOAD
@@ -1141,7 +1155,7 @@ func (p *Plugin) handleTransferStageHistoryCleanup(ctx context.Context, cfg Conf
 			if snap.Time <= 0 || nowSec-snap.Time > cleanupSnapshotTTLSeconds {
 				continue
 			}
-			// Partial episode consumption vs whole snapshot
+			// Partial episode consumption vs whole snapshot (mirrors _consume_clear_history_task)
 			if (snap.Scene == "normal" || snap.Scene == "best_version_episode") && len(eventEps) > 0 {
 				var consumed, remaining []TransferHistoryEntry
 				for _, h := range snap.Histories {
@@ -1151,13 +1165,48 @@ func (p *Plugin) handleTransferStageHistoryCleanup(ctx context.Context, cfg Conf
 						remaining = append(remaining, h)
 					}
 				}
-				if len(consumed) > 0 && len(remaining) > 0 {
+				if len(consumed) > 0 {
 					claimed = snap
 					claimed.Histories = consumed
-					claimed.TargetEpisodes = eventEps
-					snap.Histories = remaining
-					m[k] = snap
+					eventEpSet := intSliceToSet(eventEps)
+					var consumedTarget []int
+					for _, ep := range snap.TargetEpisodes {
+						if eventEpSet[ep] {
+							consumedTarget = append(consumedTarget, ep)
+						}
+					}
+					if len(consumedTarget) == 0 {
+						consumedTarget = append([]int(nil), eventEps...)
+						sort.Ints(consumedTarget)
+					}
+					claimed.TargetEpisodes = consumedTarget
 					claimedKey = k
+					if len(remaining) > 0 {
+						remainingSet := map[int]bool{}
+						for _, h := range remaining {
+							for _, ep := range parseHistoryEpisodes(h.Episodes) {
+								remainingSet[ep] = true
+							}
+						}
+						var remainingTarget []int
+						if len(snap.TargetEpisodes) > 0 {
+							for _, ep := range snap.TargetEpisodes {
+								if remainingSet[ep] {
+									remainingTarget = append(remainingTarget, ep)
+								}
+							}
+						} else {
+							for ep := range remainingSet {
+								remainingTarget = append(remainingTarget, ep)
+							}
+							sort.Ints(remainingTarget)
+						}
+						snap.Histories = remaining
+						snap.TargetEpisodes = remainingTarget
+						m[k] = snap
+					} else {
+						delete(m, k)
+					}
 					found = true
 					return true
 				}
@@ -1265,6 +1314,16 @@ func cleanupExpiredHistorySnapshots(ctx context.Context, store *TaskStore, now t
 		return changed
 	})
 	return removed
+}
+
+// manualReviewTitleReason mirrors SubscriptionCleanup._manual_review_title_reason:
+// 将“订阅种子，…”改写为“订阅种子，下载连续超时，…”，其余前加“下载连续超时，”。
+func manualReviewTitleReason(reasonDetail string) string {
+	const prefix = "订阅种子，"
+	if strings.HasPrefix(reasonDetail, prefix) {
+		return prefix + "下载连续超时，" + strings.TrimPrefix(reasonDetail, prefix)
+	}
+	return "下载连续超时，" + reasonDetail
 }
 
 func downloadReasonLabel(reason string) string {

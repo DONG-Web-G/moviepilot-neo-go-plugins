@@ -544,6 +544,7 @@ type secondaryRouteResult struct {
 	Status   string // recognized | empty | failed | skipped
 	TMDBID   int
 	DoubanID string
+	Failure  string
 }
 
 type lruEntry struct {
@@ -579,10 +580,7 @@ func (c *boundedLRU) Get(key string) (secondaryRouteResult, bool) {
 	return secondaryRouteResult{}, false
 }
 
-func (c *boundedLRU) PutPositive(key string, val secondaryRouteResult) {
-	if val.Status != "recognized" {
-		return // never cache negative/transient failures
-	}
+func (c *boundedLRU) Put(key string, val secondaryRouteResult) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if el, ok := c.items[key]; ok {
@@ -632,7 +630,7 @@ func (g *RecognitionGuard) ShouldNotifyRateLimited(subID int64, dec RecognitionD
 	if exp, ok := g.notifyUntil[key]; ok && exp > nowSec {
 		return false
 	}
-	g.notifyUntil[key] = nowSec + float64(max(60, intervalSec))
+	g.notifyUntil[key] = nowSec + float64(max(1, intervalSec))
 	return true
 }
 
@@ -661,12 +659,32 @@ func (g *RecognitionGuard) runSecondaryDualRoute(ctx context.Context, cfg Config
 		return secondaryRouteResult{Status: "skipped"}
 	}
 	mt := firstNonEmpty(cand.MediaType, resolveSubscribeMediaType(sub))
+	year := cand.Year
+	if year <= 0 {
+		if n, err := strconv.Atoi(strings.TrimSpace(sub.Year)); err == nil {
+			year = n
+		}
+	}
+	season := subscribeSeasonInt(sub)
+	if cand.Season != nil {
+		season = *cand.Season
+	}
+	var customWords []string
+	for _, line := range strings.Split(strings.ReplaceAll(sub.CustomWords, "\r\n", "\n"), "\n") {
+		if t := strings.TrimSpace(line); t != "" {
+			customWords = append(customWords, t)
+		}
+	}
 	runRoute := func(route, title, subtitle string) secondaryRouteResult {
 		rawKey := strings.Join([]string{
 			"v2", strconv.FormatInt(sub.ID, 10), route,
 			strings.Join(strings.Fields(title), " "),
 			strings.Join(strings.Fields(subtitle), " "),
+			strings.Join(customWords, "\n"),
 			mt,
+			strconv.Itoa(year),
+			strconv.Itoa(season),
+			subscribeEpisodeGroup(sub),
 		}, "\n")
 		sum := sha1.Sum([]byte(rawKey))
 		ck := hex.EncodeToString(sum[:])
@@ -675,29 +693,46 @@ func (g *RecognitionGuard) runSecondaryDualRoute(ctx context.Context, cfg Config
 		}
 		mi, err := g.api.RecognizeTitle(ctx, title, subtitle, mt)
 		if err != nil {
-			return secondaryRouteResult{Status: "failed"}
+			res := secondaryRouteResult{Status: "failed", Failure: RedactAuditText(err.Error())}
+			g.cache.Put(ck, res)
+			return res
 		}
 		if mi == nil || (mi.TMDBID <= 0 && mi.DoubanID == "") {
-			return secondaryRouteResult{Status: "empty"}
+			res := secondaryRouteResult{Status: "empty"}
+			g.cache.Put(ck, res)
+			return res
 		}
 		res := secondaryRouteResult{Status: "recognized", TMDBID: mi.TMDBID, DoubanID: mi.DoubanID}
-		g.cache.PutPositive(ck, res)
+		g.cache.Put(ck, res)
 		return res
 	}
 
-	r1 := runRoute("title", cand.Title, cand.Description)
-	var recognized []secondaryRouteResult
-	if r1.Status == "recognized" {
-		recognized = append(recognized, r1)
+	routes := []secondaryRouteResult{runRoute("title", cand.Title, cand.Description)}
+	subtitle := cand.Description
+	if strings.TrimSpace(subtitle) == "" {
+		routes = append(routes, secondaryRouteResult{Status: "skipped"})
+	} else {
+		promoted, _ := sanitizePromotedSubtitle(subtitle)
+		parts := make([]string, 0, 2)
+		if cand.Title != "" {
+			parts = append(parts, cand.Title)
+		}
+		if promoted != "" {
+			parts = append(parts, promoted)
+		}
+		routeTitle := strings.TrimSpace(strings.Join(parts, " "))
+		if promoted == "" || normalizeRouteText(routeTitle) == normalizeRouteText(cand.Title) {
+			routes = append(routes, secondaryRouteResult{Status: "skipped"})
+		} else {
+			// title_subtitle 路由保留原始副标题作为 route_subtitle（对齐上游 _run_title_subtitle_route）
+			routes = append(routes, runRoute("title_subtitle", routeTitle, subtitle))
+		}
 	}
-	if strings.TrimSpace(cand.Description) != "" {
-		promoted, _ := sanitizePromotedSubtitle(cand.Description)
-		combined := strings.TrimSpace(cand.Title + " " + promoted)
-		if promoted != "" && strings.Join(strings.Fields(combined), " ") != strings.Join(strings.Fields(cand.Title), " ") {
-			r2 := runRoute("title_subtitle", combined, "")
-			if r2.Status == "recognized" {
-				recognized = append(recognized, r2)
-			}
+
+	var recognized []secondaryRouteResult
+	for _, r := range routes {
+		if r.Status == "recognized" {
+			recognized = append(recognized, r)
 		}
 	}
 	if len(recognized) > 0 {
@@ -709,10 +744,25 @@ func (g *RecognitionGuard) runSecondaryDualRoute(ctx context.Context, cfg Config
 		}
 		return recognized[0]
 	}
-	if r1.Status == "failed" {
-		return r1
+	var failures []string
+	for _, r := range routes {
+		if r.Status == "failed" && r.Failure != "" {
+			failures = append(failures, r.Failure)
+		}
 	}
-	return secondaryRouteResult{Status: "empty"}
+	if len(failures) > 0 {
+		return secondaryRouteResult{Status: "failed", Failure: strings.Join(failures, "; ")}
+	}
+	for _, r := range routes {
+		if r.Status == "empty" {
+			return secondaryRouteResult{Status: "empty"}
+		}
+	}
+	return secondaryRouteResult{Status: "not_run"}
+}
+
+func normalizeRouteText(value string) string {
+	return strings.Join(strings.Fields(value), " ")
 }
 
 // EvaluateSingle executes the full 9-step heuristic pipeline for a candidate.
@@ -807,23 +857,26 @@ func (g *RecognitionGuard) decideEnabled(ctx context.Context, cfg Config, st Rec
 			(sub.DoubanID != "" && (cand.ExplicitDoubanID == sub.DoubanID || cand.RecognizedDoubanID == sub.DoubanID)))
 
 	hardVeto := func(code, reason string) RecognitionDecision {
-		if allowMatch != "" && code != "user_hard_block" {
-			reason += "，allow 关键字仅作为抵消证据"
-		}
 		return RecognitionDecision{Action: "block", FinalAction: "block", Code: code, Reason: reason, Risk: "hard_block"}
 	}
 
 	// Step 1: hard_block keyword
 	if hb := st.MatchFirst("hard_block", text); hb != "" {
-		return hardVeto("user_hard_block", fmt.Sprintf("命中强黑名单关键字「%s」", hb))
+		return hardVeto("user_hard_block", "命中 hard_block 关键字")
 	}
 
-	// Step 2: Explicit ID mismatch
+	// Step 2: Explicit ID mismatch（allow 关键字仅作为抵消证据）
+	idMismatchReason := func(reason string) string {
+		if allowMatch != "" {
+			return reason + "，allow 关键字仅作为抵消证据"
+		}
+		return reason
+	}
 	if sub.TMDBID > 0 && cand.ExplicitTMDBID > 0 && cand.ExplicitTMDBID != sub.TMDBID {
-		return hardVeto("tmdb_id_mismatch", fmt.Sprintf("显式 TMDB ID(%d) 与订阅目标(%d)不一致", cand.ExplicitTMDBID, sub.TMDBID))
+		return hardVeto("tmdb_id_mismatch", idMismatchReason(fmt.Sprintf("候选显式 TMDB ID %d 与订阅目标 %d 不一致", cand.ExplicitTMDBID, sub.TMDBID)))
 	}
 	if sub.DoubanID != "" && cand.ExplicitDoubanID != "" && cand.ExplicitDoubanID != sub.DoubanID {
-		return hardVeto("douban_id_mismatch", fmt.Sprintf("显式豆瓣 ID(%s) 与订阅目标(%s)不一致", cand.ExplicitDoubanID, sub.DoubanID))
+		return hardVeto("douban_id_mismatch", idMismatchReason(fmt.Sprintf("候选显式豆瓣 ID %s 与订阅目标 %s 不一致", cand.ExplicitDoubanID, sub.DoubanID)))
 	}
 
 	// Step 3: Target range check
@@ -855,7 +908,7 @@ func (g *RecognitionGuard) decideEnabled(ctx context.Context, cfg Config, st Rec
 		} else if len(targetEps) > 0 {
 			// Season conflict
 			if targetSeason != nil && cand.Season != nil && !(*targetSeason == 0 && cand.SeasonKind == "special") && *targetSeason != *cand.Season {
-				return hardVeto("target_range_not_covered", fmt.Sprintf("候选季 S%d 与订阅目标季 S%d 不一致", *cand.Season, *targetSeason))
+				return hardVeto("target_range_not_covered", "候选季与订阅目标季不一致")
 			}
 			if len(cand.Episodes) > 0 {
 				isSpecialOverlap := targetSeason != nil && *targetSeason == 0 && cand.SeasonKind == "special" && intsIntersect(targetEps, cand.Episodes)
@@ -887,7 +940,7 @@ func (g *RecognitionGuard) decideEnabled(ctx context.Context, cfg Config, st Rec
 			}
 		}
 		if liveHit != "" {
-			return hardVeto("animation_live_action_conflict", fmt.Sprintf("动画目标命中真人实拍词「%s」", liveHit))
+			return hardVeto("animation_live_action_conflict", fmt.Sprintf("动画目标命中真人实拍信号：%s", liveHit))
 		}
 	}
 
@@ -903,10 +956,10 @@ func (g *RecognitionGuard) decideEnabled(ctx context.Context, cfg Config, st Rec
 		}
 	}
 	if mt == MediaTypeTV && movieHit != "" && !epSignal {
-		return hardVeto("series_movie_conflict", fmt.Sprintf("剧集目标命中电影/剧场版信号「%s」且无分集标识", movieHit))
+		return hardVeto("series_movie_conflict", fmt.Sprintf("剧集目标命中电影版资源信号：%s", movieHit))
 	}
 	if mt == MediaTypeMovie && !trustedSame && epSignal {
-		return hardVeto("movie_series_conflict", "电影目标命中剧集分集标识")
+		return hardVeto("movie_series_conflict", "电影目标命中剧集资源信号")
 	}
 
 	// Step 6: Trusted same identity fast allow
@@ -919,16 +972,20 @@ func (g *RecognitionGuard) decideEnabled(ctx context.Context, cfg Config, st Rec
 	if blk := st.MatchFirst("block", text); blk != "" {
 		act := st.ActionFor("user_block")
 		softEvidence = append(softEvidence, RecognitionDecision{
-			Action: act, FinalAction: act, Code: "user_block", Reason: fmt.Sprintf("命中黑名单关键字「%s」", blk),
+			Action: act, FinalAction: act, Code: "user_block", Reason: "命中 block 关键字",
 		})
 	}
 	// 7c: Secondary dual-route recognition
 	sec := g.runSecondaryDualRoute(ctx, cfg, sub, cand)
 	switch sec.Status {
 	case "failed":
+		failReason := "二次识别失败，按 fail-open 放行"
+		if sec.Failure != "" {
+			failReason = fmt.Sprintf("%s：%s", failReason, sec.Failure)
+		}
 		softEvidence = append(softEvidence, RecognitionDecision{
 			Action: "fail_open", FinalAction: "fail_open", Code: "secondary_recognition_fail_open",
-			Reason: "二次识别失败，按 fail-open 放行", Risk: "fail_open",
+			Reason: failReason, Risk: "fail_open",
 		})
 	case "empty":
 		softEvidence = append(softEvidence, RecognitionDecision{
@@ -956,7 +1013,7 @@ func (g *RecognitionGuard) decideEnabled(ctx context.Context, cfg Config, st Rec
 				act := st.ActionFor("secondary_identity_conflict")
 				softEvidence = append(softEvidence, RecognitionDecision{
 					Action: act, FinalAction: act, Code: "secondary_identity_conflict",
-					Reason: fmt.Sprintf("二次识别结果(TMDB:%d)与订阅目标(TMDB:%d)不一致", sec.TMDBID, sub.TMDBID),
+					Reason: "二次识别结果与订阅目标不一致",
 				})
 			}
 		}

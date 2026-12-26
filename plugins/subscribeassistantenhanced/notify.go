@@ -438,8 +438,12 @@ func (p *Plugin) notifyBestVersion(ctx context.Context, sub *SubscribeRecord, mi
 func (p *Plugin) notifyDownloadEvent(ctx context.Context, sub *SubscribeRecord, task *TorrentTask, reason, reasonDetail string, searchDelaySec float64, ignoreHours int) {
 	var title, action, followUp string
 	if reason == "timeout_manual_review" {
+		titleReason := downloadReasonLabel(reason)
+		if strings.TrimSpace(reasonDetail) != "" {
+			titleReason = manualReviewTitleReason(reasonDetail)
+		}
 		title = fmt.Sprintf("⚠️ %s %s，已保留当前种子，%d 小时内不再自动删除",
-			formatSubscribe(sub), nonEmptyOr(reasonDetail, downloadReasonLabel(reason)), ignoreHours)
+			formatSubscribe(sub), titleReason, ignoreHours)
 		action = fmt.Sprintf("已保留当前种子，%d 小时内不再自动删除", ignoreHours)
 		followUp = "请手动判断"
 	} else {

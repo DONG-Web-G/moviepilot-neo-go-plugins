@@ -328,6 +328,37 @@ func evalCadenceExpired(scope SeasonScope, cfg Config, today time.Time) bool {
 
 // ==================== 4. Volatility Tracker (Signal F, engine/volatility.py) ====================
 
+// ensureVolatilityChangeState rebuilds persisted change state from legacy sample lists
+// (mirrors volatility._ensure_change_state), so old entries keep their unstable window after upgrade.
+func ensureVolatilityChangeState(entry *VolatilityEntry, windowSec float64) {
+	if entry == nil || entry.LastTotal > 0 || len(entry.Records) == 0 {
+		return
+	}
+	entry.LastTotal = entry.Records[len(entry.Records)-1].Total
+	var lastChangedAt float64
+	prev := entry.Records[0].Total
+	before, after := 0, 0
+	for _, r := range entry.Records[1:] {
+		if r.Total != prev {
+			lastChangedAt = r.TS
+			before, after = prev, r.Total
+		}
+		prev = r.Total
+	}
+	if lastChangedAt <= 0 {
+		return
+	}
+	entry.LastTotalChangedAt = lastChangedAt
+	entry.UnstableUntil = lastChangedAt + windowSec
+	entry.LastTotalBeforeChange = before
+	entry.LastTotalAfterChange = after
+	if after < before {
+		entry.LastTotalChangeDirection = "down"
+	} else {
+		entry.LastTotalChangeDirection = "up"
+	}
+}
+
 func recordVolatility(ctx context.Context, store *TaskStore, total int, sub *SubscribeRecord, windowSec float64, now float64) {
 	if total <= 0 || sub == nil || sub.ID <= 0 || store == nil {
 		return
@@ -349,13 +380,11 @@ func recordVolatility(ctx context.Context, store *TaskStore, total int, sub *Sub
 			}
 		}
 		entry.Records = cleaned
+		ensureVolatilityChangeState(&entry, windowSec)
 		if entry.LastTotalChangedAt > 0 {
 			entry.UnstableUntil = entry.LastTotalChangedAt + windowSec
 		}
 		lastTotal := entry.LastTotal
-		if lastTotal <= 0 && len(entry.Records) > 0 {
-			lastTotal = entry.Records[len(entry.Records)-1].Total
-		}
 		if lastTotal > 0 && lastTotal != total {
 			entry.LastTotalChangedAt = now
 			entry.UnstableUntil = now + windowSec
@@ -1121,9 +1150,9 @@ func evaluateCompletionEvidence(
 	if cfg.VolatilityEnabled && sub != nil && sub.ID > 0 {
 		stable, dir, detail := checkVolatilityStable(ctx, store, sub, cfg.VolatilityWindowSeconds(), float64(now.Unix()))
 		if !stable {
-			reason := "总集数近期发生变化"
+			reason := fmt.Sprintf("目标总集数最近 %d 天发生变化", cfg.VolatilityWindowDays)
 			if detail != "" {
-				reason = fmt.Sprintf("总集数近期变化（%s）", detail)
+				reason = fmt.Sprintf("%s（%s）", reason, detail)
 			}
 			fSig = &CompletionSignal{
 				Completed:           false,
@@ -1201,7 +1230,7 @@ func evaluateCompletionEvidence(
 					liveTotal = scope.Total
 				}
 				snap := row.Snapshot
-				applySiteCompletion := func(sigName string) bool {
+				applySiteCompletion := func(sigName, siteReason string) bool {
 					if !cfg.SiteCompletionEvidenceEnable {
 						return false
 					}
@@ -1214,7 +1243,7 @@ func evaluateCompletionEvidence(
 						Confidence:    ConfidenceMedium,
 						Stable:        true,
 						Signals:       []string{"L:target_satisfied", sigName},
-						Reason:        nonEmptyOr(snap.Reason, "本地目标已满足且站点完结信号佐证"),
+						Reason:        fmt.Sprintf("%s，%s", ev.LocalSignal.Reason, siteReason),
 						ScopeTotal:    scope.Total,
 						ScopeHighRisk: scope.HighRisk,
 					}
@@ -1228,7 +1257,7 @@ func evaluateCompletionEvidence(
 
 				switch {
 				case snap.Kind == "site_complete_pack":
-					if applySiteCompletion("S:site_complete_pack") {
+					if applySiteCompletion("S:site_complete_pack", "站点标题包含完结提示") {
 						return ev
 					}
 				case snap.Kind == "site_conflict" || snap.SiteCandidateTotal <= 0:
@@ -1256,7 +1285,7 @@ func evaluateCompletionEvidence(
 					ev.SiteConflict = &CompletionSignal{Signals: []string{"S:site_conflict"}, Stable: true, Reason: snap.Reason}
 				default:
 					if snap.SiteTotal > 0 || snap.CompleteHint {
-						if applySiteCompletion("S:site_complete_total") {
+						if applySiteCompletion("S:site_complete_total", fmt.Sprintf("站点证据确认目标总集数 %d", liveTotal)) {
 							return ev
 						}
 					} else {
@@ -1397,7 +1426,7 @@ func evaluateCompletionGuard(
 		if mode == "strict" {
 			return GuardDecision{
 				Allow:       false,
-				VetoReason:  fmt.Sprintf("%s。严格模式下总集数不稳定需继续观察", ev.UnstableSignal.Reason),
+				VetoReason:  nonEmptyOr(ev.UnstableSignal.Reason, "总集数不稳定需继续观察"),
 				ObserveSig:  ev.UnstableSignal,
 				ClearToken:  true,
 				TargetTotal: resolveTotal(ev.UnstableSignal),
@@ -1410,7 +1439,7 @@ func evaluateCompletionGuard(
 		if mode == "strict" {
 			return GuardDecision{
 				Allow:       false,
-				VetoReason:  fmt.Sprintf("%s。严格模式需等待高置信信号或观察到期", ev.TargetCompleteSignal.Reason),
+				VetoReason:  fmt.Sprintf("%s。现有证据只能确认当前订阅目标已满足，尚不足以排除后续增集，需要继续观察", nonEmptyOr(ev.TargetCompleteSignal.Reason, "已命中完成证据")),
 				ObserveSig:  ev.TargetCompleteSignal,
 				ClearToken:  true,
 				TargetTotal: resolveTotal(ev.TargetCompleteSignal),
@@ -1434,31 +1463,34 @@ func evaluateCompletionGuard(
 		lowSig = &cp
 	}
 	if lowSig != nil {
-		isL := len(lowSig.Signals) == 1 && lowSig.Signals[0] == "L:target_satisfied"
+		isL := false
+		for _, tag := range lowSig.Signals {
+			if tag == "L:target_satisfied" {
+				isL = true
+				break
+			}
+		}
 		smallOrHighRisk := lowSig.ScopeTotal < 3 || lowSig.ScopeHighRisk
 		allowDirectly := false
 		policyReason := ""
-		switch {
-		case isL && smallOrHighRisk:
-			policyReason = "短季或高风险剧集仅命中本地目标满足，需观察确认"
-		case isL:
-			if mode == "balanced" || mode == "loose" {
-				allowDirectly = true
+		if isL && smallOrHighRisk {
+			if lowSig.ScopeHighRisk {
+				policyReason = fmt.Sprintf("当前目标范围共 %d 集且被标记为高风险，当前目标满足不足以排除后续增集，需要继续观察", lowSig.ScopeTotal)
 			} else {
-				policyReason = "严格模式下低置信完成需观察确认"
+				policyReason = fmt.Sprintf("当前目标范围仅 %d 集，当前目标满足不足以排除后续增集，需要继续观察", lowSig.ScopeTotal)
 			}
-		case !smallOrHighRisk:
-			if mode == "balanced" || mode == "loose" {
+		} else if mode == "loose" {
+			allowDirectly = true
+		} else if mode == "balanced" {
+			if lowSig.ScopeTotal >= 3 && !lowSig.ScopeHighRisk {
 				allowDirectly = true
+			} else if lowSig.ScopeHighRisk {
+				policyReason = fmt.Sprintf("当前目标范围共 %d 集且被标记为高风险，现有完成证据不足以排除后续增集，需要继续观察", lowSig.ScopeTotal)
 			} else {
-				policyReason = "严格模式下低置信完成需观察确认"
+				policyReason = fmt.Sprintf("当前目标范围仅 %d 集，现有完成证据样本不足以排除后续增集，需要继续观察", lowSig.ScopeTotal)
 			}
-		default: // low I with scope_total < 3
-			if mode == "loose" {
-				allowDirectly = true
-			} else {
-				policyReason = "短季仅命中低置信完结信号，需观察确认"
-			}
+		} else {
+			policyReason = "现有完成证据不足以排除后续增集，需要继续观察"
 		}
 		if allowDirectly {
 			return GuardDecision{Allow: true, ClearToken: true}
