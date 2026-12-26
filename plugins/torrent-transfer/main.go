@@ -26,6 +26,7 @@ const (
 type Config struct {
 	Enabled            bool   `json:"enabled"`
 	Notify             bool   `json:"notify"`
+	OnlyOnce           bool   `json:"onlyonce"`
 	Cron               string `json:"cron"`
 	FromDownloader     string `json:"from_downloader"`
 	ToDownloader       string `json:"to_downloader"`
@@ -41,6 +42,7 @@ type Config struct {
 	FromPath           string `json:"frompath"`
 	ToPath             string `json:"topath"`
 	IncludeLabels      string `json:"includelabels"`
+	IncludeCategory    string `json:"includecategory"`
 	NoLabels           string `json:"nolabels"`
 	TransferEmptyLabel bool   `json:"transferemptylabel"`
 	AddTorrentTags     string `json:"add_torrent_tags"`
@@ -48,6 +50,8 @@ type Config struct {
 	SkipVerify         bool   `json:"skipverify"`
 	DeleteSource       bool   `json:"deletesource"`
 	DeleteDuplicate    bool   `json:"deleteduplicate"`
+	RemainOldCat       bool   `json:"remainoldcat"`
+	RemainOldTag       bool   `json:"remainoldtag"`
 	NoPaths            string `json:"nopaths"`
 }
 
@@ -112,7 +116,7 @@ func (p *Plugin) Manifest() pluginsdk.Manifest {
 		ID:               "TorrentTransfer",
 		StorageNamespace: "TorrentTransfer",
 		Name:             "自动转移做种",
-		Version:          "1.0.11",
+		Version:          "1.0.12",
 		Binary:           "torrenttransfer",
 	}
 }
@@ -123,6 +127,7 @@ func (p *Plugin) applyConfigMap(m map[string]any) {
 	}
 	p.cfg.Enabled = webui.AsBool(m, "enabled", p.cfg.Enabled)
 	p.cfg.Notify = webui.AsBool(m, "notify", p.cfg.Notify)
+	p.cfg.OnlyOnce = webui.AsBool(m, "onlyonce", p.cfg.OnlyOnce)
 	p.cfg.FromDownloader = strings.TrimSpace(webui.AsString(m, "from_downloader", p.cfg.FromDownloader))
 	p.cfg.ToDownloader = strings.TrimSpace(webui.AsString(m, "to_downloader", p.cfg.ToDownloader))
 	if c := strings.TrimSpace(webui.AsString(m, "cron", "")); c != "" {
@@ -146,6 +151,7 @@ func (p *Plugin) applyConfigMap(m map[string]any) {
 	p.cfg.FromPath = strings.TrimSpace(webui.AsString(m, "frompath", p.cfg.FromPath))
 	p.cfg.ToPath = strings.TrimSpace(webui.AsString(m, "topath", p.cfg.ToPath))
 	p.cfg.IncludeLabels = strings.TrimSpace(webui.AsString(m, "includelabels", p.cfg.IncludeLabels))
+	p.cfg.IncludeCategory = strings.TrimSpace(webui.AsString(m, "includecategory", p.cfg.IncludeCategory))
 	p.cfg.NoLabels = strings.TrimSpace(webui.AsString(m, "nolabels", p.cfg.NoLabels))
 	p.cfg.TransferEmptyLabel = webui.AsBool(m, "transferemptylabel", p.cfg.TransferEmptyLabel)
 	p.cfg.AddTorrentTags = strings.TrimSpace(webui.AsString(m, "add_torrent_tags", p.cfg.AddTorrentTags))
@@ -153,6 +159,8 @@ func (p *Plugin) applyConfigMap(m map[string]any) {
 	p.cfg.SkipVerify = webui.AsBool(m, "skipverify", p.cfg.SkipVerify)
 	p.cfg.DeleteSource = webui.AsBool(m, "deletesource", p.cfg.DeleteSource)
 	p.cfg.DeleteDuplicate = webui.AsBool(m, "deleteduplicate", p.cfg.DeleteDuplicate)
+	p.cfg.RemainOldCat = webui.AsBool(m, "remainoldcat", p.cfg.RemainOldCat)
+	p.cfg.RemainOldTag = webui.AsBool(m, "remainoldtag", p.cfg.RemainOldTag)
 	p.cfg.NoPaths = strings.TrimSpace(webui.AsString(m, "nopaths", p.cfg.NoPaths))
 }
 
@@ -160,6 +168,7 @@ func (p *Plugin) configMapLocked() map[string]any {
 	return map[string]any{
 		"enabled":            p.cfg.Enabled,
 		"notify":             p.cfg.Notify,
+		"onlyonce":           p.cfg.OnlyOnce,
 		"cron":               p.cfg.Cron,
 		"from_downloader":    p.cfg.FromDownloader,
 		"to_downloader":      p.cfg.ToDownloader,
@@ -175,6 +184,7 @@ func (p *Plugin) configMapLocked() map[string]any {
 		"frompath":           p.cfg.FromPath,
 		"topath":             p.cfg.ToPath,
 		"includelabels":      p.cfg.IncludeLabels,
+		"includecategory":    p.cfg.IncludeCategory,
 		"nolabels":           p.cfg.NoLabels,
 		"transferemptylabel": p.cfg.TransferEmptyLabel,
 		"add_torrent_tags":   p.cfg.AddTorrentTags,
@@ -182,6 +192,8 @@ func (p *Plugin) configMapLocked() map[string]any {
 		"skipverify":         p.cfg.SkipVerify,
 		"deletesource":       p.cfg.DeleteSource,
 		"deleteduplicate":    p.cfg.DeleteDuplicate,
+		"remainoldcat":       p.cfg.RemainOldCat,
+		"remainoldtag":       p.cfg.RemainOldTag,
 		"nopaths":            p.cfg.NoPaths,
 	}
 }
@@ -292,6 +304,25 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 			p.mu.Unlock()
 			return err
 		}
+	}
+	p.mu.RLock()
+	onlyOnce := p.cfg.OnlyOnce
+	p.mu.RUnlock()
+	if onlyOnce {
+		go func() {
+			runCtx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+			defer cancel()
+			_, _ = p.runTransfer(runCtx)
+			p.mu.Lock()
+			p.cfg.OnlyOnce = false
+			p.mu.Unlock()
+			if host != nil {
+				p.mu.RLock()
+				m := p.configMapLocked()
+				p.mu.RUnlock()
+				_ = host.ConfigSave(runCtx, m)
+			}
+		}()
 	}
 	return nil
 }
@@ -409,7 +440,7 @@ func (p *Plugin) buildPanelState() webui.PanelState {
 		PluginID: "TorrentTransfer",
 		Title:    "自动转移做种",
 		Subtitle: "复用宿主下载器配置：从源下载器筛选已完成保种任务，经宿主转种至目标下载器继续做种",
-		Version:  "1.0.11",
+		Version:  "1.0.12",
 		Enabled:  cfg.Enabled,
 		CanRun:   true,
 		KPIs: []webui.KPI{
@@ -419,22 +450,26 @@ func (p *Plugin) buildPanelState() webui.PanelState {
 		},
 		Fields: []webui.FieldSpec{
 			{Key: "enabled", Label: "启用插件", Type: "boolean", Default: false},
-			{Key: "notify", Label: "发送转移通知", Type: "boolean", Default: true},
-			{Key: "transferemptylabel", Label: "同时转移无标签种子", Type: "boolean", Default: true},
-			{Key: "autostart", Label: "转移后自动开始做种", Type: "boolean", Default: true},
-			{Key: "skipverify", Label: "跳过校验", Type: "boolean", Default: false},
-			{Key: "deletesource", Label: "转移成功后删除源种子（仅删任务不删文件）", Type: "boolean", Default: true},
-			{Key: "deleteduplicate", Label: "目标已存在时也删除源种子", Type: "boolean", Default: true},
-			{Key: "cron", Label: "执行周期 Cron", Type: "text", Default: "0 2 * * *"},
-			{Key: "fromtorrentpath", Label: "源种子目录 (.torrent)", Type: "text", Default: "/BT_backup"},
-			{Key: "includelabels", Label: "包含标签（逗号分隔）", Type: "text", Default: "保种"},
-			{Key: "nolabels", Label: "排除标签（逗号分隔）", Type: "text", Default: "MOVIEPILOT"},
-			{Key: "add_torrent_tags", Label: "目标添加标签", Type: "text", Default: "转移做种"},
-			{Key: "from_downloader", Label: "源下载器（宿主复用）", Type: "select", Default: "", Options: nil},
-			{Key: "to_downloader", Label: "目标下载器（宿主复用）", Type: "select", Default: "", Options: nil},
-			{Key: "frompath", Label: "源路径替换前缀（可选）", Type: "text"},
-			{Key: "topath", Label: "目标路径替换前缀（可选）", Type: "text"},
-			{Key: "nopaths", Label: "排除路径关键字（逗号分隔）", Type: "text"},
+			{Key: "notify", Label: "发送通知", Type: "boolean", Default: true},
+			{Key: "transferemptylabel", Label: "转移无标签种子", Type: "boolean", Default: false},
+			{Key: "onlyonce", Label: "立即运行一次", Type: "boolean", Default: false},
+			{Key: "cron", Label: "执行周期", Type: "text", Default: "0 2 * * *"},
+			{Key: "add_torrent_tags", Label: "添加种子标签", Type: "text", Default: "转移做种"},
+			{Key: "includecategory", Label: "转移种子分类", Type: "text"},
+			{Key: "nolabels", Label: "不转移种子标签", Type: "text"},
+			{Key: "includelabels", Label: "转移种子标签", Type: "text", Default: "保种"},
+			{Key: "from_downloader", Label: "源下载器", Type: "select", Default: "", Options: nil},
+			{Key: "fromtorrentpath", Label: "源下载器种子文件路径", Type: "text", Default: "/BT_backup"},
+			{Key: "frompath", Label: "源数据文件根路径", Type: "text"},
+			{Key: "to_downloader", Label: "目的下载器", Type: "select", Default: "", Options: nil},
+			{Key: "topath", Label: "目的数据文件根路径", Type: "text"},
+			{Key: "nopaths", Label: "不转移数据文件目录", Type: "text", Full: true},
+			{Key: "autostart", Label: "校验完成后自动开始", Type: "boolean", Default: true},
+			{Key: "skipverify", Label: "跳过校验(仅QB有效)", Type: "boolean", Default: false},
+			{Key: "deletesource", Label: "删除源种子", Type: "boolean", Default: true},
+			{Key: "deleteduplicate", Label: "删除重复种子", Type: "boolean", Default: true},
+			{Key: "remainoldcat", Label: "保留原分类", Type: "boolean", Default: false},
+			{Key: "remainoldtag", Label: "保留原标签", Type: "boolean", Default: false},
 		},
 		Config: cfgMap,
 		HistoryColumns: []webui.Column{
@@ -532,6 +567,7 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 	}
 
 	incSet := toLowerSet(webui.SplitCSV(cfg.IncludeLabels))
+	incCats := toLowerSet(webui.SplitCSV(cfg.IncludeCategory))
 	noSet := toLowerSet(webui.SplitCSV(cfg.NoLabels))
 	noPaths := webui.SplitCSV(cfg.NoPaths)
 	addTags := webui.SplitCSV(cfg.AddTorrentTags)
@@ -550,6 +586,9 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 			continue
 		}
 		if hasAnyTag(t.Tags, noSet) {
+			continue
+		}
+		if len(incCats) > 0 && !incCats[strings.ToLower(strings.TrimSpace(t.Category))] {
 			continue
 		}
 		if len(t.Tags) == 0 {
@@ -609,11 +648,19 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 				savePath = filepath.Clean(cfg.ToPath) + strings.TrimPrefix(filepath.Clean(savePath), fromPath)
 			}
 		}
-		tags := mergeTags(t.Tags, addTags)
+		tags := addTags
+		if cfg.RemainOldTag {
+			tags = mergeTags(t.Tags, addTags)
+		}
+		category := ""
+		if cfg.RemainOldCat {
+			category = t.Category
+		}
 		if aerr := p.transferViaHostOrClient(ctx, host, cfg, toDL, downloader.AddOptions{
 			TorrentBytes: tBytes,
 			FileName:     hash + ".torrent",
 			SavePath:     savePath,
+			Category:     category,
 			Tags:         tags,
 			Paused:       !cfg.AutoStart,
 			SkipChecking: cfg.SkipVerify,
@@ -757,6 +804,7 @@ func torrentsFromSnapshot(snap pluginsdk.DownloaderSnapshot) []downloader.Torren
 			SavePath: firstString(m, "save_path", "savePath", "download_dir"),
 			State:    toStringAny(m["state"]),
 			Progress: percentAny(m["progress"]),
+			Category: toStringAny(m["category"]),
 			Tags:     tagsAny(m["tags"]),
 		})
 	}
@@ -864,6 +912,7 @@ func (p *Plugin) transferViaHostOrClient(ctx context.Context, host *pluginsdk.Ho
 		Paused:           opts.Paused,
 		SkipChecking:     opts.SkipChecking,
 		Tags:             opts.Tags,
+		Category:         opts.Category,
 	})
 	if err != nil {
 		return err
