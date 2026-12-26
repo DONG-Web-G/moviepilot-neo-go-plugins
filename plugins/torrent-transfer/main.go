@@ -112,7 +112,7 @@ func (p *Plugin) Manifest() pluginsdk.Manifest {
 		ID:               "TorrentTransfer",
 		StorageNamespace: "TorrentTransfer",
 		Name:             "自动转移做种",
-		Version:          "1.0.5",
+		Version:          "1.0.6",
 		Binary:           "torrenttransfer",
 	}
 }
@@ -245,6 +245,8 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 			return pluginsdk.Fail(err.Error())
 		}
 		return pluginsdk.OK(map[string]any{"message": msg}, msg)
+	case "/state":
+		return pluginsdk.OK(p.panelStateData())
 	case "/config":
 		if req.Method == http.MethodPost || req.Method == http.MethodPut {
 			var body map[string]any
@@ -341,6 +343,21 @@ func (p *Plugin) UISchema(_ context.Context) (*pluginsdk.UISchema, error) {
 	return p.buildPanelState().ToUISchema(), nil
 }
 
+func (p *Plugin) panelStateData() map[string]any {
+	st := p.buildPanelState()
+	return map[string]any{
+		"plugin_id":          st.PluginID,
+		"title":              st.Title,
+		"version":            st.Version,
+		"enabled":            st.Enabled,
+		"config":             st.Config,
+		"fields":             st.Fields,
+		"history":            st.History,
+		"history_columns":    st.HistoryColumns,
+		"downloader_options": downloaderOptions(p.host),
+	}
+}
+
 func (p *Plugin) serveState(w http.ResponseWriter) {
 	webui.WriteOK(w, p.buildPanelState(), "ok")
 }
@@ -387,7 +404,7 @@ func (p *Plugin) buildPanelState() webui.PanelState {
 		PluginID: "TorrentTransfer",
 		Title:    "自动转移做种",
 		Subtitle: "复用宿主下载器配置：从源下载器筛选已完成保种任务，经宿主转种至目标下载器继续做种",
-		Version:  "1.0.5",
+		Version:  "1.0.6",
 		Enabled:  cfg.Enabled,
 		CanRun:   true,
 		KPIs: []webui.KPI{

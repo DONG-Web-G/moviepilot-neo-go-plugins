@@ -189,7 +189,7 @@ func (s PanelState) ToUISchema() *pluginsdk.UISchema {
 		PluginID:      s.PluginID,
 		Title:         s.Title,
 		Subtitle:      s.Subtitle,
-		RenderMode:    pluginsdk.RenderModeJSONSchema,
+		RenderMode:    pluginsdk.RenderModeHybrid,
 		KPIs:          kpis,
 		HeaderActions: headerActions,
 		Tabs:          tabs,
