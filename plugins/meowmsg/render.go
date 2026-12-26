@@ -339,8 +339,11 @@ func cardCSS(cfg Config, layout string, hasPicture bool, markup string, actions 
 	// 但按实际卡片最大宽度限幅，并用内容宽度控制内边距，保证参数既可见又不破版。
 	fontVW := float64(cfg.BodyFontSize) * 100.0 / 360.0
 	var b strings.Builder
-	b.WriteString("html,body{overflow-x:hidden}body{margin:0}")
-	b.WriteString(".c{width:" + contentW + ";max-width:" + cardW + "px;margin:0 auto;font:" + fmtFloat(fontVW) + "vw/" + fmtFloat(lineHeightFactor) + " -apple-system,'PingFang SC','Microsoft YaHei',sans-serif;color:#222;overflow-wrap:anywhere;word-break:break-word}")
+	// 对齐上游 2.13.0：锁屏摘要保持在 HTML 不可见区，防止 WebView 将
+	// 字号/行高继承到正文；富文本使用视口百分比字号，并限制卡片最大宽度。
+	b.WriteString("html{overflow-x:hidden}")
+	b.WriteString("body{margin:0;font-size:0;line-height:0;color:transparent}")
+	b.WriteString(".c{width:" + contentW + ";max-width:" + cardW + "px;margin:0 auto;font:" + fmtFloat(fontVW) + "vw/" + fmtFloat(lineHeightFactor) + " -apple-system,'PingFang SC','Microsoft YaHei',sans-serif;color:#222;overflow-wrap:anywhere;word-break:break-word;-webkit-text-size-adjust:100%}")
 	b.WriteString(".cw{width:100%;margin:0 auto}")
 	b.WriteString(".s{white-space:" + map[bool]string{true: "normal", false: "pre-wrap"}[compact] + "}")
 	if hasPicture {
@@ -356,7 +359,7 @@ func cardCSS(cfg Config, layout string, hasPicture bool, markup string, actions 
 	hasDetails := strings.Contains(markup, "<details")
 	hasAnchor := strings.Contains(markup, "<a ")
 	if hasTable {
-		b.WriteString("table{border-collapse:separate;border-spacing:0;width:100%;margin:.45em 0;font-size:.92em;border:1px solid rgba(128,128,128,.35);border-radius:.5em;overflow:hidden}th,td{padding:.42em .6em;text-align:left;vertical-align:top;border-bottom:1px solid rgba(128,128,128,.25);border-right:1px solid rgba(128,128,128,.25)}tr td:last-child,tr th:last-child{border-right:0}tr:last-child th,tr:last-child td{border-bottom:0}th{background:rgba(128,128,128,.12);font-weight:600;width:26%;white-space:nowrap}td{line-height:1.5}")
+		b.WriteString("table{font:inherit;color:inherit;width:100%;table-layout:fixed;border-collapse:collapse}td,th{border:1px solid #8494ad70;text-align:left;padding:.22em .45em;vertical-align:top}th{background:#7496c424;font-weight:500}tr:nth-child(even){background:#8494ad12}th{width:34%}td{line-height:1.45}")
 	}
 	if containsAny(markup, "<p", "<ul", "<ol", "<pre", "<h1", "<h2", "<h3", "<h4", "<details", "<li") {
 		b.WriteString("p,ul,ol,pre,h1,h2,h3,h4,details{margin:.3em 0}ul,ol{padding-left:1.3em}h1,h2,h3,h4{font-size:1.05em}")

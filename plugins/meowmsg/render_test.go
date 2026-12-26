@@ -171,7 +171,7 @@ func TestBuildCardModes(t *testing.T) {
 			t.Fatalf("卡片宽度与富文本宽度参数未分别渲染: %s", card.HTML)
 		}
 		if !strings.Contains(card.HTML, "font:4.444vw/1.55") {
-			t.Fatalf("字号换算不符合 body_font_size/360: %s", card.HTML)
+			t.Fatalf("字号换算不符合预期: %s", card.HTML)
 		}
 		if card.HTMLHeight <= baseCard.HTMLHeight {
 			t.Fatalf("增大字号与卡片宽度后高度应变化: base=%d new=%d", baseCard.HTMLHeight, card.HTMLHeight)
