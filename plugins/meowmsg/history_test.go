@@ -32,7 +32,7 @@ func TestRecordDeliveryStatsAndRollover(t *testing.T) {
 	if stats.Success != 1 || stats.Failed != 1 || stats.LastTime != "2026-12-26 10:00:00" || stats.DayCount != 2 {
 		t.Fatalf("累计统计异常: %+v", stats)
 	}
-	history, _, _, _ := store.Snapshot()
+	history, _, _ := store.Snapshot()
 	// 最新在前：history[0] 是失败/未确认，history[1] 是已受理
 	if len(history) != 2 || history[0].OK || !history[1].OK || history[1].StatusLabel() != "已受理" || history[0].StatusLabel() != "未确认" {
 		t.Fatalf("推送记录异常: %+v", history)
@@ -60,7 +60,7 @@ func TestRecordDeliveryStatsAndRollover(t *testing.T) {
 	if err := store2.Load(ctx); err != nil {
 		t.Fatal(err)
 	}
-	h2, st2, pending2, _ := store2.Snapshot()
+	h2, st2, pending2 := store2.Snapshot()
 	if len(h2) != 3 || st2.Success != 2 || st2.Failed != 1 || pending2 != nil {
 		t.Fatalf("KV 恢复异常: len=%d stats=%+v", len(h2), st2)
 	}
@@ -80,7 +80,7 @@ func TestHistoryLimitAndPartialDay(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	history, stats, _, _ := store.Snapshot()
+	history, stats, _ := store.Snapshot()
 	if len(history) != historyLimit {
 		t.Fatalf("历史应保留 %d 条，得到 %d", historyLimit, len(history))
 	}
@@ -172,7 +172,7 @@ func TestClearHistoryTwoStep(t *testing.T) {
 	if _, err := store.ConfirmClear(ctx); err == nil || !strings.Contains(err.Error(), "新推送") {
 		t.Fatalf("新推送后确认应被拒绝: %v", err)
 	}
-	if h, st, _, _ := store.Snapshot(); len(h) != 3 || st.Success != 3 {
+	if h, st, _ := store.Snapshot(); len(h) != 3 || st.Success != 3 {
 		t.Fatalf("被拒绝后记录与统计应保留: len=%d stats=%+v", len(h), st)
 	}
 
@@ -184,7 +184,7 @@ func TestClearHistoryTwoStep(t *testing.T) {
 	if err != nil || !strings.Contains(msg, "3 条") {
 		t.Fatalf("确认清空异常: %q %v", msg, err)
 	}
-	h, st, pending, _ := store.Snapshot()
+	h, st, pending := store.Snapshot()
 	if len(h) != 0 || !st.isEmpty() || pending != nil {
 		t.Fatalf("清空后状态异常: len=%d stats=%+v pending=%v", len(h), st, pending)
 	}
@@ -208,65 +208,8 @@ func TestClearStatsOnly(t *testing.T) {
 	if err != nil || !strings.Contains(msg, "已重置推送统计") {
 		t.Fatalf("仅统计重置异常: %q %v", msg, err)
 	}
-	if _, st, _, _ := store.Snapshot(); !st.isEmpty() {
+	if _, st, _ := store.Snapshot(); !st.isEmpty() {
 		t.Fatalf("统计未重置: %+v", st)
-	}
-}
-
-func TestSaveDailySnapshots(t *testing.T) {
-	now, advance := fixedClock(t)
-	host := newFakeHost()
-	store := newStore(host, now)
-	ctx := context.Background()
-	card := &Card{Title: "T", Category: "插件"}
-	_ = store.RecordDelivery(ctx, card, pushOutcome{OK: true, Tier: "full", Mode: "通知富文本"})
-	_ = store.RecordDelivery(ctx, card, pushOutcome{OK: true, Tier: "full", Mode: "通知富文本"})
-	_ = store.RecordDelivery(ctx, card, pushOutcome{OK: false, Tier: "full", Mode: "纯文本", Uncertain: true})
-
-	snap, err := store.SaveDaily(ctx, 60)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if snap.Date != "2026-12-26" || snap.Total != 3 || snap.Success != 2 || snap.Failed != 1 || snap.TotalSuccess != 2 || snap.TotalFailed != 1 || snap.LastTime != "2026-12-26 10:00:00" {
-		t.Fatalf("当日快照异常: %+v", snap)
-	}
-	// 同日重复汇总应覆盖而非追加
-	if _, err := store.SaveDaily(ctx, 60); err != nil {
-		t.Fatal(err)
-	}
-	_, _, _, daily := store.Snapshot()
-	if len(daily) != 1 {
-		t.Fatalf("同日快照应覆盖: %+v", daily)
-	}
-
-	advance(24 * time.Hour)
-	_ = store.RecordDelivery(ctx, card, pushOutcome{OK: true, Tier: "full", Mode: "纯文本"})
-	snap, err = store.SaveDaily(ctx, 60)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if snap.Date != "2026-12-27" || snap.Total != 1 || snap.TotalSuccess != 3 || snap.TotalFailed != 1 {
-		t.Fatalf("次日快照异常: %+v", snap)
-	}
-	_, _, _, daily = store.Snapshot()
-	if len(daily) != 2 || daily[0].Date != "2026-12-27" || daily[1].Date != "2026-12-26" {
-		t.Fatalf("每日快照排序/保留异常: %+v", daily)
-	}
-	// 保留天数裁剪
-	if _, err := store.SaveDaily(ctx, 1); err != nil {
-		t.Fatal(err)
-	}
-	_, _, _, daily = store.Snapshot()
-	if len(daily) != 1 || daily[0].Date != "2026-12-27" {
-		t.Fatalf("保留天数裁剪异常: %+v", daily)
-	}
-	// 重启后恢复
-	store2 := newStore(host, now)
-	if err := store2.Load(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, _, d2 := store2.Snapshot(); len(d2) != 1 || d2[0].Total != 1 {
-		t.Fatalf("每日快照恢复异常: %+v", d2)
 	}
 }
 
@@ -280,7 +223,7 @@ func TestRecordDeliveryPersistErrorStillCounts(t *testing.T) {
 	if err := store.RecordDelivery(ctx, card, pushOutcome{OK: true, Tier: "full", Mode: "纯文本"}); err == nil {
 		t.Fatalf("KV 写入失败应返回错误")
 	}
-	if _, st, _, _ := store.Snapshot(); st.Success != 1 {
+	if _, st, _ := store.Snapshot(); st.Success != 1 {
 		t.Fatalf("写入失败时内存统计仍应更新: %+v", st)
 	}
 }

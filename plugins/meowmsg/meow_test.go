@@ -74,7 +74,7 @@ func TestDeliverAcceptedAndRequestShape(t *testing.T) {
 	if _, has := body["url"]; has {
 		t.Fatalf("无链接时不应携带 url: %v", body)
 	}
-	h, st, _, _ := p.store.Snapshot()
+	h, st, _ := p.store.Snapshot()
 	if len(h) != 1 || !h[0].OK || h[0].Mode != "纯文本" || st.Success != 1 || st.Failed != 0 {
 		t.Fatalf("历史记录异常: %+v %+v", h, st)
 	}
@@ -163,7 +163,7 @@ func TestDeliver413DegradesAcrossTiers(t *testing.T) {
 		t.Fatalf("摘要档位内容异常: %q", msg)
 	}
 	// 每条通知只记录一次，记录最终档位
-	h, st, _, _ := p.store.Snapshot()
+	h, st, _ := p.store.Snapshot()
 	if len(h) != 1 || !h[0].OK || h[0].Tier != "compact" || h[0].Mode != "摘要纯文本" || h[0].Height != 0 || h[0].Title != "图文" {
 		t.Fatalf("历史记录异常: %+v", h)
 	}
@@ -193,7 +193,7 @@ func TestDeliver413Exhausted(t *testing.T) {
 	if host.fetchCount() != 3 {
 		t.Fatalf("应尝试全部 3 档，得到 %d", host.fetchCount())
 	}
-	_, st, _, _ := p.store.Snapshot()
+	_, st, _ := p.store.Snapshot()
 	if st.Success != 0 || st.Failed != 1 {
 		t.Fatalf("统计异常: %+v", st)
 	}
@@ -326,7 +326,7 @@ func TestDeliverNon413Results(t *testing.T) {
 			if host.fetchCount() != tc.wantFetches {
 				t.Fatalf("请求次数 = %d, want %d", host.fetchCount(), tc.wantFetches)
 			}
-			h, st, _, _ := p.store.Snapshot()
+			h, st, _ := p.store.Snapshot()
 			if len(h) != 1 || h[0].OK != tc.wantOK || h[0].Uncertain != tc.wantUncertain {
 				t.Fatalf("历史记录异常: %+v", h)
 			}
@@ -339,96 +339,6 @@ func TestDeliverNon413Results(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestDeliverFallbackToHostChannel(t *testing.T) {
-	now, _ := fixedClock(t)
-
-	t.Run("definitive failure falls back with plain text", func(t *testing.T) {
-		p, host := newReadyPlugin(t, map[string]any{"fallback_channel": "telegram"}, now)
-		host.fetchFn = func(pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error) {
-			return &pluginsdk.NetFetchResponse{StatusCode: 404, Body: "no device"}, nil
-		}
-		cfg := p.config()
-		card := buildCard(cfg, RenderInput{Title: "入库完成", Text: "已入库 2 个文件", Link: "https://www.themoviedb.org/movie/1", Category: "整理入库", Image: "https://cdn.example.com/p.jpg"})
-		out := p.deliverCard(context.Background(), cfg, card, true)
-		if out.OK || out.Uncertain {
-			t.Fatalf("应为明确失败: %+v", out)
-		}
-		if host.notifyCount() != 1 || out.Fallback != "已回退到宿主渠道 telegram" {
-			t.Fatalf("回退未触发: count=%d outcome=%+v", host.notifyCount(), out)
-		}
-		n := host.notifies[0]
-		if n.Channel != "telegram" || !n.ForcePlain || n.Source != "MeoW" || n.MType != "整理入库" || n.Title != "[MeoW未送达] 入库完成" || !strings.Contains(n.Text, "已入库 2 个文件") || !strings.Contains(n.Text, "MeoW 推送失败") || n.Link != "https://www.themoviedb.org/movie/1" {
-			t.Fatalf("回退请求异常: %+v", n)
-		}
-		h, _, _, _ := p.store.Snapshot()
-		if len(h) != 1 || !strings.Contains(h[0].Detail, "已回退到宿主渠道 telegram") || h[0].OK {
-			t.Fatalf("历史应包含回退说明: %+v", h)
-		}
-		if !strings.Contains(out.Message(), "回退") {
-			t.Fatalf("文案应包含回退说明: %q", out.Message())
-		}
-	})
-
-	t.Run("uncertain result does not fall back by default", func(t *testing.T) {
-		p, host := newReadyPlugin(t, map[string]any{"fallback_channel": "wechat"}, now)
-		host.fetchFn = func(pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error) {
-			return &pluginsdk.NetFetchResponse{StatusCode: 500}, nil
-		}
-		cfg := p.config()
-		card := buildCard(cfg, RenderInput{Title: "T", Text: "说明"})
-		out := p.deliverCard(context.Background(), cfg, card, true)
-		if !out.Uncertain || out.Fallback != "" || host.notifyCount() != 0 {
-			t.Fatalf("未确认默认不应回退: %+v notify=%d", out, host.notifyCount())
-		}
-	})
-
-	t.Run("uncertain result falls back when enabled", func(t *testing.T) {
-		p, host := newReadyPlugin(t, map[string]any{"fallback_channel": "apppush", "fallback_on_uncertain": true}, now)
-		host.fetchFn = func(pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error) {
-			return nil, errors.New("timeout")
-		}
-		cfg := p.config()
-		card := buildCard(cfg, RenderInput{Title: "T", Text: "说明"})
-		out := p.deliverCard(context.Background(), cfg, card, true)
-		if !out.Uncertain || host.notifyCount() != 1 || !strings.Contains(out.Fallback, "apppush") {
-			t.Fatalf("开启后应回退: %+v notify=%d", out, host.notifyCount())
-		}
-	})
-
-	t.Run("fallback not sent success", func(t *testing.T) {
-		p, host := newReadyPlugin(t, map[string]any{"fallback_channel": "webhook"}, now)
-		cfg := p.config()
-		card := buildCard(cfg, RenderInput{Title: "T", Text: "说明"})
-		out := p.deliverCard(context.Background(), cfg, card, true)
-		if !out.OK || host.notifyCount() != 0 || out.Fallback != "" {
-			t.Fatalf("成功时不应回退: %+v", out)
-		}
-	})
-
-	t.Run("fallback reports host failure", func(t *testing.T) {
-		p, host := newReadyPlugin(t, map[string]any{"fallback_channel": "telegram"}, now)
-		host.fetchFn = func(pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error) {
-			return &pluginsdk.NetFetchResponse{StatusCode: 403}, nil
-		}
-		host.notifyFn = func(pluginsdk.NotifyMessageRequest) (*pluginsdk.NotifySendResponse, error) {
-			return &pluginsdk.NotifySendResponse{Success: false, Message: "chat not found"}, nil
-		}
-		cfg := p.config()
-		card := buildCard(cfg, RenderInput{Title: "T", Text: "说明"})
-		out := p.deliverCard(context.Background(), cfg, card, true)
-		if !strings.Contains(out.Fallback, "未送达：chat not found") {
-			t.Fatalf("回退失败信息异常: %+v", out)
-		}
-		host.notifyFn = func(pluginsdk.NotifyMessageRequest) (*pluginsdk.NotifySendResponse, error) {
-			return nil, fmt.Errorf("%w: notify:send", pluginsdk.ErrForbidden)
-		}
-		out = p.deliverCard(context.Background(), cfg, card, true)
-		if !strings.Contains(out.Fallback, "失败") {
-			t.Fatalf("回退错误信息异常: %+v", out)
-		}
-	})
 }
 
 func TestDeliverUnconfiguredAndCapabilityGate(t *testing.T) {
@@ -444,13 +354,13 @@ func TestDeliverUnconfiguredAndCapabilityGate(t *testing.T) {
 		if out.OK || host.fetchCount() != 0 || !strings.Contains(out.Detail, "请检查 MeoW 服务器地址和昵称") {
 			t.Fatalf("未配置时行为异常: %+v fetch=%d", out, host.fetchCount())
 		}
-		if h, st, _, _ := p.store.Snapshot(); len(h) != 0 || !st.isEmpty() {
+		if h, st, _ := p.store.Snapshot(); len(h) != 0 || !st.isEmpty() {
 			t.Fatalf("未配置时不应记录: %+v %+v", h, st)
 		}
 	})
 
 	t.Run("missing net.fetch feature blocks before network", func(t *testing.T) {
-		p, host := newReadyPlugin(t, map[string]any{"fallback_channel": "telegram"}, now)
+		p, host := newReadyPlugin(t, nil, now)
 		p.features = map[string]bool{}
 		cfg := p.config()
 		card := buildCard(cfg, RenderInput{Title: "T", Text: "说明"})
@@ -458,10 +368,7 @@ func TestDeliverUnconfiguredAndCapabilityGate(t *testing.T) {
 		if out.OK || host.fetchCount() != 0 || !strings.Contains(out.Detail, "net.fetch.v1") {
 			t.Fatalf("能力门禁异常: %+v fetch=%d", out, host.fetchCount())
 		}
-		if host.notifyCount() != 1 {
-			t.Fatalf("能力不足且配置了回退时应回退: %d", host.notifyCount())
-		}
-		if _, st, _, _ := p.store.Snapshot(); st.Failed != 1 {
+		if _, st, _ := p.store.Snapshot(); st.Failed != 1 {
 			t.Fatalf("应计入失败: %+v", st)
 		}
 	})

@@ -23,7 +23,6 @@ type pushOutcome struct {
 	Code      int    `json:"code,omitempty"`
 	Source    string `json:"source,omitempty"`
 	Detail    string `json:"detail"`
-	Fallback  string `json:"fallback,omitempty"`
 }
 
 // Message 返回面向用户的结果文案。
@@ -35,9 +34,6 @@ func (o pushOutcome) Message() string {
 			msg += "（极简保图）"
 		case "summary", "compact":
 			msg += "（纯文本摘要）"
-		}
-		if o.Fallback != "" {
-			msg += "；" + o.Fallback
 		}
 		return msg
 	}
@@ -228,14 +224,6 @@ func (p *Plugin) deliverCard(ctx context.Context, cfg Config, card *Card, record
 	outcome.Detail = detail
 	outcome.Mode, outcome.Height = tierModeLabel(card, tier)
 
-	// 可选回退：MeoW 未送达时改由宿主通知渠道（telegram/wechat/apppush/webhook）发送纯文本。
-	// 未确认（超时/5xx）默认不回退，避免与稍后可能到达的 MeoW 推送重复；可显式开启 fallback_on_uncertain。
-	if !ok && cfg.FallbackChannel != "" && (!uncertain || cfg.FallbackOnUncertain) {
-		fb := p.sendFallback(ctx, cfg, card, detail)
-		outcome.Fallback = fb.note
-		outcome.Detail = detail + "；" + fb.note
-	}
-
 	if record {
 		if rErr := p.store.RecordDelivery(ctx, card, outcome); rErr != nil {
 			// 服务端已给出结果时，统计落盘失败不能把已受理变成失败，否则调用方可能重复推送。
@@ -244,41 +232,4 @@ func (p *Plugin) deliverCard(ctx context.Context, cfg Config, card *Card, record
 		}
 	}
 	return outcome
-}
-
-type fallbackResult struct {
-	sent bool
-	note string
-}
-
-// sendFallback 通过宿主通知渠道回退发送纯文本（需要 notify:send 权限）。
-func (p *Plugin) sendFallback(ctx context.Context, cfg Config, card *Card, reason string) fallbackResult {
-	if p.host == nil {
-		return fallbackResult{note: "回退宿主渠道失败：宿主未初始化"}
-	}
-	text := card.PlainText()
-	if text == "" {
-		text = card.Title
-	}
-	text += "\n\n（MeoW 推送失败：" + reason + "）"
-	resp, err := p.host.SendMessage(ctx, pluginsdk.NotifyMessageRequest{
-		Channel:    cfg.FallbackChannel,
-		Source:     "MeoW",
-		MType:      card.Category,
-		Title:      "[MeoW未送达] " + card.Title,
-		Text:       text,
-		Link:       card.URL,
-		ForcePlain: true,
-	})
-	if err != nil {
-		return fallbackResult{note: "回退宿主渠道 " + cfg.FallbackChannel + " 失败：" + err.Error()}
-	}
-	if resp == nil || !resp.Success {
-		msg := "无响应"
-		if resp != nil && strings.TrimSpace(resp.Message) != "" {
-			msg = resp.Message
-		}
-		return fallbackResult{note: "回退宿主渠道 " + cfg.FallbackChannel + " 未送达：" + msg}
-	}
-	return fallbackResult{sent: true, note: "已回退到宿主渠道 " + cfg.FallbackChannel}
 }

@@ -23,7 +23,6 @@ type mockBridge struct {
 	kv        map[string]json.RawMessage
 	config    map[string]any
 	fetches   []pluginsdk.NetFetchRequest
-	notifies  []pluginsdk.NotifyMessageRequest
 	caps      *pluginsdk.HostCapabilitiesResponse
 	fetchResp []*pluginsdk.NetFetchResponse
 	fetchHits int
@@ -53,7 +52,7 @@ func startMockBridge(t *testing.T, token string) (*mockBridge, string, func()) {
 		caps: &pluginsdk.HostCapabilitiesResponse{
 			CoreVersion: "v2.0.0-go", APIVersion: 1,
 			Features:           []string{pluginsdk.HostFeatureNetFetch, pluginsdk.HostFeatureCapabilitiesEndpoint, pluginsdk.HostFeatureLibraryLite},
-			GrantedPermissions: []string{pluginsdk.PermMetadataRead, pluginsdk.PermNotifySend, pluginsdk.PermNotifyRead, pluginsdk.PermKVRead, pluginsdk.PermKVWrite, pluginsdk.PermConfigRead, pluginsdk.PermConfigWrite},
+			GrantedPermissions: []string{pluginsdk.PermMetadataRead, pluginsdk.PermNotifyRead, pluginsdk.PermKVRead, pluginsdk.PermKVWrite, pluginsdk.PermConfigRead, pluginsdk.PermConfigWrite},
 		},
 	}
 	mux := http.NewServeMux()
@@ -137,16 +136,6 @@ func startMockBridge(t *testing.T, token string) (*mockBridge, string, func()) {
 				resp = &pluginsdk.NetFetchResponse{StatusCode: 200, ContentType: "application/json", Body: `{"status":200,"data":true,"msg":"ok"}`}
 			}
 			writeBridgeJSON(w, resp)
-		case r.URL.Path == "/host/v1/notify/send":
-			var req pluginsdk.NotifyMessageRequest
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			b.mu.Lock()
-			b.notifies = append(b.notifies, req)
-			b.mu.Unlock()
-			writeBridgeJSON(w, pluginsdk.NotifySendResponse{Success: true, Source: req.Channel, Delivered: 1})
 		default:
 			_, _ = io.Copy(io.Discard, r.Body)
 			writeBridgeJSON(w, map[string]any{"success": true})
@@ -216,7 +205,7 @@ func TestRealHostClientBridgeFlow(t *testing.T) {
 	if err := json.Unmarshal([]byte(fr.Body), &payload); err != nil {
 		t.Fatalf("请求体不是合法 JSON: %v", err)
 	}
-	if payload["title"] != "MeoW 通知测试" || payload["category"] != "插件" {
+	if payload["title"] != "MoviePilot 图文排版测试" || payload["category"] != "插件" {
 		t.Fatalf("测试卡片载荷异常: %v", payload)
 	}
 
@@ -276,7 +265,7 @@ func TestRealHostClientBridgeFlow(t *testing.T) {
 	bridge.fetchLag = 0
 	bridge.mu.Unlock()
 	out = okJSON(t, p.HandleAction(ctx, actionReq("/config", "POST", map[string]any{
-		"enabled": true, "server": "https://api.chuckfang.com", "nickname": "neo", "render_mode": "rich", "daily_report_enabled": true,
+		"enabled": true, "server": "https://api.chuckfang.com", "nickname": "neo", "render_mode": "rich", "test_on_save": false,
 	})))
 	if out["success"] != true {
 		t.Fatalf("保存配置失败: %v", out)
@@ -284,10 +273,10 @@ func TestRealHostClientBridgeFlow(t *testing.T) {
 	bridge.mu.Lock()
 	saved := bridge.config
 	bridge.mu.Unlock()
-	if saved["render_mode"] != "rich" || saved["daily_report_enabled"] != true || saved["nickname"] != "neo" || saved["card_width"] != float64(260) {
+	if saved["render_mode"] != "rich" || saved["nickname"] != "neo" || saved["card_width"] != float64(260) {
 		t.Fatalf("宿主保存的配置异常: %v", saved)
 	}
-	if p.config().RenderMode != "rich" || !p.config().DailyReportEnabled {
+	if p.config().RenderMode != "rich" {
 		t.Fatalf("内存配置未同步: %+v", p.config())
 	}
 

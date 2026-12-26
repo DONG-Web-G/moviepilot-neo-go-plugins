@@ -17,22 +17,20 @@ import (
 )
 
 const (
-	manifestID   = "MeowMsg"
-	pluginTitle  = "MeoW消息通知"
-	pluginVer    = "1.0.0"
-	cronJobDaily = "daily_stats"
+	manifestID  = "MeowMsg"
+	pluginTitle = "MeoW消息通知"
+	pluginVer   = "1.0.1"
 )
 
 // hostAPI 是本插件实际使用的 HostClient 能力子集；*pluginsdk.HostClient 天然实现该接口。
 // 说明：Neo 宿主通知网关（/host/v1/notify/send）只支持 telegram|wechat|apppush|webhook，没有 MeoW 渠道，
-// 因此 MeoW 推送经宿主 /host/v1/net/fetch 代发（SSRF 校验 + 可选宿主代理），SendMessage 仅用于失败回退。
+// 因此 MeoW 推送经宿主 /host/v1/net/fetch 代发（SSRF 校验 + 可选宿主代理）。
 type hostAPI interface {
 	KVGet(ctx context.Context, key string, dst any) (bool, error)
 	KVSet(ctx context.Context, key string, value any) error
 	KVDelete(ctx context.Context, key string) error
 	ConfigSave(ctx context.Context, cfg map[string]any) error
 	NetFetch(ctx context.Context, req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error)
-	SendMessage(ctx context.Context, req pluginsdk.NotifyMessageRequest) (*pluginsdk.NotifySendResponse, error)
 	GetTMDBMetadata(ctx context.Context, mediaType string, tmdbID int, language string) (*pluginsdk.TMDBMetadataResponse, error)
 	GetHostCapabilities(ctx context.Context) (*pluginsdk.HostCapabilitiesResponse, error)
 }
@@ -40,7 +38,7 @@ type hostAPI interface {
 // knownActions 列出插件声明的全部动作路径（供路由与自检使用）。
 var knownActions = []string{
 	"/config", "/overview", "/history", "/history/clear", "/history/clear/confirm", "/history/clear/cancel",
-	"/stats", "/stats/daily", "/stats/run", "/send", "/send_notice", "/mcp/send_notice", "/workflow/send_notice", "/test",
+	"/send", "/test",
 }
 
 type tmdbCacheEntry struct {
@@ -48,7 +46,7 @@ type tmdbCacheEntry struct {
 	expires time.Time
 }
 
-// Plugin 实现 pluginsdk.Plugin / UISchemaPlugin / EventPlugin / CronPlugin / RuntimeStatusPlugin。
+// Plugin 实现 pluginsdk.Plugin / UISchemaPlugin / EventPlugin / RuntimeStatusPlugin。
 type Plugin struct {
 	mu       sync.RWMutex
 	host     hostAPI
@@ -72,10 +70,6 @@ type Plugin struct {
 	stopOnce    sync.Once
 	asyncEvents bool
 
-	// 相同通知去重
-	dedupMu sync.Mutex
-	recent  map[string]time.Time
-
 	// TMDB 元数据短期缓存
 	metaMu    sync.Mutex
 	metaCache map[string]tmdbCacheEntry
@@ -85,13 +79,12 @@ var (
 	_ pluginsdk.Plugin              = (*Plugin)(nil)
 	_ pluginsdk.UISchemaPlugin      = (*Plugin)(nil)
 	_ pluginsdk.EventPlugin         = (*Plugin)(nil)
-	_ pluginsdk.CronPlugin          = (*Plugin)(nil)
 	_ pluginsdk.RuntimeStatusPlugin = (*Plugin)(nil)
 )
 
 func newPlugin() *Plugin {
 	now := time.Now
-	p := &Plugin{cfg: defaultConfig(), now: now, recent: map[string]time.Time{}, metaCache: map[string]tmdbCacheEntry{}}
+	p := &Plugin{cfg: defaultConfig(), now: now, metaCache: map[string]tmdbCacheEntry{}}
 	// 未调用 Init 前（如测试直接读取 UISchema）也保持空存储可用。
 	p.store = newStore(nil, now)
 	return p
@@ -120,7 +113,7 @@ func builtinManifest() pluginsdk.Manifest {
 		Name:             pluginTitle,
 		Version:          pluginVer,
 		MinCoreVersion:   "1.0.0",
-		Description:      "参考 MeoW 2.13.0 功能在 Neo SDK 上重新设计的 MeoW 通知插件",
+		Description:      "参考 MeoW 2.13.0 功能在 Neo SDK 上重新设计的 MeoW 通知插件：富文本/HTTPS 图片卡片、413 分档降级、历史统计、消息类型过滤与测试发送",
 		Author:           "DONG-Web-G",
 		AuthorURL:        "https://github.com/DONG-Web-G",
 		Label:            "消息,通知,MeoW",
@@ -129,15 +122,11 @@ func builtinManifest() pluginsdk.Manifest {
 		Binary:           "meowmsg",
 		Permissions: []string{
 			pluginsdk.PermConfigRead, pluginsdk.PermConfigWrite, pluginsdk.PermKVRead, pluginsdk.PermKVWrite,
-			pluginsdk.PermNotifyRead, pluginsdk.PermNotifySend, pluginsdk.PermMetadataRead,
+			pluginsdk.PermNotifyRead, pluginsdk.PermMetadataRead,
 		},
 		Events: []string{
 			pluginsdk.EventNoticeMessage, pluginsdk.EventTransferComplete, pluginsdk.EventSubscribeMatched,
 			pluginsdk.EventDownloadAdded, pluginsdk.EventMediaScraped,
-		},
-		Exports: []string{"send_notice"},
-		CronJobs: []pluginsdk.CronJobSpec{
-			{ID: cronJobDaily, Name: "每日推送统计", Expr: "0 55 23 * * *", Action: "统计"},
 		},
 		UI: pluginsdk.UISpec{Mode: pluginsdk.RenderModeJSONSchema},
 	}
@@ -199,7 +188,7 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 		"enabled": cfg.Enabled, "configured": cfg.Nickname != "", "render_mode": cfg.RenderMode,
 		"net_fetch": p.hasFeature(pluginsdk.HostFeatureNetFetch), "caps_known": p.capsKnown,
 	})
-	return &pluginsdk.InitResponse{OK: true, Enabled: cfg.Enabled, CronJobs: p.crons()}, nil
+	return &pluginsdk.InitResponse{OK: true, Enabled: cfg.Enabled}, nil
 }
 
 func (p *Plugin) detectCapabilities(ctx context.Context, initFeatures []string) {
@@ -261,17 +250,9 @@ func (p *Plugin) Stop(context.Context) error {
 	return nil
 }
 
-// RuntimeStatus 让宿主在配置保存后立即感知启用态与定时任务。
+// RuntimeStatus 让宿主在配置保存后立即感知启用态。
 func (p *Plugin) RuntimeStatus(context.Context) (bool, []pluginsdk.SidebarNavItem, []pluginsdk.CronJobSpec) {
-	return p.config().Enabled, nil, p.crons()
-}
-
-func (p *Plugin) crons() []pluginsdk.CronJobSpec {
-	m := p.Manifest()
-	if len(m.CronJobs) > 0 {
-		return append([]pluginsdk.CronJobSpec(nil), m.CronJobs...)
-	}
-	return builtinManifest().CronJobs
+	return p.config().Enabled, nil, nil
 }
 
 // ---- 配置与能力快照 ----
@@ -409,7 +390,7 @@ func (p *Plugin) overview() Overview {
 		ov.Total = stats.Success + stats.Failed
 		ov.Rate = rateText(stats.Success, stats.Failed)
 		ov.LastTime = stats.LastTime
-		history, _, _, _ := p.store.Snapshot()
+		history, _, _ := p.store.Snapshot()
 		ov.CardRatio = cardRatio(history)
 	}
 	ov.Warnings = p.readyIssues(cfg)
@@ -456,20 +437,8 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 			return pluginsdk.Fail(err.Error())
 		}
 		return pluginsdk.OK(nil, "已取消清空")
-	case "/stats":
-		return pluginsdk.OK(p.statsData())
-	case "/stats/daily":
-		return pluginsdk.OK(p.statsData())
-	case "/stats/run":
-		snap, err := p.runDailyStats(ctx, false)
-		if err != nil {
-			return pluginsdk.Fail(err.Error())
-		}
-		return pluginsdk.OK(map[string]any{"snapshot": snap}, "统计已更新")
-	case "/send", "/send_notice", "/mcp/send_notice":
+	case "/send":
 		return p.handleSend(ctx, req.Body)
-	case "/workflow/send_notice":
-		return p.handleWorkflowSend(ctx, req.Body)
 	case "/test":
 		return p.handleTest(ctx)
 	}
@@ -520,20 +489,20 @@ func (p *Plugin) saveConfig(ctx context.Context, body []byte) *pluginsdk.ActionR
 // testInput 构造测试卡片：字段表格 + 折叠详情 + 纯文本回退，用于验证锁屏摘要、表格与降级。
 func testInput(cfg Config, now time.Time) RenderInput {
 	pairs := [][2]string{
-		{"状态", "推送服务连接正常"},
-		{"通知类型", "整理入库"},
-		{"媒体", "示例电影（2026）"},
-		{"季集", "S01E01"},
-		{"时间", now.Format(timeLayout)},
+		{"类别", "电视剧 · 国漫"},
+		{"体量", "2.8 GB · 1 个文件"},
+		{"排版", fmt.Sprintf("%d px · 宽度 %d%%", cfg.BodyFontSize, cfg.RichWidth)},
+		{"状态", "已整理到媒体库"},
 	}
-	lines := make([]string, 0, len(pairs))
-	for _, kv := range pairs {
-		lines = append(lines, kv[0]+"："+kv[1])
+	lines := []string{
+		fmt.Sprintf("详情字号：%d px", cfg.BodyFontSize),
+		"类别：电视剧 · 国漫",
+		"状态：已整理到媒体库",
 	}
-	rich := "<h4>MeoW 通知模板示例</h4>" + renderFieldTable(pairs) +
+	rich := renderFieldTable(pairs) +
 		`<details><summary>查看示例文件名</summary><p>MoviePilot.S01E01.2160p.WEB-DL.H265.mkv</p></details>`
 	return RenderInput{
-		Title:       "MeoW 通知测试",
+		Title:       "MoviePilot 图文排版测试",
 		Text:        strings.Join(lines, "\n"),
 		RichMessage: rich,
 		RichFormat:  "html",
@@ -555,7 +524,7 @@ func (p *Plugin) handleTest(ctx context.Context) *pluginsdk.ActionResponse {
 	return pluginsdk.Fail("测试通知失败："+out.Message(), out)
 }
 
-// sendRequest 是 /send、MCP 工具与工作流动作共用的手动发送入参。
+// sendRequest 是 /send 手动发送（含 UI 表单）的入参。
 type sendRequest struct {
 	Title             string `json:"title"`
 	Text              string `json:"text"`
@@ -618,7 +587,7 @@ func (p *Plugin) handleSend(ctx context.Context, body []byte) *pluginsdk.ActionR
 	}
 	cat := cleanCategory(req.Category)
 	if cat == "" {
-		cat = cfg.DefaultCategory
+		cat = DefaultCategory
 	}
 	in := RenderInput{
 		Title: title, Text: text, RichMessage: rich, RichFormat: req.RichMessageFormat,
@@ -632,43 +601,6 @@ func (p *Plugin) handleSend(ctx context.Context, body []byte) *pluginsdk.ActionR
 		return pluginsdk.OK(out, out.Message())
 	}
 	return pluginsdk.Fail(out.Message(), out)
-}
-
-// handleWorkflowSend 解包工作流动作信封 {action_id, params, context}，并可从上下文中拾取海报。
-func (p *Plugin) handleWorkflowSend(ctx context.Context, body []byte) *pluginsdk.ActionResponse {
-	var wrap struct {
-		ActionID string          `json:"action_id"`
-		Params   json.RawMessage `json:"params"`
-		Context  map[string]any  `json:"context"`
-	}
-	if err := json.Unmarshal(body, &wrap); err != nil || len(wrap.Params) == 0 {
-		return pluginsdk.Fail("工作流参数格式错误")
-	}
-	var params map[string]any
-	if err := json.Unmarshal(wrap.Params, &params); err != nil {
-		return pluginsdk.Fail("工作流参数格式错误")
-	}
-	if firstString(params, "image", "poster", "send_image") == "" {
-		if img := pickContextImage(wrap.Context); img != "" {
-			params["image"] = img
-		}
-	}
-	merged, err := json.Marshal(params)
-	if err != nil {
-		return pluginsdk.Fail("工作流参数格式错误")
-	}
-	return p.handleSend(ctx, merged)
-}
-
-func pickContextImage(wfCtx map[string]any) string {
-	for _, key := range []string{"poster", "backdrop", "image", "still"} {
-		if s, ok := wfCtx[key].(string); ok {
-			if u, ok := safeURL(strings.TrimSpace(s), true); ok {
-				return u
-			}
-		}
-	}
-	return ""
 }
 
 func firstString(m map[string]any, keys ...string) string {
@@ -685,7 +617,7 @@ func firstString(m map[string]any, keys ...string) string {
 // ---- 历史 / 统计视图 ----
 
 func (p *Plugin) historyRows() []map[string]any {
-	history, _, _, _ := p.store.Snapshot()
+	history, _, _ := p.store.Snapshot()
 	rows := make([]map[string]any, 0, len(history))
 	for _, it := range history {
 		rows = append(rows, map[string]any{
@@ -697,21 +629,9 @@ func (p *Plugin) historyRows() []map[string]any {
 	return rows
 }
 
-func (p *Plugin) dailyRows() []map[string]any {
-	_, _, _, daily := p.store.Snapshot()
-	rows := make([]map[string]any, 0, len(daily))
-	for _, d := range daily {
-		rows = append(rows, map[string]any{
-			"date": d.Date, "total": d.Total, "success": d.Success, "failed": d.Failed,
-			"partial": d.Partial, "total_success": d.TotalSuccess, "total_failed": d.TotalFailed, "last_time": d.LastTime,
-		})
-	}
-	return rows
-}
-
 func (p *Plugin) historyData() map[string]any {
 	cfg := p.config()
-	_, stats, _, _ := p.store.Snapshot()
+	_, stats, _ := p.store.Snapshot()
 	count, partial, _ := p.store.Today()
 	data := map[string]any{
 		"stats": map[string]any{
@@ -720,7 +640,6 @@ func (p *Plugin) historyData() map[string]any {
 			"total": stats.Success + stats.Failed,
 		},
 		"history":     p.historyRows(),
-		"daily":       p.dailyRows(),
 		"ready":       func() bool { ok, _ := p.checkReadyPush(cfg); return ok }(),
 		"render_mode": cfg.RenderMode, "layout_mode": cfg.LayoutMode,
 		"strategy": strategyLabel(cfg),
@@ -729,16 +648,6 @@ func (p *Plugin) historyData() map[string]any {
 		data["pending_clear"] = map[string]any{"count": c, "expires_in": secs}
 	}
 	return data
-}
-
-func (p *Plugin) statsData() map[string]any {
-	_, stats, _, _ := p.store.Snapshot()
-	count, partial, _ := p.store.Today()
-	return map[string]any{
-		"today": count, "today_partial": partial, "success": stats.Success, "failed": stats.Failed,
-		"total": stats.Success + stats.Failed, "rate": rateText(stats.Success, stats.Failed),
-		"last_time": stats.LastTime, "daily": p.dailyRows(),
-	}
 }
 
 // ---- 事件处理 ----
@@ -856,31 +765,6 @@ func (p *Plugin) shouldHandleEvent(cfg Config, ev pluginsdk.PluginEvent) bool {
 	return false
 }
 
-// dedupOK 在配置的去重窗口内丢弃标题、正文、图片与链接完全相同的重复通知。
-func (p *Plugin) dedupOK(cfg Config, fingerprint string) bool {
-	if cfg.DedupSeconds <= 0 {
-		return true
-	}
-	now := p.now()
-	p.dedupMu.Lock()
-	defer p.dedupMu.Unlock()
-	if p.recent == nil {
-		p.recent = map[string]time.Time{}
-	}
-	if len(p.recent) > 256 {
-		for k, t := range p.recent {
-			if now.Sub(t) > time.Duration(cfg.DedupSeconds)*time.Second {
-				delete(p.recent, k)
-			}
-		}
-	}
-	if t, ok := p.recent[fingerprint]; ok && now.Sub(t) < time.Duration(cfg.DedupSeconds)*time.Second {
-		return false
-	}
-	p.recent[fingerprint] = now
-	return true
-}
-
 // processEvent 是事件的实际处理逻辑（由 worker 或测试同步调用）。
 func (p *Plugin) processEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 	cfg := p.config()
@@ -893,11 +777,6 @@ func (p *Plugin) processEvent(ctx context.Context, ev pluginsdk.PluginEvent) err
 	switch ev.Type {
 	case pluginsdk.EventNoticeMessage:
 		d := parseNotice(ev.Payload)
-		fp := "notice\x00" + d.Title + "\x00" + d.Text + "\x00" + d.Image + "\x00" + d.Link
-		if !p.dedupOK(cfg, fp) {
-			pluginsdk.LogDebug("MeoW 跳过窗口内重复通知", map[string]any{"title": d.Title})
-			return nil
-		}
 		in := RenderInput{Title: d.Title, Text: d.Text, Image: d.Image, Link: d.Link, Category: noticeCategory(d.MType)}
 		_, err := p.sendCard(ctx, cfg, in)
 		return err
@@ -1210,64 +1089,6 @@ func parseNotice(payload map[string]any) pluginsdk.NoticeMessageEventData {
 		UserID:   toStr(payload["userid"]),
 		Username: toStr(payload["username"]),
 	}
-}
-
-// ---- 定时统计 ----
-
-// OnCron 由宿主定时触发；jobID 为 manifest 中的 daily_stats（或动作名「统计」）。
-func (p *Plugin) OnCron(ctx context.Context, jobID string) error {
-	if jobID != cronJobDaily && jobID != "统计" {
-		return nil
-	}
-	_, err := p.runDailyStats(ctx, true)
-	return err
-}
-
-// runDailyStats 汇总当日统计并写入每日快照；allowReport 为 true 且开启每日报告时推送统计卡片。
-func (p *Plugin) runDailyStats(ctx context.Context, allowReport bool) (DailyStat, error) {
-	if p.store == nil {
-		return DailyStat{}, errors.New("存储未初始化")
-	}
-	cfg := p.config()
-	snap, err := p.store.SaveDaily(ctx, cfg.StatsKeepDays)
-	if err != nil {
-		pluginsdk.LogWarn("MeoW 每日统计保存失败", map[string]any{"error": err.Error()})
-		return snap, err
-	}
-	pluginsdk.LogInfo("MeoW 每日统计已更新", map[string]any{
-		"date": snap.Date, "total": snap.Total, "success": snap.Success, "failed": snap.Failed,
-		"total_success": snap.TotalSuccess, "total_failed": snap.TotalFailed,
-	})
-	if !allowReport || !cfg.DailyReportEnabled {
-		return snap, nil
-	}
-	if ok, reason := p.checkReadyPush(cfg); !ok {
-		pluginsdk.LogInfo("MeoW 每日报告未发送", map[string]any{"reason": reason})
-		return snap, nil
-	}
-	pairs := [][2]string{
-		{"日期", snap.Date},
-		{"当日推送", fmt.Sprintf("%d 条", snap.Total)},
-		{"当日成功", fmt.Sprintf("%d 条", snap.Success)},
-		{"当日失败", fmt.Sprintf("%d 条", snap.Failed)},
-		{"累计成功", fmt.Sprintf("%d 条", snap.TotalSuccess)},
-		{"累计失败", fmt.Sprintf("%d 条", snap.TotalFailed)},
-		{"受理率", rateText(snap.TotalSuccess, snap.TotalFailed)},
-		{"最近推送", snap.LastTime},
-	}
-	if snap.Partial {
-		pairs = append(pairs, [2]string{"说明", fmt.Sprintf("当日记录超过 %d 条上限，以上为下限", historyLimit)})
-	}
-	lines := make([]string, 0, len(pairs))
-	for _, kv := range pairs {
-		lines = append(lines, kv[0]+"："+kv[1])
-	}
-	in := RenderInput{
-		Title: "MeoW 每日推送统计 · " + snap.Date, Text: strings.Join(lines, "\n"),
-		RichMessage: renderFieldTable(pairs), RichFormat: "html", Category: "系统",
-	}
-	_, sErr := p.sendCard(ctx, cfg, in)
-	return snap, sErr
 }
 
 // ---- 事件载荷类型转换（宿主事件载荷为 JSON 解码后的 map[string]any） ----

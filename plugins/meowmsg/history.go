@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"sync"
 	"time"
 )
@@ -13,7 +12,6 @@ const (
 	kvKeyHistory      = "history"
 	kvKeyStats        = "stats"
 	kvKeyPendingClear = "history_clear_pending"
-	kvKeyDailyStats   = "daily_stats"
 	historyLimit      = 30
 	clearConfirmTTL   = 60 * time.Second
 	timeLayout        = "2006-01-02 15:04:05"
@@ -73,19 +71,7 @@ type PendingClear struct {
 	Total int   `json:"total"`
 }
 
-// DailyStat 是每日统计快照。
-type DailyStat struct {
-	Date         string `json:"date"`
-	Total        int    `json:"total"`
-	Partial      bool   `json:"partial"`
-	Success      int    `json:"success"`
-	Failed       int    `json:"failed"`
-	TotalSuccess int    `json:"total_success"`
-	TotalFailed  int    `json:"total_failed"`
-	LastTime     string `json:"last_time"`
-}
-
-// Store 负责推送历史、统计、清空确认与每日快照的内存状态与 KV 持久化。
+// Store 负责推送历史、统计与清空确认的内存状态与 KV 持久化。
 type Store struct {
 	mu      sync.Mutex
 	kv      kvStore
@@ -93,7 +79,6 @@ type Store struct {
 	history []HistoryItem
 	stats   Stats
 	pending *PendingClear
-	daily   []DailyStat
 }
 
 func (s *Store) setKV(ctx context.Context, key string, value any) error {
@@ -114,7 +99,7 @@ func newStore(kv kvStore, now func() time.Time) *Store {
 	if now == nil {
 		now = time.Now
 	}
-	return &Store{kv: kv, now: now, stats: emptyStats(), history: []HistoryItem{}, daily: []DailyStat{}}
+	return &Store{kv: kv, now: now, stats: emptyStats(), history: []HistoryItem{}}
 }
 
 func normalizeStats(st Stats) Stats {
@@ -144,7 +129,7 @@ func normalizeHistory(in []HistoryItem) []HistoryItem {
 	return out
 }
 
-// Load 从宿主 KV 恢复历史、统计、待确认清空请求与每日快照。缺失的键保持空状态。
+// Load 从宿主 KV 恢复历史、统计与待确认清空请求。缺失的键保持空状态。
 func (s *Store) Load(ctx context.Context) error {
 	if s.kv == nil {
 		return nil
@@ -175,12 +160,6 @@ func (s *Store) Load(ctx context.Context) error {
 	} else if found {
 		cp := pending
 		s.pending = &cp
-	}
-	var daily []DailyStat
-	if found, err := s.kv.KVGet(ctx, kvKeyDailyStats, &daily); err != nil {
-		record(err)
-	} else if found {
-		s.daily = daily
 	}
 	return firstErr
 }
@@ -329,8 +308,8 @@ func (s *Store) CancelClear(ctx context.Context) error {
 	return nil
 }
 
-// Snapshot 返回当前状态副本（历史、统计、待确认清空、每日快照）。
-func (s *Store) Snapshot() (history []HistoryItem, stats Stats, pending *PendingClear, daily []DailyStat) {
+// Snapshot 返回当前状态副本（历史、统计、待确认清空）。
+func (s *Store) Snapshot() (history []HistoryItem, stats Stats, pending *PendingClear) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	history = append([]HistoryItem(nil), s.history...)
@@ -339,7 +318,6 @@ func (s *Store) Snapshot() (history []HistoryItem, stats Stats, pending *Pending
 		cp := *p
 		pending = &cp
 	}
-	daily = append([]DailyStat(nil), s.daily...)
 	return
 }
 
@@ -365,53 +343,4 @@ func (s *Store) PendingRemaining() (count int, seconds int, active bool) {
 		remain = 0
 	}
 	return p.Count, remain, true
-}
-
-// SaveDaily 汇总当日统计并写入每日快照（同日期覆盖，保留最近 keep 条，最新在前）。
-func (s *Store) SaveDaily(ctx context.Context, keep int) (DailyStat, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	nowStr := s.now().Format(timeLayout)
-	day := nowStr[:10]
-	count, partial := dayCount(s.stats, s.history, day)
-	okCount, failCount := 0, 0
-	for _, it := range s.history {
-		if len(it.Time) >= 10 && it.Time[:10] == day {
-			if it.OK {
-				okCount++
-			} else {
-				failCount++
-			}
-		}
-	}
-	snap := DailyStat{
-		Date:         day,
-		Total:        count,
-		Partial:      partial,
-		Success:      okCount,
-		Failed:       failCount,
-		TotalSuccess: s.stats.Success,
-		TotalFailed:  s.stats.Failed,
-		LastTime:     s.stats.LastTime,
-	}
-	daily := make([]DailyStat, 0, len(s.daily)+1)
-	daily = append(daily, snap)
-	for _, d := range s.daily {
-		if d.Date != snap.Date {
-			daily = append(daily, d)
-		}
-	}
-	sort.SliceStable(daily, func(i, j int) bool { return daily[i].Date > daily[j].Date })
-	if keep <= 0 {
-		keep = 60
-	}
-	if len(daily) > keep {
-		daily = daily[:keep]
-	}
-	var firstErr error
-	if err := s.setKV(ctx, kvKeyDailyStats, daily); err != nil {
-		firstErr = fmt.Errorf("保存每日统计失败: %w", err)
-	}
-	s.daily = daily
-	return snap, firstErr
 }

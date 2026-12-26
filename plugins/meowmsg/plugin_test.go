@@ -22,42 +22,34 @@ func TestConfigNormalize(t *testing.T) {
 		"enabled":              "true",
 		"server":               "https://api.chuckfang.com///",
 		"nickname":             "  bob  ",
-		"default_category":     "这是一个超过十个字的默认分类名称",
 		"card_width":           "300",
 		"rich_width":           10,
 		"body_font_size":       50,
 		"html_height":          -5,
-		"dedup_seconds":        "abc",
 		"msgtypes":             []any{"资源下载", "下载", "不存在的类型", "资源下载", "插件"},
 		"render_mode":          "RICH",
 		"layout_mode":          "Side",
-		"fallback_channel":     "TELEGRAM",
-		"tmdb_image_mirror":    "https://tmdb.melonhu.cn/img/",
 		"request_timeout":      999,
-		"stats_keep_days":      1,
 		"include_directed":     1,
 		"unknown_future_field": "ignored",
 	})
 	if !cfg.Enabled || cfg.Server != "https://api.chuckfang.com" || cfg.Nickname != "bob" {
 		t.Errorf("基础字段规范化异常: %+v", cfg)
 	}
-	if cfg.CardWidth != 300 || cfg.RichWidth != 70 || cfg.BodyFontSize != 20 || cfg.HTMLHeight != 0 || cfg.DedupSeconds != 0 {
+	if cfg.CardWidth != 300 || cfg.RichWidth != 70 || cfg.BodyFontSize != 20 || cfg.HTMLHeight != 0 {
 		t.Errorf("数值裁剪异常: %+v", cfg)
 	}
-	if cfg.RequestTimeout != 30 || cfg.StatsKeepDays != 7 || !cfg.IncludeDirected {
+	if cfg.RequestTimeout != 30 || !cfg.IncludeDirected {
 		t.Errorf("范围裁剪异常: %+v", cfg)
 	}
 	if strings.Join(cfg.MsgTypes, ",") != "资源下载,插件" {
 		t.Errorf("消息类型规范化异常: %v", cfg.MsgTypes)
 	}
-	if cfg.RenderMode != "rich" || cfg.LayoutMode != "auto" || cfg.FallbackChannel != "telegram" {
+	if cfg.RenderMode != "rich" || cfg.LayoutMode != "auto" {
 		t.Errorf("枚举规范化异常: %+v", cfg)
 	}
-	if utf8Len(cfg.DefaultCategory) != 10 || cfg.TMDBImageMirror != "https://tmdb.melonhu.cn/img" {
-		t.Errorf("分类/镜像规范化异常: %q %q", cfg.DefaultCategory, cfg.TMDBImageMirror)
-	}
-	if got := mustConfig(t, map[string]any{"default_category": "   ", "msgtypes": "订阅, 站点，下载"}); got.DefaultCategory != DefaultCategory || strings.Join(got.MsgTypes, ",") != "资源下载,订阅,站点" {
-		t.Errorf("默认分类/字符串多选异常: %+v", got)
+	if got := mustConfig(t, map[string]any{"msgtypes": "订阅, 站点，下载"}); strings.Join(got.MsgTypes, ",") != "资源下载,订阅,站点" {
+		t.Errorf("字符串多选异常: %+v", got)
 	}
 
 	bad := []map[string]any{
@@ -70,7 +62,6 @@ func TestConfigNormalize(t *testing.T) {
 		{"server": "https://api.chuckfang.com?x=1"},
 		{"server": "not a url"},
 		{"icon_url": "javascript:alert(1)"},
-		{"tmdb_image_mirror": "http://tmdb.melonhu.cn/img"},
 	}
 	for _, m := range bad {
 		if _, err := configFromMap(m); err == nil {
@@ -78,8 +69,6 @@ func TestConfigNormalize(t *testing.T) {
 		}
 	}
 }
-
-func utf8Len(s string) int { return len([]rune(s)) }
 
 func configKeys(t *testing.T) []string {
 	t.Helper()
@@ -152,7 +141,7 @@ func TestManifestFileAndBuiltin(t *testing.T) {
 			t.Errorf("非法权限: %s", perm)
 		}
 	}
-	wantPerms := []string{"config:read", "config:write", "kv:read", "kv:write", "notify:read", "notify:send", "metadata:read"}
+	wantPerms := []string{"config:read", "config:write", "kv:read", "kv:write", "notify:read", "metadata:read"}
 	for _, want := range wantPerms {
 		if !m.HasPermission(want) {
 			t.Errorf("manifest 缺少权限 %s", want)
@@ -175,23 +164,12 @@ func TestManifestFileAndBuiltin(t *testing.T) {
 			t.Errorf("manifest 缺少事件 %s", want)
 		}
 	}
-	known := map[string]bool{}
-	for _, a := range knownActions {
-		known[a] = true
+	// 上游 MeoW 2.13.0 没有导出、工作流、MCP 与定时任务入口，清单中不应再声明
+	if len(m.Exports) != 0 || len(m.WorkflowActions) != 0 || len(m.MCPTools) != 0 || len(m.CronJobs) != 0 {
+		t.Errorf("manifest 不应再声明导出/工作流/MCP/定时任务: exports=%v wf=%v mcp=%v cron=%v", m.Exports, m.WorkflowActions, m.MCPTools, m.CronJobs)
 	}
-	for _, exp := range m.Exports {
-		if !known["/"+exp] {
-			t.Errorf("导出动作 %s 未在路由中实现", exp)
-		}
-	}
-	if len(m.WorkflowActions) != 1 || m.WorkflowActions[0].ID != "send_notice" || !known[m.WorkflowActions[0].Action] || len(m.WorkflowActions[0].InputSchema) == 0 {
-		t.Errorf("workflow_actions 声明异常: %+v", m.WorkflowActions)
-	}
-	if len(m.MCPTools) != 1 || m.MCPTools[0].Name != "send_notice" || !known[m.MCPTools[0].Action] || len(m.MCPTools[0].InputSchema) == 0 {
-		t.Errorf("mcp_tools 声明异常: %+v", m.MCPTools)
-	}
-	if len(m.CronJobs) != 1 || m.CronJobs[0].ID != cronJobDaily || strings.Count(m.CronJobs[0].Expr, " ") != 5 {
-		t.Errorf("cron_jobs 声明异常: %+v", m.CronJobs)
+	if m.HasPermission("notify:send") {
+		t.Errorf("manifest 不应再申请 notify:send 权限")
 	}
 
 	p := newPlugin()
@@ -222,8 +200,8 @@ func TestPluginInitWithNilHostAndStop(t *testing.T) {
 	if resp.Enabled {
 		t.Fatalf("默认配置应处于禁用态")
 	}
-	if len(resp.CronJobs) != 1 || resp.CronJobs[0].ID != cronJobDaily {
-		t.Fatalf("Init 应返回定时任务: %+v", resp.CronJobs)
+	if len(resp.CronJobs) != 0 {
+		t.Fatalf("Init 不应再返回定时任务: %+v", resp.CronJobs)
 	}
 	if !p.capsKnown || !p.hasFeature(pluginsdk.HostFeatureNetFetch) {
 		t.Fatalf("应使用 InitRequest.HostFeatures 作为能力回退: capsKnown=%v", p.capsKnown)
@@ -237,7 +215,7 @@ func TestPluginInitWithNilHostAndStop(t *testing.T) {
 		t.Fatalf("nil 宿主保存配置应失败: %v", out)
 	}
 	enabled, nav, crons := p.RuntimeStatus(context.Background())
-	if enabled || nav != nil || len(crons) != 1 {
+	if enabled || nav != nil || len(crons) != 0 {
 		t.Fatalf("RuntimeStatus 异常: %v %v %v", enabled, nav, crons)
 	}
 
@@ -349,7 +327,7 @@ func TestUISchemaComplete(t *testing.T) {
 			t.Errorf("UISchema 引用了未实现的动作: %s", act)
 		}
 	}
-	for _, required := range []string{"/config", "/test", "/stats/run", "/stats/daily", "/history", "/history/clear", "/history/clear/confirm", "/history/clear/cancel", "/send"} {
+	for _, required := range []string{"/config", "/test", "/history", "/history/clear", "/history/clear/confirm", "/history/clear/cancel", "/send"} {
 		if !used[required] {
 			t.Errorf("UISchema 缺少动作入口: %s", required)
 		}
@@ -409,7 +387,7 @@ func TestUISchemaComplete(t *testing.T) {
 	if !hasLog {
 		t.Errorf("缺少运行日志区块")
 	}
-	if fieldTypes[string(pluginsdk.SectionKindAlert)] == 0 || fieldTypes[string(pluginsdk.SectionKindDataTable)] < 2 || fieldTypes[string(pluginsdk.SectionKindActionBar)] == 0 {
+	if fieldTypes[string(pluginsdk.SectionKindAlert)] == 0 || fieldTypes[string(pluginsdk.SectionKindDataTable)] < 1 || fieldTypes[string(pluginsdk.SectionKindActionBar)] == 0 {
 		t.Errorf("区块类型不完整: %v", fieldTypes)
 	}
 
@@ -558,14 +536,14 @@ func TestConfigActions(t *testing.T) {
 		}
 		var body map[string]any
 		_ = json.Unmarshal([]byte(req.Body), &body)
-		if body["title"] != "MeoW 通知测试" || body["category"] != "插件" {
+		if body["title"] != "MoviePilot 图文排版测试" || body["category"] != "插件" {
 			t.Fatalf("测试卡片标题/分类异常: %v", body)
 		}
 		msg, _ := body["msg"].(string)
-		if !strings.Contains(msg, "<table>") || !strings.Contains(msg, "<th>状态</th><td>推送服务连接正常</td>") || !strings.Contains(msg, "查看示例文件名") || !strings.Contains(msg, "<details") {
+		if !strings.Contains(msg, "<table>") || !strings.Contains(msg, "<th>状态</th><td>已整理到媒体库</td>") || !strings.Contains(msg, "查看示例文件名") || !strings.Contains(msg, "<details") {
 			t.Fatalf("测试卡片应包含字段表格与折叠详情: %s", msg)
 		}
-		h, st, _, _ := p.store.Snapshot()
+		h, st, _ := p.store.Snapshot()
 		if len(h) != 1 || !h[0].OK || st.Success != 1 {
 			t.Fatalf("测试推送应计入统计: %+v %+v", h, st)
 		}
@@ -758,58 +736,6 @@ func TestSendActions(t *testing.T) {
 		}
 	})
 
-	t.Run("mcp and workflow aliases", func(t *testing.T) {
-		p, host := newReadyPlugin(t, nil, now)
-		out := okJSON(t, p.HandleAction(ctx, actionReq("/mcp/send_notice", "POST", map[string]any{"title": "M", "text": "mcp 正文"})))
-		if out["success"] != true {
-			t.Fatalf("MCP 发送失败: %v", out)
-		}
-		var body map[string]any
-		_ = json.Unmarshal([]byte(host.lastFetch().Body), &body)
-		if body["title"] != "M" || body["msg"] != "mcp 正文" {
-			t.Fatalf("MCP 请求体异常: %v", body)
-		}
-
-		out = okJSON(t, p.HandleAction(ctx, actionReq("/workflow/send_notice", "POST", map[string]any{
-			"action_id": "send_notice",
-			"params":    map[string]any{"title": "W", "text": "工作流正文"},
-			"context":   map[string]any{"poster": "https://cdn.example.com/poster.jpg"},
-		})))
-		if out["success"] != true {
-			t.Fatalf("工作流发送失败: %v", out)
-		}
-		if !strings.Contains(host.lastFetch().URL, "msgType=html") {
-			t.Fatalf("应使用 context 海报生成图文卡片: %s", host.lastFetch().URL)
-		}
-		_ = json.Unmarshal([]byte(host.lastFetch().Body), &body)
-		if msg, _ := body["msg"].(string); !strings.Contains(msg, "https://cdn.example.com/poster.jpg") {
-			t.Fatalf("工作流卡片未使用海报: %s", msg)
-		}
-
-		// params 自带图片优先于 context；context 非 HTTPS 海报被忽略
-		out = okJSON(t, p.HandleAction(ctx, actionReq("/workflow/send_notice", "POST", map[string]any{
-			"params":  map[string]any{"title": "W2", "text": "x", "image": "https://cdn.example.com/own.jpg"},
-			"context": map[string]any{"poster": "http://cdn.example.com/insecure.jpg"},
-		})))
-		if out["success"] != true {
-			t.Fatalf("工作流发送失败: %v", out)
-		}
-		_ = json.Unmarshal([]byte(host.lastFetch().Body), &body)
-		if msg, _ := body["msg"].(string); !strings.Contains(msg, "https://cdn.example.com/own.jpg") || strings.Contains(msg, "insecure.jpg") {
-			t.Fatalf("工作流图片优先级异常: %s", msg)
-		}
-
-		out = okJSON(t, p.HandleAction(ctx, actionReq("/workflow/send_notice", "POST", map[string]any{"params": map[string]any{"title": "W3", "text": "y"}, "context": map[string]any{"poster": "http://cdn.example.com/insecure.jpg"}})))
-		if out["success"] != true || strings.Contains(host.lastFetch().URL, "msgType") {
-			t.Fatalf("非 HTTPS 海报不应启用图片卡片: %v %s", out, host.lastFetch().URL)
-		}
-
-		out = okJSON(t, p.HandleAction(ctx, actionReq("/workflow/send_notice", "POST", map[string]any{"action_id": "send_notice"})))
-		if out["success"] != false || !strings.Contains(out["message"].(string), "工作流参数格式错误") {
-			t.Fatalf("缺 params 应失败: %v", out)
-		}
-	})
-
 	t.Run("test action", func(t *testing.T) {
 		p, host := newReadyPlugin(t, nil, now)
 		out := okJSON(t, p.HandleAction(ctx, actionReq("/test", "POST", nil)))
@@ -819,8 +745,8 @@ func TestSendActions(t *testing.T) {
 		if host.fetchCount() != 1 {
 			t.Fatalf("应发送一次测试: %d", host.fetchCount())
 		}
-		h, st, _, _ := p.store.Snapshot()
-		if len(h) != 1 || !h[0].OK || !strings.Contains(h[0].Title, "MeoW 通知测试") || st.Success != 1 {
+		h, st, _ := p.store.Snapshot()
+		if len(h) != 1 || !h[0].OK || !strings.Contains(h[0].Title, "MoviePilot 图文排版测试") || st.Success != 1 {
 			t.Fatalf("/test 记录异常: %+v %+v", h, st)
 		}
 	})
@@ -871,31 +797,13 @@ func TestHistoryStatsOverviewActions(t *testing.T) {
 		t.Fatalf("未登记清空时不应有 pending_clear")
 	}
 
-	st := okJSON(t, p.HandleAction(ctx, actionReq("/stats", "GET", nil)))["data"].(map[string]any)
-	if st["today"].(float64) != 2 || st["total"].(float64) != 2 || len(st["daily"].([]any)) != 0 {
-		t.Fatalf("stats 异常: %v", st)
+	// 上游没有每日统计/定时任务，相关动作不应存在
+	for _, path := range []string{"/stats", "/stats/daily", "/stats/run", "/send_notice", "/mcp/send_notice", "/workflow/send_notice"} {
+		if out := okJSON(t, p.HandleAction(ctx, actionReq(path, "POST", nil))); out["success"] != false {
+			t.Fatalf("已移除的动作 %s 不应成功: %v", path, out)
+		}
 	}
-
-	// 立即统计：只写每日快照，不推送报告
-	res := okJSON(t, p.HandleAction(ctx, actionReq("/stats/run", "POST", nil)))
-	if res["success"] != true || !strings.Contains(res["message"].(string), "统计已更新") {
-		t.Fatalf("/stats/run 失败: %v", res)
-	}
-	snap := res["data"].(map[string]any)["snapshot"].(map[string]any)
-	if snap["date"] != "2026-12-26" || snap["total"].(float64) != 2 || snap["success"].(float64) != 1 || snap["failed"].(float64) != 1 || snap["total_success"].(float64) != 1 || snap["total_failed"].(float64) != 1 {
-		t.Fatalf("快照异常: %v", snap)
-	}
-	if p.host.(*fakeHost).fetchCount() != 0 {
-		t.Fatalf("/stats/run 不应推送报告")
-	}
-	daily := okJSON(t, p.HandleAction(ctx, actionReq("/stats/daily", "GET", nil)))["data"].(map[string]any)["daily"].([]any)
-	if len(daily) != 1 {
-		t.Fatalf("每日统计行数异常: %v", daily)
-	}
-	_ = daily[0].(map[string]any)["partial"]
-
-	// 两步清空
-	res = okJSON(t, p.HandleAction(ctx, actionReq("/history/clear", "POST", nil)))
+	res := okJSON(t, p.HandleAction(ctx, actionReq("/history/clear", "POST", nil)))
 	if res["success"] != true || !strings.Contains(res["message"].(string), "2 条") || !strings.Contains(res["message"].(string), "60 秒") {
 		t.Fatalf("登记清空失败: %v", res)
 	}
@@ -938,7 +846,7 @@ func noticeEvent(payload map[string]any) pluginsdk.PluginEvent {
 }
 
 func TestNoticeEventForwarding(t *testing.T) {
-	now, advance := fixedClock(t)
+	now, _ := fixedClock(t)
 	ctx := context.Background()
 
 	t.Run("forwards host notice with type and image", func(t *testing.T) {
@@ -965,7 +873,7 @@ func TestNoticeEventForwarding(t *testing.T) {
 		if !strings.Contains(msg, "已入库 2 个文件") || !strings.Contains(msg, "https://cdn.example.com/a.jpg") {
 			t.Fatalf("转发卡片内容异常: %s", msg)
 		}
-		h, _, _, _ := p.store.Snapshot()
+		h, _, _ := p.store.Snapshot()
 		if len(h) != 1 || h[0].Category != "整理入库" || !h[0].OK {
 			t.Fatalf("转发记录异常: %+v", h)
 		}
@@ -1013,21 +921,6 @@ func TestNoticeEventForwarding(t *testing.T) {
 		_ = p5.OnEvent(ctx, noticeEvent(map[string]any{"mtype": "插件", "title": "t", "text": "x"}))
 		if host5.fetchCount() != 0 {
 			t.Fatalf("禁用时不应转发")
-		}
-	})
-
-	t.Run("dedup window collapses duplicates", func(t *testing.T) {
-		p, host := newReadyPlugin(t, map[string]any{"dedup_seconds": 5}, now)
-		payload := map[string]any{"mtype": "插件", "title": "重复通知", "text": "same", "image": "", "link": ""}
-		_ = p.OnEvent(ctx, noticeEvent(payload))
-		_ = p.OnEvent(ctx, noticeEvent(payload))
-		if host.fetchCount() != 1 {
-			t.Fatalf("窗口内重复通知应被去重: %d", host.fetchCount())
-		}
-		advance(6 * time.Second)
-		_ = p.OnEvent(ctx, noticeEvent(payload))
-		if host.fetchCount() != 2 {
-			t.Fatalf("窗口过期后应重新推送: %d", host.fetchCount())
 		}
 	})
 
@@ -1105,7 +998,7 @@ func TestBusinessEvents(t *testing.T) {
 		if calls != 1 || host.fetchCount() != 2 {
 			t.Fatalf("TMDB 元数据缓存未生效: calls=%d fetch=%d", calls, host.fetchCount())
 		}
-		h, _, _, _ := p.store.Snapshot()
+		h, _, _ := p.store.Snapshot()
 		if len(h) != 2 || h[0].Category != "整理入库" || h[0].Mode != "左图右文" {
 			t.Fatalf("事件记录异常: %+v", h[0])
 		}
@@ -1136,8 +1029,8 @@ func TestBusinessEvents(t *testing.T) {
 		}
 	})
 
-	t.Run("metadata failure still delivers and mirror applies", func(t *testing.T) {
-		p, host := newReadyPlugin(t, map[string]any{"tmdb_image_mirror": "https://tmdb.melonhu.cn/img"}, now)
+	t.Run("metadata enrichment applies and failure still delivers", func(t *testing.T) {
+		p, host := newReadyPlugin(t, nil, now)
 		host.tmdbFn = func(string, int, string) (*pluginsdk.TMDBMetadataResponse, error) {
 			return &pluginsdk.TMDBMetadataResponse{PosterPath: "/p.jpg"}, nil
 		}
@@ -1149,8 +1042,8 @@ func TestBusinessEvents(t *testing.T) {
 		}
 		body := decodeLastBody(t, host)
 		msg, _ := body["msg"].(string)
-		if body["title"] != "订阅命中" || body["category"] != "订阅" || !strings.Contains(msg, "https://tmdb.melonhu.cn/img/t/p/w500/p.jpg") || strings.Contains(msg, "image.tmdb.org") {
-			t.Fatalf("镜像或字段异常: title=%v category=%v msg=%s", body["title"], body["category"], msg)
+		if body["title"] != "订阅命中" || body["category"] != "订阅" || !strings.Contains(msg, "https://image.tmdb.org/t/p/w500/p.jpg") {
+			t.Fatalf("海报或字段异常: title=%v category=%v msg=%s", body["title"], body["category"], msg)
 		}
 		for _, want := range []string{"<th>订阅</th><td>新番（2026）</td>", "<th>站点</th><td>测试站</td>", "<th>种子</th><td>新番 S01 1080p</td>", "<th>订阅 ID</th><td>7</td>"} {
 			if !strings.Contains(msg, want) {
@@ -1168,7 +1061,7 @@ func TestBusinessEvents(t *testing.T) {
 		// 元数据失败：降级为无图字段表卡片（仍是 HTML 卡片，但无主图）
 		body = decodeLastBody(t, host)
 		msg, _ = body["msg"].(string)
-		if strings.Contains(msg, `class="p"`) || strings.Contains(msg, "image.tmdb.org") || !strings.Contains(msg, "<th>订阅</th><td>无海报</td>") || !strings.Contains(msg, "<th>季集</th><td>S02</td>") {
+		if strings.Contains(msg, `class="p"`) || !strings.Contains(msg, "<th>订阅</th><td>无海报</td>") || !strings.Contains(msg, "<th>季集</th><td>S02</td>") {
 			t.Fatalf("元数据失败降级卡片异常: %s", msg)
 		}
 	})
@@ -1215,88 +1108,6 @@ func TestBusinessEvents(t *testing.T) {
 		}
 		if host.fetchCount() != 0 {
 			t.Fatalf("空载荷事件不应推送: %d", host.fetchCount())
-		}
-	})
-}
-
-func TestCronDailyStats(t *testing.T) {
-	now, _ := fixedClock(t)
-	ctx := context.Background()
-
-	t.Run("cron saves snapshot and pushes report when enabled", func(t *testing.T) {
-		p, host := newReadyPlugin(t, map[string]any{"daily_report_enabled": true}, now)
-		card := &Card{Title: "T", Category: "插件"}
-		_ = p.store.RecordDelivery(ctx, card, pushOutcome{OK: true, Tier: "full", Mode: "通知富文本", Height: 200})
-		_ = p.store.RecordDelivery(ctx, card, pushOutcome{OK: true, Tier: "full", Mode: "通知富文本", Height: 200})
-		_ = p.store.RecordDelivery(ctx, card, pushOutcome{OK: false, Tier: "compact", Mode: "摘要纯文本", Detail: "网络异常"})
-
-		if err := p.OnCron(ctx, "other_job"); err != nil || host.fetchCount() != 0 {
-			t.Fatalf("未知任务应忽略: %v %d", err, host.fetchCount())
-		}
-		if err := p.OnCron(ctx, cronJobDaily); err != nil {
-			t.Fatal(err)
-		}
-		if host.fetchCount() != 1 {
-			t.Fatalf("开启每日报告应推送一次: %d", host.fetchCount())
-		}
-		body := decodeLastBody(t, host)
-		msg, _ := body["msg"].(string)
-		if body["title"] != "MeoW 每日推送统计 · 2026-12-26" || body["category"] != "系统" {
-			t.Fatalf("报告卡片异常: title=%v category=%v", body["title"], body["category"])
-		}
-		for _, want := range []string{
-			"<th>日期</th><td>2026-12-26</td>", "<th>当日推送</th><td>3 条</td>", "<th>当日成功</th><td>2 条</td>", "<th>当日失败</th><td>1 条</td>",
-			"<th>累计成功</th><td>2 条</td>", "<th>累计失败</th><td>1 条</td>", "<th>受理率</th><td>66.7%</td>",
-		} {
-			if !strings.Contains(msg, want) {
-				t.Errorf("报告缺少 %q\nmsg=%s", want, msg)
-			}
-		}
-		// 快照在报告推送前生成：3 条，日报本身随后计入统计
-		_, _, _, daily := p.store.Snapshot()
-		if len(daily) != 1 || daily[0].Date != "2026-12-26" || daily[0].Total != 3 || daily[0].Success != 2 || daily[0].Failed != 1 || daily[0].TotalSuccess != 2 || daily[0].TotalFailed != 1 {
-			t.Fatalf("每日快照异常: %+v", daily)
-		}
-		_, st, _, _ := p.store.Snapshot()
-		if st.Success != 3 || st.Failed != 1 || st.DayCount != 4 {
-			t.Fatalf("日报应计入统计: %+v", st)
-		}
-	})
-
-	t.Run("cron action alias 统计 works", func(t *testing.T) {
-		p, host := newReadyPlugin(t, nil, now)
-		if err := p.OnCron(ctx, "统计"); err != nil {
-			t.Fatal(err)
-		}
-		if host.fetchCount() != 0 {
-			t.Fatalf("未开启每日报告不应推送")
-		}
-		if _, _, _, daily := p.store.Snapshot(); len(daily) != 1 || daily[0].Total != 0 {
-			t.Fatalf("应写入空快照: %+v", daily)
-		}
-	})
-
-	t.Run("report disabled when not ready", func(t *testing.T) {
-		ov := baseOverrides()
-		ov["nickname"] = ""
-		ov["daily_report_enabled"] = true
-		p, host := newReadyPlugin(t, ov, now)
-		if err := p.OnCron(ctx, cronJobDaily); err != nil {
-			t.Fatal(err)
-		}
-		if host.fetchCount() != 0 {
-			t.Fatalf("未就绪时不应推送报告")
-		}
-		if _, _, _, daily := p.store.Snapshot(); len(daily) != 1 {
-			t.Fatalf("未就绪时仍应保存快照")
-		}
-	})
-
-	t.Run("stats/run never pushes report", func(t *testing.T) {
-		p, host := newReadyPlugin(t, map[string]any{"daily_report_enabled": true}, now)
-		res := okJSON(t, p.HandleAction(ctx, actionReq("/stats/run", "POST", nil)))
-		if res["success"] != true || host.fetchCount() != 0 {
-			t.Fatalf("/stats/run 不应推送报告: %v %d", res, host.fetchCount())
 		}
 	})
 }

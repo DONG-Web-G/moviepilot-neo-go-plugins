@@ -25,14 +25,12 @@ type fakeHost struct {
 	saveErr     error
 
 	fetchFn   func(req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error)
-	notifyFn  func(req pluginsdk.NotifyMessageRequest) (*pluginsdk.NotifySendResponse, error)
 	tmdbFn    func(mediaType string, tmdbID int, language string) (*pluginsdk.TMDBMetadataResponse, error)
 	caps      *pluginsdk.HostCapabilitiesResponse
 	capsErr   error
 	capsCalls int
 
-	fetches  []pluginsdk.NetFetchRequest
-	notifies []pluginsdk.NotifyMessageRequest
+	fetches []pluginsdk.NetFetchRequest
 }
 
 func newFakeHost() *fakeHost {
@@ -49,7 +47,7 @@ func defaultCaps() *pluginsdk.HostCapabilitiesResponse {
 		},
 		GrantedPermissions: []string{
 			pluginsdk.PermConfigRead, pluginsdk.PermConfigWrite, pluginsdk.PermKVRead, pluginsdk.PermKVWrite,
-			pluginsdk.PermNotifyRead, pluginsdk.PermNotifySend, pluginsdk.PermMetadataRead,
+			pluginsdk.PermNotifyRead, pluginsdk.PermMetadataRead,
 		},
 	}
 }
@@ -118,17 +116,6 @@ func (f *fakeHost) NetFetch(_ context.Context, req pluginsdk.NetFetchRequest) (*
 	return &pluginsdk.NetFetchResponse{StatusCode: 200, ContentType: "application/json", Body: `{"status":200,"data":true,"msg":"ok"}`}, nil
 }
 
-func (f *fakeHost) SendMessage(_ context.Context, req pluginsdk.NotifyMessageRequest) (*pluginsdk.NotifySendResponse, error) {
-	f.mu.Lock()
-	f.notifies = append(f.notifies, req)
-	fn := f.notifyFn
-	f.mu.Unlock()
-	if fn != nil {
-		return fn(req)
-	}
-	return &pluginsdk.NotifySendResponse{Success: true, Delivered: 1}, nil
-}
-
 func (f *fakeHost) GetTMDBMetadata(_ context.Context, mediaType string, tmdbID int, language string) (*pluginsdk.TMDBMetadataResponse, error) {
 	f.mu.Lock()
 	fn := f.tmdbFn
@@ -165,12 +152,6 @@ func (f *fakeHost) lastFetch() pluginsdk.NetFetchRequest {
 		return pluginsdk.NetFetchRequest{}
 	}
 	return f.fetches[len(f.fetches)-1]
-}
-
-func (f *fakeHost) notifyCount() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.notifies)
 }
 
 // fixedClock 返回可手动推进的时钟函数。

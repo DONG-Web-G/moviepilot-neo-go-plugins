@@ -119,14 +119,11 @@ func clipRunes(s string, limit int) string {
 	return strings.TrimRight(string(runes[:limit]), " ") + "…"
 }
 
-// normalizePicture 仅接受 HTTPS 图片地址；配置了 TMDB 镜像时替换 image.tmdb.org 前缀。
-func normalizePicture(raw, mirror string) string {
+// normalizePicture 仅接受 HTTPS 图片地址。
+func normalizePicture(raw string) string {
 	u, ok := safeURL(strings.TrimSpace(raw), true)
 	if !ok {
 		return ""
-	}
-	if mirror != "" && strings.HasPrefix(u, TMDBImageOrigin+"/") {
-		u = strings.TrimRight(mirror, "/") + strings.TrimPrefix(u, TMDBImageOrigin)
 	}
 	return u
 }
@@ -173,7 +170,7 @@ func buildCard(cfg Config, in RenderInput) *Card {
 	}
 	text := cleanText(in.Text)
 	link, _ := safeURL(in.Link, false)
-	picture := normalizePicture(in.Image, cfg.TMDBImageMirror)
+	picture := normalizePicture(in.Image)
 	actions := normalizeActions(in.Actions)
 
 	mode := cfg.RenderMode

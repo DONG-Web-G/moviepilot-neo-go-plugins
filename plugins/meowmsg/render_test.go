@@ -170,17 +170,10 @@ func TestBuildCardModes(t *testing.T) {
 		}
 	})
 
-	t.Run("tmdb mirror rewrites image origin", func(t *testing.T) {
-		cfg := base
-		cfg.TMDBImageMirror = "https://tmdb.melonhu.cn/img"
-		card := buildCard(cfg, RenderInput{Title: "T", Text: "说明", Image: "https://image.tmdb.org/t/p/w500/abc.jpg"})
-		if card.Layout != "portrait" || !strings.Contains(card.HTML, "https://tmdb.melonhu.cn/img/t/p/w500/abc.jpg") || strings.Contains(card.HTML, "image.tmdb.org") {
-			t.Fatalf("镜像替换失败: %s", card.HTML)
-		}
-		// 未配置镜像时保持原地址
-		card2 := buildCard(base, RenderInput{Title: "T", Text: "说明", Image: "https://image.tmdb.org/t/p/w500/abc.jpg"})
-		if !strings.Contains(card2.HTML, "https://image.tmdb.org/t/p/w500/abc.jpg") {
-			t.Fatalf("默认不应替换 TMDB 图片地址")
+	t.Run("tmdb image origin is kept as-is", func(t *testing.T) {
+		card := buildCard(base, RenderInput{Title: "T", Text: "说明", Image: "https://image.tmdb.org/t/p/w500/abc.jpg"})
+		if card.Layout != "portrait" || !strings.Contains(card.HTML, "https://image.tmdb.org/t/p/w500/abc.jpg") {
+			t.Fatalf("TMDB 海报地址应原样使用: %s", card.HTML)
 		}
 	})
 

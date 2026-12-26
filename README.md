@@ -95,3 +95,10 @@ tar -czf LibraryScraper-3.1.2-linux-amd64.tar.gz manifest.yaml libraryscraper
 - 修正插件作者归属为 `DONG-Web-G`
 - 增加 GitHub 插件源索引和 Linux amd64 安装归档
 - 补全仓库介绍和插件使用说明
+
+### 2026-12-26（MeoW 1.0.1）
+
+- MeoW 插件按上游 2.13.0 裁剪：移除上游没有的每日统计报告/定时任务、宿主渠道回退、工作流/MCP/导出入口、去重、默认分类配置和 TMDB 镜像配置
+- 保留 MeoW 推送、富文本模板、HTTPS 图片、消息类型过滤、历史统计、手动/测试发送、事件通知和 413 分档降级
+- 测试通知模板精简为媒体入库示例，字段表样式与上游风格对齐，并更新 README 与版本号
+- 修正 `registry.json` 权限声明，三个插件均可从最新索引正常安装

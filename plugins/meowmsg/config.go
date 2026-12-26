@@ -18,7 +18,7 @@ const (
 	MPIcon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Frontend/v3/public/android-chrome-192x192.png"
 	// DefaultCategory 是手动发送与测试通知未指定分类时使用的分类名。
 	DefaultCategory = "插件"
-	// TMDBImageOrigin 是 TMDB 原始图片域名，配置镜像后统一替换。
+	// TMDBImageOrigin 是 TMDB 原始图片域名。
 	TMDBImageOrigin = "https://image.tmdb.org"
 )
 
@@ -28,32 +28,26 @@ var RenderModes = []string{"auto", "rich", "html", "text"}
 // LayoutModes 是可选的图片布局模式。
 var LayoutModes = []string{"auto", "portrait", "landscape"}
 
-// FallbackChannels 是可选的回退宿主通知渠道；空字符串表示关闭回退。
-var FallbackChannels = []string{"", "telegram", "wechat", "apppush", "webhook"}
-
 // MessageCategories 是 Neo 通知中心的规范分类（与宿主 NormalizeNotificationCategory 输出一致）。
 var MessageCategories = []string{"资源下载", "整理入库", "订阅", "站点", "115风控", "媒体服务器", "手动处理", "插件", "系统"}
 
 // Config 是插件的强类型配置；KV 与宿主配置均以 toMap() 的键集合持久化。
 type Config struct {
-	Enabled         bool
-	Server          string
-	Nickname        string
-	IconURL         string
-	DefaultCategory string
+	Enabled  bool
+	Server   string
+	Nickname string
+	IconURL  string
 
 	NoticeEnabled   bool
 	MsgTypes        []string
 	IncludeDirected bool
-	DedupSeconds    int
 
 	EventTransfer  bool
 	EventSubscribe bool
 	EventDownload  bool
 	EventScraped   bool
 
-	EnrichMetadata  bool
-	TMDBImageMirror string
+	EnrichMetadata bool
 
 	RenderMode     string
 	LayoutMode     string
@@ -64,44 +58,32 @@ type Config struct {
 	UseProxy       bool
 	RequestTimeout int
 
-	FallbackChannel     string
-	FallbackOnUncertain bool
-
-	TestOnSave         bool
-	DailyReportEnabled bool
-	StatsKeepDays      int
+	TestOnSave bool
 }
 
 func defaultConfig() Config {
 	return Config{
-		Enabled:             false,
-		Server:              DefaultServer,
-		Nickname:            "",
-		IconURL:             "",
-		DefaultCategory:     DefaultCategory,
-		NoticeEnabled:       true,
-		MsgTypes:            []string{},
-		IncludeDirected:     false,
-		DedupSeconds:        0,
-		EventTransfer:       true,
-		EventSubscribe:      true,
-		EventDownload:       true,
-		EventScraped:        true,
-		EnrichMetadata:      true,
-		TMDBImageMirror:     "",
-		RenderMode:          "auto",
-		LayoutMode:          "auto",
-		CardWidth:           260,
-		RichWidth:           89,
-		BodyFontSize:        11,
-		HTMLHeight:          0,
-		UseProxy:            true,
-		RequestTimeout:      10,
-		FallbackChannel:     "",
-		FallbackOnUncertain: false,
-		TestOnSave:          false,
-		DailyReportEnabled:  false,
-		StatsKeepDays:       60,
+		Enabled:         false,
+		Server:          DefaultServer,
+		Nickname:        "",
+		IconURL:         "",
+		NoticeEnabled:   true,
+		MsgTypes:        []string{},
+		IncludeDirected: false,
+		EventTransfer:   true,
+		EventSubscribe:  true,
+		EventDownload:   true,
+		EventScraped:    true,
+		EnrichMetadata:  true,
+		RenderMode:      "auto",
+		LayoutMode:      "auto",
+		CardWidth:       260,
+		RichWidth:       89,
+		BodyFontSize:    11,
+		HTMLHeight:      0,
+		UseProxy:        true,
+		RequestTimeout:  10,
+		TestOnSave:      false,
 	}
 }
 
@@ -112,34 +94,27 @@ func (c Config) ToMap() map[string]any {
 		msgtypes = []string{}
 	}
 	return map[string]any{
-		"enabled":               c.Enabled,
-		"server":                c.Server,
-		"nickname":              c.Nickname,
-		"icon_url":              c.IconURL,
-		"default_category":      c.DefaultCategory,
-		"notice_enabled":        c.NoticeEnabled,
-		"msgtypes":              msgtypes,
-		"include_directed":      c.IncludeDirected,
-		"dedup_seconds":         c.DedupSeconds,
-		"event_transfer":        c.EventTransfer,
-		"event_subscribe":       c.EventSubscribe,
-		"event_download":        c.EventDownload,
-		"event_scraped":         c.EventScraped,
-		"enrich_metadata":       c.EnrichMetadata,
-		"tmdb_image_mirror":     c.TMDBImageMirror,
-		"render_mode":           c.RenderMode,
-		"layout_mode":           c.LayoutMode,
-		"card_width":            c.CardWidth,
-		"rich_width":            c.RichWidth,
-		"body_font_size":        c.BodyFontSize,
-		"html_height":           c.HTMLHeight,
-		"use_proxy":             c.UseProxy,
-		"request_timeout":       c.RequestTimeout,
-		"fallback_channel":      c.FallbackChannel,
-		"fallback_on_uncertain": c.FallbackOnUncertain,
-		"test_on_save":          c.TestOnSave,
-		"daily_report_enabled":  c.DailyReportEnabled,
-		"stats_keep_days":       c.StatsKeepDays,
+		"enabled":          c.Enabled,
+		"server":           c.Server,
+		"nickname":         c.Nickname,
+		"icon_url":         c.IconURL,
+		"notice_enabled":   c.NoticeEnabled,
+		"msgtypes":         msgtypes,
+		"include_directed": c.IncludeDirected,
+		"event_transfer":   c.EventTransfer,
+		"event_subscribe":  c.EventSubscribe,
+		"event_download":   c.EventDownload,
+		"event_scraped":    c.EventScraped,
+		"enrich_metadata":  c.EnrichMetadata,
+		"render_mode":      c.RenderMode,
+		"layout_mode":      c.LayoutMode,
+		"card_width":       c.CardWidth,
+		"rich_width":       c.RichWidth,
+		"body_font_size":   c.BodyFontSize,
+		"html_height":      c.HTMLHeight,
+		"use_proxy":        c.UseProxy,
+		"request_timeout":  c.RequestTimeout,
+		"test_on_save":     c.TestOnSave,
 	}
 }
 
@@ -154,17 +129,14 @@ func configFromMap(m map[string]any) (Config, error) {
 	cfg.Server = pickString(m, "server", cfg.Server)
 	cfg.Nickname = pickString(m, "nickname", cfg.Nickname)
 	cfg.IconURL = pickString(m, "icon_url", cfg.IconURL)
-	cfg.DefaultCategory = pickString(m, "default_category", cfg.DefaultCategory)
 	cfg.NoticeEnabled = pickBool(m, "notice_enabled", cfg.NoticeEnabled)
 	cfg.MsgTypes = pickStringSlice(m, "msgtypes")
 	cfg.IncludeDirected = pickBool(m, "include_directed", cfg.IncludeDirected)
-	cfg.DedupSeconds = pickInt(m, "dedup_seconds", cfg.DedupSeconds)
 	cfg.EventTransfer = pickBool(m, "event_transfer", cfg.EventTransfer)
 	cfg.EventSubscribe = pickBool(m, "event_subscribe", cfg.EventSubscribe)
 	cfg.EventDownload = pickBool(m, "event_download", cfg.EventDownload)
 	cfg.EventScraped = pickBool(m, "event_scraped", cfg.EventScraped)
 	cfg.EnrichMetadata = pickBool(m, "enrich_metadata", cfg.EnrichMetadata)
-	cfg.TMDBImageMirror = pickString(m, "tmdb_image_mirror", cfg.TMDBImageMirror)
 	cfg.RenderMode = strings.ToLower(pickString(m, "render_mode", cfg.RenderMode))
 	cfg.LayoutMode = strings.ToLower(pickString(m, "layout_mode", cfg.LayoutMode))
 	cfg.CardWidth = pickInt(m, "card_width", cfg.CardWidth)
@@ -173,11 +145,7 @@ func configFromMap(m map[string]any) (Config, error) {
 	cfg.HTMLHeight = pickInt(m, "html_height", cfg.HTMLHeight)
 	cfg.UseProxy = pickBool(m, "use_proxy", cfg.UseProxy)
 	cfg.RequestTimeout = pickInt(m, "request_timeout", cfg.RequestTimeout)
-	cfg.FallbackChannel = strings.ToLower(pickString(m, "fallback_channel", cfg.FallbackChannel))
-	cfg.FallbackOnUncertain = pickBool(m, "fallback_on_uncertain", cfg.FallbackOnUncertain)
 	cfg.TestOnSave = pickBool(m, "test_on_save", cfg.TestOnSave)
-	cfg.DailyReportEnabled = pickBool(m, "daily_report_enabled", cfg.DailyReportEnabled)
-	cfg.StatsKeepDays = pickInt(m, "stats_keep_days", cfg.StatsKeepDays)
 	return cfg.normalize()
 }
 
@@ -215,12 +183,6 @@ func (c Config) normalize() (Config, error) {
 	}
 	c.IconURL = icon
 
-	// ---- 默认分类 ----
-	c.DefaultCategory = cleanCategory(c.DefaultCategory)
-	if c.DefaultCategory == "" {
-		c.DefaultCategory = DefaultCategory
-	}
-
 	// ---- 通知类型 ----
 	msgtypes := make([]string, 0, len(c.MsgTypes))
 	seen := make(map[string]struct{}, len(c.MsgTypes))
@@ -252,37 +214,12 @@ func (c Config) normalize() (Config, error) {
 		c.LayoutMode = "auto"
 	}
 
-	// ---- 镜像 ----
-	mirror := strings.TrimRight(strings.TrimSpace(c.TMDBImageMirror), "/")
-	if mirror != "" {
-		u, ok := safeURL(mirror, true)
-		if !ok {
-			return c, errors.New("TMDB 图片镜像不合法：需为 HTTPS 地址前缀，例如 https://tmdb.melonhu.cn/img")
-		}
-		mirror = u
-	}
-	c.TMDBImageMirror = mirror
-
 	// ---- 数值范围 ----
 	c.CardWidth = clampInt(c.CardWidth, 180, 500, 260)
 	c.RichWidth = clampInt(c.RichWidth, 70, 100, 89)
 	c.BodyFontSize = clampInt(c.BodyFontSize, 9, 20, 11)
 	c.HTMLHeight = clampInt(c.HTMLHeight, 0, 2000, 0)
-	c.DedupSeconds = clampInt(c.DedupSeconds, 0, 600, 0)
 	c.RequestTimeout = clampInt(c.RequestTimeout, 3, 30, 10)
-	c.StatsKeepDays = clampInt(c.StatsKeepDays, 7, 365, 60)
-
-	// ---- 回退渠道 ----
-	validChannel := false
-	for _, ch := range FallbackChannels {
-		if c.FallbackChannel == ch {
-			validChannel = true
-			break
-		}
-	}
-	if !validChannel {
-		c.FallbackChannel = ""
-	}
 	return c, nil
 }
 
