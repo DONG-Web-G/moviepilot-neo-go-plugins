@@ -338,7 +338,9 @@ tbody tr:hover td { background: var(--hover); }
 
   // ---- 多选下拉 ----
   function lookupOptions(f) {
-    return (f.options || []).map(function (o) { return { label: String(o.label), value: String(o.value) }; });
+    var raw = f.options;
+    if ((!raw || !raw.length) && state && state.downloader_options && (f.key === 'from_downloader' || f.key === 'to_downloader')) raw = state.downloader_options;
+    return (raw || []).map(function (o) { return { label: String(o.label), value: String(o.value) }; });
   }
 
   function selectedValues(f) {

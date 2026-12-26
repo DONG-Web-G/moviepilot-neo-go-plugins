@@ -112,7 +112,7 @@ func (p *Plugin) Manifest() pluginsdk.Manifest {
 		ID:               "TorrentTransfer",
 		StorageNamespace: "TorrentTransfer",
 		Name:             "自动转移做种",
-		Version:          "1.0.8",
+		Version:          "1.0.9",
 		Binary:           "torrenttransfer",
 	}
 }
@@ -365,7 +365,7 @@ func (p *Plugin) panelStateData() map[string]any {
 }
 
 func (p *Plugin) serveState(w http.ResponseWriter) {
-	webui.WriteOK(w, p.buildPanelState(), "ok")
+	webui.WriteOK(w, p.panelStateData(), "ok")
 }
 
 func downloaderOptions(host *pluginsdk.HostClient) []webui.SelectOption {
@@ -409,7 +409,7 @@ func (p *Plugin) buildPanelState() webui.PanelState {
 		PluginID: "TorrentTransfer",
 		Title:    "自动转移做种",
 		Subtitle: "复用宿主下载器配置：从源下载器筛选已完成保种任务，经宿主转种至目标下载器继续做种",
-		Version:  "1.0.8",
+		Version:  "1.0.9",
 		Enabled:  cfg.Enabled,
 		CanRun:   true,
 		KPIs: []webui.KPI{
