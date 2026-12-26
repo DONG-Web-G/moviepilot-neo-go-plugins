@@ -3,7 +3,7 @@ runtime: binary
 id: MeowMsg
 storage_namespace: MeowMsg
 name: MeoW消息通知
-version: 1.0.9
+version: 1.0.10
 min_core_version: "1.0.0"
 description: 参考 MeoW 2.13.0 功能在 Neo SDK 上重新设计的 MeoW 通知插件：富文本/HTTPS 图片卡片、413 分档降级、历史统计、消息类型过滤与测试发送。
 author: DONG-Web-G
