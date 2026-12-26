@@ -61,7 +61,7 @@
     {
       "id": "TorrentTransfer",
       "name": "自动转移做种",
-      "version": "1.0.14",
+      "version": "1.0.15",
       "api_version": 1,
       "runtime": "binary",
       "description": "下载任务跨下载器转移与路径映射。",
@@ -70,8 +70,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz",
-          "size": 6657177,
-          "sha256": "2ed40b63e83a4f9398bf9cf36c9d6925d0f87c8b35ddec04a0f1d74e21917e1f"
+          "size": 6657988,
+          "sha256": "a61b5b1149c771002528bc01ce9cf455b17cf6803ae2be1f7b4325961697d6b3"
         }
       },
       "permissions": [

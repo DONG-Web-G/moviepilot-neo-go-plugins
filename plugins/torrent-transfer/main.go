@@ -9,10 +9,12 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
 	"github.com/DONG-Web-G/moviepilot-neo-go-plugins/torrent-transfer/internal/downloader"
@@ -130,7 +132,7 @@ func (p *Plugin) Manifest() pluginsdk.Manifest {
 		ID:               "TorrentTransfer",
 		StorageNamespace: "TorrentTransfer",
 		Name:             "自动转移做种",
-		Version:          "1.0.14",
+		Version:          "1.0.15",
 		Binary:           "torrenttransfer",
 	}
 }
@@ -460,7 +462,7 @@ func (p *Plugin) buildPanelState() webui.PanelState {
 		PluginID: "TorrentTransfer",
 		Title:    "自动转移做种",
 		Subtitle: "复用宿主下载器配置：从源下载器筛选已完成保种任务，经宿主转种至目标下载器继续做种",
-		Version:  "1.0.14",
+		Version:  "1.0.15",
 		Enabled:  cfg.Enabled,
 		CanRun:   true,
 		KPIs: []webui.KPI{
@@ -600,7 +602,7 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 	}
 	useHostTransfer := host != nil && cfg.FromDownloader != "" && cfg.ToDownloader != ""
 
-	transferred, dupRemoved, failed := 0, 0, 0
+	transferred, dupRemoved, skippedExists, failed := 0, 0, 0, 0
 	var detailRows [][]string
 	for _, t := range srcList {
 		if err := ctx.Err(); err != nil {
@@ -709,7 +711,7 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 		if cfg.RemainOldCat {
 			category = t.Category
 		}
-		if aerr := p.transferViaHostOrClient(ctx, host, cfg, toDL, downloader.AddOptions{
+		alreadyExists, aerr := p.transferViaHostOrClient(ctx, host, cfg, toDL, downloader.AddOptions{
 			TorrentBytes: tBytes,
 			FileName:     hash + ".torrent",
 			SavePath:     savePath,
@@ -717,10 +719,19 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 			Tags:         tags,
 			Paused:       !cfg.AutoStart,
 			SkipChecking: cfg.SkipVerify,
-		}); aerr != nil {
+		})
+		if aerr != nil {
 			failed++
-			p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "转移失败", Detail: aerr.Error()})
-			detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "❌ 转移失败", webui.MDCell(aerr.Error(), 24)})
+			detailErr := redactErrorText(aerr.Error())
+			p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "转移失败", Detail: detailErr})
+			detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "❌ 转移失败", webui.MDCell(detailErr, 24)})
+			continue
+		}
+		if alreadyExists {
+			// V3 submit_one(): target already has the hash -> duplicate/skipped, never count as added or queue source removal.
+			skippedExists++
+			p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "目标已存在", Detail: "宿主回执已存在，跳过转移"})
+			detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "♻️ 已存在", "目标下载器已存在"})
 			continue
 		}
 
@@ -753,8 +764,8 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 	p.lastRun = nowStr
 	p.mu.Unlock()
 
-	msg := fmt.Sprintf("转移做种完成：成功 %d 个，去重删源 %d 个，校验后删源 %d 个，失败 %d 个", transferred, dupRemoved, removedPending, failed)
-	if cfg.Notify && host != nil && (transferred > 0 || dupRemoved > 0 || removedPending > 0 || failed > 0) {
+	msg := fmt.Sprintf("转移做种完成：成功 %d 个，去重删源 %d 个，已存在跳过 %d 个，校验后删源 %d 个，失败 %d 个", transferred, dupRemoved, skippedExists, removedPending, failed)
+	if cfg.Notify && host != nil && (transferred > 0 || dupRemoved > 0 || skippedExists > 0 || removedPending > 0 || failed > 0) {
 		title := "🚚 自动转移做种完成"
 		if failed > 0 {
 			title = "⚠️ 自动转移做种完成（存在失败）"
@@ -1140,13 +1151,15 @@ func (p *Plugin) reconcilePendingRemovals(ctx context.Context, host *pluginsdk.H
 
 func (p *Plugin) transferViaHostOrClient(ctx context.Context, host *pluginsdk.HostClient, cfg Config, fallback interface {
 	AddTorrent(context.Context, downloader.AddOptions) error
-}, opts downloader.AddOptions) error {
+}, opts downloader.AddOptions) (bool, error) {
 	if host == nil || cfg.FromDownloader == "" || cfg.ToDownloader == "" {
 		if fallback == nil {
-			return errors.New("缺少可用目标下载器")
+			return false, errors.New("缺少可用目标下载器")
 		}
-		return fallback.AddTorrent(ctx, opts)
+		return false, fallback.AddTorrent(ctx, opts)
 	}
+	// V3 queue(): skip_checking is only honored for qBittorrent; Transmission always rechecks.
+	recheck := !opts.SkipChecking || !isQBitType(cfg.ToType)
 	resp, err := host.TransferTorrent(ctx, pluginsdk.TransferTorrentRequest{
 		SourceDownloader: cfg.FromDownloader,
 		TargetDownloader: cfg.ToDownloader,
@@ -1154,21 +1167,43 @@ func (p *Plugin) transferViaHostOrClient(ctx context.Context, host *pluginsdk.Ho
 		SavePath:         opts.SavePath,
 		Paused:           opts.Paused,
 		SkipChecking:     opts.SkipChecking,
-		Recheck:          !opts.SkipChecking,
+		Recheck:          recheck,
 		Tags:             opts.Tags,
 		Category:         opts.Category,
 	})
 	if err != nil {
-		return err
+		return false, err
+	}
+	if resp != nil && resp.AlreadyExists {
+		return true, nil
 	}
 	if resp != nil && !resp.Success {
 		msg := resp.Message
 		if msg == "" {
 			msg = "宿主转种失败"
 		}
-		return fmt.Errorf("宿主转种失败: %s", msg)
+		return false, fmt.Errorf("宿主转种失败: %s", msg)
 	}
-	return nil
+	return false, nil
+}
+
+// V3 error_text(): URLs may contain tracker passkeys; never persist them in history.
+func redactErrorText(msg string) string {
+	re := regexp.MustCompile(`https?://\S+`)
+	s := re.ReplaceAllString(strings.TrimSpace(msg), "[url]")
+	if utf8.RuneCountInString(s) > 240 {
+		rs := []rune(s)
+		s = string(rs[:240])
+	}
+	return s
+}
+
+func isQBitType(t string) bool {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case "qb", "qbittorrent":
+		return true
+	}
+	return false
 }
 
 func chooseDownloaderLabel(name, typ string) string {

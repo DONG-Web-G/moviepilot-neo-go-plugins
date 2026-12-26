@@ -57,3 +57,10 @@ func TestTorrentsFromSnapshotExtendedFields(t *testing.T) {
 	// compile-time check that extended Torrent fields remain available
 	_ = downloader.Torrent{AmountLeft: 0, Errored: false}
 }
+
+func TestRedactErrorTextHidesURLs(t *testing.T) {
+	got := redactErrorText("transfer failed: https://pt.example/download?passkey=SECRET123 other")
+	if got != "transfer failed: [url] other" {
+		t.Fatalf("unexpected redaction: %q", got)
+	}
+}
