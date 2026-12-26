@@ -157,6 +157,27 @@ func TestBuildCardModes(t *testing.T) {
 		}
 	})
 
+	t.Run("layout parameters affect rendered css and height", func(t *testing.T) {
+		baseCfg := defaultConfig()
+		baseCard := buildCard(baseCfg, RenderInput{Title: "T", Text: "说明", Image: "https://cdn.example.com/a.jpg"})
+
+		cfg := baseCfg
+		cfg.CardWidth = 320
+		cfg.RichWidth = 80
+		cfg.BodyFontSize = 16
+		card := buildCard(cfg, RenderInput{Title: "T", Text: "说明", Image: "https://cdn.example.com/a.jpg"})
+
+		if !strings.Contains(card.HTML, "width:80%") || strings.Contains(card.HTML, "max-width:320px") {
+			t.Fatalf("宽度参数未按百分比渲染或仍被固定最大宽度限制: %s", card.HTML)
+		}
+		if !strings.Contains(card.HTML, "font:5vw/1.55") {
+			t.Fatalf("字号换算不符合 body_font_size/card_width: %s", card.HTML)
+		}
+		if card.HTMLHeight <= baseCard.HTMLHeight {
+			t.Fatalf("增大字号与卡片宽度后高度应变化: base=%d new=%d", baseCard.HTMLHeight, card.HTMLHeight)
+		}
+	})
+
 	t.Run("fixed html height is honored", func(t *testing.T) {
 		cfg := base
 		cfg.HTMLHeight = 300

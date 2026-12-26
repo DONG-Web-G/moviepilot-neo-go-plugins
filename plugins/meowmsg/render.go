@@ -336,10 +336,13 @@ func renderCardDocument(cfg Config, layout, picture, bodyHTML string, actions []
 // cardCSS 只下发本条消息实际用到的规则（与 MeoW 2.13.0 相同的「按需精简 CSS」思路），
 // 避免样式挤占 MeoW 单条消息 4096 UTF-16 单元的消息包预算。
 func cardCSS(cfg Config, layout string, hasPicture bool, markup string, actions []CardAction, compact bool) string {
-	fontVW := float64(cfg.BodyFontSize) * float64(cfg.RichWidth) / float64(cfg.CardWidth)
+	// 按配置校准宽度计算字号：在 card_width 校准视口下，正文应为 body_font_size px。
+	fontPX := float64(cfg.BodyFontSize) * 100.0 / float64(cfg.CardWidth)
+	contentW := strconv.Itoa(cfg.RichWidth) + "%"
 	var b strings.Builder
 	b.WriteString("html{overflow-x:hidden}body{margin:0}")
-	b.WriteString(".c{width:" + strconv.Itoa(cfg.RichWidth) + "%;max-width:" + strconv.Itoa(cfg.CardWidth) + "px;margin:0 auto;font:" + fmtFloat(fontVW) + "vw/" + fmtFloat(lineHeightFactor) + " -apple-system,'PingFang SC','Microsoft YaHei',sans-serif;color:#222;overflow-wrap:anywhere;word-break:break-word}")
+	// 使用百分比宽度而非固定像素作为最大宽度，避免在手机/桌面不同视口下被锁死为 260px。
+	b.WriteString(".c{width:" + contentW + ";max-width:100%;margin:0 auto;font:" + fmtFloat(fontPX) + "vw/" + fmtFloat(lineHeightFactor) + " -apple-system,'PingFang SC','Microsoft YaHei',sans-serif;color:#222;overflow-wrap:anywhere;word-break:break-word}")
 	b.WriteString(".s{white-space:" + map[bool]string{true: "normal", false: "pre-wrap"}[compact] + "}")
 	if hasPicture {
 		if layout == "portrait" {
