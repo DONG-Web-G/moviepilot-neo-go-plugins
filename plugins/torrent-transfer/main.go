@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -18,9 +20,10 @@ import (
 )
 
 const (
-	kvHistoryKey    = "history"
-	maxHistory      = 350
-	maxTorrentBytes = 10 << 20
+	kvHistoryKey      = "history"
+	kvPendingRemovals = "pending_removals"
+	maxHistory        = 350
+	maxTorrentBytes   = 10 << 20
 )
 
 type Config struct {
@@ -55,6 +58,15 @@ type Config struct {
 	NoPaths            string `json:"nopaths"`
 }
 
+type pendingRemoval struct {
+	Hash             string `json:"hash"`
+	Name             string `json:"name"`
+	SourceDownloader string `json:"source_downloader"`
+	TargetDownloader string `json:"target_downloader"`
+	AutoStart        bool   `json:"auto_start"`
+	CreatedAt        string `json:"created_at"`
+}
+
 type HistoryItem struct {
 	Time   string `json:"time"`
 	Name   string `json:"name"`
@@ -64,12 +76,13 @@ type HistoryItem struct {
 }
 
 type Plugin struct {
-	mu      sync.RWMutex
-	runMu   sync.Mutex
-	host    *pluginsdk.HostClient
-	cfg     Config
-	history []HistoryItem
-	lastRun string
+	mu              sync.RWMutex
+	runMu           sync.Mutex
+	host            *pluginsdk.HostClient
+	cfg             Config
+	history         []HistoryItem
+	lastRun         string
+	pendingRemovals map[string]pendingRemoval
 }
 
 var (
@@ -82,21 +95,22 @@ var (
 
 func NewPlugin() *Plugin {
 	return &Plugin{
+		pendingRemovals: map[string]pendingRemoval{},
 		cfg: Config{
 			Enabled:            false,
-			Notify:             true,
+			Notify:             false,
 			Cron:               "0 2 * * *",
 			FromType:           "qbittorrent",
 			ToType:             "transmission",
 			FromTorrentPath:    "/BT_backup",
-			IncludeLabels:      "保种",
+			IncludeLabels:      "",
 			NoLabels:           "MOVIEPILOT",
-			TransferEmptyLabel: true,
+			TransferEmptyLabel: false,
 			AddTorrentTags:     "转移做种",
-			AutoStart:          true,
+			AutoStart:          false,
 			SkipVerify:         false,
-			DeleteSource:       true,
-			DeleteDuplicate:    true,
+			DeleteSource:       false,
+			DeleteDuplicate:    false,
 		},
 	}
 }
@@ -116,7 +130,7 @@ func (p *Plugin) Manifest() pluginsdk.Manifest {
 		ID:               "TorrentTransfer",
 		StorageNamespace: "TorrentTransfer",
 		Name:             "自动转移做种",
-		Version:          "1.0.13",
+		Version:          "1.0.14",
 		Binary:           "torrenttransfer",
 	}
 }
@@ -219,6 +233,12 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 		if found, err := host.KVGet(ctx, kvHistoryKey, &saved); err == nil && found {
 			p.mu.Lock()
 			p.history = saved
+			p.mu.Unlock()
+		}
+		var pending map[string]pendingRemoval
+		if found, err := host.KVGet(ctx, kvPendingRemovals, &pending); err == nil && found && pending != nil {
+			p.mu.Lock()
+			p.pendingRemovals = pending
 			p.mu.Unlock()
 		}
 	}
@@ -440,7 +460,7 @@ func (p *Plugin) buildPanelState() webui.PanelState {
 		PluginID: "TorrentTransfer",
 		Title:    "自动转移做种",
 		Subtitle: "复用宿主下载器配置：从源下载器筛选已完成保种任务，经宿主转种至目标下载器继续做种",
-		Version:  "1.0.13",
+		Version:  "1.0.14",
 		Enabled:  cfg.Enabled,
 		CanRun:   true,
 		KPIs: []webui.KPI{
@@ -450,24 +470,24 @@ func (p *Plugin) buildPanelState() webui.PanelState {
 		},
 		Fields: []webui.FieldSpec{
 			{Key: "enabled", Label: "启用插件", Type: "boolean", Default: false},
-			{Key: "notify", Label: "发送通知", Type: "boolean", Default: true},
+			{Key: "notify", Label: "发送通知", Type: "boolean", Default: false},
 			{Key: "transferemptylabel", Label: "转移无标签种子", Type: "boolean", Default: false},
 			{Key: "onlyonce", Label: "立即运行一次", Type: "boolean", Default: false},
 			{Key: "cron", Label: "执行周期", Type: "text", Default: "0 2 * * *"},
 			{Key: "add_torrent_tags", Label: "添加种子标签", Type: "text", Default: "转移做种"},
 			{Key: "includecategory", Label: "转移种子分类", Type: "text"},
 			{Key: "nolabels", Label: "不转移种子标签", Type: "text"},
-			{Key: "includelabels", Label: "转移种子标签", Type: "text", Default: "保种"},
+			{Key: "includelabels", Label: "转移种子标签", Type: "text", Default: ""},
 			{Key: "from_downloader", Label: "源下载器", Type: "select", Default: "", Options: nil},
 			{Key: "fromtorrentpath", Label: "源下载器种子文件路径", Type: "text", Default: "/BT_backup"},
 			{Key: "frompath", Label: "源数据文件根路径", Type: "text"},
 			{Key: "to_downloader", Label: "目的下载器", Type: "select", Default: "", Options: nil},
 			{Key: "topath", Label: "目的数据文件根路径", Type: "text"},
 			{Key: "nopaths", Label: "不转移数据文件目录", Type: "text", Full: true},
-			{Key: "autostart", Label: "校验完成后自动开始", Type: "boolean", Default: true},
+			{Key: "autostart", Label: "校验完成后自动开始", Type: "boolean", Default: false},
 			{Key: "skipverify", Label: "跳过校验(仅QB有效)", Type: "boolean", Default: false},
-			{Key: "deletesource", Label: "删除源种子", Type: "boolean", Default: true},
-			{Key: "deleteduplicate", Label: "删除重复种子", Type: "boolean", Default: true},
+			{Key: "deletesource", Label: "删除源种子", Type: "boolean", Default: false},
+			{Key: "deleteduplicate", Label: "删除重复种子", Type: "boolean", Default: false},
 			{Key: "remainoldcat", Label: "保留原分类", Type: "boolean", Default: false},
 			{Key: "remainoldtag", Label: "保留原标签", Type: "boolean", Default: false},
 		},
@@ -563,14 +583,22 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 	for _, t := range dstList {
 		h := strings.ToLower(strings.TrimSpace(t.Hash))
 		dstHashes[h] = true
-		dstSeedStates[h] = torrentState{progress: t.Progress, state: t.State}
+		dstSeedStates[h] = torrentState{progress: t.Progress, state: t.State, amountLeft: t.AmountLeft, errored: t.Errored}
 	}
+
+	// V3 check_queue parity: only remove source after the target task is verified complete.
+	removedPending := p.reconcilePendingRemovals(ctx, host, cfg, dstSeedStates, fromDL)
 
 	incSet := toLowerSet(webui.SplitCSV(cfg.IncludeLabels))
 	incCats := toLowerSet(webui.SplitCSV(cfg.IncludeCategory))
 	noSet := toLowerSet(webui.SplitCSV(cfg.NoLabels))
-	noPaths := webui.SplitCSV(cfg.NoPaths)
+	noPaths := webui.SplitLines(cfg.NoPaths)
 	addTags := webui.SplitCSV(cfg.AddTorrentTags)
+	mappings, mapErr := compilePathMappings(cfg.FromPath, cfg.ToPath)
+	if mapErr != nil {
+		return "", mapErr
+	}
+	useHostTransfer := host != nil && cfg.FromDownloader != "" && cfg.ToDownloader != ""
 
 	transferred, dupRemoved, failed := 0, 0, 0
 	var detailRows [][]string
@@ -578,8 +606,12 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		st := torrentState{progress: t.Progress, state: t.State}
+		st := torrentState{progress: t.Progress, state: t.State, amountLeft: t.AmountLeft, errored: t.Errored}
 		if !st.readyToSeed() {
+			continue
+		}
+		// V3 excluded(): brush/streaming sources are always outside the transfer workflow.
+		if hasAnyTag(t.Tags, map[string]bool{"刷流": true}) {
 			continue
 		}
 		if matchesExcludePath(t.SavePath, noPaths) {
@@ -602,7 +634,8 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 		// Already in target downloader
 		hashKey := strings.ToLower(strings.TrimSpace(t.Hash))
 		if dstHashes[hashKey] {
-			if target, ok := dstSeedStates[hashKey]; ok && target.readyToSeed() && cfg.DeleteDuplicate {
+			target := dstSeedStates[hashKey]
+			if target.readyToSeed() && cfg.DeleteDuplicate {
 				if derr := p.deleteSourceOrHost(ctx, host, cfg, fromDL, t.Hash); derr == nil {
 					dupRemoved++
 					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "已去重删除源", Detail: "目标下载器已存在且完整"})
@@ -611,43 +644,63 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 					failed++
 					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "去重删源失败", Detail: derr.Error()})
 				}
-			} else if !dstSeedStates[hashKey].readyToSeed() {
-				failed++
-				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "目标未就绪", Detail: "目标下载器存在但尚未完成校验"})
+			} else if !target.readyToSeed() {
+				// V3 skip_duplicate: incomplete target is skipped as waiting_target/target_error, not a hard failure.
+				status := "目标未就绪"
+				if target.errored {
+					status = "目标异常"
+				}
+				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: status, Detail: "目标下载器已存在，等待校验完成后处理"})
 			}
 			continue
 		}
 
-		// Locate .torrent file
 		hash := strings.ToLower(strings.TrimSpace(t.Hash))
 		if !validTorrentHash(hash) {
 			failed++
 			p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "失败", Detail: "无效 torrent hash"})
 			continue
 		}
-		tPath := filepath.Join(cfg.FromTorrentPath, hash+".torrent")
-		fi, serr := os.Stat(tPath)
-		if serr != nil || fi.Size() > maxTorrentBytes {
-			failed++
-			p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "失败", Detail: "种子文件不存在或超过大小限制"})
-			continue
-		}
-		tBytes, rerr := os.ReadFile(tPath)
-		if rerr != nil {
-			failed++
-			p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "失败", Detail: "未找到种子文件: " + tPath})
-			detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "❌ 失败", "未找到 .torrent 文件"})
-			continue
+
+		// V3 paths: every mapping must match; otherwise fail this item rather than silently reusing an unmapped path.
+		savePath := t.SavePath
+		if len(mappings) > 0 {
+			var matched *pathMapping
+			for i := range mappings {
+				if isUnderPath(savePath, mappings[i].From) {
+					matched = &mappings[i]
+					break
+				}
+			}
+			if matched == nil {
+				failed++
+				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "失败", Detail: "保存目录未命中路径映射: " + savePath})
+				detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "❌ 失败", "保存目录未命中路径映射"})
+				continue
+			}
+			savePath = applyPathMapping(savePath, *matched)
 		}
 
-		savePath := t.SavePath
-		if cfg.FromPath != "" && cfg.ToPath != "" {
-			// V3 requires every selected save path to match a mapping; do not silently reuse an unsafe path.
-			fromPath := filepath.Clean(cfg.FromPath)
-			if savePath == fromPath || strings.HasPrefix(filepath.Clean(savePath), fromPath+string(os.PathSeparator)) {
-				savePath = filepath.Clean(cfg.ToPath) + strings.TrimPrefix(filepath.Clean(savePath), fromPath)
+		// V3 exports via host; direct-client fallback still needs the local .torrent file.
+		var tBytes []byte
+		if !useHostTransfer {
+			tPath := filepath.Join(cfg.FromTorrentPath, hash+".torrent")
+			fi, serr := os.Stat(tPath)
+			if serr != nil || fi.Size() > maxTorrentBytes {
+				failed++
+				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "失败", Detail: "种子文件不存在或超过大小限制"})
+				continue
 			}
+			rb, rerr := os.ReadFile(tPath)
+			if rerr != nil {
+				failed++
+				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "失败", Detail: "未找到种子文件: " + tPath})
+				detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "❌ 失败", "未找到 .torrent 文件"})
+				continue
+			}
+			tBytes = rb
 		}
+
 		tags := addTags
 		if cfg.RemainOldTag {
 			tags = mergeTags(t.Tags, addTags)
@@ -672,15 +725,24 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 		}
 
 		dstHashes[hashKey] = true
-		dstSeedStates[hashKey] = torrentState{progress: 1, state: "seeding"}
+		if cfg.SkipVerify {
+			dstSeedStates[hashKey] = torrentState{progress: 1, state: "seeding"}
+		} else {
+			dstSeedStates[hashKey] = torrentState{progress: 0, state: "checking"}
+		}
 		transferred++
 		detail := "已转移至目标下载器"
 		if cfg.DeleteSource {
-			if derr := p.deleteSourceOrHost(ctx, host, cfg, fromDL, t.Hash); derr == nil {
-				detail = "已转移并删除源任务（保留数据文件）"
-			} else {
-				detail = "已转移，删除源任务失败: " + derr.Error()
-			}
+			// V3 queue(): keep the source until the target passes verification, then remove it.
+			p.addPendingRemoval(ctx, pendingRemoval{
+				Hash:             hash,
+				Name:             t.Name,
+				SourceDownloader: cfg.FromDownloader,
+				TargetDownloader: cfg.ToDownloader,
+				AutoStart:        cfg.AutoStart,
+				CreatedAt:        time.Now().Format("2006-01-02 15:04:05"),
+			})
+			detail = "已转移，等待目标校验完成后删除源任务"
 		}
 		p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "转移成功", Detail: detail})
 		detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "✅ 转移成功", webui.MDCell(detail, 24)})
@@ -691,8 +753,8 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 	p.lastRun = nowStr
 	p.mu.Unlock()
 
-	msg := fmt.Sprintf("转移做种完成：成功 %d 个，去重删源 %d 个，失败 %d 个", transferred, dupRemoved, failed)
-	if cfg.Notify && host != nil && (transferred > 0 || dupRemoved > 0 || failed > 0) {
+	msg := fmt.Sprintf("转移做种完成：成功 %d 个，去重删源 %d 个，校验后删源 %d 个，失败 %d 个", transferred, dupRemoved, removedPending, failed)
+	if cfg.Notify && host != nil && (transferred > 0 || dupRemoved > 0 || removedPending > 0 || failed > 0) {
 		title := "🚚 自动转移做种完成"
 		if failed > 0 {
 			title = "⚠️ 自动转移做种完成（存在失败）"
@@ -772,15 +834,6 @@ func hasAllTags(tags []string, set map[string]bool) bool {
 	return true
 }
 
-func matchesExcludePath(savePath string, excludes []string) bool {
-	for _, ex := range excludes {
-		if ex != "" && strings.Contains(savePath, ex) {
-			return true
-		}
-	}
-	return false
-}
-
 func mergeTags(a, b []string) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -799,13 +852,15 @@ func torrentsFromSnapshot(snap pluginsdk.DownloaderSnapshot) []downloader.Torren
 	out := make([]downloader.Torrent, 0, len(snap.Torrents))
 	for _, m := range snap.Torrents {
 		out = append(out, downloader.Torrent{
-			Hash:     toStringAny(m["hash"]),
-			Name:     toStringAny(m["name"]),
-			SavePath: firstString(m, "save_path", "savePath", "download_dir"),
-			State:    toStringAny(m["state"]),
-			Progress: percentAny(m["progress"]),
-			Category: toStringAny(m["category"]),
-			Tags:     tagsAny(m["tags"]),
+			Hash:       toStringAny(m["hash"]),
+			Name:       toStringAny(m["name"]),
+			SavePath:   firstString(m, "save_path", "savePath", "download_dir"),
+			State:      toStringAny(m["state"]),
+			Progress:   percentAny(m["progress"]),
+			Category:   toStringAny(m["category"]),
+			Tags:       tagsAny(m["tags"]),
+			AmountLeft: int64(floatAny(m["amount_left"])),
+			Errored:    boolAny(m["errored"]),
 		})
 	}
 	return out
@@ -862,6 +917,39 @@ func tagsAny(v any) []string {
 	}
 	return nil
 }
+func floatAny(v any) float64 {
+	switch x := v.(type) {
+	case float64:
+		return x
+	case float32:
+		return float64(x)
+	case int:
+		return float64(x)
+	case int64:
+		return float64(x)
+	case string:
+		var f float64
+		_, _ = fmt.Sscanf(strings.TrimSpace(x), "%f", &f)
+		return f
+	}
+	return 0
+}
+
+func boolAny(v any) bool {
+	switch x := v.(type) {
+	case bool:
+		return x
+	case string:
+		l := strings.ToLower(strings.TrimSpace(x))
+		return l == "true" || l == "1" || l == "yes"
+	case float64:
+		return x != 0
+	case int:
+		return x != 0
+	}
+	return false
+}
+
 func percentAny(v any) float64 {
 	switch x := v.(type) {
 	case float64:
@@ -886,22 +974,177 @@ func percentAny(v any) float64 {
 }
 
 type torrentState struct {
-	progress float64
-	state    string
+	progress   float64
+	state      string
+	amountLeft int64
+	errored    bool
 }
 
+// V3 complete(): 100% progress, zero left, not errored, not checking, and not Transmission status 1/2.
 func (s torrentState) readyToSeed() bool {
 	state := strings.ToLower(strings.TrimSpace(s.state))
-	return s.progress >= 0.999 && state != "error" && state != "missingfiles" && !strings.HasPrefix(state, "check")
+	return s.progress >= 0.999 && s.amountLeft == 0 && !s.errored &&
+		state != "1" && state != "2" && state != "error" && state != "missingfiles" &&
+		!strings.HasPrefix(state, "check")
+}
+
+// V3 excluded(): nopaths are directory prefixes (boundary-safe), not arbitrary substrings.
+func matchesExcludePath(savePath string, excludes []string) bool {
+	if strings.TrimSpace(savePath) == "" {
+		return false
+	}
+	for _, ex := range excludes {
+		if strings.TrimSpace(ex) != "" && isUnderPath(savePath, ex) {
+			return true
+		}
+	}
+	return false
+}
+
+func isUnderPath(p, prefix string) bool {
+	p = path.Clean(strings.TrimSpace(p))
+	prefix = path.Clean(strings.TrimSpace(prefix))
+	if p == "." || prefix == "." || strings.TrimSpace(p) == "" || strings.TrimSpace(prefix) == "" {
+		return false
+	}
+	return p == prefix || strings.HasPrefix(p, prefix+"/")
+}
+
+type pathMapping struct {
+	From string
+	To   string
+}
+
+// V3 compile_paths(): newline pairs, equal counts, longest source prefix first.
+func compilePathMappings(oldRaw, newRaw string) ([]pathMapping, error) {
+	olds := webui.SplitLines(oldRaw)
+	news := webui.SplitLines(newRaw)
+	if len(olds) == 0 && len(news) == 0 {
+		return nil, nil
+	}
+	if len(olds) != len(news) {
+		return nil, fmt.Errorf("源目录和目标目录映射行数不一致")
+	}
+	out := make([]pathMapping, 0, len(olds))
+	for i := range olds {
+		out = append(out, pathMapping{From: path.Clean(olds[i]), To: path.Clean(news[i])})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return len(out[i].From) > len(out[j].From) })
+	return out, nil
+}
+
+func applyPathMapping(savePath string, m pathMapping) string {
+	clean := path.Clean(strings.TrimSpace(savePath))
+	if clean == m.From {
+		return m.To
+	}
+	rel := strings.TrimPrefix(clean, m.From+"/")
+	if m.To == "/" {
+		return "/" + rel
+	}
+	return m.To + "/" + rel
+}
+
+func (p *Plugin) addPendingRemoval(ctx context.Context, pr pendingRemoval) {
+	p.mu.Lock()
+	if p.pendingRemovals == nil {
+		p.pendingRemovals = map[string]pendingRemoval{}
+	}
+	key := strings.ToLower(strings.TrimSpace(pr.Hash)) + "|" + pr.SourceDownloader + "|" + pr.TargetDownloader
+	p.pendingRemovals[key] = pr
+	cp := make(map[string]pendingRemoval, len(p.pendingRemovals))
+	for k, v := range p.pendingRemovals {
+		cp[k] = v
+	}
+	host := p.host
+	p.mu.Unlock()
+	if host != nil {
+		_ = host.KVSet(ctx, kvPendingRemovals, cp)
+	}
+}
+
+func (p *Plugin) removePendingRemoval(ctx context.Context, key string) {
+	p.mu.Lock()
+	delete(p.pendingRemovals, key)
+	cp := make(map[string]pendingRemoval, len(p.pendingRemovals))
+	for k, v := range p.pendingRemovals {
+		cp[k] = v
+	}
+	host := p.host
+	p.mu.Unlock()
+	if host != nil {
+		_ = host.KVSet(ctx, kvPendingRemovals, cp)
+	}
+}
+
+func (p *Plugin) reconcilePendingRemovals(ctx context.Context, host *pluginsdk.HostClient, cfg Config, dstStates map[string]torrentState, fallback interface {
+	DeleteTorrents(context.Context, []string, bool) error
+}) int {
+	p.mu.RLock()
+	if len(p.pendingRemovals) == 0 {
+		p.mu.RUnlock()
+		return 0
+	}
+	snapshot := make(map[string]pendingRemoval, len(p.pendingRemovals))
+	for k, v := range p.pendingRemovals {
+		snapshot[k] = v
+	}
+	p.mu.RUnlock()
+
+	removed := 0
+	for key, pr := range snapshot {
+		hashKey := strings.ToLower(strings.TrimSpace(pr.Hash))
+		st, ok := dstStates[hashKey]
+		if !ok || !st.readyToSeed() {
+			continue
+		}
+		target := pr.TargetDownloader
+		if target == "" {
+			target = cfg.ToDownloader
+		}
+		source := pr.SourceDownloader
+		if source == "" {
+			source = cfg.FromDownloader
+		}
+		if host != nil && target != "" && pr.AutoStart {
+			_, _ = host.ControlTorrents(ctx, pluginsdk.ControlTorrentsRequest{
+				Downloader: target, Hashes: []string{pr.Hash}, Action: "start",
+			})
+		}
+		var derr error
+		if host != nil && source != "" {
+			okDel, msg, err := host.DeleteTorrent(ctx, pluginsdk.DeleteTorrentRequest{Downloader: source, Hash: pr.Hash, DeleteFiles: false})
+			if err != nil {
+				derr = err
+			} else if !okDel {
+				if msg == "" {
+					msg = "宿主未删除种子"
+				}
+				derr = errors.New(msg)
+			}
+		} else if fallback != nil {
+			derr = fallback.DeleteTorrents(ctx, []string{pr.Hash}, false)
+		} else {
+			continue
+		}
+		if derr != nil {
+			// Keep pending for the next run when the source cannot be removed yet.
+			continue
+		}
+		p.removePendingRemoval(ctx, key)
+		removed++
+		p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: pr.Name, Hash: pr.Hash, Status: "校验完成删除源", Detail: "目标下载器校验通过并开始做种，已删除源任务（保留数据文件）"})
+	}
+	return removed
 }
 
 func (p *Plugin) transferViaHostOrClient(ctx context.Context, host *pluginsdk.HostClient, cfg Config, fallback interface {
 	AddTorrent(context.Context, downloader.AddOptions) error
 }, opts downloader.AddOptions) error {
-	if fallback == nil {
-		return errors.New("缺少可用目标下载器")
-	}
 	if host == nil || cfg.FromDownloader == "" || cfg.ToDownloader == "" {
+		if fallback == nil {
+			return errors.New("缺少可用目标下载器")
+		}
 		return fallback.AddTorrent(ctx, opts)
 	}
 	resp, err := host.TransferTorrent(ctx, pluginsdk.TransferTorrentRequest{
@@ -911,6 +1154,7 @@ func (p *Plugin) transferViaHostOrClient(ctx context.Context, host *pluginsdk.Ho
 		SavePath:         opts.SavePath,
 		Paused:           opts.Paused,
 		SkipChecking:     opts.SkipChecking,
+		Recheck:          !opts.SkipChecking,
 		Tags:             opts.Tags,
 		Category:         opts.Category,
 	})

@@ -41,6 +41,8 @@ type Torrent struct {
 	Trackers   []string `json:"trackers"`
 	AddedOn    int64    `json:"added_on"`
 	SeedingSec int64    `json:"seeding_sec"`
+	AmountLeft int64    `json:"amount_left"`
+	Errored    bool     `json:"errored"`
 }
 
 // AddOptions specifies how to add a torrent to a downloader.
@@ -461,8 +463,12 @@ func (t *TRClient) AddTorrent(ctx context.Context, opts AddOptions) error {
 		args["labels"] = opts.Tags
 	}
 	var addRes struct {
-		TorrentAdded     *struct{ ID int64 `json:"id"` } `json:"torrent-added"`
-		TorrentDuplicate *struct{ ID int64 `json:"id"` } `json:"torrent-duplicate"`
+		TorrentAdded *struct {
+			ID int64 `json:"id"`
+		} `json:"torrent-added"`
+		TorrentDuplicate *struct {
+			ID int64 `json:"id"`
+		} `json:"torrent-duplicate"`
 	}
 	if err := t.rpc(ctx, "torrent-add", args, &addRes); err != nil {
 		return err
