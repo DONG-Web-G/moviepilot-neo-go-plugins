@@ -1,0 +1,27 @@
+api_version: 1
+runtime: binary
+id: MeowNotify
+storage_namespace: MeowNotify
+name: MeoW消息通知
+version: 1.0.0
+min_core_version: "2.0.0"
+description: 将 Neo 整理完成、订阅匹配、刮削完成等事件推送到 MeoW
+icon: icon.png
+author: DONG-Web-G
+author_url: https://github.com/DONG-Web-G
+label: 消息,通知,MeoW
+order: 40
+auth_level: 1
+binary: meownotify
+permissions:
+  - config:read
+  - config:write
+  - kv:read
+  - kv:write
+events:
+  - transfer.complete
+  - subscribe.matched
+  - media.scraped
+  - download.added
+ui:
+  mode: json_schema
