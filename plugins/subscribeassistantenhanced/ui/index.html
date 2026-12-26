@@ -429,9 +429,6 @@ button,input,select,textarea{font-family:inherit}
         {t:'step', k:'movie_no_download_days', l:'电影无下载处理天数', d:'电影上映后N天内无新的订阅下载，则按策略处理，为0时不处理', unit:'天', min:0, max:99999, step:1},
         {t:'step', k:'tv_no_download_days', l:'剧集无下载处理天数', d:'剧集上映后N天内无新的订阅下载，则按策略处理，为0时不处理', unit:'天', min:0, max:99999, step:1},
         {t:'multi', k:'no_download_actions', l:'无下载处理策略', d:'选择无下载时的处理策略', opts:optList('pause_movie','暂停电影订阅','pause_tv','暂停剧集订阅','complete_movie','完成电影订阅','complete_tv','完成剧集订阅','delete_movie','删除电影订阅','delete_tv','删除剧集订阅')}
-      ]},
-      {title:'4. 高级暂停设置', rows:[
-        {t:'step', k:'airing_pause_delay_days', l:'播出间隔暂停延迟天数', d:'最近下载后N天内暂不因播出间隔暂停，为0时不延迟', unit:'天', min:0, max:999, step:1}
       ]}
     ]},
     {id:'probe', label:'订阅补全', icon:'target', title:'订阅补全', subtitle:'站点集数探测与暂停订阅补搜', sections:[
