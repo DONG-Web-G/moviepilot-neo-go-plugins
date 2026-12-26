@@ -96,6 +96,13 @@ tar -czf LibraryScraper-3.1.2-linux-amd64.tar.gz manifest.yaml libraryscraper
 - 增加 GitHub 插件源索引和 Linux amd64 安装归档
 - 补全仓库介绍和插件使用说明
 
+### 2026-12-26（MeoW 1.0.16）
+
+- 兼容 Neo 宿主的 `subscribe.added`、`subscribe.complete` 事件，与 `subscribe.matched` 统一走订阅通知逻辑
+- 订阅事件兼容宿主字段别名：`name`、`type`、`tmdbid`、`original_name`、`site_name`
+- 下载事件兼容宿主 `download.added` 字段别名：`title_year`、`torrent_title`、`hash`、`path`、`site_name`，卡片新增「种子」「站点」字段
+- 补充事件兼容单元测试，`registry.json` 同步 1.0.16 包大小与 SHA256
+
 ### 2026-12-26（MeoW 1.0.1）
 
 - MeoW 插件按上游 2.13.0 裁剪：移除上游没有的每日统计报告/定时任务、宿主渠道回退、工作流/MCP/导出入口、去重、默认分类配置和 TMDB 镜像配置
