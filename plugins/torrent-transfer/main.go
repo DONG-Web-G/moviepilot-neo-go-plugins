@@ -112,7 +112,7 @@ func (p *Plugin) Manifest() pluginsdk.Manifest {
 		ID:               "TorrentTransfer",
 		StorageNamespace: "TorrentTransfer",
 		Name:             "自动转移做种",
-		Version:          "1.0.7",
+		Version:          "1.0.8",
 		Binary:           "torrenttransfer",
 	}
 }
@@ -345,6 +345,12 @@ func (p *Plugin) UISchema(_ context.Context) (*pluginsdk.UISchema, error) {
 
 func (p *Plugin) panelStateData() map[string]any {
 	st := p.buildPanelState()
+	opts := downloaderOptions(p.host)
+	for i := range st.Fields {
+		if st.Fields[i].Key == "from_downloader" || st.Fields[i].Key == "to_downloader" {
+			st.Fields[i].Options = opts
+		}
+	}
 	return map[string]any{
 		"plugin_id":          st.PluginID,
 		"title":              st.Title,
@@ -387,7 +393,6 @@ func (p *Plugin) buildPanelState() webui.PanelState {
 	cfgMap := p.configMapLocked()
 	hist := append([]HistoryItem(nil), p.history...)
 	lastRun := p.lastRun
-	host := p.host
 	p.mu.RUnlock()
 
 	rows := make([]map[string]any, 0, len(hist))
@@ -404,7 +409,7 @@ func (p *Plugin) buildPanelState() webui.PanelState {
 		PluginID: "TorrentTransfer",
 		Title:    "自动转移做种",
 		Subtitle: "复用宿主下载器配置：从源下载器筛选已完成保种任务，经宿主转种至目标下载器继续做种",
-		Version:  "1.0.7",
+		Version:  "1.0.8",
 		Enabled:  cfg.Enabled,
 		CanRun:   true,
 		KPIs: []webui.KPI{
@@ -425,8 +430,8 @@ func (p *Plugin) buildPanelState() webui.PanelState {
 			{Key: "includelabels", Label: "包含标签（逗号分隔）", Type: "text", Default: "保种"},
 			{Key: "nolabels", Label: "排除标签（逗号分隔）", Type: "text", Default: "MOVIEPILOT"},
 			{Key: "add_torrent_tags", Label: "目标添加标签", Type: "text", Default: "转移做种"},
-			{Key: "from_downloader", Label: "源下载器（宿主复用）", Type: "select", Default: "", Options: downloaderOptions(host)},
-			{Key: "to_downloader", Label: "目标下载器（宿主复用）", Type: "select", Default: "", Options: downloaderOptions(host)},
+			{Key: "from_downloader", Label: "源下载器（宿主复用）", Type: "select", Default: "", Options: nil},
+			{Key: "to_downloader", Label: "目标下载器（宿主复用）", Type: "select", Default: "", Options: nil},
 			{Key: "frompath", Label: "源路径替换前缀（可选）", Type: "text"},
 			{Key: "topath", Label: "目标路径替换前缀（可选）", Type: "text"},
 			{Key: "nopaths", Label: "排除路径关键字（逗号分隔）", Type: "text"},
