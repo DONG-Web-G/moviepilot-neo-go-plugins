@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	pluginVersion = "1.0.18"
+	pluginVersion = "1.0.19"
 	iyuuBaseURL   = "https://2025.iyuu.cn"
 	iyuuVersion   = "8.2.0"
 	kvHistoryKey  = "history"
@@ -442,27 +442,18 @@ func (p *Plugin) ServeProxyHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Plugin) clearHistory(ctx context.Context) {
-	// 与运行流程串行，避免清空后被正在运行的任务写回旧缓存。
+	// 仅清空展示用运行记录；成功/失败缓存与待校验队列由「清除缓存后运行」或各自流程管理，
+	// 避免用户点击“清空记录”后意外重置辅种缓存导致重复查询/重复辅种。
 	p.runMu.Lock()
 	defer p.runMu.Unlock()
 	p.mu.Lock()
 	p.history = nil
-	p.doneSet = map[string]bool{}
-	p.errSet = map[string]bool{}
-	p.permErrSet = map[string]bool{}
-	p.recheckSet = map[string]bool{}
-	p.recheckOwner = map[string]string{}
-	p.autoRechecked = map[string]bool{}
 	p.runStats = runStats{}
 	p.lastRun = ""
 	host := p.host
 	p.mu.Unlock()
 	if host != nil {
 		_ = host.KVSet(ctx, kvHistoryKey, []HistoryItem{})
-		_ = host.KVSet(ctx, kvCacheKey, map[string]bool{})
-		_ = host.KVSet(ctx, kvPermErrKey, map[string]bool{})
-		_ = host.KVSet(ctx, kvErrKey, map[string]bool{})
-		_ = host.KVSet(ctx, kvRateKey, map[string][]int64{})
 	}
 }
 
@@ -1145,7 +1136,7 @@ func (p *Plugin) consumeOneShot(ctx context.Context) bool {
 			_ = host.KVSet(ctx, kvRateKey, map[string][]int64{})
 		}
 	}
-	return once
+	return once || clear
 }
 
 func (p *Plugin) runOnceAsync() {

@@ -618,3 +618,30 @@ func TestTorrentInfoHash(t *testing.T) {
 		t.Error("html should be rejected")
 	}
 }
+
+func TestClearHistoryPreservesCaches(t *testing.T) {
+	p := NewPlugin()
+	ctx := context.Background()
+	p.recordErr(ctx, "h1")
+	p.markDone(ctx, "h2")
+	p.history = []HistoryItem{{Status: "辅种成功", InfoHash: "h2"}}
+	p.clearHistory(ctx)
+	if len(p.history) != 0 {
+		t.Fatalf("history not cleared")
+	}
+	if !p.errSet["h1"] || !p.doneSet["h2"] {
+		t.Fatalf("clearHistory must preserve seed caches: err=%v done=%v", p.errSet, p.doneSet)
+	}
+}
+
+func TestClearCacheSwitchTriggersRun(t *testing.T) {
+	p := NewPlugin()
+	p.cfg.ClearCache = true
+	p.doneSet["h1"] = true
+	if !p.consumeOneShot(context.Background()) {
+		t.Fatal("clearcache should request an immediate run")
+	}
+	if p.cfg.ClearCache || len(p.doneSet) != 0 {
+		t.Fatalf("clearcache not consumed: cfg=%v done=%v", p.cfg.ClearCache, p.doneSet)
+	}
+}

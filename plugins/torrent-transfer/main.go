@@ -132,7 +132,7 @@ func (p *Plugin) Manifest() pluginsdk.Manifest {
 		ID:               "TorrentTransfer",
 		StorageNamespace: "TorrentTransfer",
 		Name:             "自动转移做种",
-		Version:          "1.0.15",
+		Version:          "1.0.16",
 		Binary:           "torrenttransfer",
 	}
 }
@@ -462,7 +462,7 @@ func (p *Plugin) buildPanelState() webui.PanelState {
 		PluginID: "TorrentTransfer",
 		Title:    "自动转移做种",
 		Subtitle: "复用宿主下载器配置：从源下载器筛选已完成保种任务，经宿主转种至目标下载器继续做种",
-		Version:  "1.0.15",
+		Version:  "1.0.16",
 		Enabled:  cfg.Enabled,
 		CanRun:   true,
 		KPIs: []webui.KPI{
@@ -513,6 +513,9 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 	cfg := p.cfg
 	host := p.host
 	p.mu.RUnlock()
+	if strings.TrimSpace(cfg.FromDownloader) == "" || strings.TrimSpace(cfg.ToDownloader) == "" {
+		return "", fmt.Errorf("请先选择源下载器与目的下载器")
+	}
 
 	var srcList, dstList []downloader.Torrent
 	var fromDL, toDL interface {
@@ -589,7 +592,7 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 	}
 
 	// V3 check_queue parity: only remove source after the target task is verified complete.
-	removedPending := p.reconcilePendingRemovals(ctx, host, cfg, dstSeedStates, fromDL)
+	removedPending, removedHashes := p.reconcilePendingRemovals(ctx, host, cfg, dstSeedStates, fromDL)
 
 	incSet := toLowerSet(webui.SplitCSV(cfg.IncludeLabels))
 	incCats := toLowerSet(webui.SplitCSV(cfg.IncludeCategory))
@@ -635,6 +638,10 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 
 		// Already in target downloader
 		hashKey := strings.ToLower(strings.TrimSpace(t.Hash))
+		if removedHashes[hashKey] {
+			// Source was just removed by pending-verification reconciliation; the source snapshot is stale.
+			continue
+		}
 		if dstHashes[hashKey] {
 			target := dstSeedStates[hashKey]
 			if target.readyToSeed() && cfg.DeleteDuplicate {
@@ -1090,11 +1097,12 @@ func (p *Plugin) removePendingRemoval(ctx context.Context, key string) {
 
 func (p *Plugin) reconcilePendingRemovals(ctx context.Context, host *pluginsdk.HostClient, cfg Config, dstStates map[string]torrentState, fallback interface {
 	DeleteTorrents(context.Context, []string, bool) error
-}) int {
+}) (int, map[string]bool) {
+	removedHashes := map[string]bool{}
 	p.mu.RLock()
 	if len(p.pendingRemovals) == 0 {
 		p.mu.RUnlock()
-		return 0
+		return 0, removedHashes
 	}
 	snapshot := make(map[string]pendingRemoval, len(p.pendingRemovals))
 	for k, v := range p.pendingRemovals {
@@ -1118,9 +1126,13 @@ func (p *Plugin) reconcilePendingRemovals(ctx context.Context, host *pluginsdk.H
 			source = cfg.FromDownloader
 		}
 		if host != nil && target != "" && pr.AutoStart {
-			_, _ = host.ControlTorrents(ctx, pluginsdk.ControlTorrentsRequest{
+			res, serr := host.ControlTorrents(ctx, pluginsdk.ControlTorrentsRequest{
 				Downloader: target, Hashes: []string{pr.Hash}, Action: "start",
 			})
+			if serr != nil || (res != nil && !res.Success) {
+				// V3 _finalize_checked_seed: start failure must keep the source and retry next run.
+				continue
+			}
 		}
 		var derr error
 		if host != nil && source != "" {
@@ -1144,9 +1156,10 @@ func (p *Plugin) reconcilePendingRemovals(ctx context.Context, host *pluginsdk.H
 		}
 		p.removePendingRemoval(ctx, key)
 		removed++
+		removedHashes[hashKey] = true
 		p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: pr.Name, Hash: pr.Hash, Status: "校验完成删除源", Detail: "目标下载器校验通过并开始做种，已删除源任务（保留数据文件）"})
 	}
-	return removed
+	return removed, removedHashes
 }
 
 func (p *Plugin) transferViaHostOrClient(ctx context.Context, host *pluginsdk.HostClient, cfg Config, fallback interface {
