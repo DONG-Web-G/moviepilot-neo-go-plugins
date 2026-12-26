@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "MoviePilot Neo Go 插件",
-  "updated_at": "2026-12-26T13:05:15Z",
+  "updated_at": "2026-12-26T14:31:37Z",
   "plugins": [
     {
       "id": "LibraryScraper",
@@ -61,7 +61,7 @@
     {
       "id": "torrent-transfer",
       "name": "自动转移做种",
-      "version": "0.1.0",
+      "version": "1.0.3",
       "api_version": 1,
       "runtime": "binary",
       "description": "下载任务跨下载器转移与路径映射。",
@@ -70,8 +70,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz",
-          "size": 6183553,
-          "sha256": "a5a2d12911c86956d418325651299ed6a9992e0b99f6649676770de674f7b291"
+          "size": 6559331,
+          "sha256": "0a21787e899739410fd843798755bb051c84fb676e7d8d2d5b6fed624e73ff30"
         }
       },
       "permissions": [
@@ -107,6 +107,30 @@
         "kv:write",
         "notify:read",
         "metadata:read"
+      ]
+    },
+    {
+      "id": "IYUUAutoSeed",
+      "name": "IYUU自动辅种",
+      "version": "1.0.6",
+      "api_version": 1,
+      "runtime": "binary",
+      "description": "对接 2025.iyuu.cn API 自动辅种：批量查询可辅站点、支持 qBittorrent/Transmission、校验重检、CookieCloud/Passkey、路径与体积过滤、特殊站点适配。",
+      "author": "DONG-Web-G",
+      "author_url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins",
+      "artifacts": {
+        "linux/amd64": {
+          "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz",
+          "size": 3449631,
+          "sha256": "c1e30d047f3904bb4243f8fdd8c3332e256069280b8d84ea79a196fef8805508"
+        }
+      },
+      "permissions": [
+        "config:read",
+        "config:write",
+        "kv:read",
+        "kv:write",
+        "notify:send"
       ]
     }
   ]
