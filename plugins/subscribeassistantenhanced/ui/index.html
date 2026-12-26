@@ -307,13 +307,20 @@ button,input,select,textarea{font-family:inherit}
         if (k.indexOf('--') === 0) { try { root.style.setProperty(k, String(d.tokens[k])); } catch(e){} }
       });
     }
+    setTimeout(notifyResize, 0);
   }
   var lastH = 0;
   function notifyResize(){
-    var h = Math.ceil(document.documentElement.scrollHeight);
-    var app = document.querySelector('.app');
-    if (app) h = Math.max(h, Math.ceil(app.getBoundingClientRect().height));
-    h = Math.max(480, h);
+    var root = document.documentElement;
+    var avail = parseFloat((getComputedStyle(root).getPropertyValue('--mp-panel-available-height') || '').trim());
+    var h;
+    if (isFinite(avail) && avail > 200) {
+      // 使用宿主提供的可用视口高度，铺满页面底部，避免 iframe 下方出现大片空白。
+      h = Math.min(4096, Math.max(480, Math.floor(avail)));
+    } else {
+      var app = document.querySelector('.app');
+      h = Math.max(480, Math.ceil((app && app.scrollHeight) || document.documentElement.scrollHeight || 720));
+    }
     if (Math.abs(h - lastH) < 2) return;
     lastH = h;
     window.parent.postMessage({channel:'mp-plugin-bridge', version:1, type:'resize', height:h}, '*');
