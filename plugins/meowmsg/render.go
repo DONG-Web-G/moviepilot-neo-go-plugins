@@ -436,63 +436,73 @@ func textWidthEm(line string) float64 {
 }
 
 func estimateCardHeight(cfg Config, layout, markup string, actions []CardAction) int {
-	em := emPX(cfg)
-	lh := em * lineHeightFactor
-	// 高度估算必须与最终 CSS 使用同一套「校准宽度 * rich_width」口径，
-	// 否则修改 card_width 时只改字号，估算高度几乎不变。
-	cardW := float64(cfg.CardWidth) * float64(cfg.RichWidth) / 100.0
-	pad := em * 1.0
+	// 以与上游 2.13.0 相同的方式按"校准宽度（rem 单位）"估算，再缩放为固定像素高度。
+	// 之前直接混用了 em/viewportEstimate，导致 portrait 的 posterH 被放大成数百 px，
+	// 手机上出现大片底部空白。
+	rem := float64(cfg.BodyFontSize) * 100.0 / float64(cfg.CardWidth)
+	cw := float64(cfg.CardWidth)
+	lineH := rem * lineHeightFactor
+	contentW := float64(cfg.RichWidth) // width units: 100 = card width
 
-	portrait := layout == "portrait"
-	posterW := 7.9 * em
-	posterH := posterW * 1.5
-	gap := 0.75 * em
-	textW := cardW
-	if portrait {
-		textW = cardW - posterW - gap
-		if textW < 4*em {
-			textW = 4 * em
-		}
-	}
-	cols := textW / em
-	lines := 0
+	// text height, in rem
+	textLines := 0.0
 	for _, line := range strings.Split(htmlToPlain(markup), "\n") {
-		w := textWidthEm(line)
-		n := int(math.Ceil(w / cols))
-		if n < 1 {
-			n = 1
+		textLines += math.Ceil(textWidthEm(line) / math.Max(1, contentW/rem))
+		if textLines < 1 {
+			textLines = 1
 		}
-		lines += n
 	}
-	textH := float64(lines) * lh
+	textH := textLines * lineH
 	if strings.Contains(markup, "<table") {
 		rows := strings.Count(markup, "<tr")
-		textH += float64(rows) * em * 0.55
+		textH += float64(rows) * lineH
 	}
-	var h float64
+	if strings.Contains(markup, "<details") {
+		textH += 1.45 * rem
+	}
+	var bodyH, posterH float64
 	switch layout {
 	case "portrait":
-		h = math.Max(posterH, textH) + 2*pad
+		posterH = 30.0
+		gap := 3.0
+		sideW := 100.0 - 30.0*(2.0/3.0) - gap
+		cols := math.Max(1, sideW/rem)
+		textLines = 0
+		for _, line := range strings.Split(htmlToPlain(markup), "\n") {
+			textLines += math.Ceil(textWidthEm(line) / cols)
+			if textLines < 1 {
+				textLines = 1
+			}
+		}
+		textH = textLines * lineH
+		posterH = math.Min(posterH, math.Max(16.0, textH))
+		bodyH = math.Max(posterH, textH)
 	case "landscape":
-		imgH := math.Min(cardW*0.56, 15*em)
-		h = imgH + 0.6*em + textH + 2*pad
+		posterH = 55.0
+		bodyH = posterH + 2.4 + textH
 	default:
-		h = textH + 2*pad
+		bodyH = textH
 	}
+	total := 2.0 + bodyH
 	if len(actions) > 0 {
 		rows := int(math.Ceil(float64(len(actions)) / 2.0))
 		if rows < 1 {
 			rows = 1
 		}
-		h += 0.6*em + float64(rows)*2.0*em
+		total += 2.4 + float64(rows)*(4.4*lineHeightFactor+2.8)
 	}
-	if h < 48 {
-		h = 48
+	if layout == "portrait" && posterH > 0 {
+		total = math.Max(total, posterH+2.0)
 	}
-	if h > 1800 {
-		h = 1800
+	// width/height are calibrated to card_width; rich_width scales the visible content.
+	px := (total + rem*.8) * float64(cfg.RichWidth) / 100.0 * cw / 100.0
+	if px < 48 {
+		px = 48
 	}
-	return int(math.Ceil(h))
+	if px > 1200 {
+		px = 1200
+	}
+	return int(math.Ceil(px))
 }
 
 // ---- HTML → 纯文本 ----
