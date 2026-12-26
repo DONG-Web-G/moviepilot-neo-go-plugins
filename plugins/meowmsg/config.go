@@ -14,8 +14,8 @@ import (
 const (
 	// DefaultServer 是 MeoW 官方推送服务地址（与 MeoW 2.13.0 一致）。
 	DefaultServer = "https://api.chuckfang.com"
-	// MPIcon 是未配置通知图标时使用的 MoviePilot 官方图标。
-	MPIcon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Frontend/v3/public/android-chrome-192x192.png"
+	// MPIcon 是未配置通知图标时使用的 MoviePilot Neo 图标。
+	MPIcon = "https://raw.githubusercontent.com/4Nest/moviepilot-neo-go/main/web/src/assets/logos/neo-logo.png"
 	// DefaultCategory 是手动发送与测试通知未指定分类时使用的分类名。
 	DefaultCategory = "插件"
 	// TMDBImageOrigin 是 TMDB 原始图片域名。

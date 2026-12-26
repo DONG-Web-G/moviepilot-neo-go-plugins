@@ -53,7 +53,7 @@
 | `enabled` | boolean | `false` | 启用插件（关闭时插件空闲，不处理事件） |
 | `server` | text | `https://api.chuckfang.com` | MeoW 服务器地址（http/https，无账号信息/查询/锚点） |
 | `nickname` | text | 空 | MeoW 昵称；不能含斜杠、`.`/`..`、不可见字符 |
-| `icon_url` | text | 空（MP 官方图标） | 通知图标，http/https |
+| `icon_url` | text | 空（Neo 图标） | 通知图标，http/https |
 | `notice_enabled` | boolean | `true` | 转发宿主 `notice.message` |
 | `msgtypes` | multiselect | `[]` | 接收的通知类型，留空全部 |
 | `include_directed` | boolean | `false` | 同时转发带 `userid`/`username` 的定向通知 |

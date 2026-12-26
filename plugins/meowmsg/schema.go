@@ -33,7 +33,7 @@ func configFieldSpecs() []pluginsdk.UIFormField {
 		{Key: "nickname", Label: "MeoW 昵称", Type: "text", Default: d.Nickname, Placeholder: "MeoW App 中绑定的昵称",
 			Help: "不支持包含斜杠或不可见字符；留空时插件保持未就绪"},
 		{Key: "icon_url", Label: "通知图标 URL（可选）", Type: "text", Default: d.IconURL, Placeholder: MPIcon, ColSpan: 2,
-			Help: "留空使用 MoviePilot 图标；仅支持 http/https 地址"},
+			Help: "留空使用 MoviePilot Neo 图标；仅支持 http/https 地址"},
 		{Key: "use_proxy", Label: "经宿主全局代理访问", Type: "boolean", Default: d.UseProxy,
 			Help: "开启且宿主配置了全局代理时经代理访问 MeoW；宿主未配置代理时仍直连"},
 		{Key: "request_timeout", Label: "请求超时（秒）", Type: "number", Default: d.RequestTimeout, Min: numPtr(3), Max: numPtr(30), Step: numPtr(1),
