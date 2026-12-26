@@ -71,7 +71,7 @@
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz",
           "size": 6631399,
-          "sha256": "5819317d6c82acdb966b9ed34dcc3538838d159fba430b28f4521817840e8313"
+          "sha256": "7be33166f4c4d5084090652eb84f7a0e30ef7d43e84e232e0dd73303584e54f8"
         }
       },
       "permissions": [
