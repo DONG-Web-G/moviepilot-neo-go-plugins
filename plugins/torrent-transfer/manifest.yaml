@@ -39,4 +39,5 @@ sidebar_nav:
     permission: manage
     order: 50
 ui:
-  mode: json_schema
+  mode: hybrid
+  iframe_entry: ui/index.html
