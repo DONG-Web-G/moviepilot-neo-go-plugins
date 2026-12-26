@@ -70,11 +70,9 @@ func extractInfoName(info []byte) string {
 		}
 		pos = next
 		if key == "name.utf-8" {
-			val, end, err := parseString(info, pos)
-			if err == nil {
+			if val, _, err := parseString(info, pos); err == nil {
 				return val
 			}
-			_ = end
 		} else if key == "name" {
 			if val, end, err := parseString(info, pos); err == nil {
 				fallback = val

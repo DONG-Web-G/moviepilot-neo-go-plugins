@@ -27,9 +27,6 @@ func (s PanelState) ToUISchema() *pluginsdk.UISchema {
 			RefreshAfter: true,
 		})
 	}
-	if len(s.ExtraActions) > 0 {
-		headerActions = append(headerActions, s.ExtraActions...)
-	}
 
 	statusVal := "未启用"
 	statusTone := "neutral"
@@ -111,10 +108,6 @@ func (s PanelState) ToUISchema() *pluginsdk.UISchema {
 			Label:    "插件配置",
 			Sections: configSections,
 		},
-	}
-
-	if len(s.ExtraTabs) > 0 {
-		tabs = append(tabs, s.ExtraTabs...)
 	}
 
 	if len(s.HistoryColumns) > 0 {

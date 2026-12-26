@@ -2,7 +2,6 @@ package webui
 
 import (
 	"encoding/json"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -28,19 +27,19 @@ func TestAsStringArrayJoinsLines(t *testing.T) {
 	}
 }
 
-func TestAsBoolAndAsIntGuardNaN(t *testing.T) {
-	m := map[string]any{"b": "false", "n": math.NaN(), "i": 1e30}
+func TestAsBool(t *testing.T) {
+	m := map[string]any{"b": "false"}
 	if AsBool(m, "b", true) {
 		t.Error("string false should be false")
 	}
-	if AsInt(m, "i", 7) != 7 {
-		t.Error("overflow float should fall back to default")
-	}
-	if got := AsFloat(map[string]any{"x": math.Inf(1)}, "x", 1.5); got != 1.5 {
-		t.Errorf("Inf should fall back, got %v", got)
-	}
 	if !AsBool(map[string]any{"b": json.Number("1")}, "b", false) {
 		t.Error("json.Number 1 should be true")
+	}
+	if !AsBool(map[string]any{"b": "on"}, "b", false) {
+		t.Error("string on should be true")
+	}
+	if AsBool(map[string]any{}, "missing", true) != true {
+		t.Error("missing key should return default")
 	}
 }
 

@@ -24,14 +24,14 @@ import (
 	"time"
 
 	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
-	"github.com/ShowMak3r19/MoviePilot-Plugins/plugins.go/internal/bencode"
-	"github.com/ShowMak3r19/MoviePilot-Plugins/plugins.go/internal/cookiecloud"
-	"github.com/ShowMak3r19/MoviePilot-Plugins/plugins.go/internal/downloader"
-	"github.com/ShowMak3r19/MoviePilot-Plugins/plugins.go/internal/webui"
+	"github.com/DONG-Web-G/moviepilot-neo-go-plugins/plugins/iyuu-autoseed/internal/bencode"
+	"github.com/DONG-Web-G/moviepilot-neo-go-plugins/plugins/iyuu-autoseed/internal/cookiecloud"
+	"github.com/DONG-Web-G/moviepilot-neo-go-plugins/plugins/iyuu-autoseed/internal/downloader"
+	"github.com/DONG-Web-G/moviepilot-neo-go-plugins/plugins/iyuu-autoseed/internal/webui"
 )
 
 const (
-	pluginVersion = "1.0.17"
+	pluginVersion = "1.0.18"
 	iyuuBaseURL   = "https://2025.iyuu.cn"
 	iyuuVersion   = "8.2.0"
 	kvHistoryKey  = "history"
@@ -1404,41 +1404,36 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 	}
 	p.mu.RUnlock()
 
-	// 第一遍：登记全部宿主下载器已有种子（用于“已存在”判断与主辅分离回退）。
-	// 同一 hash 出现在多个下载器时，优先归属来源扫描下载器，避免误辅种到未勾选下载器。
-	existingHashes := map[string]downloader.Torrent{}
-	hashOwner := map[string]*targetDownloader{}
+	// V3 auto_seed(): 每个来源下载器独立扫描并独立判断“已存在”，
+	// 同一 hash 出现在多个下载器时各下载器保留自己的保存路径与候选。
+	existingByTarget := make(map[*targetDownloader]map[string]bool, len(allTargets))
 	for _, target := range allTargets {
 		if target.Err != "" {
 			continue
 		}
+		set := make(map[string]bool, len(target.Torrents))
 		for _, tr := range target.Torrents {
 			th := strings.ToLower(strings.TrimSpace(tr.Hash))
-			if th == "" {
-				continue
-			}
-			tr.Hash = th
-			prevOwner, exists := hashOwner[th]
-			if !exists || (scanSet[target] && (prevOwner == nil || !scanSet[prevOwner])) {
-				existingHashes[th] = tr
-				hashOwner[th] = target
+			if th != "" {
+				set[th] = true
 			}
 		}
+		existingByTarget[target] = set
 	}
-	// 第二遍：仅来源扫描下载器参与 IYUU 查询与过滤。
-	// querySource 记录实际通过过滤的那一条源种子（下载器与保存路径），
-	// 避免同一 hash 存在于多个下载器时误用未通过过滤/非来源的那一条。
 	type sourceRef struct {
 		target  *targetDownloader
 		torrent downloader.Torrent
 	}
-	querySource := map[string]sourceRef{}
-	seenQuery := map[string]bool{}
+	querySource := map[string][]sourceRef{}
+	seenPerTarget := make(map[*targetDownloader]map[string]bool, len(scanTargets))
+	seenAny := map[string]bool{}
 	var queryHashes []string
 	for _, target := range scanTargets {
+		seenTarget := make(map[string]bool)
+		seenPerTarget[target] = seenTarget
 		for _, tr := range target.Torrents {
 			th := strings.ToLower(strings.TrimSpace(tr.Hash))
-			if th == "" || seenQuery[th] {
+			if th == "" || seenTarget[th] {
 				continue
 			}
 			// V3：已有失败缓存的源种子不参与本次 IYUU 查询。
@@ -1476,9 +1471,13 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 					continue
 				}
 			}
-			seenQuery[th] = true
-			querySource[th] = sourceRef{target: target, torrent: tr}
-			queryHashes = append(queryHashes, th)
+			tr.Hash = th
+			seenTarget[th] = true
+			querySource[th] = append(querySource[th], sourceRef{target: target, torrent: tr})
+			if !seenAny[th] {
+				seenAny[th] = true
+				queryHashes = append(queryHashes, th)
+			}
 		}
 	}
 	if len(queryHashes) == 0 {
@@ -1641,17 +1640,12 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 		}
 		for srcHash, item := range reseedData {
 			srcKey := strings.ToLower(strings.TrimSpace(srcHash))
-			ref, ok := querySource[srcKey]
-			if !ok {
+			refs := querySource[srcKey]
+			if len(refs) == 0 {
 				// 上游返回了本轮未查询的 hash，忽略以避免使用错误的下载器或空保存路径。
 				continue
 			}
-			srcT := ref.torrent
-			// 辅种目标：配置了主辅分离时统一加入指定下载器；否则跟随实际来源种子所在下载器。
-			owner := ref.target
-			if owner == nil {
-				owner = scanTargets[0]
-			}
+			srcT := refs[0].torrent // 仅用于站点/日志展示；各下载器保存路径在添加阶段按 ref 取值
 
 			for _, cand := range item.Torrent {
 				if err := ctx.Err(); err != nil {
@@ -1730,10 +1724,19 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 				}
 				// V3 realtotal：通过站点/凭证校验后进入辅种流程（位于已存在检查之前）。
 				matchedCnt++
-				// 配置了主辅分离时不按全局已存在跳过（候选可能只在来源下载器里，仍需加入辅种下载器）。
+				// 配置了主辅分离时加入全部辅种下载器；否则按 V3 每个来源下载器分别判断已存在。
+				activeRefs := refs
 				if len(separateTargets) == 0 {
-					if _, exists := existingHashes[nh]; exists {
-						existCnt++
+					missing := make([]sourceRef, 0, len(refs))
+					for _, ref := range refs {
+						if existingByTarget[ref.target][nh] {
+							existCnt++
+							continue
+						}
+						missing = append(missing, ref)
+					}
+					activeRefs = missing
+					if len(activeRefs) == 0 {
 						continue
 					}
 				}
@@ -1890,122 +1893,136 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 						tags = append(tags, siteName)
 					}
 				}
-				savePath := ""
-				if cfg.ReuseSavePath {
-					savePath = srcT.SavePath
-				}
-				// 辅种后增加分类；开启「分类复用(仅QB有效)」时优先沿用源种子分类。
-				category := strings.TrimSpace(cfg.CategoryAfter)
-				// 加入目标：配置了主辅分离时加入全部选中的辅种下载器；否则加入源种子所在下载器。
-				addTargets := separateTargets
-				if len(addTargets) == 0 {
-					addTargets = []*targetDownloader{owner}
-				}
-				addedTargets := make([]*targetDownloader, 0, len(addTargets))
-				alreadyAll := true
-				attempted := false
-				ctxCanceled := false
-				var lastErr error
-				for _, tgt := range addTargets {
-					if ctx.Err() != nil {
-						ctxCanceled = true
-						break
+				nameForLog := srcT.Name
+				for _, ref := range activeRefs {
+					owner := ref.target
+					if owner == nil {
+						owner = scanTargets[0]
 					}
-					categoryTgt := category
-					if cfg.CategoryReuse && downloader.IsQBit(tgt.Type) && strings.TrimSpace(srcT.Category) != "" {
-						categoryTgt = strings.TrimSpace(srcT.Category)
+					srcTRef := ref.torrent
+					if strings.TrimSpace(srcTRef.Name) != "" {
+						nameForLog = srcTRef.Name
 					}
-					added, already, aerr := tgt.addTorrent(ctx, downloader.AddOptions{
-						TorrentBytes: tBytes,
-						FileName:     torrentFileName(site.Site, tid),
-						SavePath:     savePath,
-						Category:     categoryTgt,
-						Tags:         tags,
-						Paused:       addPaused(cfg),
-						SkipChecking: cfg.SkipVerify,
-					})
-					if aerr != nil {
+					savePath := ""
+					if cfg.ReuseSavePath {
+						savePath = srcTRef.SavePath
+					}
+					// 辅种后增加分类；开启「分类复用(仅QB有效)」时优先沿用该来源种子的分类。
+					category := strings.TrimSpace(cfg.CategoryAfter)
+					// 加入目标：配置了主辅分离时加入全部选中的辅种下载器；否则加入该来源种子所在下载器。
+					addTargets := separateTargets
+					if len(addTargets) == 0 {
+						addTargets = []*targetDownloader{owner}
+					}
+					addedTargets := make([]*targetDownloader, 0, len(addTargets))
+					alreadyAll := true
+					attempted := false
+					ctxCanceled := false
+					var lastErr error
+					for _, tgt := range addTargets {
 						if ctx.Err() != nil {
 							ctxCanceled = true
 							break
 						}
-						lastErr = aerr
-						alreadyAll = false
-						continue
-					}
-					attempted = true
-					if added {
-						alreadyAll = false
-						addedTargets = append(addedTargets, tgt)
-						existingHashes[nh] = downloader.Torrent{Hash: nh, Name: srcT.Name}
-						hashOwner[nh] = tgt
-					} else if already {
-						existingHashes[nh] = downloader.Torrent{Hash: nh, Name: srcT.Name}
-						hashOwner[nh] = tgt
-					} else {
-						alreadyAll = false
-					}
-				}
-				if len(addedTargets) == 0 {
-					if ctxCanceled {
-						// 任务取消/超时：不把种子记入失败缓存，直接结束本轮。
-						return "", ctx.Err()
-					}
-					if attempted && alreadyAll {
-						p.markDone(ctx, nh)
-						existCnt++
-						continue
-					}
-					failedCnt++
-					cachedCnt++
-					// V3：添加失败 → 临时缓存
-					p.recordErr(ctx, nh)
-					status := "添加失败"
-					if lastErr != nil {
-						status = "添加失败: " + truncateForLog(lastErr.Error(), 120)
-					}
-					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: status})
-					if len(detailRows) < maxDetail {
-						detailRows = append(detailRows, []string{
-							webui.MDCell(site.Nickname, 12),
-							webui.MDCell(srcT.Name, 32),
-							"❌ 失败",
+						categoryTgt := category
+						if cfg.CategoryReuse && downloader.IsQBit(tgt.Type) && strings.TrimSpace(srcTRef.Category) != "" {
+							categoryTgt = strings.TrimSpace(srcTRef.Category)
+						}
+						added, already, aerr := tgt.addTorrent(ctx, downloader.AddOptions{
+							TorrentBytes: tBytes,
+							FileName:     torrentFileName(site.Site, tid),
+							SavePath:     savePath,
+							Category:     categoryTgt,
+							Tags:         tags,
+							Paused:       addPaused(cfg),
+							SkipChecking: cfg.SkipVerify,
 						})
+						if aerr != nil {
+							if ctx.Err() != nil {
+								ctxCanceled = true
+								break
+							}
+							lastErr = aerr
+							alreadyAll = false
+							continue
+						}
+						attempted = true
+						if added {
+							alreadyAll = false
+							addedTargets = append(addedTargets, tgt)
+						} else if already {
+							// 目标下载器已存在该 hash
+						} else {
+							alreadyAll = false
+						}
+						if added || already {
+							if existingByTarget[tgt] == nil {
+								existingByTarget[tgt] = map[string]bool{}
+							}
+							existingByTarget[tgt][nh] = true
+						}
 					}
-					continue
-				}
-				addedCnt++
-				// 仅当全部目标下载器添加/已存在成功时才写入成功缓存；
-				// 主辅分离场景部分失败时保留重试机会，下次运行补齐失败的目标。
-				if lastErr == nil && !ctxCanceled {
-					p.markDone(ctx, nh)
-				}
-				// V3：_skipverify=true 时故意不自动开始（由用户二次确认）；
-				// _skipverify=false 时追加校验任务，qB 立即 recheck，由 check_recheck 完成后开始做种。
-				if !cfg.SkipVerify {
-					for _, tgt := range addedTargets {
-						p.addRecheck(ctx, tgt.displayName(), nh)
-						if downloader.IsQBit(tgt.Type) {
-							if rerr := tgt.recheck(ctx, []string{nh}); rerr != nil {
-								p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: "校验请求失败: " + truncateForLog(rerr.Error(), 100)})
+					if len(addedTargets) == 0 {
+						if ctxCanceled {
+							// 任务取消/超时：不把种子记入失败缓存，直接结束本轮。
+							return "", ctx.Err()
+						}
+						if attempted && alreadyAll {
+							p.markDone(ctx, nh)
+							existCnt++
+							continue
+						}
+						failedCnt++
+						cachedCnt++
+						// V3：添加失败 → 临时缓存
+						p.recordErr(ctx, nh)
+						status := "添加失败"
+						if lastErr != nil {
+							status = "添加失败: " + truncateForLog(lastErr.Error(), 120)
+						}
+						p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: nameForLog, InfoHash: nh, Status: status})
+						if len(detailRows) < maxDetail {
+							detailRows = append(detailRows, []string{
+								webui.MDCell(site.Nickname, 12),
+								webui.MDCell(nameForLog, 32),
+								"❌ 失败",
+							})
+						}
+						continue
+					}
+					addedCnt++
+					// 仅当全部目标下载器添加/已存在成功时才写入成功缓存；
+					// 主辅分离场景部分失败时保留重试机会，下次运行补齐失败的目标。
+					if lastErr == nil && !ctxCanceled {
+						p.markDone(ctx, nh)
+					}
+					// V3：_skipverify=true 时故意不自动开始（由用户二次确认）；
+					// _skipverify=false 时追加校验任务，qB 立即 recheck，由 check_recheck 完成后开始做种。
+					if !cfg.SkipVerify {
+						for _, tgt := range addedTargets {
+							p.addRecheck(ctx, tgt.displayName(), nh)
+							if downloader.IsQBit(tgt.Type) {
+								if rerr := tgt.recheck(ctx, []string{nh}); rerr != nil {
+									p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: nameForLog, InfoHash: nh, Status: "校验请求失败: " + truncateForLog(rerr.Error(), 100)})
+								}
 							}
 						}
 					}
-				}
-				if lastErr != nil {
-					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: "部分下载器添加失败: " + truncateForLog(lastErr.Error(), 100)})
-				}
-				if ctxCanceled {
-					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: "任务已取消，部分辅种下载器未添加，将在下次运行重试"})
-					return "", ctx.Err()
-				}
-				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: "辅种成功"})
-				if len(detailRows) < maxDetail {
-					detailRows = append(detailRows, []string{
-						webui.MDCell(site.Nickname, 12),
-						webui.MDCell(srcT.Name, 32),
-						"✅ 辅种成功",
-					})
+					if lastErr != nil {
+						p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: nameForLog, InfoHash: nh, Status: "部分下载器添加失败: " + truncateForLog(lastErr.Error(), 100)})
+					}
+					if ctxCanceled {
+						p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: nameForLog, InfoHash: nh, Status: "任务已取消，部分辅种下载器未添加，将在下次运行重试"})
+						return "", ctx.Err()
+					}
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: nameForLog, InfoHash: nh, Status: "辅种成功"})
+					if len(detailRows) < maxDetail {
+						detailRows = append(detailRows, []string{
+							webui.MDCell(site.Nickname, 12),
+							webui.MDCell(nameForLog, 32),
+							"✅ 辅种成功",
+						})
+					}
 				}
 			}
 		}

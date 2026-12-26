@@ -498,7 +498,7 @@ tbody tr:hover td { background: var(--hover); }
       return wrap;
     }
 
-    if (f.type === 'multiselect') {
+    if (f.type === 'multiselect' || f.type === 'select') {
       wrap.appendChild(buildMultiselect(f));
       if (f.hint) { var hm = document.createElement('div'); hm.className = 'hint'; hm.textContent = f.hint; wrap.appendChild(hm); }
       return wrap;
@@ -559,7 +559,7 @@ tbody tr:hover td { background: var(--hover); }
     form.innerHTML = '';
     fields.forEach(function (f) { form.appendChild(buildField(f)); });
     fields.forEach(function (f) {
-      if (f.type === 'multiselect') {
+      if (f.type === 'multiselect' || f.type === 'select') {
         var ms = document.getElementById('f_' + f.key);
         if (ms && ms._refreshSummary) { renderMsSummary(ms, f); }
       }
