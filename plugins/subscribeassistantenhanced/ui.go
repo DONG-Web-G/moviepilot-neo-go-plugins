@@ -497,7 +497,7 @@ func (p *Plugin) UISchema(ctx context.Context) (*pluginsdk.UISchema, error) {
 		PluginID:      pluginID,
 		Title:         pluginName,
 		Subtitle:      "多场景订阅全生命周期管理（完整 Go 移植自 InfinityPacer v0.8.0）",
-		RenderMode:    pluginsdk.RenderModeJSONSchema,
+		RenderMode:    pluginsdk.RenderModeHybrid,
 		KPIs:          kpis,
 		HeaderActions: headerActions,
 		Tabs:          tabs,

@@ -1,0 +1,745 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>订阅助手（增强版）</title>
+<style>
+:root{
+  color-scheme:dark;
+  --bg:var(--bg-canvas,#0f1115);
+  --card:var(--bg-surface,#17191f);
+  --card2:var(--bg-elevated,#1b1e25);
+  --field:var(--field-bg,#1a1c22);
+  --line:var(--border-hairline,rgba(255,255,255,.08));
+  --line-soft:var(--border-subtle,rgba(255,255,255,.055));
+  --text:var(--fg-primary,#f1f2f5);
+  --text2:var(--fg-secondary,#c3c7d0);
+  --muted:var(--fg-muted,#8a909c);
+  --accent:var(--accent-primary,#e11d5a);
+  --accent2:var(--accent-2,#ff5c8a);
+  --accent-text:var(--accent-text,var(--accent-primary,#ff6b93));
+  --accent-soft:var(--accent-soft,rgba(225,29,90,.14));
+  --off:var(--mp-switch-off-bg,#2a2e37);
+  --hover:var(--tile-hover-bg,rgba(255,255,255,.045));
+  --shadow-pop:var(--menu-shadow,0 18px 44px rgba(0,0,0,.55));
+  --shadow-card:var(--card-shadow,none);
+  --radius:10px;
+  --font:var(--font-sans,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif);
+}
+@media (prefers-color-scheme:light){
+  html:not([data-theme]){
+    color-scheme:light;
+    --bg:#f4f5f8;--card:#ffffff;--card2:#f7f8fb;--field:#f5f6fa;
+    --line:rgba(15,23,42,.12);--line-soft:rgba(15,23,42,.07);--text:#171a20;--text2:#3d4350;--muted:#687082;
+    --accent:#d61f5c;--accent-text:#c21b54;--accent-soft:rgba(214,31,92,.1);
+    --off:#c9ced9;--hover:rgba(15,23,42,.05);--shadow-pop:0 14px 34px rgba(15,23,42,.16);
+  }
+}
+html[data-theme="light"]{
+  color-scheme:light;
+  --bg:var(--bg-canvas,#f4f5f8);--card:var(--bg-surface,#ffffff);--card2:var(--bg-elevated,#f7f8fb);
+  --field:var(--field-bg,#f5f6fa);--line:var(--border-hairline,rgba(15,23,42,.12));--line-soft:var(--border-subtle,rgba(15,23,42,.07));
+  --text:var(--fg-primary,#171a20);--text2:var(--fg-secondary,#3d4350);--muted:var(--fg-muted,#687082);
+  --accent:var(--accent-primary,#d61f5c);--accent-text:var(--accent-text,#c21b54);
+  --accent-soft:var(--accent-soft,rgba(214,31,92,.1));--off:var(--mp-switch-off-bg,#c9ced9);
+  --hover:var(--tile-hover-bg,rgba(15,23,42,.05));--shadow-pop:var(--menu-shadow,0 14px 34px rgba(15,23,42,.16));
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+html{background:var(--bg)}
+body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13px;line-height:1.45;-webkit-font-smoothing:antialiased;overflow:hidden}
+button,input,select,textarea{font-family:inherit}
+*{scrollbar-color:var(--line) transparent}
+*::-webkit-scrollbar{width:8px;height:8px}
+*::-webkit-scrollbar-thumb{background:var(--line);border-radius:4px}
+*::-webkit-scrollbar-track{background:transparent}
+
+.app{display:flex;flex-direction:column;height:100vh;min-height:0;background:var(--bg)}
+
+/* Header */
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 22px;border-bottom:1px solid var(--line-soft);background:var(--bg);flex:none}
+.brand{display:flex;align-items:center;gap:12px;min-width:0}
+.logo{width:36px;height:36px;border-radius:9px;background:linear-gradient(135deg,#7b5cff,#e11d5a);display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:18px;letter-spacing:-1px;flex:none;box-shadow:0 6px 18px rgba(225,29,90,.25)}
+.brand-text{min-width:0}
+.crumb{font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.crumb b{color:var(--text2);font-weight:500}
+.title-line{display:flex;align-items:center;gap:8px;margin-top:1px;min-width:0}
+.title-line h1{margin:0;font-size:18px;font-weight:700;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.beta{font-size:9.5px;font-weight:700;letter-spacing:.5px;color:var(--accent-text);background:var(--accent-soft);border:1px solid color-mix(in srgb,var(--accent) 35%,transparent);padding:1px 6px;border-radius:5px;flex:none}
+.actions{display:flex;align-items:center;gap:8px;flex:none}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:8px;height:36px;padding:0 14px;border:1px solid var(--line);background:transparent;color:var(--text);font-size:12.5px;cursor:pointer;transition:.15s;white-space:nowrap}
+.btn svg{width:14px;height:14px;flex:none}
+.btn:hover{background:var(--hover);border-color:color-mix(in srgb,var(--accent) 30%,var(--line))}
+.btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.btn:disabled{opacity:.55;cursor:not-allowed}
+.btn.soft{background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 38%,transparent);color:var(--accent-text);font-weight:600}
+.btn.soft:hover{background:color-mix(in srgb,var(--accent) 22%,transparent)}
+
+/* Layout */
+.body{flex:1;min-height:0;display:grid;grid-template-columns:196px minmax(0,1fr) 292px;overflow:hidden}
+.sidebar{min-height:0;display:flex;flex-direction:column;padding:16px 10px 14px 14px;gap:10px;overflow-y:auto}
+.side-label{font-size:11px;color:var(--muted);padding:0 10px 4px}
+.nav{display:flex;flex-direction:column;gap:4px}
+.nav-item{position:relative;display:flex;align-items:center;gap:10px;height:42px;padding:0 12px;border-radius:9px;color:var(--text2);cursor:pointer;font-size:13px;border:1px solid transparent;background:transparent;text-align:left;width:100%}
+.nav-item svg{width:16px;height:16px;flex:none;opacity:.85}
+.nav-item:hover{background:var(--hover);color:var(--text)}
+.nav-item.active{background:linear-gradient(90deg,color-mix(in srgb,var(--accent) 26%,transparent),color-mix(in srgb,var(--accent) 10%,transparent));border-color:color-mix(in srgb,var(--accent) 32%,transparent);color:var(--accent-text);font-weight:600}
+.nav-item.active::before{content:"";position:absolute;left:-1px;top:9px;bottom:9px;width:3px;border-radius:3px;background:var(--accent)}
+.about{margin-top:auto;border:1px solid var(--line);border-radius:10px;background:var(--card);padding:12px 12px 10px}
+.about h3{margin:0 0 5px;font-size:12.5px;font-weight:650;color:var(--text)}
+.about p{margin:0 0 9px;font-size:10.5px;color:var(--muted);line-height:1.55}
+.doc-link{display:inline-flex;align-items:center;gap:4px;color:var(--accent-text);font-size:11.5px;text-decoration:none}
+.doc-link:hover{text-decoration:underline}
+
+.main{min-width:0;min-height:0;overflow-y:auto;padding:18px 22px 46px}
+.aside{min-width:0;min-height:0;overflow-y:auto;padding:18px 18px 24px 2px;display:flex;flex-direction:column;gap:12px}
+
+/* Section header */
+.sec-head{display:flex;align-items:flex-start;gap:10px;margin:0 0 14px 2px}
+.sec-head .ico{width:20px;height:20px;color:var(--accent);margin-top:1px;flex:none}
+.sec-head .ico svg{width:20px;height:20px}
+.sec-head h2{margin:0;font-size:16px;font-weight:700;color:var(--text);line-height:1.3}
+.sec-head p{margin:3px 0 0;font-size:11px;color:var(--muted)}
+
+/* Cards */
+.panel{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:14px 18px 6px;margin-bottom:12px;box-shadow:var(--shadow-card)}
+.panel-title{font-size:13.5px;font-weight:650;color:var(--text);padding:0 0 10px;border-bottom:1px solid var(--line-soft);margin-bottom:2px}
+.row{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:13px 0;border-bottom:1px solid var(--line-soft)}
+.row:last-child{border-bottom:0}
+.row-info{min-width:0;flex:1}
+.row-l{font-size:12.5px;font-weight:600;color:var(--text);line-height:1.4}
+.row-d{font-size:10.5px;color:var(--muted);margin-top:3px;line-height:1.5;overflow-wrap:anywhere}
+.row-ctrl{flex:none;display:flex;align-items:center;justify-content:flex-end;min-width:190px}
+.edit-panel{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 18px;background:var(--card);border:1px solid var(--line);border-radius:var(--radius);margin-bottom:12px}
+.edit-left{display:flex;align-items:center;gap:12px;min-width:0}
+.edit-ico{width:26px;height:26px;border-radius:7px;display:flex;align-items:center;justify-content:center;color:var(--accent);background:var(--accent-soft);flex:none}
+.edit-ico svg{width:14px;height:14px}
+.edit-t{font-size:12.5px;font-weight:650;color:var(--text)}
+.edit-d{font-size:10.5px;color:var(--muted);margin-top:2px}
+.btn-edit{height:30px;padding:0 12px;font-size:11.5px;border-radius:7px;background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 35%,transparent);color:var(--accent-text);font-weight:600;display:inline-flex;align-items:center;gap:5px;cursor:pointer}
+.btn-edit svg{width:12px;height:12px}
+.btn-edit:hover{background:color-mix(in srgb,var(--accent) 22%,transparent)}
+
+/* Switch */
+.sw{position:relative;display:inline-flex;align-items:center;cursor:pointer}
+.sw input{position:absolute;opacity:0;width:0;height:0}
+.track{width:36px;height:20px;border-radius:999px;background:var(--off);position:relative;transition:background .15s;flex:none}
+.thumb{position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .15s;box-shadow:0 1px 3px rgba(0,0,0,.35)}
+.sw input:checked+.track{background:var(--accent)}
+.sw input:checked+.track .thumb{transform:translateX(16px)}
+.sw input:focus-visible+.track{outline:2px solid var(--accent);outline-offset:2px}
+
+/* Select / multiselect */
+.ms{position:relative;cursor:pointer;width:190px;max-width:100%}
+.ms-box{display:flex;align-items:center;gap:8px;height:36px;border:1px solid var(--line);border-radius:8px;background:var(--field);padding:0 10px 0 12px}
+.ms-box:hover{border-color:color-mix(in srgb,var(--accent) 30%,var(--line))}
+.ms.open .ms-box{border-color:var(--accent)}
+.ms-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;color:var(--text)}
+.ms-text.placeholder{color:var(--muted)}
+.ms-arrow{color:var(--muted);font-size:10px;flex:none;transition:transform .15s}
+.ms.open .ms-arrow{transform:rotate(180deg)}
+.ms-panel{display:none;position:absolute;right:0;top:calc(100% + 6px);width:max(100%,220px);z-index:90;background:var(--card2);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow-pop);padding:6px;max-height:290px;overflow:auto}
+.ms.open .ms-panel{display:block}
+.ms-item{display:flex;align-items:center;gap:9px;padding:8px 10px;border-radius:7px;font-size:12.5px;color:var(--text);cursor:pointer}
+.ms-item:hover{background:var(--hover)}
+.ms-item.on{background:var(--accent-soft)}
+.ms-item input{width:14px;height:14px;margin:0;accent-color:var(--accent);flex:none}
+.ms-item .ml{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* Stepper */
+.stepper{display:flex;align-items:center;height:36px;min-width:190px;border:1px solid var(--line);border-radius:8px;background:var(--field);padding:0 8px;gap:4px}
+.stepper button{width:26px;height:26px;border:0;background:transparent;color:var(--accent);font-size:16px;line-height:1;cursor:pointer;border-radius:6px;display:flex;align-items:center;justify-content:center;padding:0}
+.stepper button:hover{background:var(--accent-soft)}
+.stepper input{flex:1;min-width:0;width:56px;text-align:center;border:0;outline:0;background:transparent;color:var(--text);font-size:12.5px;font-variant-numeric:tabular-nums}
+.stepper .unit{flex:none;min-width:40px;padding-left:9px;margin-left:2px;border-left:1px solid var(--line);color:var(--muted);font-size:11px;line-height:1}
+
+/* Text / cron */
+.txt{height:36px;width:190px;max-width:100%;border:1px solid var(--line);border-radius:8px;background:var(--field);color:var(--text);padding:0 11px;font-size:12.5px;outline:0}
+.txt:focus{border-color:var(--accent)}
+.txt.cron{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;text-align:center;font-size:12px;letter-spacing:.3px}
+.txt.right{text-align:right}
+
+/* Right panels */
+.rpanel{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px}
+.rpanel-title{display:flex;align-items:center;gap:8px;font-size:13.5px;font-weight:650;color:var(--text);padding-bottom:8px;border-bottom:1px solid var(--line-soft);margin-bottom:4px}
+.rpanel-title svg{width:16px;height:16px;color:var(--accent);flex:none}
+.rrow{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0}
+.rl{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--text2);min-width:0}
+.rl svg{width:14px;height:14px;color:var(--muted);flex:none}
+.rv{font-size:11.5px;font-weight:650;color:var(--text);white-space:nowrap;font-variant-numeric:tabular-nums}
+.rpanel-sub{margin-top:6px;padding-top:8px;border-top:1px solid var(--line-soft)}
+
+/* Modal */
+.overlay{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;align-items:center;justify-content:center;z-index:200;padding:20px}
+.overlay.open{display:flex}
+.modal{width:min(560px,100%);background:var(--card2);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow-pop);padding:18px}
+.modal h3{margin:0 0 6px;font-size:14px;color:var(--text)}
+.modal p{margin:0 0 10px;font-size:11px;color:var(--muted)}
+.modal textarea{width:100%;min-height:240px;resize:vertical;border:1px solid var(--line);border-radius:8px;background:var(--field);color:var(--text);padding:10px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.5;outline:0}
+.modal textarea:focus{border-color:var(--accent)}
+.modal-foot{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+
+.toast{position:fixed;right:18px;bottom:18px;padding:10px 14px;border-radius:8px;background:var(--card2);border:1px solid var(--accent);color:var(--text);font-size:12px;display:none;z-index:300;max-width:70vw;box-shadow:var(--shadow-pop)}
+@media(max-width:1120px){
+  .body{grid-template-columns:170px minmax(0,1fr)}
+  .aside{grid-column:1/-1;flex-direction:row;flex-wrap:wrap;padding:0 16px 20px}
+  .rpanel{flex:1 1 260px}
+  .sidebar{grid-row:1/1}
+  .main{padding:16px 16px 30px}
+}
+@media(max-width:820px){
+  body{overflow:auto}
+  .app{height:auto;min-height:100vh}
+  .body{display:block;overflow:visible}
+  .sidebar{flex-direction:row;flex-wrap:wrap;overflow:visible;padding:8px 12px 0;gap:4px}
+  .side-label,.about{display:none}
+  .nav{flex-direction:row;flex-wrap:nowrap;overflow-x:auto;gap:6px;padding-bottom:6px;width:100%}
+  .nav-item{flex:none;width:auto;padding:0 12px;height:36px;font-size:12px}
+  .nav-item.active::before{display:none}
+  .main{overflow:visible;padding:14px 12px 24px}
+  .aside{display:flex;flex-direction:column;padding:0 12px 20px}
+  .topbar{padding:10px 12px;flex-wrap:wrap}
+  .actions{width:100%;justify-content:flex-end}
+  .row{flex-wrap:wrap;gap:10px}
+  .row-ctrl{width:100%;min-width:0;justify-content:flex-start}
+  .row-ctrl>*{width:100%;max-width:100%}
+  .ms,.txt,.stepper{width:100%;min-width:0}
+  .ms-panel{left:0;right:auto;width:100%}
+  .edit-panel{flex-wrap:wrap}
+}
+@media(max-width:480px){
+  .title-line h1{font-size:16px}
+  .btn{height:34px;padding:0 11px}
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">M</div>
+      <div class="brand-text">
+        <div class="crumb">MoviePilot › <b>插件</b> ›</div>
+        <div class="title-line">
+          <h1>订阅助手（增强版）</h1>
+          <span class="beta">BETA</span>
+        </div>
+      </div>
+    </div>
+    <div class="actions">
+      <button class="btn soft" id="btn-run" type="button"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>运行一次</span></button>
+      <button class="btn soft" id="btn-save" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></svg><span>保存修改</span></button>
+      <button class="btn" id="btn-close" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg><span>关闭</span></button>
+    </div>
+  </header>
+  <div class="body">
+    <aside class="sidebar">
+      <div class="side-label">插件设置</div>
+      <nav class="nav" id="nav"></nav>
+      <div class="about">
+        <h3>关于插件</h3>
+        <p>多场景管理订阅，实现订阅全生命周期管理</p>
+        <a class="doc-link" id="doc-link" href="https://github.com/InfinityPacer/MoviePilot-Plugins" target="_blank" rel="noopener">查看文档 <span aria-hidden="true">↗</span></a>
+      </div>
+    </aside>
+    <main class="main" id="main">
+      <div class="sec-head" id="sec-head"></div>
+      <div id="content"></div>
+    </main>
+    <aside class="aside">
+      <div class="rpanel">
+        <div class="rpanel-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>运行节奏</div>
+        <div id="rhythm"></div>
+      </div>
+      <div class="rpanel">
+        <div class="rpanel-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h8M8 17h5"/></svg>运行概况</div>
+        <div id="overview"></div>
+      </div>
+    </aside>
+  </div>
+</div>
+<div class="overlay" id="overlay">
+  <div class="modal" role="dialog" aria-modal="true">
+    <h3 id="modal-title"></h3>
+    <p id="modal-desc"></p>
+    <textarea id="modal-text" spellcheck="false"></textarea>
+    <div class="modal-foot">
+      <button class="btn" id="modal-cancel" type="button">取消</button>
+      <button class="btn soft" id="modal-ok" type="button">保存</button>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+<script src="./plugin_bridge.js"></script>
+<script>
+(function(){
+  'use strict';
+  var pending = new Map(), seq = 1;
+  var state = null, cfg = {}, activeTab = 'global';
+  var editKey = null;
+
+  function callBridge(method, payload, timeoutMs){
+    var limit = typeof timeoutMs === 'number' ? timeoutMs : 60000;
+    return new Promise(function(resolve, reject){
+      var id = 'req-' + (seq++);
+      var timer = setTimeout(function(){ pending.delete(id); reject(new Error('Bridge timeout')); }, limit);
+      pending.set(id, {resolve: resolve, reject: reject, timer: timer});
+      window.parent.postMessage({channel:'mp-plugin-bridge', version:1, type:'request', id:id, method:method, payload:payload || {}}, '*');
+    });
+  }
+  window.addEventListener('message', function(e){
+    if (e.source !== window.parent) return;
+    var d = e.data;
+    if (!d || d.channel !== 'mp-plugin-bridge') return;
+    if (d.type === 'theme') { applyTheme(d); return; }
+    if (d.type === 'response' && d.id && pending.has(d.id)) {
+      var p = pending.get(d.id); clearTimeout(p.timer); pending.delete(d.id);
+      if (d.ok) p.resolve(d.data); else p.reject(new Error(d.error || 'Request failed'));
+    }
+  });
+  function applyTheme(d){
+    if (!d) return;
+    var root = document.documentElement;
+    if (d.theme){ root.setAttribute('data-theme', d.theme); root.style.colorScheme = String(d.theme).toLowerCase()==='light'?'light':'dark'; }
+    if (d.tokens && typeof d.tokens === 'object') {
+      Object.keys(d.tokens).forEach(function(k){
+        if (k.indexOf('--') === 0) { try { root.style.setProperty(k, String(d.tokens[k])); } catch(e){} }
+      });
+    }
+  }
+  var lastH = 0;
+  function notifyResize(){
+    var h = Math.ceil(document.documentElement.scrollHeight);
+    var app = document.querySelector('.app');
+    if (app) h = Math.max(h, Math.ceil(app.getBoundingClientRect().height));
+    h = Math.max(480, h);
+    if (Math.abs(h - lastH) < 2) return;
+    lastH = h;
+    window.parent.postMessage({channel:'mp-plugin-bridge', version:1, type:'resize', height:h}, '*');
+  }
+  function toast(msg, isErr){
+    var t = document.getElementById('toast');
+    t.textContent = msg;
+    t.style.borderColor = isErr ? 'var(--status-err,#f87171)' : 'var(--accent)';
+    t.style.display = 'block';
+    clearTimeout(toast._t);
+    toast._t = setTimeout(function(){ t.style.display = 'none'; }, 3000);
+  }
+  function api(path, method, body, timeoutMs){
+    var payload = {path:path, method:method || 'GET', headers:{}};
+    if (body !== undefined && body !== null){
+      payload.headers['Content-Type'] = 'application/json';
+      payload.body = JSON.stringify(body);
+    }
+    return callBridge('fetch', payload, timeoutMs || 60000).then(function(res){
+      var data = {};
+      try { data = JSON.parse((res && res.body) || '{}'); } catch(e){ data = {raw: res && res.body}; }
+      if (!res || !res.ok || data.success === false) throw new Error((data && data.message) || ('HTTP ' + (res ? res.status : '?')));
+      return data;
+    });
+  }
+  function esc(s){ return String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, function(c){ return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]; }); }
+  function iconSvg(name){
+    var p = {
+      sliders:'<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
+      trash:'<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"/>',
+      hourglass:'<path d="M6 3h12M6 21h12M7 3c0 5 4 6 5 9 1-3 5-4 5-9M7 21c0-5 4-6 5-9 1 3 5 4 5 9"/>',
+      pause:'<circle cx="12" cy="12" r="9"/><path d="M10 9v6M14 9v6"/>',
+      target:'<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>',
+      wand:'<path d="M15 4V2M15 10V8M11 6H9M21 6h-2M18.4 3.4l-1.4 1.4M18.4 8.6l-1.4-1.4M3 21l11-11M14 14l-3 3"/>',
+      shield:'<path d="M12 3l7 3v6c0 5-3 8-7 9-4-1-7-4-7-9V6l7-3z"/><path d="M9 12l2 2 4-4"/>',
+      userSearch:'<circle cx="10" cy="8" r="3"/><path d="M4 20c0-3 3-5 6-5s6 2 6 5"/><circle cx="18" cy="15" r="2.2"/><path d="M20 17l2 2"/>',
+      clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+      layers:'<path d="M12 3l9 5-9 5-9-5 9-5zM3 13l9 5 9-5"/>',
+      edit:'<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/>',
+      power:'<path d="M12 3v9"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/>',
+      info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+      doc:'<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h6"/>'
+    }[name] || '';
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + p + '</svg>';
+  }
+  function optList(pairs){ var out=[]; for (var i=0;i<pairs.length;i+=2) out.push([pairs[i], pairs[i+1]]); return out; }
+
+  var TABS = [
+    {id:'global', label:'全局运行', icon:'sliders', title:'全局运行', subtitle:'插件开关、通知、一次性动作与公共周期', sections:[
+      {title:'1. 运行状态', rows:[
+        {t:'sw', k:'enabled', l:'启用插件', d:'开启后插件将处于激活状态'},
+        {t:'sw', k:'notify', l:'发送通知', d:'是否在特定事件发生时发送通知'}
+      ]},
+      {title:'2. 公共周期', rows:[
+        {t:'select', k:'auto_check_interval_minutes', l:'通用巡检周期（分钟）', d:'站点采样、待定释放、无下载处理和清理周期', opts:optList('10','10分钟','20','20分钟','30','30分钟','60','60分钟','120','120分钟','240','240分钟')},
+        {t:'select', k:'download_check_interval_minutes', l:'下载检查周期（分钟）', d:'下载检查的周期，定时检查下载任务状态', opts:optList('5','5分钟','10','10分钟','15','15分钟','30','30分钟','60','60分钟','120','120分钟')},
+        {t:'select', k:'meta_check_interval_hours', l:'元数据检查周期（小时）', d:'元数据检查的周期，定时复核订阅元数据状态', opts:optList('1','1小时','3','3小时','6','6小时','12','12小时','24','24小时')},
+        {t:'cron', k:'best_version_cron', l:'洗版检查周期', d:'洗版检查的周期，如 0 15 * * *', placeholder:'0 15 * * *'}
+      ]},
+      {title:'3. 一次性动作', rows:[
+        {t:'sw', k:'reset_task', l:'重置数据', d:'保存后将重置所有待定/暂停/监控等任务数据，执行后自动复位'}
+      ]},
+      {title:'4. 高级与连接设置', rows:[
+        {t:'sw', k:'onlyonce', l:'立即运行一次', d:'保存配置后立即执行一次全量巡检'},
+        {t:'step', k:'new_sub_watch_interval', l:'新订阅与下载极速监听（秒）', d:'5~60 秒轻量监听新订阅与下载，0=关闭', unit:'秒', min:0, max:60, step:1},
+        {t:'step', k:'pending_lock_episodes', l:'待定保护锁定集数', d:'待定剧集保活并锁高总集数防提前完结', unit:'集', min:0, max:9999, step:1},
+        {t:'sw', k:'mark_user_note', l:'备注添加 [待定] 标识', d:'待定保护期间在订阅备注前加 [待定]，解除时自动剥离'},
+        {t:'text', k:'mp_api_url', l:'本机 MP API 地址', d:'默认 http://127.0.0.1:13000', placeholder:'http://127.0.0.1:13000'},
+        {t:'text', k:'mp_api_token', l:'MP API Token（留空自动读取）', d:'留空自动读取 /config/app.env 中的 API_TOKEN', placeholder:'留空自动读取'},
+        {t:'text', k:'tmdb_api_domain', l:'TMDB API 域名（留空自动读取）', d:'留空自动读取 /config/app.env 中的 TMDB_API_DOMAIN', placeholder:'留空自动读取'},
+        {t:'text', k:'tmdb_api_key', l:'TMDB API Key（留空自动读取）', d:'留空自动使用系统内置或 /config/app.env 配置', placeholder:'留空自动读取'}
+      ]}
+    ]},
+    {id:'cleanup', label:'订阅清理', icon:'trash', title:'订阅清理', subtitle:'下载监控、删种、Tracker 与整理记录清理', sections:[
+      {title:'1. 下载任务处理', rows:[
+        {t:'sw', k:'download_monitor_enabled', l:'下载超时自动删除', d:'订阅下载超时将自动删除种子'},
+        {t:'sw', k:'manual_delete_listen', l:'监听手动删除种子', d:'监听用户手动删除的种子记录'},
+        {t:'sw', k:'tracker_response_listen', l:'监听Tracker响应关键字', d:'命中Tracker响应关键字时将自动删除种子'},
+        {t:'sw', k:'auto_search_when_delete', l:'删除后触发搜索补全', d:'删种后将自动触发搜索补全'},
+        {t:'sw', k:'skip_deletion', l:'跳过近期删除资源', d:'跳过最近删除的种子，避免再次下载'}
+      ]},
+      {title:'2. 超时与重试', rows:[
+        {t:'step', k:'download_timeout_minutes', l:'下载超时时间', d:'作为下载进度观察窗口，窗口内进度增长低于阈值时视为超时', unit:'分钟', min:1, max:99999, step:1},
+        {t:'step', k:'download_progress_threshold', l:'下载超时进度阈值', d:'超时窗口内下载进度增长低于N%时才删除', unit:'%', min:0, max:100, step:1},
+        {t:'step', k:'download_queue_grace_multiplier', l:'下载排队宽限倍数', d:'排队状态额外宽限N个超时窗口，0表示不宽限', unit:'倍', min:0, max:99, step:1},
+        {t:'step', k:'download_retry_limit', l:'下载连续超时重试次数', d:'连续低进度超时N次后保留种子并通知', unit:'次', min:1, max:99, step:1},
+        {t:'text', k:'delete_exclude_tags', l:'排除标签', d:'需要排除的标签，多个标签用逗号分隔', placeholder:'H&R', align:'right'},
+        {t:'step', k:'delete_record_retention_hours', l:'删除记录保留', d:'定时清理N小时前的删除记录', unit:'小时', min:1, max:99999, step:1},
+        {t:'select', k:'subscription_cleanup_history_type', l:'清理整理记录范围', d:'订阅下载前清理旧整理记录、源文件和入库前目标文件的媒体类型范围（破坏性）', opts:optList('no','关闭','all','全部','movie','电影','tv','剧集')},
+        {t:'multi', k:'subscription_cleanup_history_scenes', l:'清理整理记录场景', d:'选择普通订阅、洗版订阅或分集洗版下载时触发订阅清理', opts:optList('normal','普通订阅','best_version','洗版订阅','best_version_episode','分集洗版')}
+      ]},
+      {edit:{k:'default_tracker_response', l:'Tracker响应关键字', d:'每一行一个关键字，忽略大小写，支持正则表达式匹配', title:'Tracker响应关键字'}}
+    ]},
+    {id:'pending', label:'订阅待定', icon:'hourglass', title:'订阅待定', subtitle:'下载中与剧集目标未稳定时保持待定', sections:[
+      {title:'1. 待定策略', rows:[
+        {t:'sw', k:'pending_enhanced_enabled', l:'自动待定剧集订阅', d:'自动标记订阅剧集为待定状态，避免提前完成订阅'},
+        {t:'sw', k:'pending_download_enabled', l:'自动待定下载中订阅', d:'存在进行中下载时自动标记待定，避免提前完成订阅'}
+      ]},
+      {title:'2. 剧集判定', rows:[
+        {t:'step', k:'auto_tv_pending_days', l:'剧集待定天数', d:'当前日期小于上映日期加N天，则视为待定，为0时不处理', unit:'天', min:0, max:999, step:1},
+        {t:'step', k:'auto_tv_pending_episodes', l:'剧集待定集数', d:'剧集数小于等于设置的集数，则视为待定，为0时不处理', unit:'集', min:0, max:9999, step:1},
+        {t:'sw', k:'pending_use_volatility', l:'待定参考变更速率', d:'接近完结且总集数变化时提前待定'}
+      ]}
+    ]},
+    {id:'pause', label:'订阅暂停', icon:'pause', title:'订阅暂停', subtitle:'按上映/开播时间与用户规则管理订阅暂停', sections:[
+      {title:'1. 自动暂停', rows:[
+        {t:'sw', k:'pause_enhanced_enabled', l:'自动暂停订阅', d:'自动标记订阅为暂停状态，避免无意义的请求'},
+        {t:'text', k:'auto_pause_users', l:'自动暂停新增订阅的用户（逗号分隔）', d:'名单内用户新增订阅时被自动暂停，多个用户用逗号分隔，为空时不启用', placeholder:''}
+      ]},
+      {title:'2. 上映与播出窗口', rows:[
+        {t:'step', k:'airing_pause_days', l:'即将播出暂停天数', d:'已存在最新播出集，且下集距当前日期大于N天，则视为暂停，为0时不处理', unit:'天', min:0, max:999, step:1},
+        {t:'step', k:'movie_air_pause_days', l:'电影上映暂停天数', d:'当前日期小于上映日期减N天，则视为暂停，为0时不处理', unit:'天', min:0, max:999, step:1},
+        {t:'step', k:'tv_air_pause_days', l:'剧集上映暂停天数', d:'当前日期小于开播日期减N天，则视为暂停，为0时不处理', unit:'天', min:0, max:999, step:1}
+      ]},
+      {title:'3. 无下载处理', rows:[
+        {t:'step', k:'movie_no_download_days', l:'电影无下载处理天数', d:'电影上映后N天内无新的订阅下载，则按策略处理，为0时不处理', unit:'天', min:0, max:99999, step:1},
+        {t:'step', k:'tv_no_download_days', l:'剧集无下载处理天数', d:'剧集上映后N天内无新的订阅下载，则按策略处理，为0时不处理', unit:'天', min:0, max:99999, step:1},
+        {t:'multi', k:'no_download_actions', l:'无下载处理策略', d:'选择无下载时的处理策略', opts:optList('pause_movie','暂停电影订阅','pause_tv','暂停剧集订阅','complete_movie','完成电影订阅','complete_tv','完成剧集订阅','delete_movie','删除电影订阅','delete_tv','删除剧集订阅')}
+      ]},
+      {title:'4. 高级暂停设置', rows:[
+        {t:'step', k:'airing_pause_delay_days', l:'播出间隔暂停延迟天数', d:'最近下载后N天内暂不因播出间隔暂停，为0时不延迟', unit:'天', min:0, max:999, step:1}
+      ]}
+    ]},
+    {id:'probe', label:'订阅补全', icon:'target', title:'订阅补全', subtitle:'站点集数探测与暂停订阅补搜', sections:[
+      {title:'1. 站点集数探测', rows:[
+        {t:'sw', k:'site_total_probe_enabled', l:'站点集数探测', d:'用站点缓存资源辅助发现目标集数不足'}
+      ]},
+      {title:'2. 暂停订阅补搜', rows:[
+        {t:'multi', k:'paused_probe_reasons', l:'暂停订阅补搜场景', d:'选择允许低频补搜的暂停原因', opts:optList('no_download','无下载','pre_air','上映/开播','airing_gap','播出间隔','auto_user','用户名','external','外部暂停','all','全部')},
+        {t:'step', k:'paused_probe_min_pause_days', l:'暂停满N天后补搜', d:'暂停达到天数后开始补搜，0表示不处理', unit:'天', min:0, max:9999, step:1},
+        {t:'select', k:'paused_probe_interval_hours', l:'补搜间隔（小时）', d:'同一订阅两次补搜的最小间隔', opts:optList('24','24小时','48','48小时','72','72小时','96','96小时','120','120小时','144','144小时')}
+      ]}
+    ]},
+    {id:'best', label:'订阅洗版', icon:'wand', title:'订阅洗版', subtitle:'洗版范围、时限、回填和分集转全集', sections:[
+      {title:'1. 洗版范围', rows:[
+        {t:'select', k:'best_version_type', l:'洗版类型', d:'选择需要自动洗版的类型，关闭时不自动创建和巡检洗版订阅', opts:optList('no','关闭','all','全部','movie','电影','tv','剧集','tv_episode','剧集（分集下载）')},
+        {t:'step', k:'best_version_movie_remaining_days', l:'电影洗版时限', d:'电影洗版订阅达到指定天数后自动终止，有下载则按最新时间计算，为0时不限', unit:'天', min:0, max:9999, step:1},
+        {t:'step', k:'best_version_tv_remaining_days', l:'剧集洗版时限', d:'剧集洗版订阅达到指定天数后自动终止，有下载则按最新时间计算，为0时不限', unit:'天', min:0, max:9999, step:1}
+      ]},
+      {title:'2. 转换与回填', rows:[
+        {t:'sw', k:'best_version_episode_to_full', l:'分集转全集', d:'订阅目标集数满足时，从分集洗版切换为全集洗版'},
+        {t:'sw', k:'best_version_backfill_enabled', l:'回填已存在集', d:'新建或转分集洗版时回填媒体库已有集，避免重复下载'},
+        {t:'sw', k:'backfill_best_version_now', l:'立即扫描存量并回填', d:'保存后对存量分集洗版订阅执行一次回填，执行后自动复位'}
+      ]},
+      {title:'3. 分集洗版', rows:[
+        {t:'step', k:'best_version_episode_remaining_days', l:'分集洗版时限', d:'分集洗版集数齐备后超过N天自动标记完成，为0时不限', unit:'天', min:0, max:9999, step:1}
+      ]}
+    ]},
+    {id:'signal', label:'完结信号', icon:'shield', title:'完结信号', subtitle:'完结守卫、站点证据、波动节奏和自动纠错', sections:[
+      {title:'1. 守卫信号', rows:[
+        {t:'select', k:'completion_guard_mode', l:'完结守卫模式', d:'选择完成前复核强度，默认使用平衡策略', opts:optList('off','关闭','strict','严格','balanced','平衡','loose','宽松')},
+        {t:'sw', k:'site_completion_evidence_enabled', l:'站点完结信号', d:'使用站点资源标题佐证完结信号'},
+        {t:'sw', k:'volatility_enabled', l:'变更速率信号', d:'总集数近期变化时视为不稳定'},
+        {t:'step', k:'volatility_window_days', l:'变更速率窗口', d:'统计总集数变化的天数，越长越保守', unit:'天', min:1, max:99, step:1}
+      ]},
+      {title:'2. 播出节奏', rows:[
+        {t:'sw', k:'cadence_enabled', l:'播出节奏信号', d:'按已播间隔判断等待期，不会直接判定完结'},
+        {t:'step', k:'cadence_multiplier', l:'节奏窗口系数', d:'放大预计等待时间，数值越大等待越久', unit:'倍', min:0.1, max:99, step:0.5, decimals:1},
+        {t:'step', k:'cadence_min_window_days', l:'节奏窗口下限', d:'预计等待时间不得少于设置天数', unit:'天', min:1, max:999, step:1},
+        {t:'step', k:'cadence_min_episodes', l:'节奏参与最少集数', d:'已播集数达到设置值后才计算播出间隔', unit:'集', min:1, max:9999, step:1},
+        {t:'step', k:'season_cooldown_days', l:'季冷却期', d:'最后一集播出后继续观察的天数', unit:'天', min:0, max:999, step:1}
+      ]},
+      {title:'3. 纠错与释放', rows:[
+        {t:'sw', k:'verify_enabled', l:'自动纠错', d:'完成后检查集数，增加时自动重建订阅'},
+        {t:'step', k:'verify_interval_hours', l:'自动纠错间隔', d:'完成后重新检查集数的间隔', unit:'小时', min:1, max:999, step:1},
+        {t:'step', k:'verify_retention_days', l:'快照保留', d:'完成快照按设置天数保留并自动清理，默认180天', unit:'天', min:1, max:9999, step:1},
+        {t:'step', k:'timeout_release_days', l:'完成前观察天数', d:'完成前观察允许保留的最长天数', unit:'天', min:1, max:999, step:1},
+        {t:'sw', k:'timeout_cadence_acceleration', l:'按节奏加速释放', d:'等待期结束时缩短观察期限'}
+      ]}
+    ]},
+    {id:'recog', label:'识别增强', icon:'userSearch', title:'识别增强', subtitle:'候选准入、通知、二次识别和自定义策略', sections:[
+      {title:'1. 识别策略', rows:[
+        {t:'select', k:'recognition_guard_mode', l:'识别增强模式', d:'在自动下载前复核订阅候选是否像当前订阅目标', opts:optList('off','关闭','audit','审计（仅观察）','loose','宽松','balanced','平衡','strict','严格')},
+        {t:'select', k:'recognition_guard_notify', l:'识别增强通知', d:'控制识别增强消息推送，不影响审计日志', opts:optList('off','关闭','summary','摘要','detail','明细','all','全部')},
+        {t:'step', k:'recognition_guard_notify_interval', l:'识别增强通知限频', d:'同订阅同动作同原因的通知限频秒数', unit:'秒', min:60, max:999999, step:60},
+        {t:'select', k:'recognition_guard_tmdb_recheck_mode', l:'识别增强二次识别', d:'控制二次识别触发范围', opts:optList('off','关闭','all','全部','strict','仅严格','balanced_strict','平衡和严格')},
+        {t:'step', k:'recognition_guard_cache_maxsize', l:'识别增强缓存大小', d:'缓存二次识别结果，避免重复识别', unit:'条', min:100, max:999999, step:100}
+      ]},
+      {edit:{k:'recognition_guard_custom_config', l:'自定义识别规则', d:'仅在内置规则无法满足时编辑，留空则继承当前模式', title:'自定义识别规则 (YAML)'}}
+    ]}
+  ];
+
+  function ensureDefaults(){
+    if (!cfg || typeof cfg !== 'object') cfg = {};
+    TABS.forEach(function(tab){ tab.sections.forEach(function(sec){
+      if (sec.rows) sec.rows.forEach(function(r){
+        if (cfg[r.k] === undefined || cfg[r.k] === null) {
+          if (r.t === 'sw') cfg[r.k] = false;
+          else if (r.t === 'multi') cfg[r.k] = [];
+          else if (r.t === 'step') cfg[r.k] = (r.min !== undefined ? r.min : 0);
+          else cfg[r.k] = '';
+        }
+      });
+    }); });
+  }
+  function arrVal(v){
+    if (Array.isArray(v)) return v.map(String);
+    if (typeof v === 'string' && v.trim()) return v.split(/[,，\n]/).map(function(s){return s.trim();}).filter(Boolean);
+    return [];
+  }
+  function buildSwitch(r){
+    var wrap = document.createElement('label'); wrap.className = 'sw';
+    var cb = document.createElement('input'); cb.type='checkbox'; cb.checked = !!cfg[r.k];
+    var tr = document.createElement('span'); tr.className='track';
+    var th = document.createElement('span'); th.className='thumb'; tr.appendChild(th);
+    cb.addEventListener('change', function(){ cfg[r.k] = cb.checked; });
+    wrap.appendChild(cb); wrap.appendChild(tr);
+    return wrap;
+  }
+  function buildSelect(r){
+    var multi = r.t === 'multi';
+    var ms = document.createElement('div'); ms.className='ms';
+    var box = document.createElement('div'); box.className='ms-box';
+    var txt = document.createElement('span'); txt.className='ms-text';
+    var arrow = document.createElement('span'); arrow.className='ms-arrow'; arrow.textContent='▾';
+    box.appendChild(txt); box.appendChild(arrow);
+    var panel = document.createElement('div'); panel.className='ms-panel';
+    ms.appendChild(box); ms.appendChild(panel);
+    function labelFor(v){
+      for (var i=0;i<r.opts.length;i++) if (String(r.opts[i][0]) === String(v)) return r.opts[i][1];
+      return String(v);
+    }
+    function refresh(){
+      var sel = multi ? arrVal(cfg[r.k]) : (cfg[r.k] === undefined || cfg[r.k] === '' ? [] : [String(cfg[r.k])]);
+      var labels = sel.map(labelFor);
+      if (labels.length){ txt.textContent = labels.join('，'); txt.className='ms-text'; txt.title = labels.join('，'); }
+      else { txt.textContent = '请选择'; txt.className='ms-text placeholder'; txt.title=''; }
+      panel.querySelectorAll('.ms-item').forEach(function(it){
+        var on = sel.indexOf(it.dataset.value) >= 0;
+        it.classList.toggle('on', on);
+        var cb = it.querySelector('input'); if (cb) cb.checked = on;
+      });
+    }
+    function buildList(){
+      panel.innerHTML='';
+      r.opts.forEach(function(o){
+        var val=String(o[0]), lab=o[1];
+        var item=document.createElement('label'); item.className='ms-item'; item.dataset.value=val;
+        var cb=document.createElement('input'); cb.type = multi ? 'checkbox' : 'radio'; cb.name='ms_'+r.k+'_'+Math.random();
+        var ml=document.createElement('span'); ml.className='ml'; ml.textContent=lab;
+        cb.addEventListener('click', function(ev){ ev.stopPropagation(); });
+        cb.addEventListener('change', function(ev){
+          ev.stopPropagation();
+          if (multi){
+            var sel=arrVal(cfg[r.k]).slice();
+            if (cb.checked){ if (sel.indexOf(val)<0) sel.push(val); } else { sel = sel.filter(function(v){return v!==val;}); }
+            cfg[r.k]=sel;
+            refresh();
+          } else {
+            cfg[r.k]=cb.checked ? val : '';
+            refresh();
+            ms.classList.remove('open');
+          }
+        });
+        item.appendChild(cb); item.appendChild(ml);
+        item.addEventListener('click', function(ev){ ev.stopPropagation(); });
+        panel.appendChild(item);
+      });
+      refresh();
+    }
+    box.addEventListener('click', function(ev){
+      ev.stopPropagation();
+      var will = !ms.classList.contains('open');
+      document.querySelectorAll('.ms.open').forEach(function(x){ if (x!==ms) x.classList.remove('open'); });
+      if (will) buildList();
+      ms.classList.toggle('open', will);
+    });
+    panel.addEventListener('click', function(ev){ ev.stopPropagation(); });
+    return ms;
+  }
+  function buildStepper(r){
+    var wrap=document.createElement('div'); wrap.className='stepper';
+    var minus=document.createElement('button'); minus.type='button'; minus.textContent='−';
+    var input=document.createElement('input'); input.type='text'; input.inputMode='decimal';
+    var plus=document.createElement('button'); plus.type='button'; plus.textContent='+';
+    var unit=document.createElement('span'); unit.className='unit'; unit.textContent=r.unit || '';
+    var dec = r.decimals || 0;
+    function parse(v){ var n=parseFloat(v); return isFinite(n) ? n : 0; }
+    function clamp(v){ if (r.min !== undefined && v < r.min) v = r.min; if (r.max !== undefined && v > r.max) v = r.max; return v; }
+    function fmt(v){ return dec > 0 ? String(Math.round(v*Math.pow(10,dec))/Math.pow(10,dec)) : String(Math.round(v)); }
+    function set(v){ v=clamp(parse(v)); cfg[r.k]=v; input.value=fmt(v); }
+    set(parse(cfg[r.k]));
+    minus.addEventListener('click', function(){ set(parse(cfg[r.k]) - (r.step || 1)); });
+    plus.addEventListener('click', function(){ set(parse(cfg[r.k]) + (r.step || 1)); });
+    input.addEventListener('change', function(){ set(input.value); });
+    wrap.appendChild(minus); wrap.appendChild(input); wrap.appendChild(plus);
+    if (r.unit) wrap.appendChild(unit);
+    return wrap;
+  }
+  function buildText(r){
+    var input=document.createElement('input'); input.type='text'; input.className='txt' + (r.align==='right' ? ' right' : '');
+    input.value = cfg[r.k] === undefined || cfg[r.k] === null ? '' : String(cfg[r.k]);
+    if (r.placeholder) input.placeholder=r.placeholder;
+    input.autocomplete='off'; input.spellcheck=false;
+    input.addEventListener('input', function(){ cfg[r.k]=input.value; });
+    return input;
+  }
+  function buildCron(r){
+    var input=document.createElement('input'); input.type='text'; input.className='txt cron';
+    input.value = cfg[r.k] === undefined || cfg[r.k] === null ? '' : String(cfg[r.k]);
+    if (r.placeholder) input.placeholder=r.placeholder;
+    input.autocomplete='off'; input.spellcheck=false;
+    input.addEventListener('input', function(){ cfg[r.k]=input.value; });
+    return input;
+  }
+  function renderRow(r){
+    var row=document.createElement('div'); row.className='row';
+    var info=document.createElement('div'); info.className='row-info';
+    var l=document.createElement('div'); l.className='row-l'; l.textContent=r.l;
+    var d=document.createElement('div'); d.className='row-d'; d.textContent=r.d || '';
+    info.appendChild(l); if (r.d) info.appendChild(d);
+    var ctrl=document.createElement('div'); ctrl.className='row-ctrl';
+    var c = r.t==='sw' ? buildSwitch(r) : r.t==='select' || r.t==='multi' ? buildSelect(r) : r.t==='step' ? buildStepper(r) : r.t==='cron' ? buildCron(r) : buildText(r);
+    ctrl.appendChild(c);
+    row.appendChild(info); row.appendChild(ctrl);
+    return row;
+  }
+  function renderTabs(){
+    var nav=document.getElementById('nav'); nav.innerHTML='';
+    TABS.forEach(function(t){
+      var b=document.createElement('button'); b.type='button'; b.className='nav-item' + (t.id===activeTab?' active':'');
+      b.innerHTML = iconSvg(t.icon) + '<span>' + esc(t.label) + '</span>';
+      b.addEventListener('click', function(){ activeTab=t.id; renderTabs(); renderMain(); });
+      nav.appendChild(b);
+    });
+  }
+  function renderMain(){
+    var tab = TABS.filter(function(t){ return t.id===activeTab; })[0] || TABS[0];
+    var head=document.getElementById('sec-head');
+    head.innerHTML = '<span class="ico">'+iconSvg(tab.icon)+'</span><div><h2>'+esc(tab.title)+'</h2><p>'+esc(tab.subtitle)+'</p></div>';
+    var content=document.getElementById('content'); content.innerHTML='';
+    tab.sections.forEach(function(sec){
+      if (sec.edit){
+        var e=sec.edit;
+        var panel=document.createElement('div'); panel.className='edit-panel';
+        var left=document.createElement('div'); left.className='edit-left';
+        var ic=document.createElement('div'); ic.className='edit-ico'; ic.innerHTML=iconSvg(e.k.indexOf('recognition')===0?'info':'edit');
+        var tx=document.createElement('div');
+        tx.innerHTML='<div class="edit-t">'+esc(e.l)+'</div><div class="edit-d">'+esc(e.d)+'</div>';
+        left.appendChild(ic); left.appendChild(tx);
+        var btn=document.createElement('button'); btn.type='button'; btn.className='btn-edit'; btn.innerHTML=iconSvg('edit')+'编辑';
+        btn.addEventListener('click', function(){ openModal(e); });
+        panel.appendChild(left); panel.appendChild(btn);
+        content.appendChild(panel);
+        return;
+      }
+      var card=document.createElement('div'); card.className='panel';
+      var title=document.createElement('div'); title.className='panel-title'; title.textContent=sec.title;
+      card.appendChild(title);
+      sec.rows.forEach(function(r){ card.appendChild(renderRow(r)); });
+      content.appendChild(card);
+    });
+    var main=document.getElementById('main'); main.scrollTop=0;
+    setTimeout(notifyResize, 20);
+  }
+  function openModal(e){
+    editKey = e.k;
+    document.getElementById('modal-title').textContent = e.title || e.l;
+    document.getElementById('modal-desc').textContent = e.d || '';
+    document.getElementById('modal-text').value = cfg[e.k] === undefined || cfg[e.k] === null ? '' : String(cfg[e.k]);
+    document.getElementById('overlay').classList.add('open');
+    setTimeout(function(){ try{document.getElementById('modal-text').focus();}catch(e){} }, 30);
+  }
+  function closeModal(){ editKey=null; document.getElementById('overlay').classList.remove('open'); }
+  function renderSide(){
+    var rEl=document.getElementById('rhythm');
+    var rows = [
+      ['clock','通用巡检','每 ' + cfg.auto_check_interval_minutes + ' 分钟'],
+      ['layers','下载检查','每 ' + cfg.download_check_interval_minutes + ' 分钟'],
+      ['doc','元数据检查','每 ' + cfg.meta_check_interval_hours + ' 小时'],
+      ['wand','洗版检查', String(cfg.best_version_cron || '—')]
+    ];
+    rEl.innerHTML = rows.map(function(x){
+      return '<div class="rrow"><div class="rl">'+iconSvg(x[0])+'<span>'+esc(x[1])+'</span></div><div class="rv">'+esc(x[2])+'</div></div>';
+    }).join('');
+    var ov = (state && state.overview) || {};
+    var oEl=document.getElementById('overview');
+    oEl.innerHTML =
+      '<div class="rrow"><div class="rl">'+iconSvg('hourglass')+'<span>待定订阅</span></div><div class="rv">'+esc(ov.pending_count||0)+'</div></div>'+
+      '<div class="rrow"><div class="rl">'+iconSvg('layers')+'<span>下载任务</span></div><div class="rv">'+esc(ov.monitored_torrents||0)+'</div></div>'+
+      '<div class="rrow"><div class="rl">'+iconSvg('power')+'<span>已启用能力</span></div><div class="rv">'+esc(ov.enabled_capabilities||'0/9')+'</div></div>';
+  }
+  function load(){
+    return api('/state','GET').then(function(res){
+      state = res.data || res;
+      cfg = (state && state.config) ? state.config : {};
+      ensureDefaults();
+      renderTabs(); renderMain(); renderSide();
+    }).catch(function(e){ toast('加载状态失败：' + e.message, true); });
+  }
+  document.getElementById('btn-save').addEventListener('click', function(){
+    var btn=this; btn.disabled=true; var sp=btn.querySelector('span'); var old=sp.textContent; sp.textContent='保存中…';
+    api('/config','POST', cfg, 60000).then(function(){
+      toast('配置已保存');
+      return load();
+    }).catch(function(e){ toast('保存失败：' + e.message, true); }).finally(function(){ btn.disabled=false; sp.textContent=old; });
+  });
+  document.getElementById('btn-run').addEventListener('click', function(){
+    var btn=this; btn.disabled=true; var sp=btn.querySelector('span'); var old=sp.textContent; sp.textContent='运行中…';
+    api('/run','POST', {}, 600000).then(function(r){
+      toast((r && r.message) || (r && r.data && r.data.message) || '执行完成', false);
+      return load();
+    }).catch(function(e){ toast('运行失败：' + e.message, true); }).finally(function(){ btn.disabled=false; sp.textContent=old; });
+  });
+  document.getElementById('btn-close').addEventListener('click', function(){
+    try { if (window.mpPluginBridge && window.mpPluginBridge.navigate) { window.mpPluginBridge.navigate('/plugins'); return; } } catch(e){}
+    try { window.history.back(); } catch(e){}
+  });
+  document.getElementById('modal-cancel').addEventListener('click', closeModal);
+  document.getElementById('modal-ok').addEventListener('click', function(){
+    if (editKey) cfg[editKey] = document.getElementById('modal-text').value;
+    closeModal();
+  });
+  document.getElementById('overlay').addEventListener('click', function(ev){ if (ev.target === this) closeModal(); });
+  document.addEventListener('click', function(){ document.querySelectorAll('.ms.open').forEach(function(o){ o.classList.remove('open'); }); });
+  document.addEventListener('keydown', function(ev){ if (ev.key === 'Escape'){ closeModal(); document.querySelectorAll('.ms.open').forEach(function(o){ o.classList.remove('open'); }); } });
+  window.addEventListener('resize', function(){ setTimeout(notifyResize, 60); });
+  if (typeof ResizeObserver === 'function'){ try { new ResizeObserver(function(){ notifyResize(); }).observe(document.querySelector('.app')); } catch(e){} }
+  function handshake(n){
+    try { window.parent.postMessage({channel:'mp-plugin-bridge', version:1, type:'ready'}, '*'); } catch(e){}
+    callBridge('getTheme', {}, 4000).then(function(r){ if (r) applyTheme(r); }).catch(function(){});
+    if (n < 6) setTimeout(function(){ handshake(n+1); }, 500);
+  }
+  handshake(0);
+  load();
+})();
+</script>
+</body>
+</html>

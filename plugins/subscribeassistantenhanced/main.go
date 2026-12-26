@@ -1059,6 +1059,38 @@ func (p *Plugin) buildSummaryPayload(ctx context.Context) map[string]any {
 	}
 }
 
+func (p *Plugin) panelStateJSON(ctx context.Context) map[string]any {
+	cfg := p.currentConfig()
+	summary := p.buildSummaryPayload(ctx)
+	enabledCaps := 0
+	if domains, ok := summary["domains"].(map[string]any); ok {
+		for _, v := range domains {
+			switch x := v.(type) {
+			case bool:
+				if x {
+					enabledCaps++
+				}
+			case string:
+				l := strings.ToLower(strings.TrimSpace(x))
+				if l != "" && l != "off" && l != "no" && l != "false" && l != "关闭" {
+					enabledCaps++
+				}
+			}
+		}
+	}
+	return map[string]any{
+		"plugin_id": pluginID,
+		"name":      pluginName,
+		"version":   pluginVersion,
+		"config":    cfg.ToMap(),
+		"overview": map[string]any{
+			"pending_count":        summary["pending_count"],
+			"monitored_torrents":   summary["monitored_torrents"],
+			"enabled_capabilities": fmt.Sprintf("%d/9", enabledCaps),
+		},
+	}
+}
+
 func (p *Plugin) saveConfigMap(ctx context.Context, body map[string]any) error {
 	p.mu.RLock()
 	oldCfg := p.cfg
@@ -1119,6 +1151,8 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 	switch req.Action {
 	case "/summary":
 		return pluginsdk.OK(p.buildSummaryPayload(ctx))
+	case "/state":
+		return pluginsdk.OK(p.panelStateJSON(ctx))
 	case "/run":
 		msg, err := p.runAllChecks(ctx)
 		if err != nil {
@@ -1202,6 +1236,8 @@ func (p *Plugin) ServeProxyHTTP(w http.ResponseWriter, r *http.Request) {
 		webui.WriteOK(w, map[string]any{"pong": true, "version": pluginVersion}, "ok")
 	case clean == "/summary" && r.Method == http.MethodGet:
 		webui.WriteOK(w, p.buildSummaryPayload(r.Context()), "ok")
+	case clean == "/state" && r.Method == http.MethodGet:
+		webui.WriteOK(w, p.panelStateJSON(r.Context()), "ok")
 	case clean == "/config" && r.Method == http.MethodGet:
 		webui.WriteOK(w, p.currentConfig().ToMap(), "ok")
 	case clean == "/config" && (r.Method == http.MethodPost || r.Method == http.MethodPut):
