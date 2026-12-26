@@ -87,7 +87,7 @@
     {
       "id": "MeowMsg",
       "name": "MeoW消息通知",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "api_version": 1,
       "runtime": "binary",
       "description": "MeoW 推送、富文本卡片、HTTPS 图片、分档降级、历史统计与事件通知。",
@@ -96,8 +96,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/meowmsg/meowmsg-linux-amd64.tar.gz",
-          "size": 6692500,
-          "sha256": "b70f7ab315b1da332d843d53c24d9cfdd2bf11c26d0f89622c3df70ea7f5d9e6"
+          "size": 6692499,
+          "sha256": "7930b0fd555219ba921b8a9809f2d601fe256cbb62e5a540c557ec3730f9893e"
         }
       },
       "permissions": [
