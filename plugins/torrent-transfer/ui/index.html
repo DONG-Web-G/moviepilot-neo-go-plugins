@@ -165,6 +165,12 @@ th { color: var(--muted); font-weight: 500; }
 tbody tr:hover td { background: var(--hover); }
 .empty { text-align: center; color: var(--muted); padding: 18px; }
 .toast { position: fixed; right: 16px; bottom: 16px; padding: 9px 14px; border-radius: var(--radius); background: var(--panel); border: 1px solid var(--accent); color: var(--text); font-size: 12px; display: none; z-index: 99; box-shadow: var(--shadow-toast); max-width: 70vw; }
+
+/* TorrentTransfer screenshot layout */
+#form { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+#form .s3 { grid-column: span 3; } #form .s4 { grid-column: span 4; } #form .s6 { grid-column: span 6; } #form .s12 { grid-column: span 12; }
+#form .w_enabled, #form .w_notify, #form .w_transferemptylabel, #form .w_autostart, #form .w_skipverify, #form .w_deletesource, #form .w_deleteduplicate { align-self: center; }
+@media (max-width: 760px) { #form { grid-template-columns: repeat(2,minmax(0,1fr)); } #form .f { grid-column: span 2 !important; } }
 </style>
 </head>
 <body>
@@ -306,9 +312,14 @@ tbody tr:hover td { background: var(--hover); }
   }
 
   function defaultSpan(f) {
-    if (f.span) return f.span;
+    var key = f.key || '';
+    if (key === 'enabled' || key === 'notify' || key === 'transferemptylabel' || key === 'autostart' || key === 'skipverify' || key === 'deletesource' || key === 'deleteduplicate') return 3;
+    if (key === 'cron' || key === 'add_torrent_tags' || key === 'frompath' || key === 'topath' || key === 'fromtorrentpath') return 4;
+    if (key === 'includelabels' || key === 'nolabels') return 6;
+    if (key === 'from_downloader' || key === 'to_downloader' || key === 'nopaths') return 12;
     if (f.type === 'textarea' || f.type === 'multiselect') return 12;
-    if (f.type === 'boolean') return 4;
+    if (f.type === 'boolean') return 3;
+    if (f.span) return f.span;
     return 6;
   }
 
@@ -483,7 +494,7 @@ tbody tr:hover td { background: var(--hover); }
   // ---- 字段构建 ----
   function buildField(f) {
     var wrap = document.createElement('div');
-    wrap.className = 'f s' + defaultSpan(f);
+    wrap.className = 'f s' + defaultSpan(f) + ' w_' + f.key;
     wrap.id = 'w_' + f.key;
 
     if (f.type === 'boolean') {
