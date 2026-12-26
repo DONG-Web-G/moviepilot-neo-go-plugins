@@ -10,16 +10,21 @@
       "api_version": 1,
       "runtime": "binary",
       "description": "定时对媒体库进行刮削，补齐缺失元数据和图片。",
-      "author": "jxxghp",
-      "author_url": "https://github.com/jxxghp",
+      "author": "DONG-Web-G",
+      "author_url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins",
       "label": "媒体库,刮削",
       "min_core_version": "1.0.14",
-      "permissions": ["config:read", "config:write", "kv:read", "kv:write"],
+      "permissions": [
+        "config:read",
+        "config:write",
+        "kv:read",
+        "kv:write"
+      ],
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/library-scraper/LibraryScraper-3.1.2-linux-amd64.tar.gz",
-          "size": 6336556,
-          "sha256": "7fb6cc12e461aae4407ab4cc2ca30287609327b8c09c4d93a5b7e106b71298d5"
+          "size": 6336569,
+          "sha256": "b446415b65476e45809870f5632e4ddeb9a73033ffb8471e37de78b1be4d7f94"
         }
       }
     }
