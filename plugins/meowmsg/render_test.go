@@ -176,6 +176,13 @@ func TestBuildCardModes(t *testing.T) {
 		if card.HTMLHeight <= baseCard.HTMLHeight {
 			t.Fatalf("增大字号与卡片宽度后高度应变化: base=%d new=%d", baseCard.HTMLHeight, card.HTMLHeight)
 		}
+		cardSmall := buildCard(baseCfg, RenderInput{Title: "T", Text: "说明", Image: "https://cdn.example.com/a.jpg"})
+		cfgSmall := baseCfg
+		cfgSmall.CardWidth = 220
+		cardWidthChanged := buildCard(cfgSmall, RenderInput{Title: "T", Text: "说明", Image: "https://cdn.example.com/a.jpg"})
+		if cardWidthChanged.HTMLHeight == cardSmall.HTMLHeight {
+			t.Fatalf("仅改 card_width 时高度估算应变化: %d", cardWidthChanged.HTMLHeight)
+		}
 	})
 
 	t.Run("fixed html height is honored", func(t *testing.T) {

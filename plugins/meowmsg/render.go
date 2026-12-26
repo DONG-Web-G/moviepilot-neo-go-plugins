@@ -438,8 +438,10 @@ func textWidthEm(line string) float64 {
 func estimateCardHeight(cfg Config, layout, markup string, actions []CardAction) int {
 	em := emPX(cfg)
 	lh := em * lineHeightFactor
-	cardW := viewportEstimate * float64(cfg.CardWidth) / 100.0
-	pad := em * 0.7
+	// 高度估算必须与最终 CSS 使用同一套「校准宽度 * rich_width」口径，
+	// 否则修改 card_width 时只改字号，估算高度几乎不变。
+	cardW := float64(cfg.CardWidth) * float64(cfg.RichWidth) / 100.0
+	pad := em * 1.0
 
 	portrait := layout == "portrait"
 	posterW := 7.9 * em
