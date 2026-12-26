@@ -24,26 +24,29 @@ import (
 	"time"
 
 	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
-	"github.com/DONG-Web-G/moviepilot-neo-go-plugins/plugins/iyuu-autoseed/internal/bencode"
-	"github.com/DONG-Web-G/moviepilot-neo-go-plugins/plugins/iyuu-autoseed/internal/cookiecloud"
-	"github.com/DONG-Web-G/moviepilot-neo-go-plugins/plugins/iyuu-autoseed/internal/downloader"
-	"github.com/DONG-Web-G/moviepilot-neo-go-plugins/plugins/iyuu-autoseed/internal/webui"
+	"github.com/ShowMak3r19/MoviePilot-Plugins/plugins.go/internal/bencode"
+	"github.com/ShowMak3r19/MoviePilot-Plugins/plugins.go/internal/cookiecloud"
+	"github.com/ShowMak3r19/MoviePilot-Plugins/plugins.go/internal/downloader"
+	"github.com/ShowMak3r19/MoviePilot-Plugins/plugins.go/internal/webui"
 )
 
 const (
-	iyuuBaseURL  = "https://2025.iyuu.cn"
-	iyuuVersion  = "8.2.0"
-	kvHistoryKey = "history"
-	kvCacheKey   = "reseed_done_hashes"
-	kvErrKey     = "reseed_error_hashes"      // 临时失败缓存（可重试）
-	kvPermErrKey = "reseed_perm_error_hashes" // 永久失败缓存（种子不存在等，不再重试）
-	kvRateKey    = "site_rate_times"          // 单站取种限频：各站最近 24h 取种时间戳
-	maxHistory   = 200
-	maxDoneSet   = 10000 // 已辅种缓存上限，避免 KV 无限膨胀
-	maxErrCache  = 2000  // 失败缓存上限
-	maxDetail    = 200   // 单次运行明细行上限
+	pluginVersion = "1.0.17"
+	iyuuBaseURL   = "https://2025.iyuu.cn"
+	iyuuVersion   = "8.2.0"
+	kvHistoryKey  = "history"
+	kvCacheKey    = "reseed_done_hashes"
+	kvErrKey      = "reseed_error_hashes"      // 临时失败缓存（可重试）
+	kvPermErrKey  = "reseed_perm_error_hashes" // 永久失败缓存（种子不存在等，不再重试）
+	kvRateKey     = "site_rate_times"          // 单站取种限频：各站最近 24h 取种时间戳
+	maxHistory    = 200
+	maxDoneSet    = 10000 // 已辅种缓存上限，避免 KV 无限膨胀
+	maxErrCache   = 2000  // 失败缓存上限
+	maxDetail     = 200   // 单次运行明细行上限
 	// siteRequestGap 同一站点的候选下载最小间隔，降低被站点流控的概率。
 	siteRequestGap = 1200 * time.Millisecond
+	// maxTorrentBytes 单个 .torrent 允许的最大体积（与宿主 /downloaders/add 的 10 MiB 上限一致）。
+	maxTorrentBytes = 10 << 20
 )
 
 type Config struct {
@@ -68,15 +71,14 @@ type Config struct {
 	SiteRateLimit  string `json:"site_rate_limit"`       // 单站取种限频
 	CategoryAfter  string `json:"categoryafterseed"`     // 辅种后增加分类
 	CategoryReuse  bool   `json:"category_reuse"`        // 分类复用(仅QB有效)
-	// 始终复用 Neo 宿主已配置的下载器（宿主桥接），插件内不再提供地址/账号/密码。
+	// 始终复用 Neo 宿主已配置的下载器与站点（宿主桥接），插件内不再提供地址/账号/密码。
 	HostDownloaders string `json:"host_downloaders"` // 可选：选中的宿主下载器名称（逗号分隔，空=全部）
 	HostSites       string `json:"host_sites"`       // 可选：选中的宿主站点 ID（逗号分隔，空=全部）
-	// UseHostSites 为 true 时复用宿主站点配置（自动注入站点 Cookie / API Key）。
-	UseHostSites        bool   `json:"use_host_sites"`
+	// 以下为旧版隐藏配置，仅作运行时兼容回退（UI 不再提供入口）；保存配置时若未提交则保留原值。
 	CookieCloudURL      string `json:"cookiecloud_url"`
 	CookieCloudUUID     string `json:"cookiecloud_uuid"`
 	CookieCloudPassword string `json:"cookiecloud_password"`
-	SitePasskeys        string `json:"site_passkeys"` // 每行: 域名|passkey|可选token
+	SitePasskeys        string `json:"site_passkeys"` // 每行: 域名|passkey
 }
 
 type HistoryItem struct {
@@ -138,7 +140,6 @@ func NewPlugin() *Plugin {
 			AddHostToTag:    true,
 			LabelsAfterSeed: "已整理,辅种",
 			MissingProtect:  "6",
-			UseHostSites:    true,
 			CookieCloudURL:  "http://127.0.0.1:13000/cookiecloud",
 		},
 		doneSet:       map[string]bool{},
@@ -165,7 +166,7 @@ func (p *Plugin) Manifest() pluginsdk.Manifest {
 		ID:               "IYUUAutoSeed",
 		StorageNamespace: "IYUUAutoSeed",
 		Name:             "IYUU自动辅种",
-		Version:          "1.0.15",
+		Version:          pluginVersion,
 		Binary:           "iyuuautoseed",
 		Permissions: []string{
 			"kv:read", "kv:write", "config:read", "config:write", "notify:send",
@@ -202,11 +203,19 @@ func (p *Plugin) applyConfigMap(m map[string]any) {
 	p.cfg.CategoryReuse = webui.AsBool(m, "category_reuse", p.cfg.CategoryReuse)
 	p.cfg.HostDownloaders = csvNorm(webui.AsString(m, "host_downloaders", ""))
 	p.cfg.HostSites = csvNorm(webui.AsString(m, "host_sites", ""))
-	p.cfg.UseHostSites = webui.AsBool(m, "use_host_sites", p.cfg.UseHostSites)
-	p.cfg.CookieCloudURL = nonEmptyOr(strings.TrimSpace(webui.AsString(m, "cookiecloud_url", "")), def.CookieCloudURL)
-	p.cfg.CookieCloudUUID = strings.TrimSpace(webui.AsString(m, "cookiecloud_uuid", p.cfg.CookieCloudUUID))
-	p.cfg.CookieCloudPassword = strings.TrimSpace(webui.AsString(m, "cookiecloud_password", p.cfg.CookieCloudPassword))
-	p.cfg.SitePasskeys = strings.TrimSpace(webui.AsString(m, "site_passkeys", p.cfg.SitePasskeys))
+	// 隐藏的旧版兼容配置：仅当请求中显式携带时才更新，避免前端保存配置时把旧值清空。
+	if _, ok := m["cookiecloud_url"]; ok {
+		p.cfg.CookieCloudURL = nonEmptyOr(strings.TrimSpace(webui.AsString(m, "cookiecloud_url", "")), def.CookieCloudURL)
+	}
+	if _, ok := m["cookiecloud_uuid"]; ok {
+		p.cfg.CookieCloudUUID = strings.TrimSpace(webui.AsString(m, "cookiecloud_uuid", ""))
+	}
+	if _, ok := m["cookiecloud_password"]; ok {
+		p.cfg.CookieCloudPassword = strings.TrimSpace(webui.AsString(m, "cookiecloud_password", ""))
+	}
+	if _, ok := m["site_passkeys"]; ok {
+		p.cfg.SitePasskeys = strings.TrimSpace(webui.AsString(m, "site_passkeys", ""))
+	}
 }
 
 func (p *Plugin) configMapLocked() map[string]any {
@@ -227,13 +236,12 @@ func (p *Plugin) configMapLocked() map[string]any {
 		"onlyonce":              p.cfg.OnlyOnce,
 		"delete_missing_seeds":  p.cfg.DeleteMissing,
 		"missing_protect_hours": p.cfg.MissingProtect,
-		"separate_downloader":   p.cfg.SeparateDown,
+		"separate_downloader":   splitCSVList(p.cfg.SeparateDown),
 		"site_rate_limit":       p.cfg.SiteRateLimit,
 		"categoryafterseed":     p.cfg.CategoryAfter,
 		"category_reuse":        p.cfg.CategoryReuse,
 		"host_downloaders":      splitCSVList(p.cfg.HostDownloaders),
 		"host_sites":            splitCSVList(p.cfg.HostSites),
-		"use_host_sites":        p.cfg.UseHostSites,
 		"cookiecloud_url":       p.cfg.CookieCloudURL,
 		"cookiecloud_uuid":      p.cfg.CookieCloudUUID,
 		"cookiecloud_password":  p.cfg.CookieCloudPassword,
@@ -242,7 +250,8 @@ func (p *Plugin) configMapLocked() map[string]any {
 }
 
 func (p *Plugin) cronJobsLocked() []pluginsdk.CronJobSpec {
-	if !p.cfg.Enabled || strings.TrimSpace(p.cfg.Cron) == "" {
+	// 对齐 V3 get_state：启用、执行周期与 Token 均配置后才注册定时任务。
+	if !p.cfg.Enabled || strings.TrimSpace(p.cfg.Cron) == "" || strings.TrimSpace(p.cfg.Token) == "" {
 		return nil
 	}
 	// 与 V3 对齐：除主任务外每 3 分钟检查一次待校验种子（无待校验任务时立即返回）。
@@ -301,7 +310,7 @@ func (p *Plugin) RuntimeStatus(_ context.Context) (bool, []pluginsdk.SidebarNavI
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	m := p.Manifest()
-	if !p.cfg.Enabled {
+	if !p.cfg.Enabled || strings.TrimSpace(p.cfg.Cron) == "" || strings.TrimSpace(p.cfg.Token) == "" {
 		return false, nil, nil
 	}
 	return true, m.SidebarNav, p.cronJobsLocked()
@@ -332,7 +341,10 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 	case "/config":
 		if req.Method == http.MethodPost || req.Method == http.MethodPut {
 			var body map[string]any
-			if err := json.Unmarshal(req.Body, &body); err != nil {
+			if len(req.Body) == 0 {
+				return pluginsdk.Fail("请求体为空")
+			}
+			if err := json.Unmarshal(req.Body, &body); err != nil || body == nil {
 				return pluginsdk.Fail("无效 JSON")
 			}
 			if err := p.saveConfig(ctx, body); err != nil {
@@ -368,12 +380,17 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 
 func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	p.mu.Lock()
+	oldCfg := p.cfg
 	p.applyConfigMap(body)
 	cfgMap := p.configMapLocked()
 	host := p.host
 	p.mu.Unlock()
 	if host != nil {
 		if err := host.ConfigSave(ctx, cfgMap); err != nil {
+			// 持久化失败时回滚内存配置，避免出现“界面报错但运行期配置已变”的不一致状态。
+			p.mu.Lock()
+			p.cfg = oldCfg
+			p.mu.Unlock()
 			return err
 		}
 	}
@@ -445,6 +462,7 @@ func (p *Plugin) clearHistory(ctx context.Context) {
 		_ = host.KVSet(ctx, kvCacheKey, map[string]bool{})
 		_ = host.KVSet(ctx, kvPermErrKey, map[string]bool{})
 		_ = host.KVSet(ctx, kvErrKey, map[string]bool{})
+		_ = host.KVSet(ctx, kvRateKey, map[string][]int64{})
 	}
 }
 
@@ -460,6 +478,11 @@ func (p *Plugin) buildPanelState(ctx context.Context) webui.PanelState {
 	p.mu.RLock()
 	cfg := p.cfg
 	cfgMap := p.configMapLocked()
+	// 隐藏的旧版兼容凭据不下发给前端（前端也不编辑这些键，保存时后端会保留原值）。
+	delete(cfgMap, "cookiecloud_url")
+	delete(cfgMap, "cookiecloud_uuid")
+	delete(cfgMap, "cookiecloud_password")
+	delete(cfgMap, "site_passkeys")
 	host := p.host
 	hist := append([]HistoryItem(nil), p.history...)
 	cacheCnt := len(p.doneSet)
@@ -518,7 +541,7 @@ func (p *Plugin) buildPanelState(ctx context.Context) webui.PanelState {
 		PluginID: "IYUUAutoSeed",
 		Title:    "IYUU自动辅种",
 		Subtitle: "对接新版 2025.iyuu.cn API，批量匹配下载器做种 info_hash 并执行跨站自动辅种",
-		Version:  "1.0.15",
+		Version:  pluginVersion,
 		Enabled:  cfg.Enabled,
 		Notice:   "注意：详细配置说明和注意事项请参考：README",
 		CanRun:   true,
@@ -529,13 +552,10 @@ func (p *Plugin) buildPanelState(ctx context.Context) webui.PanelState {
 			{Label: "上次成功 / 失败", Value: fmt.Sprintf("%d / %d", stats.Success, stats.Fail)},
 			{Label: "最近执行", Value: nonEmptyOr(lastRun, "尚未执行")},
 		},
-		// 字段顺序与分组对齐 V3 插件配置布局：开关 → Token/周期 → 下载器/辅种站点 →
-		// 体积/标签 → 目录 → 一组开关 → 凭据补充。
-		// 字段顺序与分栏对齐 V3 插件配置弹窗（12 列栅格；开关 → Token/周期 → 下载器/站点/体积 →
-		// 标签/开关 → 目录 → 开关组）。Passkey 与 CookieCloud 入口已移除（运行时仍兼容旧配置）。
 		// 字段顺序、标签与分栏严格对齐 V3 配置弹窗截图（12 列栅格）：
 		// 开关行 → Token/执行周期 → 死辅种清理 → 下载器/主辅分离/体积 → 辅种站点 →
 		// 单站取种限频 → 标签/分类 → 不辅种目录 → 开关组 → 沿用原种路径。
+		// Passkey 与 CookieCloud 入口已移除（运行时仍兼容旧配置）。
 		Fields: []webui.FieldSpec{
 			{Key: "enabled", Label: "启用插件", Type: "boolean", Default: false, Span: 3},
 			{Key: "notify", Label: "发送通知", Type: "boolean", Default: true, Span: 3},
@@ -586,6 +606,42 @@ type iyuuSite struct {
 	IsHTTPS json.RawMessage `json:"is_https"`
 
 	httpsFlag int8 // 0=未提供 1=false 2=true，解析后缓存
+}
+
+// torrentCandidate 是 IYUU 查询返回的单个可辅种候选。
+type torrentCandidate struct {
+	SID       int        `json:"sid"`
+	TorrentID flexString `json:"torrent_id"`
+	InfoHash  string     `json:"info_hash"`
+}
+
+// torrentCandidateList 兼容上游 torrent 字段为数组或单个对象的两种形式。
+type torrentCandidateList []torrentCandidate
+
+func (l *torrentCandidateList) UnmarshalJSON(data []byte) error {
+	raw := bytes.TrimSpace(data)
+	if len(raw) == 0 || string(raw) == "null" {
+		*l = nil
+		return nil
+	}
+	switch raw[0] {
+	case '[':
+		var arr []torrentCandidate
+		if err := json.Unmarshal(raw, &arr); err != nil {
+			return err
+		}
+		*l = arr
+		return nil
+	case '{':
+		var one torrentCandidate
+		if err := json.Unmarshal(raw, &one); err != nil {
+			return err
+		}
+		*l = torrentCandidateList{one}
+		return nil
+	default:
+		return fmt.Errorf("无效的 torrent 字段: %s", truncateForLog(string(raw), 80))
+	}
 }
 
 // parseHTTPS 返回 (是否 https, 是否有显式值)。
@@ -694,6 +750,8 @@ type targetDownloader struct {
 	host *pluginsdk.HostClient
 	// Torrents 列表快照已包含种子，缓存于此避免重复拉取。
 	Torrents []downloader.Torrent
+	// Err 宿主读取该下载器快照失败时的错误；保留目标以便诊断与保护待校验队列。
+	Err string
 }
 
 func (t *targetDownloader) displayName() string {
@@ -706,11 +764,7 @@ func (t *targetDownloader) displayName() string {
 	return "downloader"
 }
 
-func (t *targetDownloader) listTorrents(ctx context.Context) ([]downloader.Torrent, error) {
-	return t.Torrents, nil
-}
-
-// addTorrent 返回 (added, already, err)，语义与 downloader.Client.AddTorrent 一致。
+// addTorrent 返回 (added, already, err)。
 func (t *targetDownloader) addTorrent(ctx context.Context, opts downloader.AddOptions) (bool, bool, error) {
 	resp, err := t.host.AddTorrent(ctx, pluginsdk.AddTorrentRequest{
 		Downloader:    t.Name,
@@ -799,6 +853,52 @@ func hostDownloaderAllowed(filter, name string) bool {
 	return false
 }
 
+// addPaused 决定新辅种任务添加时是否暂停：
+// 对齐 V3 默认暂停并校验；仅当「跳过校验」且「自动开始」同时开启时不暂停。
+func addPaused(cfg Config) bool {
+	return !(cfg.SkipVerify && cfg.AutoStart)
+}
+
+var torrentFileNameReplacer = strings.NewReplacer(
+	"/", "_", "\\", "_", ":", "_", "*", "_", "?", "_",
+	"\"", "_", "<", "_", ">", "_", "|", "_", " ", "_",
+)
+
+// torrentFileName 生成安全的 .torrent 文件名（去除路径分隔符与控制字符）。
+func torrentFileName(siteKey, tid string) string {
+	site := strings.TrimSpace(torrentFileNameReplacer.Replace(siteKey))
+	if site == "" {
+		site = "site"
+	}
+	id := strings.TrimSpace(torrentFileNameReplacer.Replace(tid))
+	if id == "" {
+		id = "unknown"
+	}
+	return fmt.Sprintf("iyuu_%s_%s.torrent", site, id)
+}
+
+// flexString 兼容上游 JSON 中数字或字符串两种 ID 表示，保留原始数字文本，
+// 避免大整数经 float64 解析后被科学计数法截断（如 torrent_id）。
+type flexString string
+
+func (f *flexString) UnmarshalJSON(data []byte) error {
+	s := strings.TrimSpace(string(data))
+	if s == "" || s == "null" {
+		*f = ""
+		return nil
+	}
+	if s[0] == '"' {
+		var v string
+		if err := json.Unmarshal(data, &v); err != nil {
+			return err
+		}
+		*f = flexString(strings.TrimSpace(v))
+		return nil
+	}
+	*f = flexString(s)
+	return nil
+}
+
 func anyToString(v any) string {
 	switch x := v.(type) {
 	case string:
@@ -885,7 +985,6 @@ func hostTorrentFromMap(m map[string]any) (downloader.Torrent, bool) {
 		Size:        anyToInt64(m["size"]),
 		Progress:    progress,
 		State:       strings.ToLower(strings.TrimSpace(anyToString(m["state"]))),
-		Tracker:     anyToString(m["tracker"]),
 		AddedOn:     anyToInt64(m["added_on"]),
 	}
 	switch tv := m["tags"].(type) {
@@ -917,8 +1016,10 @@ func isPausedTorrentState(state string) bool {
 	return false
 }
 
-// resolveTargets 解析本次运行使用的宿主下载器目标（全部启用项，或按 host_downloaders 限定名称）。
-func (p *Plugin) resolveTargets(ctx context.Context, cfg Config, host *pluginsdk.HostClient) ([]*targetDownloader, error) {
+// resolveTargets 解析宿主全部下载器目标（不过滤选择项）。
+// 是否参与扫描/辅种由调用方按 host_downloaders 选择决定；这样主辅分离与待校验队列
+// 仍能找到未勾选但明确指定/已登记的下载器。读取失败的下载器保留 Err 供诊断与保护逻辑使用。
+func (p *Plugin) resolveTargets(ctx context.Context, host *pluginsdk.HostClient) ([]*targetDownloader, error) {
 	if host == nil {
 		return nil, errors.New("宿主桥接不可用，无法读取宿主下载器")
 	}
@@ -929,20 +1030,20 @@ func (p *Plugin) resolveTargets(ctx context.Context, cfg Config, host *pluginsdk
 	var targets []*targetDownloader
 	for _, s := range snaps {
 		name := strings.TrimSpace(s.Name)
-		if name == "" || !hostDownloaderAllowed(cfg.HostDownloaders, name) {
-			continue
-		}
-		if strings.TrimSpace(s.Error) != "" {
+		if name == "" {
 			continue
 		}
 		tgt := &targetDownloader{
 			Name: name,
 			Type: downloader.NormalizeType(s.Type),
 			host: host,
+			Err:  strings.TrimSpace(s.Error),
 		}
-		for _, tm := range s.Torrents {
-			if tv, ok := hostTorrentFromMap(tm); ok {
-				tgt.Torrents = append(tgt.Torrents, tv)
+		if tgt.Err == "" {
+			for _, tm := range s.Torrents {
+				if tv, ok := hostTorrentFromMap(tm); ok {
+					tgt.Torrents = append(tgt.Torrents, tv)
+				}
 			}
 		}
 		targets = append(targets, tgt)
@@ -953,37 +1054,40 @@ func (p *Plugin) resolveTargets(ctx context.Context, cfg Config, host *pluginsdk
 	return targets, nil
 }
 
-// collectDiag 返回当前下载器解析结果（只读，不添加/不修改任何种子），用于排查宿主下载器复用是否生效。
+// collectDiag 返回当前宿主下载器/站点解析结果（只读，不添加/不修改任何种子），用于排查宿主资源复用是否生效。
 func (p *Plugin) collectDiag(ctx context.Context) (map[string]any, error) {
 	p.mu.RLock()
 	cfg := p.cfg
 	host := p.host
 	p.mu.RUnlock()
-	targets, err := p.resolveTargets(ctx, cfg, host)
+	targets, err := p.resolveTargets(ctx, host)
 	if err != nil {
 		return nil, err
 	}
-	mode := "host"
 	items := make([]map[string]any, 0, len(targets))
 	for _, tgt := range targets {
 		item := map[string]any{"name": tgt.displayName(), "type": tgt.Type}
-		list, lerr := tgt.listTorrents(ctx)
-		if lerr != nil {
-			item["error"] = lerr.Error()
+		if tgt.Err != "" {
+			item["error"] = tgt.Err
 		} else {
 			completed := 0
-			for _, tr := range list {
+			for _, tr := range tgt.Torrents {
 				if tr.Progress >= 0.999 {
 					completed++
 				}
 			}
-			item["count"] = len(list)
+			item["count"] = len(tgt.Torrents)
 			item["completed"] = completed
 		}
 		items = append(items, item)
 	}
-	info := map[string]any{"mode": mode, "targets": items}
-	if cfg.UseHostSites && host != nil {
+	info := map[string]any{
+		"mode":                 "host",
+		"targets":              items,
+		"selected_downloaders": splitCSVList(cfg.HostDownloaders),
+		"selected_sites":       splitCSVList(cfg.HostSites),
+	}
+	if host != nil {
 		if sites, serr := host.ListSites(ctx); serr != nil {
 			info["sites_error"] = serr.Error()
 		} else {
@@ -1037,6 +1141,8 @@ func (p *Plugin) consumeOneShot(ctx context.Context) bool {
 			_ = host.KVSet(ctx, kvCacheKey, map[string]bool{})
 			_ = host.KVSet(ctx, kvErrKey, map[string]bool{})
 			_ = host.KVSet(ctx, kvPermErrKey, map[string]bool{})
+			// 限频时间戳同样属于插件缓存，清除缓存时一并重置。
+			_ = host.KVSet(ctx, kvRateKey, map[string][]int64{})
 		}
 	}
 	return once
@@ -1102,8 +1208,8 @@ func siteRuleFor(rules map[string]siteRateRule, sid int) (siteRateRule, bool) {
 // cleanupDeadSeeds 清理本地文件缺失的死辅种（仅移除下载器任务，保留文件）。
 // 安全保护：仅当下载器保存根目录在本进程可见（os.Stat 成功）时才检查缺失，
 // 避免插件容器看不到下载目录时误删全部任务；保护期内新加入的种子不处理。
-func (p *Plugin) cleanupDeadSeeds(ctx context.Context, targets []*targetDownloader, protectHours int) {
-	if p.host == nil {
+func (p *Plugin) cleanupDeadSeeds(ctx context.Context, host *pluginsdk.HostClient, targets []*targetDownloader, protectHours int) {
+	if host == nil {
 		return
 	}
 	if protectHours < 0 {
@@ -1113,15 +1219,20 @@ func (p *Plugin) cleanupDeadSeeds(ctx context.Context, targets []*targetDownload
 	now := time.Now().Unix()
 	visible := map[string]bool{}
 	for _, tgt := range targets {
-		list, err := tgt.listTorrents(ctx)
-		if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		if tgt.Err != "" {
 			continue
 		}
-		for _, tr := range list {
+		for _, tr := range tgt.Torrents {
+			if ctx.Err() != nil {
+				return
+			}
 			if tr.Progress < 0.999 {
 				continue
 			}
-			if tr.SavePath == "" {
+			if tr.SavePath == "" || !filepath.IsAbs(tr.SavePath) {
 				continue
 			}
 			canSee, seen := visible[tr.SavePath]
@@ -1136,10 +1247,10 @@ func (p *Plugin) cleanupDeadSeeds(ctx context.Context, targets []*targetDownload
 				continue
 			}
 			checkPath := strings.TrimSpace(tr.ContentPath)
-			if checkPath == "" {
+			if checkPath == "" && strings.TrimSpace(tr.Name) != "" {
 				checkPath = path.Join(tr.SavePath, tr.Name)
 			}
-			if checkPath == "" {
+			if checkPath == "" || !filepath.IsAbs(checkPath) {
 				continue
 			}
 			if _, serr := os.Stat(checkPath); serr == nil || !os.IsNotExist(serr) {
@@ -1149,7 +1260,7 @@ func (p *Plugin) cleanupDeadSeeds(ctx context.Context, targets []*targetDownload
 			if tr.AddedOn <= 0 || now-tr.AddedOn < protectSec {
 				continue
 			}
-			ok, _, derr := p.host.DeleteTorrent(ctx, pluginsdk.DeleteTorrentRequest{
+			ok, _, derr := host.DeleteTorrent(ctx, pluginsdk.DeleteTorrentRequest{
 				Downloader:  tgt.displayName(),
 				Hash:        tr.Hash,
 				DeleteFiles: false,
@@ -1168,6 +1279,8 @@ func (p *Plugin) cleanupDeadSeeds(ctx context.Context, targets []*targetDownload
 func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 	p.runMu.Lock()
 	defer p.runMu.Unlock()
+	// 无论正常结束还是中途取消/出错，都尽力把历史与缓存落盘（使用不随 ctx 取消的上下文）。
+	defer func() { _ = p.flushCaches(context.WithoutCancel(ctx)) }()
 
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -1184,20 +1297,26 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("未配置 IYUU Token")
 	}
 
-	allTargets, err := p.resolveTargets(ctx, cfg, host)
+	allTargets, err := p.resolveTargets(ctx, host)
 	if err != nil {
 		return "", err
 	}
-	// 下载器选择：host_downloaders 为空表示全部；勾选后仅使用勾选的下载器。
-	var scanTargets []*targetDownloader
+	// 下载器选择：host_downloaders 为空表示全部；勾选后仅使用勾选的下载器（读取失败的目标跳过）。
+	var managedTargets []*targetDownloader
 	for _, tgt := range allTargets {
-		if hostDownloaderAllowed(cfg.HostDownloaders, tgt.displayName()) {
-			scanTargets = append(scanTargets, tgt)
+		if !hostDownloaderAllowed(cfg.HostDownloaders, tgt.displayName()) {
+			continue
 		}
+		if tgt.Err != "" {
+			p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: "下载器", Torrent: tgt.displayName(), InfoHash: "", Status: "读取种子列表失败: " + truncateForLog(tgt.Err, 100)})
+			continue
+		}
+		managedTargets = append(managedTargets, tgt)
 	}
-	if len(scanTargets) == 0 {
-		return "", fmt.Errorf("所选下载器不存在，请重新选择下载器")
+	if len(managedTargets) == 0 {
+		return "", fmt.Errorf("所选下载器不存在或不可用，请重新选择下载器")
 	}
+	scanTargets := append([]*targetDownloader(nil), managedTargets...)
 	// 主辅分离：可多选「辅种下载器」，新辅种统一加入这些下载器；它们不参与来源扫描
 	// （若排除后没有其它来源下载器，则来源扫描回退为原勾选，允许辅种下载器同时作为来源）。
 	var separateTargets []*targetDownloader
@@ -1227,13 +1346,6 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 					filtered = append(filtered, tgt)
 				}
 			}
-			if len(filtered) == 0 {
-				for _, tgt := range allTargets {
-					if !seenSep[tgt] {
-						filtered = append(filtered, tgt)
-					}
-				}
-			}
 			if len(filtered) > 0 {
 				scanTargets = filtered
 			}
@@ -1243,6 +1355,13 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 	for _, tgt := range scanTargets {
 		scanSet[tgt] = true
 	}
+	// 死辅种清理范围：勾选的下载器（含主辅分离下载器，去重）。
+	cleanupTargets := append([]*targetDownloader(nil), managedTargets...)
+	for _, tgt := range separateTargets {
+		if !hostDownloaderAllowed(cfg.HostDownloaders, tgt.displayName()) {
+			cleanupTargets = append(cleanupTargets, tgt)
+		}
+	}
 
 	// 清理本地文件缺失的死辅种（仅删除任务，保留文件）。
 	if cfg.DeleteMissing {
@@ -1250,7 +1369,7 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 		if v, perr := strconv.Atoi(strings.TrimSpace(cfg.MissingProtect)); perr == nil && v >= 0 {
 			protectHours = v
 		}
-		p.cleanupDeadSeeds(ctx, allTargets, protectHours)
+		p.cleanupDeadSeeds(ctx, host, cleanupTargets, protectHours)
 	}
 
 	noLabels := map[string]bool{}
@@ -1285,31 +1404,41 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 	}
 	p.mu.RUnlock()
 
+	// 第一遍：登记全部宿主下载器已有种子（用于“已存在”判断与主辅分离回退）。
+	// 同一 hash 出现在多个下载器时，优先归属来源扫描下载器，避免误辅种到未勾选下载器。
 	existingHashes := map[string]downloader.Torrent{}
 	hashOwner := map[string]*targetDownloader{}
-	seenQuery := map[string]bool{}
-	var queryHashes []string
 	for _, target := range allTargets {
-		torrents, lerr := target.listTorrents(ctx)
-		if lerr != nil {
-			p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: "下载器", Torrent: target.displayName(), InfoHash: "", Status: "读取种子列表失败: " + truncateForLog(lerr.Error(), 100)})
+		if target.Err != "" {
 			continue
 		}
-		for _, tr := range torrents {
+		for _, tr := range target.Torrents {
 			th := strings.ToLower(strings.TrimSpace(tr.Hash))
 			if th == "" {
 				continue
 			}
 			tr.Hash = th
-			if _, exists := existingHashes[th]; !exists {
+			prevOwner, exists := hashOwner[th]
+			if !exists || (scanSet[target] && (prevOwner == nil || !scanSet[prevOwner])) {
 				existingHashes[th] = tr
 				hashOwner[th] = target
 			}
-			// 非来源下载器（未勾选或主辅分离下载器）只登记已存在集合，不参与 IYUU 查询。
-			if !scanSet[target] {
-				continue
-			}
-			if seenQuery[th] {
+		}
+	}
+	// 第二遍：仅来源扫描下载器参与 IYUU 查询与过滤。
+	// querySource 记录实际通过过滤的那一条源种子（下载器与保存路径），
+	// 避免同一 hash 存在于多个下载器时误用未通过过滤/非来源的那一条。
+	type sourceRef struct {
+		target  *targetDownloader
+		torrent downloader.Torrent
+	}
+	querySource := map[string]sourceRef{}
+	seenQuery := map[string]bool{}
+	var queryHashes []string
+	for _, target := range scanTargets {
+		for _, tr := range target.Torrents {
+			th := strings.ToLower(strings.TrimSpace(tr.Hash))
+			if th == "" || seenQuery[th] {
 				continue
 			}
 			// V3：已有失败缓存的源种子不参与本次 IYUU 查询。
@@ -1348,6 +1477,7 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 				}
 			}
 			seenQuery[th] = true
+			querySource[th] = sourceRef{target: target, torrent: tr}
 			queryHashes = append(queryHashes, th)
 		}
 	}
@@ -1366,6 +1496,10 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 	}
 	if err := iyuuReq(ctx, cli, cfg.Token, http.MethodGet, "/reseed/sites/index", nil, &sitesResp); err != nil {
 		return "", fmt.Errorf("拉取 IYUU 站点清单失败: %w", err)
+	}
+	if len(sitesResp.Sites) == 0 {
+		// 上游异常返回空清单时直接中止，避免把全部候选误记为“站点信息缺失”并写入失败缓存。
+		return "", fmt.Errorf("IYUU 返回的站点清单为空，已中止本次辅种")
 	}
 	siteMap := map[int]iyuuSite{}
 	var allSids []int
@@ -1399,10 +1533,10 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 			ccErrMsg = cerr.Error()
 		}
 	}
-	// 复用宿主站点配置：仅读取脱敏元数据（域名/是否启用/是否配置 Cookie/API Key），凭据不离开宿主。
+	// 复用宿主站点配置：始终读取脱敏元数据（域名/是否启用/是否配置 Cookie/API Key），凭据不离开宿主。
 	var hostSites []pluginsdk.SiteSummary
 	hostSiteErr := ""
-	if cfg.UseHostSites && host != nil {
+	if host != nil {
 		listed, lerr := host.ListSites(ctx)
 		if lerr != nil {
 			hostSiteErr = lerr.Error()
@@ -1478,11 +1612,7 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 		jsonBytes, _ := json.Marshal(batch)
 		sum := sha1.Sum(jsonBytes)
 		var reseedData map[string]struct {
-			Torrent []struct {
-				SID       int    `json:"sid"`
-				TorrentID any    `json:"torrent_id"`
-				InfoHash  string `json:"info_hash"`
-			} `json:"torrent"`
+			Torrent torrentCandidateList `json:"torrent"`
 		}
 		queryBatch := func() error {
 			reseedData = nil
@@ -1501,6 +1631,9 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 			}
 		}
 		if err != nil {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
 			// 不再静默吞掉：记入 apiFailedCnt 并写入一条历史记录
 			apiFailedCnt++
 			p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: "IYUU API", Torrent: fmt.Sprintf("批次 %d/%d", i/batchSize+1, (len(queryHashes)+batchSize-1)/batchSize), InfoHash: "", Status: "查询失败: " + truncateForLog(err.Error(), 120)})
@@ -1508,33 +1641,32 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 		}
 		for srcHash, item := range reseedData {
 			srcKey := strings.ToLower(strings.TrimSpace(srcHash))
-			srcT, srcOK := existingHashes[srcKey]
-			if !srcOK {
-				srcT.Name = srcHash
+			ref, ok := querySource[srcKey]
+			if !ok {
+				// 上游返回了本轮未查询的 hash，忽略以避免使用错误的下载器或空保存路径。
+				continue
 			}
-			// 辅种目标：配置了主辅分离时统一加入指定下载器；否则跟随源种子所在下载器。
-			owner := hashOwner[srcKey]
+			srcT := ref.torrent
+			// 辅种目标：配置了主辅分离时统一加入指定下载器；否则跟随实际来源种子所在下载器。
+			owner := ref.target
 			if owner == nil {
-				owner = allTargets[0]
+				owner = scanTargets[0]
 			}
 
 			for _, cand := range item.Torrent {
+				if err := ctx.Err(); err != nil {
+					return "", err
+				}
 				nh := strings.ToLower(strings.TrimSpace(cand.InfoHash))
 				if nh == "" || cand.SID <= 0 {
 					continue
-				}
-				// 配置了主辅分离时不按全局已存在跳过（候选可能只在来源下载器里，仍需加入辅种下载器）。
-				if len(separateTargets) == 0 {
-					if _, exists := existingHashes[nh]; exists {
-						existCnt++
-						continue
-					}
 				}
 				p.mu.RLock()
 				alreadyDone := p.doneSet[nh]
 				alreadyErr := p.errSet[nh]
 				alreadyPermErr := p.permErrSet[nh]
 				p.mu.RUnlock()
+				// 成功/失败缓存检查在 V3 中位于进入 __download_torrent 之前，不计入 total。
 				if alreadyDone || alreadyErr || alreadyPermErr {
 					continue
 				}
@@ -1555,6 +1687,10 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 					dom = strings.ToLower(strings.TrimSpace(site.Site))
 				}
 				if dom == "" {
+					failedCnt++
+					cachedCnt++
+					p.recordErr(ctx, nh)
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: "IYUU API", Torrent: srcT.Name, InfoHash: nh, Status: fmt.Sprintf("站点地址缺失 (sid=%d)", cand.SID)})
 					continue
 				}
 				pk := matchPasskey(dom, passkeys)
@@ -1563,7 +1699,7 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 					ck = cookiecloud.ExtractDomainCookieString(ccPayload, dom)
 				}
 				var hs *hostSiteInfo
-				if cfg.UseHostSites && len(hostSites) > 0 {
+				if len(hostSites) > 0 {
 					hs = matchHostSite(dom, hostSites)
 				}
 				// 勾选了辅种站点时，仅对选中的宿主站点辅种。
@@ -1577,7 +1713,9 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 				specialKind := specialSiteKind(site)
 				hostCookie := hs != nil && hs.HasCookie
 				hostAPIKey := hs != nil && hs.HasAPIKey
-				canGeneric := pk != "" || ck != ""
+				// 通用模板若不依赖 passkey/uid 占位符（公共站点或模板已内置凭据），无凭据也可尝试下载；
+				// 显式依赖占位符时必须有 passkey 或 CookieCloud Cookie。
+				canGeneric := pk != "" || ck != "" || !genericDownloadNeedsAuth(site)
 				canSpecial := false
 				switch specialKind {
 				case "mteam":
@@ -1590,12 +1728,17 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 				if !canGeneric && !canSpecial {
 					continue
 				}
+				// V3 realtotal：通过站点/凭证校验后进入辅种流程（位于已存在检查之前）。
 				matchedCnt++
-				tid := ""
-				if cand.TorrentID != nil {
-					tid = strings.TrimSpace(fmt.Sprint(cand.TorrentID))
+				// 配置了主辅分离时不按全局已存在跳过（候选可能只在来源下载器里，仍需加入辅种下载器）。
+				if len(separateTargets) == 0 {
+					if _, exists := existingHashes[nh]; exists {
+						existCnt++
+						continue
+					}
 				}
-				if tid == "" || tid == "<nil>" {
+				tid := strings.TrimSpace(string(cand.TorrentID))
+				if tid == "" || tid == "null" {
 					failedCnt++
 					cachedCnt++
 					p.recordErr(ctx, nh)
@@ -1616,9 +1759,37 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 						continue
 					}
 				}
+				// 站点请求间隔/限频计数放在所有站点请求（专用页面抓取、通用种子下载）之前执行，
+				// 避免详情页/API 请求绕过间隔与计数。
+				gap := siteRequestGap
+				if hasRateRule {
+					gap = rateRule.Interval
+				}
+				if gap > 0 {
+					if last, ok := lastSiteReq[cand.SID]; ok {
+						if wait := gap - time.Since(last); wait > 0 {
+							select {
+							case <-time.After(wait):
+							case <-ctx.Done():
+								return "", ctx.Err()
+							}
+						}
+					}
+				}
+				nowReq := time.Now()
+				lastSiteReq[cand.SID] = nowReq
+				if hasRateRule {
+					rateRun[sidKey]++
+					if rateRule.Daily > 0 {
+						rateTimes[sidKey] = append(rateTimes[sidKey], nowReq.Unix())
+					}
+				}
 				dlURL := buildIYUUDownloadURL(site, tid, pk)
 				// 专用站点下载链接（对齐 V3）：M-Team API、Monika RSS、GPW、特殊站点详情页。
-				if special, serr := p.buildSpecialDownloadURL(ctx, cli, host, hs, site, tid, ck); serr != nil {
+				if special, serr := p.buildSpecialDownloadURL(ctx, cli, host, hs, site, tid, ck, specialKind); serr != nil {
+					if ctx.Err() != nil {
+						return "", ctx.Err()
+					}
 					failedCnt++
 					cachedCnt++
 					p.recordErr(ctx, nh)
@@ -1634,35 +1805,14 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: "无法构造下载链接"})
 					continue
 				}
-				// V3: __is_special_site 为真时统一追加 https=1（hdsky.me 除外）
-				if siteNeedsHTTPSParam(dom) {
-					dlURL = applyHTTPSParam(dlURL)
-				}
-				// 站点请求间隔：配置了单站取种限频则该站用规则间隔，否则沿用默认 siteRequestGap。
-				gap := siteRequestGap
-				if hasRateRule && rateRule.Interval > 0 {
-					gap = rateRule.Interval
-				}
-				if last, ok := lastSiteReq[cand.SID]; ok {
-					if wait := gap - time.Since(last); wait > 0 {
-						select {
-						case <-time.After(wait):
-						case <-ctx.Done():
-							return "", ctx.Err()
-						}
-					}
-				}
-				nowReq := time.Now()
-				lastSiteReq[cand.SID] = nowReq
-				rateRun[sidKey]++
-				rateTimes[sidKey] = append(rateTimes[sidKey], nowReq.Unix())
+				// 统一追加 https=1（hdsky.me 除外）。
+				dlURL = applyHTTPSParam(dlURL)
 
-				// 修复：检查 NewRequestWithContext 的错误，避免 cli.Do(nil) panic
 				tReq, nerr := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
 				if nerr != nil {
 					failedCnt++
 					cachedCnt++
-					p.recordPermErr(ctx, nh) // V3：链接无法打开/构造失败 → 永久缓存
+					p.recordErr(ctx, nh) // 构造失败可能是临时配置/编码问题，按临时缓存处理
 					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: "下载链接无效: " + truncateForLog(nerr.Error(), 80)})
 					continue
 				}
@@ -1672,6 +1822,9 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 				tReq.Header.Set("User-Agent", "Mozilla/5.0")
 				tResp, terr := cli.Do(tReq)
 				if terr != nil {
+					if ctx.Err() != nil {
+						return "", ctx.Err()
+					}
 					failedCnt++
 					cachedCnt++
 					// V3：网络错误/无法打开链接 → 临时缓存，可重试
@@ -1679,13 +1832,19 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: "下载种子失败: " + truncateForLog(terr.Error(), 120)})
 					continue
 				}
-				tBytes, rerr := io.ReadAll(io.LimitReader(tResp.Body, 8<<20))
+				// 多读 1 字节用于检测超限，避免大种子被静默截断后误判为“非 bencode”。
+				tBytes, rerr := io.ReadAll(io.LimitReader(tResp.Body, maxTorrentBytes+1))
 				tResp.Body.Close()
 				if rerr != nil || tResp.StatusCode >= 400 {
-					// V3：种子不存在/无法下载（HTTP≥400 或读取失败）→ 永久缓存，不再重试
 					failedCnt++
 					cachedCnt++
-					p.recordPermErr(ctx, nh)
+					// 仅"种子不存在/无法找到"类错误（404/410）永久缓存；
+					// 5xx、429 限流、403 等鉴权/临时故障按临时缓存，下次可重试。
+					if tResp.StatusCode == http.StatusNotFound || tResp.StatusCode == http.StatusGone {
+						p.recordPermErr(ctx, nh)
+					} else {
+						p.recordErr(ctx, nh)
+					}
 					status := "下载种子失败"
 					if tResp.StatusCode >= 400 {
 						status = fmt.Sprintf("种子下载失败 (HTTP %d)", tResp.StatusCode)
@@ -1695,17 +1854,41 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: status})
 					continue
 				}
-				if !isValidTorrent(tBytes) {
-					// V3：下载到的内容不是合法种子（如登录页/错误页）等价于"添加失败"→ 临时缓存，可重试
+				if len(tBytes) > maxTorrentBytes {
+					failedCnt++
+					cachedCnt++
+					// 超过宿主添加接口 10MiB 上限的种子永远无法加入，永久缓存避免反复下载。
+					p.recordPermErr(ctx, nh)
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: "种子文件超过宿主 10MB 上限"})
+					continue
+				}
+				gotHash, okTorrent := torrentInfoHash(tBytes)
+				if !okTorrent {
+					// 下载到的内容不是合法种子（如登录页/错误页）→ 临时缓存，可重试
 					failedCnt++
 					cachedCnt++
 					p.recordErr(ctx, nh)
 					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: "种子内容无效（非 bencode）"})
 					continue
 				}
+				if !strings.EqualFold(gotHash, nh) {
+					// 站点返回的种子与候选 info_hash 不一致时拒绝添加，避免辅种错误资源。
+					failedCnt++
+					cachedCnt++
+					p.recordErr(ctx, nh)
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: fmt.Sprintf("种子 info_hash 不匹配（期望 %s，实际 %s）", truncateForLog(nh, 16), truncateForLog(gotHash, 16))})
+					continue
+				}
 				tags := append([]string(nil), baseTags...)
-				if cfg.AddHostToTag && dom != "" {
-					tags = append(tags, dom)
+				if cfg.AddHostToTag {
+					// 对齐 V3：标签中追加的是站点名称（优先宿主站点名称）。
+					siteName := strings.TrimSpace(site.Nickname)
+					if hs != nil && strings.TrimSpace(hs.Name) != "" {
+						siteName = strings.TrimSpace(hs.Name)
+					}
+					if siteName != "" {
+						tags = append(tags, siteName)
+					}
 				}
 				savePath := ""
 				if cfg.ReuseSavePath {
@@ -1721,23 +1904,31 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 				addedTargets := make([]*targetDownloader, 0, len(addTargets))
 				alreadyAll := true
 				attempted := false
+				ctxCanceled := false
 				var lastErr error
 				for _, tgt := range addTargets {
+					if ctx.Err() != nil {
+						ctxCanceled = true
+						break
+					}
 					categoryTgt := category
-					if cfg.CategoryReuse && tgt.Type == "qbittorrent" && strings.TrimSpace(srcT.Category) != "" {
+					if cfg.CategoryReuse && downloader.IsQBit(tgt.Type) && strings.TrimSpace(srcT.Category) != "" {
 						categoryTgt = strings.TrimSpace(srcT.Category)
 					}
 					added, already, aerr := tgt.addTorrent(ctx, downloader.AddOptions{
 						TorrentBytes: tBytes,
-						FileName:     fmt.Sprintf("iyuu_%s_%s.torrent", site.Site, tid),
-						InfoHash:     nh,
+						FileName:     torrentFileName(site.Site, tid),
 						SavePath:     savePath,
 						Category:     categoryTgt,
 						Tags:         tags,
-						Paused:       !cfg.AutoStart,
+						Paused:       addPaused(cfg),
 						SkipChecking: cfg.SkipVerify,
 					})
 					if aerr != nil {
+						if ctx.Err() != nil {
+							ctxCanceled = true
+							break
+						}
 						lastErr = aerr
 						alreadyAll = false
 						continue
@@ -1756,7 +1947,12 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 					}
 				}
 				if len(addedTargets) == 0 {
+					if ctxCanceled {
+						// 任务取消/超时：不把种子记入失败缓存，直接结束本轮。
+						return "", ctx.Err()
+					}
 					if attempted && alreadyAll {
+						p.markDone(ctx, nh)
 						existCnt++
 						continue
 					}
@@ -1779,13 +1975,17 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 					continue
 				}
 				addedCnt++
-				p.markDone(ctx, nh)
+				// 仅当全部目标下载器添加/已存在成功时才写入成功缓存；
+				// 主辅分离场景部分失败时保留重试机会，下次运行补齐失败的目标。
+				if lastErr == nil && !ctxCanceled {
+					p.markDone(ctx, nh)
+				}
 				// V3：_skipverify=true 时故意不自动开始（由用户二次确认）；
 				// _skipverify=false 时追加校验任务，qB 立即 recheck，由 check_recheck 完成后开始做种。
 				if !cfg.SkipVerify {
 					for _, tgt := range addedTargets {
 						p.addRecheck(ctx, tgt.displayName(), nh)
-						if tgt.Type == "qbittorrent" {
+						if downloader.IsQBit(tgt.Type) {
 							if rerr := tgt.recheck(ctx, []string{nh}); rerr != nil {
 								p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: "校验请求失败: " + truncateForLog(rerr.Error(), 100)})
 							}
@@ -1794,6 +1994,10 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 				}
 				if lastErr != nil {
 					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: "部分下载器添加失败: " + truncateForLog(lastErr.Error(), 100)})
+				}
+				if ctxCanceled {
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: "任务已取消，部分辅种下载器未添加，将在下次运行重试"})
+					return "", ctx.Err()
 				}
 				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: "辅种成功"})
 				if len(detailRows) < maxDetail {
@@ -1892,8 +2096,6 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 			Text:  sb.String(),
 		})
 	}
-	// 批量写回缓存；即使请求 ctx 已取消也要落盘，避免本次历史/缓存丢失。
-	_ = p.flushCaches(context.WithoutCancel(ctx))
 	if len(rateRules) > 0 && host != nil {
 		_ = host.KVSet(context.WithoutCancel(ctx), kvRateKey, rateTimes)
 	}
@@ -1901,8 +2103,9 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 }
 
 var (
-	reAnchorHref = regexp.MustCompile(`(?is)<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')`)
-	reFormAction = regexp.MustCompile(`(?is)<form\b[^>]*\baction\s*=\s*(?:"([^"]*)"|'([^']*)')`)
+	// 属性名前要求空白，避免把 data-href / data-action 误识别为 href / action。
+	reAnchorHref = regexp.MustCompile(`(?is)<a\b[^>]*\shref\s*=\s*(?:"([^"]*)"|'([^']*)')`)
+	reFormAction = regexp.MustCompile(`(?is)<form\b[^>]*\saction\s*=\s*(?:"([^"]*)"|'([^']*)')`)
 	// Monika RSS 中的 rsskey：/rss/<数字>.<key>
 	reMonikaRSS = regexp.MustCompile(`(?i)/rss/\d+\.(\w+)`)
 )
@@ -1991,18 +2194,16 @@ func specialSiteKind(site iyuuSite) string {
 // buildSpecialDownloadURL 处理 V3 __get_download_url 中的特殊站点分支：
 // M-Team（宿主 API Key 代发或站点 apikey）、Monika（RSS key 拼接）、GPW（详情页取链接）、
 // 以及需要抓取详情页的特殊站点（hdchina/hdsky/hdcity/totheglory 或模板含 hash=/authkey=）。
-func (p *Plugin) buildSpecialDownloadURL(ctx context.Context, cli *http.Client, host *pluginsdk.HostClient, hs *hostSiteInfo, site iyuuSite, tid, cookie string) (string, error) {
-	dom := strings.ToLower(site.BaseURL + " " + site.Site)
+func (p *Plugin) buildSpecialDownloadURL(ctx context.Context, cli *http.Client, host *pluginsdk.HostClient, hs *hostSiteInfo, site iyuuSite, tid, cookie, kind string) (string, error) {
 	base := siteBaseURL(site)
-	switch {
-	case strings.Contains(dom, "m-team."):
+	switch kind {
+	case "mteam":
 		return mteamDownloadURL(ctx, cli, host, hs, site, base, tid)
-	case strings.Contains(dom, "monikadesign."):
+	case "monika":
 		return monikaDownloadURL(site, base, tid)
-	case strings.Contains(dom, "greatposterwall."):
+	case "gpw":
 		return gpwDownloadURL(ctx, cli, host, hs, base, tid, cookie)
-	}
-	if siteScrapesDetailPage(site) {
+	case "detail":
 		if base == "" {
 			return "", fmt.Errorf("站点未配置地址，无法抓取详情页")
 		}
@@ -2289,20 +2490,7 @@ func resolveAgainst(base, ref string) string {
 }
 
 func matchPasskey(domain string, passkeys map[string]string) string {
-	// 归一化：去掉协议前缀、路径、端口、前导点，统一小写
-	norm := func(s string) string {
-		s = strings.ToLower(strings.TrimSpace(s))
-		s = strings.TrimPrefix(s, "http://")
-		s = strings.TrimPrefix(s, "https://")
-		if i := strings.IndexAny(s, "/?#"); i >= 0 {
-			s = s[:i]
-		}
-		if i := strings.IndexByte(s, ':'); i >= 0 {
-			s = s[:i]
-		}
-		return strings.TrimPrefix(s, ".")
-	}
-	host := norm(domain)
+	host := normalizeSiteDomain(domain)
 	if host == "" {
 		return ""
 	}
@@ -2310,7 +2498,7 @@ func matchPasskey(domain string, passkeys map[string]string) string {
 	bestKey := ""
 	bestVal := ""
 	for k, v := range passkeys {
-		kh := norm(k)
+		kh := normalizeSiteDomain(k)
 		if kh == "" {
 			continue
 		}
@@ -2376,14 +2564,6 @@ func applyHTTPSParam(torrentURL string) string {
 	return torrentURL + "?https=1"
 }
 
-// siteNeedsHTTPSParam 表示该站点是否需要 V3 处理的 https=1。
-func siteNeedsHTTPSParam(url string) bool {
-	if url == "" {
-		return false
-	}
-	return !strings.Contains(url, "hdsky.me")
-}
-
 // stripEmptyQueryParams 删除值为空的指定查询参数（如 passkey=、uid=），保留其他参数。
 func stripEmptyQueryParams(raw string, names ...string) string {
 	if raw == "" || len(names) == 0 {
@@ -2419,6 +2599,12 @@ func stripEmptyQueryParams(raw string, names ...string) string {
 	return base + "?" + strings.Join(keep, "&")
 }
 
+// genericDownloadNeedsAuth 判断通用下载模板是否显式依赖 passkey/uid 占位符。
+func genericDownloadNeedsAuth(site iyuuSite) bool {
+	dp := strings.ToLower(strings.TrimSpace(site.DownloadPage))
+	return strings.Contains(dp, "{passkey}") || strings.Contains(dp, "{uid}")
+}
+
 // buildIYUUDownloadURL 对齐 V3 通用分支的模板替换：
 // 支持 {} / {id} / {passkey} / {uid} / {torrent_key} 占位符，清理空参数，
 // 并对缺少 passkey 参数的模板自动追加 passkey。
@@ -2441,6 +2627,10 @@ func buildIYUUDownloadURL(site iyuuSite, tid, passkey string) string {
 	page = strings.ReplaceAll(page, "{}", url.QueryEscape(tid))
 	page = strings.ReplaceAll(page, "{passkey}", url.QueryEscape(passkey))
 	page = strings.ReplaceAll(page, "{uid}", "")
+	// 模板中仍有未支持的占位符时返回空，避免生成带花括号的无效链接。
+	if strings.ContainsAny(page, "{}") {
+		return ""
+	}
 	full := page
 	if !isAbs {
 		full = base + "/" + page
@@ -2456,17 +2646,25 @@ func buildIYUUDownloadURL(site iyuuSite, tid, passkey string) string {
 	return full
 }
 
-// isValidTorrent 完整校验种子内容：必须能解析出 info 字典且 info_hash 非空（兼容 vendored bencode 包）。
-func isValidTorrent(data []byte) bool {
+// torrentInfoHash 校验种子内容并返回小写 info_hash：必须能解析出 info 字典。
+func torrentInfoHash(data []byte) (string, bool) {
 	if len(data) < 32 {
-		return false
+		return "", false
 	}
-	_, _, err := bencode.ExtractInfoHash(data)
-	return err == nil
+	h, _, err := bencode.ExtractInfoHash(data)
+	if err != nil || h == "" {
+		return "", false
+	}
+	return strings.ToLower(h), true
 }
 
-// trimBoolSet 限制 bool 集合大小：保留最近插入的 max 个条目（map 无序，按遍历顺序近似）。
-// 由于 Go map 无序且无法记录插入顺序，这里仅在超限时截断；精确性不影响功能。
+// isValidTorrent 完整校验种子内容：必须能解析出 info 字典且 info_hash 非空（兼容 vendored bencode 包）。
+func isValidTorrent(data []byte) bool {
+	_, ok := torrentInfoHash(data)
+	return ok
+}
+
+// trimBoolSet 限制 bool 集合大小：超出上限时裁剪多余条目（Go map 无序，仅做数量控制）。
 func trimBoolSet(m map[string]bool, max int) {
 	if len(m) <= max || max <= 0 {
 		return
@@ -2488,6 +2686,9 @@ func (p *Plugin) markDone(ctx context.Context, hash string) {
 		p.doneSet = map[string]bool{}
 	}
 	p.doneSet[hash] = true
+	// 成功缓存与失败缓存互斥，避免后续运行被旧的失败记录挡住。
+	delete(p.errSet, hash)
+	delete(p.permErrSet, hash)
 	trimBoolSet(p.doneSet, maxDoneSet)
 	p.mu.Unlock()
 }
@@ -2514,6 +2715,8 @@ func (p *Plugin) recordPermErr(ctx context.Context, hash string) {
 		p.permErrSet = map[string]bool{}
 	}
 	p.permErrSet[hash] = true
+	// 永久失败优先于临时失败，避免同时出现在两个缓存中。
+	delete(p.errSet, hash)
 	trimBoolSet(p.permErrSet, maxErrCache)
 	p.mu.Unlock()
 }
@@ -2565,22 +2768,28 @@ func (p *Plugin) flushCaches(ctx context.Context) error {
 	if host == nil {
 		return nil
 	}
-	if err := host.KVSet(ctx, kvHistoryKey, cp); err != nil {
-		return err
+	// 四个键尽力全部写入，返回首个错误，避免前一个失败导致后续缓存不落盘。
+	var firstErr error
+	for _, kv := range []struct {
+		key string
+		val any
+	}{
+		{kvHistoryKey, cp},
+		{kvCacheKey, done},
+		{kvErrKey, errs},
+		{kvPermErrKey, permerrs},
+	} {
+		if err := host.KVSet(ctx, kv.key, kv.val); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
-	if err := host.KVSet(ctx, kvCacheKey, done); err != nil {
-		return err
-	}
-	if err := host.KVSet(ctx, kvErrKey, errs); err != nil {
-		return err
-	}
-	return host.KVSet(ctx, kvPermErrKey, permerrs)
+	return firstErr
 }
 
-// checkRecheck 对齐 V3 check_recheck（支持宿主多下载器与直连单下载器）：
+// checkRecheck 对齐 V3 check_recheck（支持宿主多下载器）：
 //   - 待校验种子校验完成且处于暂停（progress>=99.9% 且状态 paused）→ 自动开始做种；
-//   - 暂停且进度为 0 且未补发过的 → 补发一次 recheck（autoRechecked 去重），避免重复刷校验；
-//   - 已不在任一目标下载器中的种子从待校验集合移除。
+//   - qBittorrent 暂停且进度为 0 且未补发过的 → 补发一次 recheck（autoRechecked 去重）；
+//   - 已不在任一可用目标下载器中的种子从待校验集合移除；读取失败的下载器保留其待校验状态。
 func (p *Plugin) checkRecheck(ctx context.Context) error {
 	// 对应 V3 的 _is_recheck_running：已有检查在跑时直接跳过，避免并发重复操作。
 	if !p.recheckMu.TryLock() {
@@ -2601,27 +2810,29 @@ func (p *Plugin) checkRecheck(ctx context.Context) error {
 	for k := range p.autoRechecked {
 		alreadyRechecked[k] = true
 	}
-	cfg := p.cfg
 	host := p.host
 	p.mu.RUnlock()
 	if len(recheck) == 0 {
 		return nil
 	}
 
-	targets, err := p.resolveTargets(ctx, cfg, host)
+	targets, err := p.resolveTargets(ctx, host)
 	if err != nil {
 		return err
 	}
 
-	// 拉取每个目标的当前种子列表，建立下载器 -> hash -> 种子 的索引。
+	// 建立可用下载器 -> hash -> 种子 的索引；记录暂时读取失败的下载器名称用于保护待校验状态。
 	lists := make(map[*targetDownloader]map[string]downloader.Torrent, len(targets))
+	unavailable := map[string]bool{}
+	anyUnavailable := false
 	for _, tgt := range targets {
-		list, lerr := tgt.listTorrents(ctx)
-		if lerr != nil {
+		if tgt.Err != "" {
+			unavailable[strings.ToLower(tgt.displayName())] = true
+			anyUnavailable = true
 			continue
 		}
-		byHash := make(map[string]downloader.Torrent, len(list))
-		for _, tr := range list {
+		byHash := make(map[string]downloader.Torrent, len(tgt.Torrents))
+		for _, tr := range tgt.Torrents {
 			h := strings.ToLower(strings.TrimSpace(tr.Hash))
 			if h == "" {
 				continue
@@ -2649,12 +2860,15 @@ func (p *Plugin) checkRecheck(ctx context.Context) error {
 			tr  downloader.Torrent
 			ok  bool
 		)
-		// 优先在登记的目标下载器里查找。
-		if name := strings.TrimSpace(owners[h]); name != "" {
+		// 优先在登记的下载器里查找。
+		ownerName := strings.TrimSpace(owners[h])
+		ownerInTargets := false
+		if ownerName != "" {
 			for _, cand := range targets {
-				if cand.displayName() != name {
+				if !strings.EqualFold(cand.displayName(), ownerName) {
 					continue
 				}
+				ownerInTargets = true
 				if found, exists := lists[cand][h]; exists {
 					tgt, tr, ok = cand, found, true
 				}
@@ -2670,14 +2884,27 @@ func (p *Plugin) checkRecheck(ctx context.Context) error {
 			}
 		}
 		if !ok {
+			// 归属下载器暂时读取失败（或归属名称已不存在且存在读取失败的目标）时保留状态，
+			// 避免把暂时不可见的种子误判为“已被手动删除”。
+			if ownerInTargets && unavailable[strings.ToLower(ownerName)] {
+				continue
+			}
+			if !ownerInTargets && anyUnavailable {
+				continue
+			}
 			// 已被用户手动删除：从待校验集合移除。
 			removeFromRecheck(h)
 			continue
 		}
 		state := strings.ToLower(strings.TrimSpace(tr.State))
 		paused := isPausedTorrentState(state)
-		// 已在运行且进度完成（或正在做种）的种子无需继续保留待校验任务，避免集合无限增长。
+		checking := strings.Contains(state, "check") || strings.Contains(state, "verif")
+		// 已在运行且进度完成（或正在做种）的种子无需继续保留待校验任务，避免集合无限增长；
+		// 正在校验（checking）即使进度接近 100% 也不能移除，否则校验完成转暂停后不会被自动开始。
 		if tr.Progress >= 0.999 && !paused {
+			if checking {
+				continue
+			}
 			removeFromRecheck(h)
 			continue
 		}
@@ -2686,8 +2913,8 @@ func (p *Plugin) checkRecheck(ctx context.Context) error {
 			startByTarget[tgt] = append(startByTarget[tgt], h)
 			continue
 		}
-		// 暂停且进度为 0 → 补发一次 recheck（V3 qB 5.3+ skip_checking 失效补偿）。
-		if paused && tr.Progress <= 0.0001 && !alreadyRechecked[h] {
+		// 暂停且进度为 0 → 补发一次 recheck（对齐 V3：仅 qBittorrent 需要）。
+		if paused && tr.Progress <= 0.0001 && downloader.IsQBit(tgt.Type) && !alreadyRechecked[h] {
 			recheckByTarget[tgt] = append(recheckByTarget[tgt], h)
 		}
 	}

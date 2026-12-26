@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -153,9 +156,6 @@ func TestHTTPSParam(t *testing.T) {
 	}
 	if got := applyHTTPSParam("https://hdsky.me/download.php?id=1"); got != "https://hdsky.me/download.php?id=1" {
 		t.Errorf("hdsky should not get https=1: got %q", got)
-	}
-	if !siteNeedsHTTPSParam("a.com") || siteNeedsHTTPSParam("https://hdsky.me") {
-		t.Error("siteNeedsHTTPSParam mismatch")
 	}
 }
 
@@ -408,5 +408,213 @@ func TestParseSiteRateRules(t *testing.T) {
 	}
 	if _, exists := rules["5"]; exists {
 		t.Error("bad site rule should not be stored in rules")
+	}
+}
+
+func TestFlexStringTorrentID(t *testing.T) {
+	var v struct {
+		ID flexString `json:"torrent_id"`
+	}
+	// 大整数不能被 float64 转成科学计数法
+	if err := json.Unmarshal([]byte(`{"torrent_id":123456789012345678}`), &v); err != nil {
+		t.Fatal(err)
+	}
+	if string(v.ID) != "123456789012345678" {
+		t.Errorf("number id got %q", string(v.ID))
+	}
+	if err := json.Unmarshal([]byte(`{"torrent_id":" 377467 "}`), &v); err != nil {
+		t.Fatal(err)
+	}
+	if string(v.ID) != "377467" {
+		t.Errorf("string id got %q", string(v.ID))
+	}
+	if err := json.Unmarshal([]byte(`{"torrent_id":null}`), &v); err != nil {
+		t.Fatal(err)
+	}
+	if v.ID != "" {
+		t.Errorf("null id got %q", string(v.ID))
+	}
+}
+
+func TestAddPaused(t *testing.T) {
+	cases := []struct {
+		skip, auto, want bool
+	}{
+		{false, false, true},
+		{false, true, true}, // 未跳过校验时必须暂停等待校验流程
+		{true, false, true}, // 跳过校验但未自动开始，保持暂停等待用户确认
+		{true, true, false},
+	}
+	for _, c := range cases {
+		cfg := Config{SkipVerify: c.skip, AutoStart: c.auto}
+		if got := addPaused(cfg); got != c.want {
+			t.Errorf("addPaused(skip=%v,auto=%v)=%v want %v", c.skip, c.auto, got, c.want)
+		}
+	}
+}
+
+func TestTorrentFileName(t *testing.T) {
+	got := torrentFileName("a/b:c", "12/34")
+	if got != "iyuu_a_b_c_12_34.torrent" {
+		t.Errorf("got %q", got)
+	}
+	if got := torrentFileName("", ""); got != "iyuu_site_unknown.torrent" {
+		t.Errorf("fallback got %q", got)
+	}
+}
+
+func TestExtractLinksIgnoreDataAttrs(t *testing.T) {
+	html := []byte(`<a data-href="https://evil/data" href="/download.php?id=1">dl</a><form data-action="/x" action="download.php?id=2"></form>`)
+	anchors := extractAnchorLinks(html)
+	if len(anchors) != 1 || anchors[0] != "/download.php?id=1" {
+		t.Errorf("anchors=%v", anchors)
+	}
+	actions := extractFormActions(html)
+	if len(actions) != 1 || actions[0] != "download.php?id=2" {
+		t.Errorf("actions=%v", actions)
+	}
+}
+
+func TestHostTorrentFromMapFields(t *testing.T) {
+	tr, ok := hostTorrentFromMap(map[string]any{
+		"hash":         "ABCDEF",
+		"name":         "Name",
+		"save_path":    "/downloads",
+		"content_path": "/downloads/Name",
+		"category":     "cat",
+		"size":         float64(123),
+		"progress":     float64(1),
+		"state":        "paused",
+		"added_on":     float64(1700000000),
+		"tags":         "a, b",
+	})
+	if !ok || tr.ContentPath != "/downloads/Name" || tr.Category != "cat" || tr.AddedOn != 1700000000 || len(tr.Tags) != 2 {
+		t.Errorf("unexpected torrent: %+v", tr)
+	}
+}
+
+func TestCacheSetsMutuallyExclusive(t *testing.T) {
+	p := NewPlugin()
+	ctx := context.Background()
+	p.recordErr(ctx, "h1")
+	p.recordPermErr(ctx, "h1")
+	if p.errSet["h1"] || !p.permErrSet["h1"] {
+		t.Errorf("perm error should replace temp error: err=%v perm=%v", p.errSet, p.permErrSet)
+	}
+	p.markDone(ctx, "h1")
+	if !p.doneSet["h1"] || p.permErrSet["h1"] || p.errSet["h1"] {
+		t.Errorf("done should clear error caches: done=%v err=%v perm=%v", p.doneSet, p.errSet, p.permErrSet)
+	}
+}
+
+func TestFlexStringInReseedShape(t *testing.T) {
+	var data map[string]struct {
+		Torrent []struct {
+			SID       int        `json:"sid"`
+			TorrentID flexString `json:"torrent_id"`
+			InfoHash  string     `json:"info_hash"`
+		} `json:"torrent"`
+	}
+	raw := `{"abc":{"torrent":[{"sid":3,"torrent_id":9007199254740993,"info_hash":"H"}]}}`
+	if err := json.Unmarshal([]byte(raw), &data); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(data["abc"].Torrent[0].TorrentID); got != "9007199254740993" {
+		t.Errorf("torrent_id=%q", got)
+	}
+	if !strings.Contains(raw, "9007199254740993") {
+		t.Fatal("bad test data")
+	}
+}
+
+func TestApplyConfigPreservesHiddenLegacy(t *testing.T) {
+	p := NewPlugin()
+	p.applyConfigMap(map[string]any{
+		"cookiecloud_uuid":     "uuid-1",
+		"cookiecloud_password": "pw-1",
+		"site_passkeys":        "example.com|pk",
+		"host_downloaders":     []any{"qb", "tr"},
+		"separate_downloader":  []any{"tr"},
+	})
+	if p.cfg.HostDownloaders != "qb,tr" || p.cfg.SeparateDown != "tr" {
+		t.Fatalf("csv normalize failed: host=%q sep=%q", p.cfg.HostDownloaders, p.cfg.SeparateDown)
+	}
+	// 前端保存时只提交可见字段，隐藏的旧版兼容配置必须保留。
+	p.applyConfigMap(map[string]any{"enabled": true, "token": "tk"})
+	if p.cfg.CookieCloudUUID != "uuid-1" || p.cfg.CookieCloudPassword != "pw-1" || p.cfg.SitePasskeys != "example.com|pk" {
+		t.Errorf("hidden legacy config cleared: %+v", p.cfg)
+	}
+	if !p.cfg.Enabled || p.cfg.Token != "tk" || p.cfg.Cron == "" || p.cfg.LabelsAfterSeed == "" {
+		t.Errorf("visible config not applied: %+v", p.cfg)
+	}
+	// 显式提交空值时才清空。
+	p.applyConfigMap(map[string]any{"site_passkeys": "", "cookiecloud_uuid": ""})
+	if p.cfg.SitePasskeys != "" || p.cfg.CookieCloudUUID != "" {
+		t.Errorf("explicit clear failed: %+v", p.cfg)
+	}
+}
+
+func TestBuildIYUUDownloadURLLeavesNoPlaceholders(t *testing.T) {
+	s := iyuuSite{BaseURL: "https://a.com", DownloadPage: "download.php?id={id}&token={token}"}
+	if got := buildIYUUDownloadURL(s, "42", "pk"); got != "" {
+		t.Errorf("unknown placeholder should return empty, got %q", got)
+	}
+	// 已知占位符正常替换
+	ok := iyuuSite{BaseURL: "https://a.com", DownloadPage: "download.php?id={id}&passkey={passkey}"}
+	if got := buildIYUUDownloadURL(ok, "42", "pk"); got != "https://a.com/download.php?id=42&passkey=pk" {
+		t.Errorf("known placeholders got %q", got)
+	}
+}
+
+func TestGenericDownloadNeedsAuth(t *testing.T) {
+	cases := []struct {
+		page string
+		want bool
+	}{
+		{"download.php?id={id}&passkey={passkey}", true},
+		{"download.php?id={id}&uid={uid}", true},
+		{"download.php?id={id}", false},
+		{"download.php?id={id}&passkey=fixed", false},
+		{"", false},
+	}
+	for _, c := range cases {
+		if got := genericDownloadNeedsAuth(iyuuSite{DownloadPage: c.page}); got != c.want {
+			t.Errorf("genericDownloadNeedsAuth(%q)=%v want %v", c.page, got, c.want)
+		}
+	}
+}
+
+func TestTorrentCandidateListFlexible(t *testing.T) {
+	var one struct {
+		Torrent torrentCandidateList `json:"torrent"`
+	}
+	if err := json.Unmarshal([]byte(`{"torrent":{"sid":3,"torrent_id":123,"info_hash":"ABC"}}`), &one); err != nil {
+		t.Fatal(err)
+	}
+	if len(one.Torrent) != 1 || one.Torrent[0].SID != 3 || string(one.Torrent[0].TorrentID) != "123" || one.Torrent[0].InfoHash != "ABC" {
+		t.Errorf("object form: %+v", one.Torrent)
+	}
+	if err := json.Unmarshal([]byte(`{"torrent":[{"sid":1,"torrent_id":"9","info_hash":"H1"},{"sid":2,"torrent_id":10,"info_hash":"H2"}]}`), &one); err != nil {
+		t.Fatal(err)
+	}
+	if len(one.Torrent) != 2 || string(one.Torrent[1].TorrentID) != "10" {
+		t.Errorf("array form: %+v", one.Torrent)
+	}
+	if err := json.Unmarshal([]byte(`{"torrent":null}`), &one); err != nil || one.Torrent != nil {
+		t.Errorf("null form: %v %+v", err, one.Torrent)
+	}
+	if err := json.Unmarshal([]byte(`{"torrent":"bad"}`), &one); err == nil {
+		t.Error("invalid form should fail")
+	}
+}
+
+func TestTorrentInfoHash(t *testing.T) {
+	valid := []byte("d4:infod6:lengthi1e4:name1:a12:piece lengthi16384eee")
+	h, ok := torrentInfoHash(valid)
+	if !ok || len(h) != 40 || h != strings.ToLower(h) {
+		t.Errorf("valid torrent hash=%q ok=%v", h, ok)
+	}
+	if _, ok := torrentInfoHash([]byte("<html>")); ok {
+		t.Error("html should be rejected")
 	}
 }
