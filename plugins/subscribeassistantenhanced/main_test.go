@@ -491,16 +491,16 @@ func TestSiteEvidenceAndLeaseMachine(t *testing.T) {
 	saveSiteEvidenceSnapshot(ctx, p.store, sub, snap)
 
 	// Lease activates -> expands to 16
-	newTot, _ := evaluateSiteLease(ctx, p.store, mock, sub, nil, 12, p.cfg, now)
+	newTot, _ := evaluateSiteLease(ctx, p.store, mock, sub, nil, nil, 12, p.cfg, now)
 	if newTot != 16 {
 		t.Fatalf("expected site lease expansion to 16, got %d", newTot)
 	}
 	// At +3h (< 6h min lease), still held
-	if tot2, _ := evaluateSiteLease(ctx, p.store, mock, sub, nil, 12, p.cfg, now.Add(3*time.Hour)); tot2 != 16 {
+	if tot2, _ := evaluateSiteLease(ctx, p.store, mock, sub, nil, nil, 12, p.cfg, now.Add(3*time.Hour)); tot2 != 16 {
 		t.Fatalf("expected lease held within 6h, got %d", tot2)
 	}
 	// At +25h (>= 24h max lease), suppressed without clearing applied
-	if tot3, _ := evaluateSiteLease(ctx, p.store, mock, sub, nil, 12, p.cfg, now.Add(25*time.Hour)); tot3 != 0 {
+	if tot3, _ := evaluateSiteLease(ctx, p.store, mock, sub, nil, nil, 12, p.cfg, now.Add(25*time.Hour)); tot3 != 0 {
 		t.Fatalf("expected lease suppressed after 24h, got %d", tot3)
 	}
 }

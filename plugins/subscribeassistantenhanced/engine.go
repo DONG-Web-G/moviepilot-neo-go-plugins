@@ -499,7 +499,120 @@ func formatFutureBlockedReason(ep *TMDBEpisode) string {
 	return fmt.Sprintf("TMDB 已存在目标范围外的后续集（%s，播出日期：%s）", epLabel, air)
 }
 
-func checkLSignal(ctx context.Context, api HostAPI, sub *SubscribeRecord, scope SeasonScope) (*CompletionSignal, string) {
+// resolveSubscribeMissing mirrors MoviePilot SubscribeChain.resolve_subscribe_missing:
+// query whether the current subscription target still has missing episodes without
+// touching subscription state. It combines media-library presence, download history
+// (note) and best-version episode priorities, and uses the effective TMDB season total
+// for auto-total TV subscriptions.
+func resolveSubscribeMissing(ctx context.Context, api HostAPI, sub *SubscribeRecord, mi *MediaInfo, scopeEpisodes []TMDBEpisode, bestVersionAcceptDownloaded bool) (bool, string) {
+	if sub == nil {
+		return false, "订阅对象为空"
+	}
+	mt := resolveSubscribeMediaType(sub)
+	if mt != MediaTypeTV && mt != MediaTypeMovie {
+		return false, "订阅媒体类型无效"
+	}
+	if api == nil {
+		return false, "缺少主程序缺集查询入口"
+	}
+	effectiveTotal := resolveEffectiveTotalEpisode(sub, mi, scopeEpisodes)
+	startEpisode := sub.StartEpisode
+	if startEpisode <= 0 {
+		startEpisode = 1
+	}
+
+	if !sub.BestVersion {
+		if mt == MediaTypeMovie {
+			if exists, _, _, err := api.CheckMediaExists(ctx, sub); err == nil && exists {
+				return true, ""
+			}
+			if hasMovieDownloadedNote(sub) {
+				return true, ""
+			}
+			return false, "主程序缺集口径未满足"
+		}
+		if effectiveTotal < startEpisode {
+			return false, "目标范围无效"
+		}
+		probe := *sub
+		probe.TotalEpisode = effectiveTotal
+		exists, _, missing, err := api.CheckMediaExists(ctx, &probe)
+		if err != nil {
+			return false, "主程序缺集查询失败"
+		}
+		if exists {
+			return true, ""
+		}
+		if len(missing) == 0 {
+			return false, "主程序缺集口径未满足"
+		}
+		downloaded := subscribeNoteEpisodes(sub)
+		remaining := 0
+		for _, ep := range missing {
+			if ep > 0 && downloaded[ep] {
+				continue
+			}
+			remaining++
+		}
+		if remaining == 0 {
+			return true, ""
+		}
+		return false, "主程序缺集口径未满足"
+	}
+
+	if mt == MediaTypeMovie {
+		if sub.CurrentPriority >= 100 {
+			return true, ""
+		}
+		return false, "主程序缺集口径未满足"
+	}
+	// Full-season best-version TV subscriptions never satisfy completion through the
+	// target-missing query; episode best-version matches the accept-downloaded or
+	// priority==100 completion contract.
+	if isFullBestVersionSub(sub) {
+		return false, "全季洗版不按目标缺集口径完成"
+	}
+	if effectiveTotal < startEpisode {
+		return false, "目标范围无效"
+	}
+	target := episodeRangeBetween(startEpisode, effectiveTotal)
+	if len(target) == 0 {
+		return false, "目标范围无效"
+	}
+	if bestVersionAcceptDownloaded {
+		downloaded := downloadedBestVersionEpisodes(sub, effectiveTotal)
+		for _, ep := range target {
+			if !downloaded[ep] {
+				return false, "主程序缺集口径未满足"
+			}
+		}
+		return true, ""
+	}
+	priority := episodePriorityValueMap(sub, effectiveTotal)
+	for _, ep := range target {
+		if priority[ep] != 100 {
+			return false, "主程序缺集口径未满足"
+		}
+	}
+	return true, ""
+}
+
+func hasMovieDownloadedNote(sub *SubscribeRecord) bool {
+	if sub == nil {
+		return false
+	}
+	if len(sub.CompletedEpisodes) > 0 {
+		return true
+	}
+	if sub.Note != nil {
+		if raw, ok := sub.Note["completed_episodes"]; ok && len(coerceIntSlice(raw)) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func checkLSignal(ctx context.Context, api HostAPI, sub *SubscribeRecord, scope SeasonScope, mi *MediaInfo, scopeEpisodes []TMDBEpisode) (*CompletionSignal, string) {
 	start := sub.StartEpisode
 	if start <= 0 {
 		start = 1
@@ -507,19 +620,18 @@ func checkLSignal(ctx context.Context, api HostAPI, sub *SubscribeRecord, scope 
 	if sub.TotalEpisode < start {
 		return nil, "目标范围无效，未命中 L"
 	}
-	satisfied := false
-	// Check both host library coverage and subscribe's own lack_episode/completed_episodes
-	if api != nil {
-		if ok, _, missing, err := api.CheckMediaExists(ctx, sub); err == nil {
-			if ok && len(missing) == 0 {
-				satisfied = true
-			}
-		}
+	if api == nil {
+		return nil, "缺少主程序缺集查询入口，未命中 L"
 	}
-	if !satisfied && sub.LackEpisode == 0 && len(pendingSubscriptionEpisodes(sub)) == 0 {
-		satisfied = true
+	effectiveTotal := resolveEffectiveTotalEpisode(sub, mi, scopeEpisodes)
+	if effectiveTotal < start {
+		return nil, "目标范围无效，未命中 L"
 	}
+	satisfied, blocked := resolveSubscribeMissing(ctx, api, sub, mi, scopeEpisodes, isTVEpisodeBestVersionSub(sub))
 	if !satisfied {
+		if blocked == "主程序缺集查询失败" {
+			return nil, "主程序缺集查询失败，未命中 L"
+		}
 		return nil, "主程序缺集口径未满足，未命中 L"
 	}
 	scopeTotal := scope.Total
@@ -767,7 +879,7 @@ func clearAllSiteLeases(ctx context.Context, store *TaskStore) {
 }
 
 // evaluateSiteLease determines whether site_total_probe should expand total_episode (returns newTotal > 0 if expanded).
-func evaluateSiteLease(ctx context.Context, store *TaskStore, api HostAPI, sub *SubscribeRecord, mi *MediaInfo, currentTMDBTotal int, cfg Config, now time.Time) (int, string) {
+func evaluateSiteLease(ctx context.Context, store *TaskStore, api HostAPI, sub *SubscribeRecord, mi *MediaInfo, eps []TMDBEpisode, currentTMDBTotal int, cfg Config, now time.Time) (int, string) {
 	if !cfg.SiteTotalProbeEnabled {
 		clearAllSiteLeases(ctx, store)
 		return 0, ""
@@ -801,7 +913,7 @@ func evaluateSiteLease(ctx context.Context, store *TaskStore, api HostAPI, sub *
 	}
 
 	today := todayDate(now)
-	highConfDone := mi != nil && (strings.EqualFold(mi.Status, "Ended") || strings.EqualFold(mi.Status, "Canceled"))
+	highConfDone := hasHighConfidenceTMDBCompletion(mi, sub, eps, today)
 	liveTotal := sub.TotalEpisode
 	if task.LockedTotal > 0 && sub.TotalEpisode == task.LockedTotal && task.OrigTotalEpisode > 0 {
 		liveTotal = task.OrigTotalEpisode
@@ -858,13 +970,9 @@ func evaluateSiteLease(ctx context.Context, store *TaskStore, api HostAPI, sub *
 		if age < siteAppliedMinHours*time.Hour {
 			return appliedTotal, row.Applied.AppliedReason
 		}
-		// 6h <= age < 24h: suppress if library already satisfies appliedTotal
-		probeCopy := *sub
-		probeCopy.TotalEpisode = appliedTotal
-		if api != nil {
-			if ok, _, missing, err := api.CheckMediaExists(ctx, &probeCopy); err == nil && ok && len(missing) == 0 {
-				return 0, ""
-			}
+		// 6h <= age < 24h: suppress if library/download history already satisfies appliedTotal
+		if siteLeaseTargetSatisfied(ctx, api, sub, mi, eps, appliedTotal) {
+			return 0, ""
 		}
 		return appliedTotal, row.Applied.AppliedReason
 	}
@@ -874,7 +982,18 @@ func evaluateSiteLease(ctx context.Context, store *TaskStore, api HostAPI, sub *
 		return 0, ""
 	}
 	siteTotal := row.Snapshot.SiteCandidateTotal
-	if currentTMDBTotal > siteTotal || liveTotal > siteTotal || highConfDone {
+	if currentTMDBTotal > siteTotal {
+		return 0, ""
+	}
+	if liveTotal > siteTotal {
+		return 0, ""
+	}
+	if highConfDone {
+		// Stop using site evidence once TMDB itself confirms completion.
+		_ = store.UpdateSiteEvidence(ctx, func(m map[string]SiteEvidenceRow) bool {
+			delete(m, sid)
+			return true
+		})
 		return 0, ""
 	}
 	if row.Snapshot.Kind != "site_total_ahead" && row.Snapshot.Kind != "site_complete_total" {
@@ -897,8 +1016,59 @@ func evaluateSiteLease(ctx context.Context, store *TaskStore, api HostAPI, sub *
 			return true
 		})
 	}
-	_ = today
 	return siteTotal, row.Snapshot.Reason
+}
+
+// hasHighConfidenceTMDBCompletion mirrors engine/site.py _has_high_confidence_tmdb_completion:
+// Ended/Canceled status or a high-confidence E finale signal within the season scope.
+func hasHighConfidenceTMDBCompletion(mi *MediaInfo, sub *SubscribeRecord, eps []TMDBEpisode, today time.Time) bool {
+	if mi != nil {
+		st := strings.TrimSpace(mi.Status)
+		if strings.EqualFold(st, "Ended") || strings.EqualFold(st, "Canceled") {
+			return true
+		}
+	}
+	if sub == nil {
+		return false
+	}
+	season := subscribeSeason(sub)
+	if season == nil {
+		return false
+	}
+	episodes := eps
+	if len(episodes) == 0 && mi != nil {
+		if s := getTVSeasonInfo(mi, season); s != nil {
+			episodes = s.Episodes
+		}
+	}
+	if len(episodes) == 0 {
+		return false
+	}
+	scope := SeasonScope{
+		TMDBID:         subscribeTMDBID(sub),
+		Season:         season,
+		EpisodeGroupID: subscribeEpisodeGroup(sub),
+		Episodes:       episodes,
+		Total:          len(episodes),
+	}
+	var signalMI *MediaInfo
+	if mi != nil {
+		signalMI = mi
+	}
+	sig := checkESignal(signalMI, scope, today)
+	return sig != nil && sig.Completed && sig.Confidence == ConfidenceHigh
+}
+
+// siteLeaseTargetSatisfied mirrors SiteEpisodesRefreshHandler._lease_target_satisfied:
+// evaluate the leased target total with the subscription's best-version completion contract.
+func siteLeaseTargetSatisfied(ctx context.Context, api HostAPI, sub *SubscribeRecord, mi *MediaInfo, eps []TMDBEpisode, appliedTotal int) bool {
+	if sub == nil || appliedTotal <= 0 || api == nil {
+		return false
+	}
+	snapshot := *sub
+	snapshot.TotalEpisode = appliedTotal
+	satisfied, _ := resolveSubscribeMissing(ctx, api, &snapshot, mi, eps, sub.BestVersion)
+	return satisfied
 }
 
 // ==================== 7. Completion Evidence Pipeline (engine/pipeline.py) ====================
@@ -1008,7 +1178,7 @@ func evaluateCompletionEvidence(
 
 	// Stage L
 	if !targetBlocked {
-		lSig, lBlk := checkLSignal(ctx, api, sub, scope)
+		lSig, lBlk := checkLSignal(ctx, api, sub, scope, mi, scope.Episodes)
 		ev.LocalSignal = lSig
 		if lBlk != "" {
 			ev.LocalBlockedReason = lBlk

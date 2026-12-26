@@ -588,19 +588,33 @@ func pauseReasonLabel(reason string) string {
 }
 
 var (
-	reStripMediaPrefix = regexp.MustCompile(`^(?:电影|电视剧|剧集)\s+`)
-	reStripRelDays     = regexp.MustCompile(`，(?:距今\s+\d+\s+天|已过\s+\d+\s+天|今天)`)
+	reStripMediaPrefix  = regexp.MustCompile(`^(?:电影|电视剧|剧集)\s+`)
+	reStripRelDays      = regexp.MustCompile(`，(?:距今\s+\d+\s+天|已过\s+\d+\s+天|今天)`)
+	reAiringNextEpisode = regexp.MustCompile(`(下一集(?:日期：|\s+)\d{4}-\d{2}-\d{2})`)
 )
 
+// formatPauseResumeDetail mirrors PauseManager._resume_detail: keep the original pause
+// window context where useful and rewrite it as the restored state.
 func formatPauseResumeDetail(reason, detail string) string {
 	s := strings.TrimSpace(detail)
-	if s == "" {
-		return "不再满足暂停条件"
+	switch reason {
+	case PauseReasonPreAir:
+		s = reStripMediaPrefix.ReplaceAllString(s, "")
+		s = reStripRelDays.ReplaceAllString(s, "")
+		if s != "" && strings.Contains(s, "暂未到订阅窗口") {
+			return strings.ReplaceAll(s, "暂未到订阅窗口", "已进入订阅窗口")
+		}
+		return "已进入订阅窗口"
+	case PauseReasonAiringGap:
+		if m := reAiringNextEpisode.FindStringSubmatch(s); len(m) == 2 {
+			return m[1] + "，已进入播出窗口"
+		}
+		return "已进入播出窗口"
+	case PauseReasonAutoUser:
+		return "用户规则暂停已解除"
+	default:
+		return "暂停条件已解除"
 	}
-	s = reStripMediaPrefix.ReplaceAllString(s, "")
-	s = reStripRelDays.ReplaceAllString(s, "")
-	s = strings.ReplaceAll(s, "，暂未到订阅窗口", "，已进入订阅窗口")
-	return strings.TrimSpace(s)
 }
 
 // ==================== 3. AiringPauseChecker (pause/airing.py) ====================
@@ -1260,7 +1274,7 @@ func (p *Plugin) handleMetaCheckSubscription(ctx context.Context, cfg Config, su
 		if cfg.VolatilityEnabled {
 			recordVolatility(ctx, p.store, len(eps), sub, cfg.VolatilityWindowSeconds(), float64(now.Unix()))
 		}
-		if expandedTotal, expandReason := evaluateSiteLease(ctx, p.store, p.api, sub, mi, len(eps), cfg, now); expandedTotal > 0 {
+		if expandedTotal, expandReason := evaluateSiteLease(ctx, p.store, p.api, sub, mi, eps, len(eps), cfg, now); expandedTotal > 0 {
 			if expandedTotal > sub.TotalEpisode && (!hasTask || task.LockedTotal == 0) {
 				if err := p.api.UpdateSubscribe(ctx, sub.ID, map[string]any{"total_episode": expandedTotal}); err == nil {
 					sub.TotalEpisode = expandedTotal

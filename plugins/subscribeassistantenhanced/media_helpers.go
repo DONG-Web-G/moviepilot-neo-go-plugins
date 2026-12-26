@@ -284,11 +284,13 @@ func targetEpisodeRange(sub *SubscribeRecord) []int {
 	if sub == nil {
 		return nil
 	}
-	start := sub.StartEpisode
+	return episodeRangeBetween(sub.StartEpisode, sub.TotalEpisode)
+}
+
+func episodeRangeBetween(start, total int) []int {
 	if start <= 0 {
 		start = 1
 	}
-	total := sub.TotalEpisode
 	if total < start {
 		return nil
 	}
@@ -299,7 +301,42 @@ func targetEpisodeRange(sub *SubscribeRecord) []int {
 	return out
 }
 
-func subscribeDownloadedEpisodes(sub *SubscribeRecord) map[int]bool {
+// resolveEffectiveTotalEpisode mirrors SubscribeChain.__resolve_effective_total_episode:
+// for auto TV subscriptions use the current TMDB season episode count when it exceeds the
+// stale persisted total_episode; manual total episodes always win.
+func resolveEffectiveTotalEpisode(sub *SubscribeRecord, mi *MediaInfo, scopeEpisodes []TMDBEpisode) int {
+	current := 0
+	if sub != nil && sub.TotalEpisode > 0 {
+		current = sub.TotalEpisode
+	}
+	if sub == nil || !isTVSub(sub) || isManualTotalEpisode(sub) {
+		return current
+	}
+	season := subscribeSeason(sub)
+	if season == nil {
+		return current
+	}
+	mediaTotal := len(scopeEpisodes)
+	if mediaTotal == 0 && mi != nil {
+		if s := getTVSeasonInfo(mi, season); s != nil {
+			if len(s.Episodes) > 0 {
+				mediaTotal = len(s.Episodes)
+			} else if s.EpisodeCount > 0 {
+				mediaTotal = s.EpisodeCount
+			}
+		}
+	}
+	if mediaTotal > current {
+		return mediaTotal
+	}
+	return current
+}
+
+// subscribeNoteEpisodes returns episodes recorded by the subscription download history.
+//
+// Upstream keeps this list in subscribe.note; Neo exposes it as completed_episodes and
+// also mirrors it into note["completed_episodes"] for legacy data.
+func subscribeNoteEpisodes(sub *SubscribeRecord) map[int]bool {
 	out := map[int]bool{}
 	if sub == nil {
 		return out
@@ -318,11 +355,63 @@ func subscribeDownloadedEpisodes(sub *SubscribeRecord) map[int]bool {
 			}
 		}
 	}
+	return out
+}
+
+// episodePriorityValueMap mirrors MoviePilot get_episode_priority: it returns the
+// normalized per-episode priority map, falling back to current_priority for every target
+// episode when an episode best-version subscription has no per-episode data yet.
+func episodePriorityValueMap(sub *SubscribeRecord, totalEpisode int) map[int]int {
+	out := map[int]int{}
+	if sub == nil {
+		return out
+	}
+	for k, v := range sub.EpisodePriority {
+		if ep, err := strconv.Atoi(strings.TrimSpace(k)); err == nil && ep > 0 {
+			out[ep] = v
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	if sub.BestVersion && !isFullBestVersionSub(sub) && isTVSub(sub) {
+		start := sub.StartEpisode
+		if start <= 0 {
+			start = 1
+		}
+		total := totalEpisode
+		if total <= 0 {
+			total = sub.TotalEpisode
+		}
+		for ep := start; ep <= total; ep++ {
+			out[ep] = sub.CurrentPriority
+		}
+	}
+	return out
+}
+
+func subscribeDownloadedEpisodes(sub *SubscribeRecord) map[int]bool {
+	out := subscribeNoteEpisodes(sub)
+	if sub == nil {
+		return out
+	}
 	for k, v := range sub.EpisodePriority {
 		if v > 0 {
 			if ep, err := strconv.Atoi(strings.TrimSpace(k)); err == nil && ep > 0 {
 				out[ep] = true
 			}
+		}
+	}
+	return out
+}
+
+// downloadedBestVersionEpisodes mirrors get_downloaded_best_version_episodes: target
+// episodes that already have any downloaded version (note history or priority > 0).
+func downloadedBestVersionEpisodes(sub *SubscribeRecord, totalEpisode int) map[int]bool {
+	out := subscribeNoteEpisodes(sub)
+	for ep, priority := range episodePriorityValueMap(sub, totalEpisode) {
+		if ep > 0 && priority > 0 {
+			out[ep] = true
 		}
 	}
 	return out

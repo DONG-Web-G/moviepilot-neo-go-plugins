@@ -337,8 +337,9 @@ func checkObservation(ctx context.Context, store *TaskStore, sub *SubscribeRecor
 			reset = true
 		} else if sameObservationFamily(rec, snap) {
 			reset = false
-		} else if rec.ObservationKind == ObsLowI && snap.ObservationKind == ObsLowI {
-			// I-family switching inherits observation timer
+		} else if rec.ObservationKind == ObsLowI && snap.ObservationKind == ObsLowI &&
+			(rec.TotalEpisode == 0 || snap.TotalEpisode == 0 || rec.TotalEpisode == snap.TotalEpisode) {
+			// I-family switching inherits observation timer when the target total is unchanged
 			reset = false
 		} else {
 			reset = true

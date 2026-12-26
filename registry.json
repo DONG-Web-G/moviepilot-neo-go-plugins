@@ -136,7 +136,7 @@
     {
       "id": "SubscribeAssistantEnhanced",
       "name": "订阅助手（增强版）",
-      "version": "0.9.6",
+      "version": "0.9.7",
       "api_version": 1,
       "runtime": "binary",
       "description": "多场景管理订阅，实现订阅全生命周期管理：覆盖订阅待定、自动暂停、暂停低频补搜、无下载处理、下载超时/Tracker/手动删种与补搜、跳过近期删除、自动洗版与分集转全集、整理记录两阶段清理、完结守卫多信号引擎、站点集数探测、完成前观察、完成后增集自动纠错、识别增强及远程切换状态。",
@@ -145,8 +145,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz",
-          "size": 3693986,
-          "sha256": "f8380a836615df407fd3f9f650593d8ca593dd4795fcd2be0b88b7c749104539"
+          "size": 3698906,
+          "sha256": "9f849c3eb96a65ca3e91ab1209d0ad0349e772cdf11d65c4be1738b3484905ba"
         }
       },
       "permissions": [
