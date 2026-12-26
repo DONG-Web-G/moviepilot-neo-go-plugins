@@ -357,7 +357,7 @@ func cardCSS(cfg Config, layout string, hasPicture bool, markup string, actions 
 	hasDetails := strings.Contains(markup, "<details")
 	hasAnchor := strings.Contains(markup, "<a ")
 	if hasTable {
-		b.WriteString("table{border-collapse:collapse;width:100%;margin:.4em 0;font-size:.95em}th,td{border:1px solid #d0d7de;padding:.3em .55em;text-align:left;vertical-align:top}th{background:#f6f8fa;font-weight:600;width:28%}")
+		b.WriteString("table{border-collapse:separate;border-spacing:0;width:100%;margin:.45em 0;font-size:.92em;border:1px solid rgba(128,128,128,.35);border-radius:.5em;overflow:hidden}th,td{padding:.42em .6em;text-align:left;vertical-align:top;border-bottom:1px solid rgba(128,128,128,.25);border-right:1px solid rgba(128,128,128,.25)}tr td:last-child,tr th:last-child{border-right:0}tr:last-child th,tr:last-child td{border-bottom:0}th{background:rgba(128,128,128,.12);font-weight:600;width:26%;white-space:nowrap}td{line-height:1.5}")
 	}
 	if containsAny(markup, "<p", "<ul", "<ol", "<pre", "<h1", "<h2", "<h3", "<h4", "<details", "<li") {
 		b.WriteString("p,ul,ol,pre,h1,h2,h3,h4,details{margin:.3em 0}ul,ol{padding-left:1.3em}h1,h2,h3,h4{font-size:1.05em}")

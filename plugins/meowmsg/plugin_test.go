@@ -558,11 +558,11 @@ func TestConfigActions(t *testing.T) {
 		}
 		var body map[string]any
 		_ = json.Unmarshal([]byte(req.Body), &body)
-		if body["title"] != "MeoW 通知测试 · Neo" || body["category"] != "插件" {
+		if body["title"] != "MeoW 通知测试" || body["category"] != "插件" {
 			t.Fatalf("测试卡片标题/分类异常: %v", body)
 		}
 		msg, _ := body["msg"].(string)
-		if !strings.Contains(msg, "<table>") || !strings.Contains(msg, "<th>状态</th><td>已连接 MeoW 推送服务</td>") || !strings.Contains(msg, "查看示例文件名") || !strings.Contains(msg, "<details") {
+		if !strings.Contains(msg, "<table>") || !strings.Contains(msg, "<th>状态</th><td>推送服务连接正常</td>") || !strings.Contains(msg, "查看示例文件名") || !strings.Contains(msg, "<details") {
 			t.Fatalf("测试卡片应包含字段表格与折叠详情: %s", msg)
 		}
 		h, st, _, _ := p.store.Snapshot()

@@ -216,7 +216,7 @@ func TestRealHostClientBridgeFlow(t *testing.T) {
 	if err := json.Unmarshal([]byte(fr.Body), &payload); err != nil {
 		t.Fatalf("请求体不是合法 JSON: %v", err)
 	}
-	if payload["title"] != "MeoW 通知测试 · Neo" || payload["category"] != "插件" {
+	if payload["title"] != "MeoW 通知测试" || payload["category"] != "插件" {
 		t.Fatalf("测试卡片载荷异常: %v", payload)
 	}
 

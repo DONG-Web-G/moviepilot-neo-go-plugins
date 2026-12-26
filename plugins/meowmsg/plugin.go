@@ -519,24 +519,21 @@ func (p *Plugin) saveConfig(ctx context.Context, body []byte) *pluginsdk.ActionR
 
 // testInput 构造测试卡片：字段表格 + 折叠详情 + 纯文本回退，用于验证锁屏摘要、表格与降级。
 func testInput(cfg Config, now time.Time) RenderInput {
-	hostName := "Neo"
 	pairs := [][2]string{
-		{"状态", "已连接 MeoW 推送服务"},
-		{"昵称", cfg.Nickname},
-		{"服务器", cfg.Server},
+		{"状态", "推送服务连接正常"},
+		{"通知类型", "整理入库"},
+		{"媒体", "示例电影（2026）"},
+		{"季集", "S01E01"},
 		{"时间", now.Format(timeLayout)},
-		{"排版", strategyLabel(cfg)},
-		{"宽度", fmt.Sprintf("富文本 %d%% · 校准宽度 %d", cfg.RichWidth, cfg.CardWidth)},
-		{"提示", "此卡片用于检查标题、字段表格与折叠详情"},
 	}
 	lines := make([]string, 0, len(pairs))
 	for _, kv := range pairs {
 		lines = append(lines, kv[0]+"："+kv[1])
 	}
-	rich := "<p><b>MeoW 图文排版测试</b></p>" + renderFieldTable(pairs) +
+	rich := "<h4>MeoW 通知模板示例</h4>" + renderFieldTable(pairs) +
 		`<details><summary>查看示例文件名</summary><p>MoviePilot.S01E01.2160p.WEB-DL.H265.mkv</p></details>`
 	return RenderInput{
-		Title:       "MeoW 通知测试 · " + hostName,
+		Title:       "MeoW 通知测试",
 		Text:        strings.Join(lines, "\n"),
 		RichMessage: rich,
 		RichFormat:  "html",
