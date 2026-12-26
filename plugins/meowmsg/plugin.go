@@ -19,7 +19,7 @@ import (
 const (
 	manifestID  = "MeowMsg"
 	pluginTitle = "MeoW消息通知"
-	pluginVer   = "1.0.12"
+	pluginVer   = "1.0.14"
 )
 
 // hostAPI 是本插件实际使用的 HostClient 能力子集；*pluginsdk.HostClient 天然实现该接口。
@@ -500,13 +500,17 @@ func (p *Plugin) saveConfig(ctx context.Context, body []byte) *pluginsdk.ActionR
 
 	msg := "配置已保存"
 	if wantTest {
+		msg = "配置已保存；测试开关已自动复位"
+	}
+	if wantTest {
 		if ok, reason := p.checkReadyPush(cfg); !ok {
 			msg += "；未发送测试通知：" + reason
 		} else {
 			card := buildCard(cfg, testInput(cfg, p.now()))
 			out := p.deliverCard(ctx, cfg, card, true)
 			if !out.OK {
-				return pluginsdk.Fail("配置已保存，但测试通知未送达："+out.Message(), out)
+				// 测试失败时也返回已复位后的配置快照，避免前端开关停留在 true。
+				return pluginsdk.Fail("配置已保存，但测试通知未送达："+out.Message(), cfg.ToMap())
 			}
 			msg += "；测试通知：" + out.Message()
 		}
