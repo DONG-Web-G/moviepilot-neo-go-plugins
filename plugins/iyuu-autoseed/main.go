@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	pluginVersion = "1.0.19"
+	pluginVersion = "1.0.20"
 	iyuuBaseURL   = "https://2025.iyuu.cn"
 	iyuuVersion   = "8.2.0"
 	kvHistoryKey  = "history"
@@ -39,6 +39,7 @@ const (
 	kvErrKey      = "reseed_error_hashes"      // 临时失败缓存（可重试）
 	kvPermErrKey  = "reseed_perm_error_hashes" // 永久失败缓存（种子不存在等，不再重试）
 	kvRateKey     = "site_rate_times"          // 单站取种限频：各站最近 24h 取种时间戳
+	kvRecheckKey  = "recheck_state"            // 待校验队列与已补发记录（重启后继续自动开始）
 	maxHistory    = 200
 	maxDoneSet    = 10000 // 已辅种缓存上限，避免 KV 无限膨胀
 	maxErrCache   = 2000  // 失败缓存上限
@@ -87,6 +88,13 @@ type HistoryItem struct {
 	Torrent  string `json:"torrent"`
 	InfoHash string `json:"info_hash"`
 	Status   string `json:"status"`
+}
+
+// recheckState 持久化待校验队列：宿主重启/插件更新后仍能在校验完成时自动开始做种。
+// Owners 的键集合即待校验 hash；Auto 记录已补发过 qBittorrent recheck 的 hash。
+type recheckState struct {
+	Owners map[string]string `json:"owners,omitempty"`
+	Auto   map[string]bool   `json:"auto,omitempty"`
 }
 
 type Plugin struct {
@@ -175,6 +183,42 @@ func (p *Plugin) Manifest() pluginsdk.Manifest {
 	}
 }
 
+// configTextIfPresent 仅当配置键显式存在时更新文本值，保证声明式分组保存/API 局部提交
+// 不会把未提交的字段重置为空或默认值；显式传空串仍可清空可清空字段。
+func configTextIfPresent(m map[string]any, key, current string) string {
+	if m == nil {
+		return current
+	}
+	if _, ok := m[key]; !ok {
+		return current
+	}
+	return strings.TrimSpace(webui.AsString(m, key, current))
+}
+
+func configTextOrIfPresent(m map[string]any, key, current, fallbackIfEmpty string) string {
+	if m == nil {
+		return current
+	}
+	if _, ok := m[key]; !ok {
+		return current
+	}
+	v := strings.TrimSpace(webui.AsString(m, key, ""))
+	if v == "" {
+		return fallbackIfEmpty
+	}
+	return v
+}
+
+func configCSVIfPresent(m map[string]any, key, current string) string {
+	if m == nil {
+		return current
+	}
+	if _, ok := m[key]; !ok {
+		return current
+	}
+	return csvNorm(webui.AsString(m, key, ""))
+}
+
 func (p *Plugin) applyConfigMap(m map[string]any) {
 	if m == nil {
 		return
@@ -183,26 +227,26 @@ func (p *Plugin) applyConfigMap(m map[string]any) {
 	def := NewPlugin().cfg
 	p.cfg.Enabled = webui.AsBool(m, "enabled", p.cfg.Enabled)
 	p.cfg.Notify = webui.AsBool(m, "notify", p.cfg.Notify)
-	p.cfg.Cron = nonEmptyOr(strings.TrimSpace(webui.AsString(m, "cron", "")), def.Cron)
-	p.cfg.Token = strings.TrimSpace(webui.AsString(m, "token", p.cfg.Token))
+	p.cfg.Cron = configTextOrIfPresent(m, "cron", p.cfg.Cron, def.Cron)
+	p.cfg.Token = configTextIfPresent(m, "token", p.cfg.Token)
 	p.cfg.SkipVerify = webui.AsBool(m, "skipverify", p.cfg.SkipVerify)
 	p.cfg.AutoStart = webui.AsBool(m, "auto_start", p.cfg.AutoStart)
 	p.cfg.ReuseSavePath = webui.AsBool(m, "reuse_save_path", p.cfg.ReuseSavePath)
 	p.cfg.AddHostToTag = webui.AsBool(m, "addhosttotag", p.cfg.AddHostToTag)
-	p.cfg.LabelsAfterSeed = nonEmptyOr(strings.TrimSpace(webui.AsString(m, "labelsafterseed", "")), def.LabelsAfterSeed)
-	p.cfg.NoLabels = strings.TrimSpace(webui.AsString(m, "nolabels", ""))
-	p.cfg.NoPaths = strings.TrimSpace(webui.AsString(m, "nopaths", ""))
-	p.cfg.Size = strings.TrimSpace(webui.AsString(m, "size", ""))
+	p.cfg.LabelsAfterSeed = configTextOrIfPresent(m, "labelsafterseed", p.cfg.LabelsAfterSeed, def.LabelsAfterSeed)
+	p.cfg.NoLabels = configTextIfPresent(m, "nolabels", p.cfg.NoLabels)
+	p.cfg.NoPaths = configTextIfPresent(m, "nopaths", p.cfg.NoPaths)
+	p.cfg.Size = configTextIfPresent(m, "size", p.cfg.Size)
 	p.cfg.ClearCache = webui.AsBool(m, "clearcache", p.cfg.ClearCache)
 	p.cfg.OnlyOnce = webui.AsBool(m, "onlyonce", p.cfg.OnlyOnce)
 	p.cfg.DeleteMissing = webui.AsBool(m, "delete_missing_seeds", p.cfg.DeleteMissing)
-	p.cfg.MissingProtect = nonEmptyOr(strings.TrimSpace(webui.AsString(m, "missing_protect_hours", "")), def.MissingProtect)
-	p.cfg.SeparateDown = csvNorm(webui.AsString(m, "separate_downloader", ""))
-	p.cfg.SiteRateLimit = strings.TrimSpace(webui.AsString(m, "site_rate_limit", ""))
-	p.cfg.CategoryAfter = strings.TrimSpace(webui.AsString(m, "categoryafterseed", ""))
+	p.cfg.MissingProtect = configTextOrIfPresent(m, "missing_protect_hours", p.cfg.MissingProtect, def.MissingProtect)
+	p.cfg.SeparateDown = configCSVIfPresent(m, "separate_downloader", p.cfg.SeparateDown)
+	p.cfg.SiteRateLimit = configTextIfPresent(m, "site_rate_limit", p.cfg.SiteRateLimit)
+	p.cfg.CategoryAfter = configTextIfPresent(m, "categoryafterseed", p.cfg.CategoryAfter)
 	p.cfg.CategoryReuse = webui.AsBool(m, "category_reuse", p.cfg.CategoryReuse)
-	p.cfg.HostDownloaders = csvNorm(webui.AsString(m, "host_downloaders", ""))
-	p.cfg.HostSites = csvNorm(webui.AsString(m, "host_sites", ""))
+	p.cfg.HostDownloaders = configCSVIfPresent(m, "host_downloaders", p.cfg.HostDownloaders)
+	p.cfg.HostSites = configCSVIfPresent(m, "host_sites", p.cfg.HostSites)
 	// 隐藏的旧版兼容配置：仅当请求中显式携带时才更新，避免前端保存配置时把旧值清空。
 	if _, ok := m["cookiecloud_url"]; ok {
 		p.cfg.CookieCloudURL = nonEmptyOr(strings.TrimSpace(webui.AsString(m, "cookiecloud_url", "")), def.CookieCloudURL)
@@ -249,6 +293,17 @@ func (p *Plugin) configMapLocked() map[string]any {
 	}
 }
 
+// publicConfigMapLocked 返回可下发给前端/动作响应的配置副本：保留可见字段（含 Token 密码框回显），
+// 隐藏的旧版 CookieCloud/Passkey 凭据不出现在 iframe state 或 /config 动作响应中。
+func (p *Plugin) publicConfigMapLocked() map[string]any {
+	m := p.configMapLocked()
+	delete(m, "cookiecloud_url")
+	delete(m, "cookiecloud_uuid")
+	delete(m, "cookiecloud_password")
+	delete(m, "site_passkeys")
+	return m
+}
+
 func (p *Plugin) cronJobsLocked() []pluginsdk.CronJobSpec {
 	// 对齐 V3 get_state：启用、执行周期与 Token 均配置后才注册定时任务。
 	if !p.cfg.Enabled || strings.TrimSpace(p.cfg.Cron) == "" || strings.TrimSpace(p.cfg.Token) == "" {
@@ -271,6 +326,9 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 	if host != nil {
 		var saved []HistoryItem
 		if found, err := host.KVGet(ctx, kvHistoryKey, &saved); err == nil && found {
+			if len(saved) > maxHistory {
+				saved = saved[:maxHistory]
+			}
 			p.mu.Lock()
 			p.history = saved
 			p.mu.Unlock()
@@ -294,6 +352,33 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 			p.mu.Lock()
 			p.permErrSet = permCache
 			trimBoolSet(p.permErrSet, maxErrCache)
+			p.mu.Unlock()
+		}
+		var rq recheckState
+		if found, err := host.KVGet(ctx, kvRecheckKey, &rq); err == nil && found {
+			p.mu.Lock()
+			if p.recheckSet == nil {
+				p.recheckSet = map[string]bool{}
+			}
+			if p.recheckOwner == nil {
+				p.recheckOwner = map[string]string{}
+			}
+			if p.autoRechecked == nil {
+				p.autoRechecked = map[string]bool{}
+			}
+			for h, owner := range rq.Owners {
+				hash := strings.ToLower(strings.TrimSpace(h))
+				if hash == "" {
+					continue
+				}
+				p.recheckSet[hash] = true
+				p.recheckOwner[hash] = owner
+			}
+			for h, v := range rq.Auto {
+				if hash := strings.ToLower(strings.TrimSpace(h)); hash != "" {
+					p.autoRechecked[hash] = v
+				}
+			}
 			p.mu.Unlock()
 		}
 	}
@@ -351,16 +436,18 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 				return pluginsdk.Fail("保存配置失败: " + err.Error())
 			}
 			p.mu.RLock()
-			m := p.configMapLocked()
+			m := p.publicConfigMapLocked()
 			p.mu.RUnlock()
 			return pluginsdk.OK(m, "配置已保存并生效")
 		}
 		p.mu.RLock()
-		m := p.configMapLocked()
+		m := p.publicConfigMapLocked()
 		p.mu.RUnlock()
 		return pluginsdk.OK(m)
 	case "/clear":
-		p.clearHistory(ctx)
+		if err := p.clearHistory(ctx); err != nil {
+			return pluginsdk.Fail("清空运行记录失败: " + err.Error())
+		}
 		return pluginsdk.OK(nil, "已清空运行记录")
 	case "/recheck":
 		if err := p.checkRecheck(ctx); err != nil {
@@ -427,8 +514,17 @@ func (p *Plugin) ServeProxyHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		webui.WriteOK(w, map[string]any{"message": msg}, msg)
 	case clean == "/clear" && r.Method == http.MethodPost:
-		p.clearHistory(r.Context())
+		if err := p.clearHistory(r.Context()); err != nil {
+			webui.WriteErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
 		webui.WriteOK(w, nil, "已清空历史")
+	case clean == "/recheck" && r.Method == http.MethodPost:
+		if err := p.checkRecheck(r.Context()); err != nil {
+			webui.WriteErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		webui.WriteOK(w, nil, "已检查待校验任务")
 	case clean == "/diag" && (r.Method == http.MethodGet || r.Method == http.MethodPost):
 		info, derr := p.collectDiag(r.Context())
 		if derr != nil {
@@ -441,7 +537,7 @@ func (p *Plugin) ServeProxyHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (p *Plugin) clearHistory(ctx context.Context) {
+func (p *Plugin) clearHistory(ctx context.Context) error {
 	// 仅清空展示用运行记录；成功/失败缓存与待校验队列由「清除缓存后运行」或各自流程管理，
 	// 避免用户点击“清空记录”后意外重置辅种缓存导致重复查询/重复辅种。
 	p.runMu.Lock()
@@ -453,8 +549,11 @@ func (p *Plugin) clearHistory(ctx context.Context) {
 	host := p.host
 	p.mu.Unlock()
 	if host != nil {
-		_ = host.KVSet(ctx, kvHistoryKey, []HistoryItem{})
+		if err := host.KVSet(ctx, kvHistoryKey, []HistoryItem{}); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 func (p *Plugin) UISchema(ctx context.Context) (*pluginsdk.UISchema, error) {
@@ -468,12 +567,8 @@ func (p *Plugin) serveState(w http.ResponseWriter, r *http.Request) {
 func (p *Plugin) buildPanelState(ctx context.Context) webui.PanelState {
 	p.mu.RLock()
 	cfg := p.cfg
-	cfgMap := p.configMapLocked()
 	// 隐藏的旧版兼容凭据不下发给前端（前端也不编辑这些键，保存时后端会保留原值）。
-	delete(cfgMap, "cookiecloud_url")
-	delete(cfgMap, "cookiecloud_uuid")
-	delete(cfgMap, "cookiecloud_password")
-	delete(cfgMap, "site_passkeys")
+	cfgMap := p.publicConfigMapLocked()
 	host := p.host
 	hist := append([]HistoryItem(nil), p.history...)
 	cacheCnt := len(p.doneSet)
@@ -948,7 +1043,10 @@ func anyToInt64(v any) int64 {
 }
 
 // hostTorrentFromMap 将宿主下载器快照中的 torrent map 转成内部 Torrent 结构。
-// 宿主快照的 progress 为 0-100 百分比，这里统一归一化为 0-1。
+// 宿主快照的 progress 固定为 0-100 百分比（见 Neo pluginDownloaderAdapter），必须无条件除以 100；
+// 不能再按 >1 猜测比例，否则 0.5%/1% 会被误判为 50%/100% 已完成种子。
+// 同时优先使用 raw_state（qBittorrent checkingUP/pausedUP/error/missingFiles 等原始状态），
+// 宿主归一化后的 state 会丢失 checking/error 语义。
 func hostTorrentFromMap(m map[string]any) (downloader.Torrent, bool) {
 	if m == nil {
 		return downloader.Torrent{}, false
@@ -957,15 +1055,16 @@ func hostTorrentFromMap(m map[string]any) (downloader.Torrent, bool) {
 	if hash == "" {
 		return downloader.Torrent{}, false
 	}
-	progress := anyToFloat(m["progress"])
-	if progress > 1.0001 {
-		progress /= 100
-	}
+	progress := anyToFloat(m["progress"]) / 100
 	if progress < 0 {
 		progress = 0
 	}
 	if progress > 1 {
 		progress = 1
+	}
+	state := strings.ToLower(strings.TrimSpace(anyToString(m["raw_state"])))
+	if state == "" {
+		state = strings.ToLower(strings.TrimSpace(anyToString(m["state"])))
 	}
 	t := downloader.Torrent{
 		Hash:        hash,
@@ -975,7 +1074,7 @@ func hostTorrentFromMap(m map[string]any) (downloader.Torrent, bool) {
 		Category:    anyToString(m["category"]),
 		Size:        anyToInt64(m["size"]),
 		Progress:    progress,
-		State:       strings.ToLower(strings.TrimSpace(anyToString(m["state"]))),
+		State:       state,
 		AddedOn:     anyToInt64(m["added_on"]),
 	}
 	switch tv := m["tags"].(type) {
@@ -1432,6 +1531,12 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 				continue
 			}
 			if tr.Progress < 0.999 {
+				continue
+			}
+			// 校验中/错误/文件缺失的种子不算已完成做种来源，避免把未校验完成的任务送去辅种查询。
+			lowState := strings.ToLower(strings.TrimSpace(tr.State))
+			if strings.Contains(lowState, "check") || strings.Contains(lowState, "verif") ||
+				strings.Contains(lowState, "error") || strings.Contains(lowState, "missing") {
 				continue
 			}
 			skip := false
@@ -2771,12 +2876,24 @@ func (p *Plugin) flushCaches(ctx context.Context) error {
 	for k, v := range p.permErrSet {
 		permerrs[k] = v
 	}
+	recheckSnap := recheckState{Owners: map[string]string{}, Auto: map[string]bool{}}
+	for h, owner := range p.recheckOwner {
+		recheckSnap.Owners[h] = owner
+	}
+	for h := range p.recheckSet {
+		if _, ok := recheckSnap.Owners[h]; !ok {
+			recheckSnap.Owners[h] = ""
+		}
+	}
+	for h, v := range p.autoRechecked {
+		recheckSnap.Auto[h] = v
+	}
 	host := p.host
 	p.mu.RUnlock()
 	if host == nil {
 		return nil
 	}
-	// 四个键尽力全部写入，返回首个错误，避免前一个失败导致后续缓存不落盘。
+	// 五个键尽力全部写入，返回首个错误，避免前一个失败导致后续缓存不落盘。
 	var firstErr error
 	for _, kv := range []struct {
 		key string
@@ -2786,12 +2903,35 @@ func (p *Plugin) flushCaches(ctx context.Context) error {
 		{kvCacheKey, done},
 		{kvErrKey, errs},
 		{kvPermErrKey, permerrs},
+		{kvRecheckKey, recheckSnap},
 	} {
 		if err := host.KVSet(ctx, kv.key, kv.val); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
 	return firstErr
+}
+
+// persistRecheckState 将待校验队列与补发去重状态单独落盘（checkRecheck 定时任务使用）。
+func (p *Plugin) persistRecheckState(ctx context.Context) {
+	p.mu.RLock()
+	snap := recheckState{Owners: map[string]string{}, Auto: map[string]bool{}}
+	for h, owner := range p.recheckOwner {
+		snap.Owners[h] = owner
+	}
+	for h := range p.recheckSet {
+		if _, ok := snap.Owners[h]; !ok {
+			snap.Owners[h] = ""
+		}
+	}
+	for h, v := range p.autoRechecked {
+		snap.Auto[h] = v
+	}
+	host := p.host
+	p.mu.RUnlock()
+	if host != nil {
+		_ = host.KVSet(ctx, kvRecheckKey, snap)
+	}
 }
 
 // checkRecheck 对齐 V3 check_recheck（支持宿主多下载器）：
@@ -2823,6 +2963,8 @@ func (p *Plugin) checkRecheck(ctx context.Context) error {
 	if len(recheck) == 0 {
 		return nil
 	}
+	// 队列发生任何移除/补发后都落盘，保证宿主重启后校验完成仍能自动开始。
+	defer p.persistRecheckState(context.WithoutCancel(ctx))
 
 	targets, err := p.resolveTargets(ctx, host)
 	if err != nil {
@@ -2907,10 +3049,11 @@ func (p *Plugin) checkRecheck(ctx context.Context) error {
 		state := strings.ToLower(strings.TrimSpace(tr.State))
 		paused := isPausedTorrentState(state)
 		checking := strings.Contains(state, "check") || strings.Contains(state, "verif")
+		errorState := strings.Contains(state, "error") || strings.Contains(state, "missing")
 		// 已在运行且进度完成（或正在做种）的种子无需继续保留待校验任务，避免集合无限增长；
-		// 正在校验（checking）即使进度接近 100% 也不能移除，否则校验完成转暂停后不会被自动开始。
+		// 正在校验（checking）或错误/文件缺失状态即使进度接近 100% 也不能当作已开始做种移除。
 		if tr.Progress >= 0.999 && !paused {
-			if checking {
+			if checking || errorState {
 				continue
 			}
 			removeFromRecheck(h)

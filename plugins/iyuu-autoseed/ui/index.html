@@ -244,16 +244,20 @@ tbody tr:hover td { background: var(--hover); }
     }
   }
 
-  var lastSentHeight = 0;
+  var lastSentHeight = 0, lastSentAt = 0;
   function notifyResize() {
     // 用内容包裹层高度而不是文档 scrollHeight：后者至少等于 iframe 视口高度，
-    // 会被宿主回写高度后不断 +16 形成递增循环，导致页面下方出现无限可滚动的空白。
+    // 会被宿主回写高度后不断形成递增循环，导致页面下方出现无限可滚动的空白。
     var wrapEl = document.querySelector('.wrap');
     if (!wrapEl) return;
     var h = Math.ceil(wrapEl.getBoundingClientRect().height + 30);
     if (h < 320) h = 320;
-    if (Math.abs(h - lastSentHeight) < 2) return;
+    var applied = Math.round(window.innerHeight || 0);
+    var now = Date.now();
+    if (Math.abs(h - applied) < 2) return; // 宿主已按目标高度显示
+    if (h === lastSentHeight && now - lastSentAt < 2000) return; // 同一目标最多每 2s 重试一次
     lastSentHeight = h;
+    lastSentAt = now;
     window.parent.postMessage({ channel: 'mp-plugin-bridge', version: 1, type: 'resize', height: h }, '*');
   }
 
@@ -498,7 +502,7 @@ tbody tr:hover td { background: var(--hover); }
       return wrap;
     }
 
-    if (f.type === 'multiselect') {
+    if (f.type === 'multiselect' || f.type === 'select') {
       wrap.appendChild(buildMultiselect(f));
       if (f.hint) { var hm = document.createElement('div'); hm.className = 'hint'; hm.textContent = f.hint; wrap.appendChild(hm); }
       return wrap;
@@ -675,6 +679,7 @@ tbody tr:hover td { background: var(--hover); }
       return load();
     }).catch(function (e) {
       showToast('执行失败: ' + e.message, true);
+      return load();
     }).finally(function () {
       btn.disabled = false; btn.textContent = '立即执行';
     });
@@ -688,6 +693,11 @@ tbody tr:hover td { background: var(--hover); }
   });
 
   window.addEventListener('resize', function () { setTimeout(notifyResize, 60); });
+  window.addEventListener('pageshow', function () { setTimeout(notifyResize, 30); });
+  window.addEventListener('focus', function () { setTimeout(notifyResize, 30); });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) setTimeout(notifyResize, 30); });
+  // 兜底对账：宿主漏收 resize 消息或 SPA 重挂载把 iframe 高度打回初始值时自动纠正。
+  setInterval(function () { if (!document.hidden) notifyResize(); }, 1000);
   if (typeof ResizeObserver === 'function') {
     try {
       var wrapForObs = document.querySelector('.wrap');

@@ -247,13 +247,32 @@ func TestHostTorrentFromMap(t *testing.T) {
 	if tr.Size != 2048 || tr.SavePath != "/downloads/movies" {
 		t.Errorf("unexpected fields: %+v", tr)
 	}
-	// 0-1 比例值不应被二次缩放
+	// 宿主快照 progress 固定为 0-100 百分比：0.5 表示 0.5%，不能按 >1 启发式误判为 50%。
 	half, _ := hostTorrentFromMap(map[string]any{"hash": "x", "progress": 0.5})
-	if half.Progress != 0.5 {
-		t.Errorf("ratio progress got %v", half.Progress)
+	if half.Progress != 0.005 {
+		t.Errorf("percent progress got %v, want 0.005", half.Progress)
+	}
+	one, _ := hostTorrentFromMap(map[string]any{"hash": "y", "progress": 1.0})
+	if one.Progress != 0.01 {
+		t.Errorf("1%% progress got %v, want 0.01", one.Progress)
 	}
 	if _, ok := hostTorrentFromMap(map[string]any{"name": "no hash"}); ok {
 		t.Error("missing hash should be rejected")
+	}
+}
+
+func TestHostTorrentFromMapPrefersRawState(t *testing.T) {
+	tr, ok := hostTorrentFromMap(map[string]any{
+		"hash":      "abc",
+		"progress":  float64(100),
+		"state":     "seeding",
+		"raw_state": "checkingUP",
+	})
+	if !ok {
+		t.Fatal("expected torrent")
+	}
+	if tr.State != "checkingup" {
+		t.Fatalf("raw_state must win over normalized state, got %q", tr.State)
 	}
 }
 
@@ -551,6 +570,61 @@ func TestApplyConfigPreservesHiddenLegacy(t *testing.T) {
 	p.applyConfigMap(map[string]any{"site_passkeys": "", "cookiecloud_uuid": ""})
 	if p.cfg.SitePasskeys != "" || p.cfg.CookieCloudUUID != "" {
 		t.Errorf("explicit clear failed: %+v", p.cfg)
+	}
+}
+
+func TestApplyConfigPartialPreservesOtherFields(t *testing.T) {
+	p := NewPlugin()
+	p.applyConfigMap(map[string]any{
+		"cron":                "5 3 * * *",
+		"labelsafterseed":     "A,B",
+		"host_downloaders":    []any{"tr"},
+		"host_sites":          []any{"1", "3"},
+		"separate_downloader": []any{"qb"},
+		"nolabels":            "保留标签",
+		"nopaths":             "/skip",
+		"size":                "10",
+		"site_rate_limit":     "1 2 3 4",
+		"categoryafterseed":   "辅种",
+	})
+	// 仅保存 enabled 的局部提交不得清空未提交字段或回退默认值。
+	p.applyConfigMap(map[string]any{"enabled": true})
+	if p.cfg.Cron != "5 3 * * *" || p.cfg.LabelsAfterSeed != "A,B" || p.cfg.HostDownloaders != "tr" ||
+		p.cfg.HostSites != "1,3" || p.cfg.SeparateDown != "qb" || p.cfg.NoLabels != "保留标签" ||
+		p.cfg.NoPaths != "/skip" || p.cfg.Size != "10" || p.cfg.SiteRateLimit != "1 2 3 4" ||
+		p.cfg.CategoryAfter != "辅种" {
+		t.Fatalf("partial config save reset fields: %+v", p.cfg)
+	}
+	// 显式空数组/空串仍应清空对应字段。
+	p.applyConfigMap(map[string]any{"host_downloaders": []any{}, "nolabels": ""})
+	if p.cfg.HostDownloaders != "" || p.cfg.NoLabels != "" {
+		t.Fatalf("explicit clear failed: %+v", p.cfg)
+	}
+}
+
+func TestPublicConfigMapHidesLegacySecrets(t *testing.T) {
+	p := NewPlugin()
+	p.applyConfigMap(map[string]any{
+		"token":                "iyuu-token",
+		"cookiecloud_url":      "http://cc",
+		"cookiecloud_uuid":     "uuid",
+		"cookiecloud_password": "secret",
+		"site_passkeys":        "a.com|pk",
+	})
+	p.mu.RLock()
+	pub := p.publicConfigMapLocked()
+	full := p.configMapLocked()
+	p.mu.RUnlock()
+	if pub["token"] != "iyuu-token" {
+		t.Fatal("visible token should remain in public config")
+	}
+	for _, k := range []string{"cookiecloud_url", "cookiecloud_uuid", "cookiecloud_password", "site_passkeys"} {
+		if _, ok := pub[k]; ok {
+			t.Errorf("public config leaked %s", k)
+		}
+		if _, ok := full[k]; !ok {
+			t.Errorf("full config lost %s", k)
+		}
 	}
 }
 

@@ -154,12 +154,12 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
     <div id="form"></div>
   </div>
   <div class="foot">
+    <button id="btn-clear" class="btn ghost" type="button" style="margin-right:auto">清空记录</button>
     <button id="btn-cancel" class="btn ghost" type="button">取消</button>
     <button id="btn-save" class="btn primary" type="button">保存</button>
   </div>
 </div>
 <div id="toast" class="toast"></div>
-<script src="./plugin_bridge.js"></script>
 <script>
 (function () {
   'use strict';
@@ -206,14 +206,18 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
     }
   }
 
-  var lastSentHeight = 0;
+  var lastSentHeight = 0, lastSentAt = 0;
   function notifyResize() {
     var w = document.getElementById('wrap');
     if (!w) return;
     var h = Math.ceil(w.getBoundingClientRect().height + 12);
     if (h < 360) h = 360;
-    if (Math.abs(h - lastSentHeight) < 2) return;
+    var applied = Math.round(window.innerHeight || 0);
+    var now = Date.now();
+    if (Math.abs(h - applied) < 2) return; // 宿主已按目标高度显示
+    if (h === lastSentHeight && now - lastSentAt < 2000) return; // 同一目标最多每 2s 重试一次
     lastSentHeight = h;
+    lastSentAt = now;
     window.parent.postMessage({ channel: 'mp-plugin-bridge', version: 1, type: 'resize', height: h }, '*');
   }
 
@@ -531,10 +535,26 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
 
   document.getElementById('btn-close').addEventListener('click', function () {
     document.querySelectorAll('.ms.open').forEach(function (o) { o.classList.remove('open'); });
+    callBridge('navigate', { to: '/plugins' }, 3000).catch(function () {
+      try { window.history.back(); } catch (e) {}
+    });
   });
 
   document.getElementById('btn-cancel').addEventListener('click', function () {
     load().then(function () { showToast('已还原为已保存配置'); });
+  });
+
+  document.getElementById('btn-clear').addEventListener('click', function () {
+    var btn = this;
+    btn.disabled = true;
+    api('/clear', 'POST', {}, 60000).then(function () {
+      showToast('已清空记录');
+      return load();
+    }).catch(function (e) {
+      showToast('清空失败: ' + e.message, true);
+    }).finally(function () {
+      btn.disabled = false;
+    });
   });
 
   document.getElementById('btn-save').addEventListener('click', function () {
@@ -553,6 +573,11 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
   });
 
   window.addEventListener('resize', function () { setTimeout(notifyResize, 60); });
+  window.addEventListener('pageshow', function () { setTimeout(notifyResize, 30); });
+  window.addEventListener('focus', function () { setTimeout(notifyResize, 30); });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) setTimeout(notifyResize, 30); });
+  // 兜底对账：宿主漏收 resize 消息或 SPA 重挂载把 iframe 高度打回初始值时自动纠正。
+  setInterval(function () { if (!document.hidden) notifyResize(); }, 1000);
   if (typeof ResizeObserver === 'function') {
     try { new ResizeObserver(function () { notifyResize(); }).observe(document.getElementById('wrap')); } catch (e) {}
   }

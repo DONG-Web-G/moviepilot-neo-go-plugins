@@ -3,7 +3,7 @@ runtime: binary
 id: IYUUAutoSeed
 storage_namespace: IYUUAutoSeed
 name: IYUU自动辅种
-version: 1.0.19
+version: 1.0.20
 min_core_version: "1.0.0"
 description: 对接新版 IYUU 官方 API (2025.iyuu.cn)，自动复用 Neo 宿主已配置的下载器（无需填写地址/账号/密码，支持多下载器）与宿主站点信息（Cookie/API Key 由宿主代发），扫描做种 info_hash 批量查询可辅站点并自动下载辅种；支持跳过校验、复用路径、标签、体积/路径过滤与特殊站点适配（移植自 jxxghp/MoviePilot-Plugins）。
 author: ShowMak3r19 (port of jxxghp, CKun)

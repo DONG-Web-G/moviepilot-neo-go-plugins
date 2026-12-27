@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +24,7 @@ import (
 )
 
 const (
+	pluginVersion     = "1.0.17"
 	kvHistoryKey      = "history"
 	kvPendingRemovals = "pending_removals"
 	maxHistory        = 350
@@ -132,7 +135,7 @@ func (p *Plugin) Manifest() pluginsdk.Manifest {
 		ID:               "TorrentTransfer",
 		StorageNamespace: "TorrentTransfer",
 		Name:             "自动转移做种",
-		Version:          "1.0.16",
+		Version:          pluginVersion,
 		Binary:           "torrenttransfer",
 	}
 }
@@ -214,6 +217,15 @@ func (p *Plugin) configMapLocked() map[string]any {
 	}
 }
 
+// publicConfigMapLocked 返回给 iframe/动作响应的配置副本：隐藏旧版直连下载器密码，
+// 前端不编辑这些键，保存时 applyConfigMap 会保留原值。
+func (p *Plugin) publicConfigMapLocked() map[string]any {
+	m := p.configMapLocked()
+	delete(m, "from_pass")
+	delete(m, "to_pass")
+	return m
+}
+
 func (p *Plugin) cronJobsLocked() []pluginsdk.CronJobSpec {
 	if !p.cfg.Enabled || strings.TrimSpace(p.cfg.Cron) == "" {
 		return nil
@@ -228,11 +240,24 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 	p.host = host
 	p.applyConfigMap(req.Config)
 	en := p.cfg.Enabled
+	// 旧版本保存 onlyonce=true 后若在运行完成前重启会留下持久化 true；
+	// 启动时消费一次并立即写回 false，再异步触发一次运行，避免开关永久卡住。
+	onlyOnce := p.cfg.OnlyOnce
+	if onlyOnce {
+		p.cfg.OnlyOnce = false
+	}
 	crons := p.cronJobsLocked()
+	cfgMap := p.configMapLocked()
 	p.mu.Unlock()
 	if host != nil {
+		if onlyOnce {
+			_ = host.ConfigSave(ctx, cfgMap)
+		}
 		var saved []HistoryItem
 		if found, err := host.KVGet(ctx, kvHistoryKey, &saved); err == nil && found {
+			if len(saved) > maxHistory {
+				saved = saved[:maxHistory]
+			}
 			p.mu.Lock()
 			p.history = saved
 			p.mu.Unlock()
@@ -243,6 +268,9 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 			p.pendingRemovals = pending
 			p.mu.Unlock()
 		}
+	}
+	if onlyOnce {
+		go p.runOnceAsync()
 	}
 	m := p.Manifest()
 	return &pluginsdk.InitResponse{OK: true, Enabled: en, SidebarNav: m.SidebarNav, CronJobs: crons}, nil
@@ -280,30 +308,32 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 		}
 		return pluginsdk.OK(map[string]any{"message": msg}, msg)
 	case "/state":
-		return pluginsdk.OK(p.panelStateData())
+		return pluginsdk.OK(p.panelStateData(ctx))
 	case "/config":
 		if req.Method == http.MethodPost || req.Method == http.MethodPut {
 			var body map[string]any
-			if err := json.Unmarshal(req.Body, &body); err != nil {
+			if err := json.Unmarshal(req.Body, &body); err != nil || body == nil {
 				return pluginsdk.Fail("无效 JSON")
 			}
 			if err := p.saveConfig(ctx, body); err != nil {
 				return pluginsdk.Fail("保存配置失败: " + err.Error())
 			}
 			p.mu.RLock()
-			m := p.configMapLocked()
+			m := p.publicConfigMapLocked()
 			p.mu.RUnlock()
 			return pluginsdk.OK(m, "配置已保存并生效")
 		}
 		p.mu.RLock()
-		m := p.configMapLocked()
+		m := p.publicConfigMapLocked()
 		p.mu.RUnlock()
 		return pluginsdk.OK(m)
 	case "/clear":
-		p.clearHistory(ctx)
+		if err := p.clearHistory(ctx); err != nil {
+			return pluginsdk.Fail("清空运行记录失败: " + err.Error())
+		}
 		return pluginsdk.OK(nil, "已清空运行记录")
 	default:
-		return pluginsdk.OK(map[string]any{"ok": true})
+		return pluginsdk.Fail("未知操作: " + req.Action)
 	}
 }
 
@@ -316,6 +346,9 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 		p.mu.Unlock()
 		return fmt.Errorf("源下载器与目标下载器不能是同一实例")
 	}
+	// 一次性开关在持久化前即复位，避免运行尚未完成时宿主重启造成 onlyonce 永久为 true。
+	onlyOnce := p.cfg.OnlyOnce
+	p.cfg.OnlyOnce = false
 	cfgMap := p.configMapLocked()
 	host := p.host
 	p.mu.Unlock()
@@ -327,26 +360,16 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 			return err
 		}
 	}
-	p.mu.RLock()
-	onlyOnce := p.cfg.OnlyOnce
-	p.mu.RUnlock()
 	if onlyOnce {
-		go func() {
-			runCtx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-			defer cancel()
-			_, _ = p.runTransfer(runCtx)
-			p.mu.Lock()
-			p.cfg.OnlyOnce = false
-			p.mu.Unlock()
-			if host != nil {
-				p.mu.RLock()
-				m := p.configMapLocked()
-				p.mu.RUnlock()
-				_ = host.ConfigSave(runCtx, m)
-			}
-		}()
+		go p.runOnceAsync()
 	}
 	return nil
+}
+
+func (p *Plugin) runOnceAsync() {
+	runCtx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
+	_, _ = p.runTransfer(runCtx)
 }
 
 func (p *Plugin) ServeProxyHTTP(w http.ResponseWriter, r *http.Request) {
@@ -355,7 +378,7 @@ func (p *Plugin) ServeProxyHTTP(w http.ResponseWriter, r *http.Request) {
 	case clean == "/ping":
 		webui.WriteOK(w, map[string]any{"pong": true}, "ok")
 	case clean == "/state" && r.Method == http.MethodGet:
-		p.serveState(w)
+		p.serveState(w, r)
 	case clean == "/config" && (r.Method == http.MethodPost || r.Method == http.MethodPut):
 		var body map[string]any
 		if err := webui.DecodeBody(r, &body); err != nil {
@@ -375,33 +398,40 @@ func (p *Plugin) ServeProxyHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		webui.WriteOK(w, map[string]any{"message": msg}, msg)
 	case clean == "/clear" && r.Method == http.MethodPost:
-		p.clearHistory(r.Context())
+		if err := p.clearHistory(r.Context()); err != nil {
+			webui.WriteErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
 		webui.WriteOK(w, nil, "已清空历史")
 	default:
 		webui.WriteErr(w, http.StatusNotFound, "未知路径")
 	}
 }
 
-func (p *Plugin) clearHistory(ctx context.Context) {
+func (p *Plugin) clearHistory(ctx context.Context) error {
 	p.mu.Lock()
 	p.history = nil
 	host := p.host
 	p.mu.Unlock()
 	if host != nil {
-		_ = host.KVSet(ctx, kvHistoryKey, []HistoryItem{})
+		if err := host.KVSet(ctx, kvHistoryKey, []HistoryItem{}); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
-func (p *Plugin) UISchema(_ context.Context) (*pluginsdk.UISchema, error) {
-	return p.buildPanelState().ToUISchema(), nil
+func (p *Plugin) UISchema(ctx context.Context) (*pluginsdk.UISchema, error) {
+	return p.buildPanelState(ctx).ToUISchema(), nil
 }
 
-func (p *Plugin) panelStateData() map[string]any {
-	st := p.buildPanelState()
-	opts := downloaderOptions(p.host)
+func (p *Plugin) panelStateData(ctx context.Context) map[string]any {
+	st := p.buildPanelState(ctx)
+	opts := []webui.SelectOption(nil)
 	for i := range st.Fields {
-		if st.Fields[i].Key == "from_downloader" || st.Fields[i].Key == "to_downloader" {
-			st.Fields[i].Options = opts
+		if (st.Fields[i].Key == "from_downloader" || st.Fields[i].Key == "to_downloader") && len(st.Fields[i].Options) > 0 {
+			opts = st.Fields[i].Options
+			break
 		}
 	}
 	return map[string]any{
@@ -413,19 +443,24 @@ func (p *Plugin) panelStateData() map[string]any {
 		"fields":             st.Fields,
 		"history":            st.History,
 		"history_columns":    st.HistoryColumns,
-		"downloader_options": downloaderOptions(p.host),
+		"downloader_options": opts,
 	}
 }
 
-func (p *Plugin) serveState(w http.ResponseWriter) {
-	webui.WriteOK(w, p.panelStateData(), "ok")
+func (p *Plugin) serveState(w http.ResponseWriter, r *http.Request) {
+	webui.WriteOK(w, p.panelStateData(r.Context()), "ok")
 }
 
-func downloaderOptions(host *pluginsdk.HostClient) []webui.SelectOption {
+func downloaderOptions(ctx context.Context, host *pluginsdk.HostClient) []webui.SelectOption {
 	if host == nil {
 		return nil
 	}
-	list, err := host.ListDownloaders(context.Background())
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	list, err := host.ListDownloaders(callCtx)
 	if err != nil {
 		return nil
 	}
@@ -440,13 +475,15 @@ func downloaderOptions(host *pluginsdk.HostClient) []webui.SelectOption {
 	return out
 }
 
-func (p *Plugin) buildPanelState() webui.PanelState {
+func (p *Plugin) buildPanelState(ctx context.Context) webui.PanelState {
 	p.mu.RLock()
 	cfg := p.cfg
-	cfgMap := p.configMapLocked()
+	cfgMap := p.publicConfigMapLocked()
 	hist := append([]HistoryItem(nil), p.history...)
 	lastRun := p.lastRun
+	host := p.host
 	p.mu.RUnlock()
+	opts := downloaderOptions(ctx, host)
 
 	rows := make([]map[string]any, 0, len(hist))
 	for _, h := range hist {
@@ -462,7 +499,7 @@ func (p *Plugin) buildPanelState() webui.PanelState {
 		PluginID: "TorrentTransfer",
 		Title:    "自动转移做种",
 		Subtitle: "复用宿主下载器配置：从源下载器筛选已完成保种任务，经宿主转种至目标下载器继续做种",
-		Version:  "1.0.16",
+		Version:  pluginVersion,
 		Enabled:  cfg.Enabled,
 		CanRun:   true,
 		KPIs: []webui.KPI{
@@ -480,10 +517,10 @@ func (p *Plugin) buildPanelState() webui.PanelState {
 			{Key: "includecategory", Label: "转移种子分类", Type: "text"},
 			{Key: "nolabels", Label: "不转移种子标签", Type: "text"},
 			{Key: "includelabels", Label: "转移种子标签", Type: "text", Default: ""},
-			{Key: "from_downloader", Label: "源下载器", Type: "select", Default: "", Options: nil},
+			{Key: "from_downloader", Label: "源下载器", Type: "select", Default: "", Options: opts},
 			{Key: "fromtorrentpath", Label: "源下载器种子文件路径", Type: "text", Default: "/BT_backup"},
 			{Key: "frompath", Label: "源数据文件根路径", Type: "text"},
-			{Key: "to_downloader", Label: "目的下载器", Type: "select", Default: "", Options: nil},
+			{Key: "to_downloader", Label: "目的下载器", Type: "select", Default: "", Options: opts},
 			{Key: "topath", Label: "目的数据文件根路径", Type: "text"},
 			{Key: "nopaths", Label: "不转移数据文件目录", Type: "text", Full: true},
 			{Key: "autostart", Label: "校验完成后自动开始", Type: "boolean", Default: false},
@@ -523,8 +560,10 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 		AddTorrent(context.Context, downloader.AddOptions) error
 		DeleteTorrents(context.Context, []string, bool) error
 	}
-	if host != nil && cfg.FromDownloader != "" && cfg.ToDownloader != "" {
-		if strings.EqualFold(cfg.FromDownloader, cfg.ToDownloader) {
+	if host != nil && strings.TrimSpace(cfg.FromDownloader) != "" && strings.TrimSpace(cfg.ToDownloader) != "" {
+		fromName := strings.TrimSpace(cfg.FromDownloader)
+		toName := strings.TrimSpace(cfg.ToDownloader)
+		if strings.EqualFold(fromName, toName) {
 			return "", fmt.Errorf("源下载器与目标下载器不能是同一实例")
 		}
 		snaps, serr := host.ListDownloaders(ctx)
@@ -532,37 +571,40 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 			return "", fmt.Errorf("获取宿主下载器失败: %w", serr)
 		}
 		var fromFound, toFound bool
+		var fromSnapErr, toSnapErr string
 		for _, snap := range snaps {
-			switch {
-			case snap.Name == cfg.FromDownloader:
+			name := strings.TrimSpace(snap.Name)
+			if !fromFound && strings.EqualFold(name, fromName) {
 				fromFound = true
+				fromSnapErr = strings.TrimSpace(snap.Error)
 				srcList = torrentsFromSnapshot(snap)
-			case snap.Name == cfg.ToDownloader:
+				cfg.FromDownloader = name
+				if typ := strings.TrimSpace(snap.Type); typ != "" {
+					cfg.FromType = typ
+				}
+			}
+			if !toFound && strings.EqualFold(name, toName) {
 				toFound = true
+				toSnapErr = strings.TrimSpace(snap.Error)
 				dstList = torrentsFromSnapshot(snap)
+				cfg.ToDownloader = name
+				if typ := strings.TrimSpace(snap.Type); typ != "" {
+					cfg.ToType = typ
+				}
 			}
 		}
 		if !fromFound {
-			return "", fmt.Errorf("未找到源下载器: %s", cfg.FromDownloader)
+			return "", fmt.Errorf("未找到源下载器: %s", fromName)
 		}
 		if !toFound {
-			return "", fmt.Errorf("未找到目标下载器: %s", cfg.ToDownloader)
+			return "", fmt.Errorf("未找到目标下载器: %s", toName)
 		}
-		if cfg.FromType == "" {
-			for _, snap := range snaps {
-				if snap.Name == cfg.FromDownloader {
-					cfg.FromType = snap.Type
-					break
-				}
-			}
+		// 下载器快照带 Error 时 Torrents 通常为空：必须显式失败，不能当作“没有可转移种子”静默成功。
+		if fromSnapErr != "" {
+			return "", fmt.Errorf("读取源下载器 %s 失败: %s", cfg.FromDownloader, redactErrorText(fromSnapErr))
 		}
-		if cfg.ToType == "" {
-			for _, snap := range snaps {
-				if snap.Name == cfg.ToDownloader {
-					cfg.ToType = snap.Type
-					break
-				}
-			}
+		if toSnapErr != "" {
+			return "", fmt.Errorf("读取目标下载器 %s 失败: %s", cfg.ToDownloader, redactErrorText(toSnapErr))
 		}
 	} else {
 		var err error
@@ -869,16 +911,30 @@ func mergeTags(a, b []string) []string {
 func torrentsFromSnapshot(snap pluginsdk.DownloaderSnapshot) []downloader.Torrent {
 	out := make([]downloader.Torrent, 0, len(snap.Torrents))
 	for _, m := range snap.Torrents {
+		if m == nil {
+			continue
+		}
+		state := firstString(m, "raw_state", "state")
+		// 宿主快照不提供 amount_left/errored 时，用 completed 与错误状态兜底，
+		// 避免 100% 但校验中/错误的任务被误判为可做种。
+		amountLeft := int64(floatAny(m["amount_left"]))
+		if rawCompleted, ok := m["completed"]; ok {
+			if !boolAny(rawCompleted) && amountLeft == 0 {
+				amountLeft = 1
+			}
+		}
+		lowState := strings.ToLower(strings.TrimSpace(state))
+		errored := boolAny(m["errored"]) || strings.Contains(lowState, "error") || strings.Contains(lowState, "missing")
 		out = append(out, downloader.Torrent{
-			Hash:       toStringAny(m["hash"]),
+			Hash:       strings.ToLower(strings.TrimSpace(toStringAny(m["hash"]))),
 			Name:       toStringAny(m["name"]),
 			SavePath:   firstString(m, "save_path", "savePath", "download_dir"),
-			State:      toStringAny(m["state"]),
+			State:      state,
 			Progress:   percentAny(m["progress"]),
 			Category:   toStringAny(m["category"]),
 			Tags:       tagsAny(m["tags"]),
-			AmountLeft: int64(floatAny(m["amount_left"])),
-			Errored:    boolAny(m["errored"]),
+			AmountLeft: amountLeft,
+			Errored:    errored,
 		})
 	}
 	return out
@@ -907,6 +963,9 @@ func (p *Plugin) deleteSourceOrHost(ctx context.Context, host *pluginsdk.HostCli
 }
 
 func toStringAny(v any) string {
+	if v == nil {
+		return ""
+	}
 	if s, ok := v.(string); ok {
 		return s
 	}
@@ -969,26 +1028,35 @@ func boolAny(v any) bool {
 }
 
 func percentAny(v any) float64 {
+	// 宿主 DownloaderSnapshot.progress 固定为 0-100 百分比，必须无条件除以 100；
+	// 若按 >1 才除，1% 会被误判为 100% 已完成。
+	var f float64
 	switch x := v.(type) {
 	case float64:
-		if x > 1 {
-			return x / 100
-		}
-		return x
+		f = x
+	case float32:
+		f = float64(x)
 	case int:
-		if x > 1 {
-			return float64(x) / 100
-		}
-		return float64(x)
+		f = float64(x)
+	case int64:
+		f = float64(x)
 	case string:
-		var f float64
-		fmt.Sscanf(x, "%f", &f)
-		if f > 1 {
-			f /= 100
+		parsed, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
+		if err == nil {
+			f = parsed
 		}
-		return f
 	}
-	return 0
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0
+	}
+	f /= 100
+	if f < 0 {
+		return 0
+	}
+	if f > 1 {
+		return 1
+	}
+	return f
 }
 
 type torrentState struct {
@@ -1171,8 +1239,10 @@ func (p *Plugin) transferViaHostOrClient(ctx context.Context, host *pluginsdk.Ho
 		}
 		return false, fallback.AddTorrent(ctx, opts)
 	}
-	// V3 queue(): skip_checking is only honored for qBittorrent; Transmission always rechecks.
-	recheck := !opts.SkipChecking || !isQBitType(cfg.ToType)
+	// V3 queue(): skip_checking 仅 qBittorrent 支持；Transmission 添加后会自行校验。
+	// 宿主 TransferTorrent 的 recheck 仅对实现 TorrentRechecker 的驱动有效（TR 不实现且会报错），
+	// 因此只对 qBittorrent 且未跳过校验时请求 recheck，避免目标种子已添加成功却被上报失败。
+	recheck := !opts.SkipChecking && isQBitType(cfg.ToType)
 	resp, err := host.TransferTorrent(ctx, pluginsdk.TransferTorrentRequest{
 		SourceDownloader: cfg.FromDownloader,
 		TargetDownloader: cfg.ToDownloader,
@@ -1242,6 +1312,10 @@ func validTorrentHash(s string) bool {
 }
 
 func sameDownloader(c Config) bool {
+	fromName, toName := strings.TrimSpace(c.FromDownloader), strings.TrimSpace(c.ToDownloader)
+	if fromName != "" && toName != "" {
+		return strings.EqualFold(fromName, toName)
+	}
 	from, to := strings.TrimRight(strings.TrimSpace(c.FromHost), "/"), strings.TrimRight(strings.TrimSpace(c.ToHost), "/")
 	return from != "" && to != "" && strings.EqualFold(strings.TrimSpace(c.FromType), strings.TrimSpace(c.ToType)) && strings.EqualFold(from, to)
 }
