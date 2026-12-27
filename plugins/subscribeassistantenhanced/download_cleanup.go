@@ -983,7 +983,7 @@ func (p *Plugin) postCheckNewDownload(ctx context.Context, cfg Config, sub *Subs
 			PageURL:     task.PageURL,
 			Episodes:    task.Episodes,
 		}
-		dec := p.recGuard.EvaluateSingle(ctx, cfg, sub, mi, eps, cand)
+		dec := p.currentRecGuard().EvaluateSingle(ctx, cfg, sub, mi, eps, cand)
 		p.recordAudit(ctx, "识别增强", formatSubscribe(sub), fmt.Sprintf("复核结果：%s (%s)", dec.FinalAction, dec.Code), dec.Reason)
 
 		if cfg.Notify && cfg.RecognitionGuardNotify != "off" {

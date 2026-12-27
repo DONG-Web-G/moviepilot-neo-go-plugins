@@ -555,7 +555,7 @@ func (p *Plugin) notifyRecognitionDecision(ctx context.Context, cfg Config, sub 
 	if (mode == "summary" || mode == "detail") && dec.FinalAction != "block" && dec.FinalAction != "soft_block" {
 		return
 	}
-	if !p.recGuard.ShouldNotifyRateLimited(sub.ID, dec, cfg.RecognitionGuardNotifyInterval, float64(p.now().Unix())) {
+	if !p.currentRecGuard().ShouldNotifyRateLimited(sub.ID, dec, cfg.RecognitionGuardNotifyInterval, float64(p.now().Unix())) {
 		return
 	}
 	bCnt, sbCnt, oCnt := 0, 0, 0
