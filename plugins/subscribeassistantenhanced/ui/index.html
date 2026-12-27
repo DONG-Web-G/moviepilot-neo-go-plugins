@@ -432,7 +432,7 @@ button,input,select,textarea{font-family:inherit}
         {t:'sw', k:'mark_user_note', l:'备注添加 [待定] 标识', d:'待定保护期间在订阅备注前加 [待定]，解除时自动剥离'}
       ]},
       {title:'5. 连接设置', rows:[
-        {t:'text', k:'mp_api_url', l:'本机 MP API 地址', d:'留空默认 http://127.0.0.1:13000；填错会影响订阅读写与清理', placeholder:'http://127.0.0.1:13000'},
+        {t:'text', k:'mp_api_url', l:'本机 MP API 地址', d:'留空默认 http://127.0.0.1:3000（Neo 默认端口）；填错会影响订阅读写与清理', placeholder:'http://127.0.0.1:3000'},
         {t:'text', k:'mp_api_token', l:'MP API Token', d:'留空自动读取容器 /config/app.env 的 API_TOKEN', placeholder:'留空自动读取', secret:true},
         {t:'text', k:'tmdb_api_domain', l:'TMDB API 域名', d:'留空自动读取 TMDB_API_DOMAIN', placeholder:'api.themoviedb.org'},
         {t:'text', k:'tmdb_api_key', l:'TMDB API Key', d:'留空自动读取 TMDB_API_KEY 或使用系统内置 Key', placeholder:'留空自动读取', secret:true}

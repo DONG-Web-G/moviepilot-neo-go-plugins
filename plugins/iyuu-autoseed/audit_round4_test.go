@@ -65,7 +65,7 @@ func TestRound4IYUUHostFetchSiteTorrentLossless(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	hs := &hostSiteInfo{ID: 7, Name: "M-Team", Domain: "m-team.cc"}
+	hs := &hostSiteInfo{ID: 7, Name: "M-Team", Domain: "m-team.cc", HasAPIKey: true}
 	b, status, err := p.downloadTorrentForCandidate(context.Background(), srv.Client(), cliHost, hs, "", "12345", false, "", "", wantHash, "mteam")
 	if err != nil || string(b) != string(raw) {
 		t.Fatalf("host FetchSiteTorrent should decode lossless torrent: err=%v len=%d status=%d", err, len(b), status)

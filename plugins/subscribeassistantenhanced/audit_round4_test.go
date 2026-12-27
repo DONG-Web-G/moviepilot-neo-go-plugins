@@ -443,6 +443,9 @@ func TestRound4AddSubscribePayloadMapping(t *testing.T) {
 	if len(req.Sites) != 2 || len(req.FilterGroups) != 2 || req.Username != "alice" || !req.ExistOK || req.UserNote != "note" {
 		t.Fatalf("list/owner fields not mapped: %#v", req)
 	}
+	if !req.SkipIntercept {
+		t.Fatal("plugin-created subscribe must set SkipIntercept to bypass approval interception")
+	}
 
 	if _, ok := addSubscribeRequestFromPayload(map[string]any{"name": "缺类型"}); ok {
 		t.Fatal("payload without type must be rejected")

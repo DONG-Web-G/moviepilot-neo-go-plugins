@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	pluginVersion = "1.0.24"
+	pluginVersion = "1.0.25"
 	iyuuBaseURL   = "https://2025.iyuu.cn"
 	iyuuVersion   = "8.2.0"
 	kvHistoryKey  = "history"
@@ -103,6 +103,7 @@ type Plugin struct {
 	cfgMu      sync.Mutex // 串行化 saveConfig/consumeOneShot，保证一次性开关消费与 ConfigSave 原子一致
 	runMu      sync.Mutex
 	recheckMu  sync.Mutex // checkRecheck 串行化（对应 V3 的 _is_recheck_running）
+	persistMu  sync.Mutex // 串行化 flushCaches/persistRecheckState/clearHistory 的快照+KV 写入，避免旧快照后写覆盖新状态
 	host       *pluginsdk.HostClient
 	cfg        Config
 	history    []HistoryItem
@@ -446,21 +447,27 @@ func (p *Plugin) RuntimeStatus(_ context.Context) (bool, []pluginsdk.SidebarNavI
 
 func (p *Plugin) OnCron(ctx context.Context, jobID string) error {
 	jobID = strings.TrimSpace(jobID)
-	if strings.Contains(jobID, "RecheckJob") || jobID == "/recheck" {
+	// 宿主按 job.ID 精确派发（manager.go:3067）；只接受已知任务标识，未知/过期 jobID 直接忽略，
+	// 避免拼写变更或历史残留 ID 误触发全量辅种。
+	switch jobID {
+	case "IYUUAutoSeedRecheckJob", "/recheck":
 		// 校验检查任务只依赖插件总开关（mp.enabled 已由宿主过滤）与内存队列，不依赖主执行周期或 Token。
 		return p.checkRecheck(ctx)
-	}
-	p.mu.RLock()
-	en := p.cfg.Enabled
-	cronExpr := strings.TrimSpace(p.cfg.Cron)
-	token := strings.TrimSpace(p.cfg.Token)
-	p.mu.RUnlock()
-	if !en || cronExpr == "" || token == "" {
-		// 主执行周期已清空（暂停定时辅种）或未配置 Token 时不执行主辅种（手动 /run 不受此限制）。
+	case "IYUUAutoSeedJob", "/run":
+		p.mu.RLock()
+		en := p.cfg.Enabled
+		cronExpr := strings.TrimSpace(p.cfg.Cron)
+		token := strings.TrimSpace(p.cfg.Token)
+		p.mu.RUnlock()
+		if !en || cronExpr == "" || token == "" {
+			// 主执行周期已清空（暂停定时辅种）或未配置 Token 时不执行主辅种（手动 /run 不受此限制）。
+			return nil
+		}
+		_, err := p.runReseed(ctx)
+		return err
+	default:
 		return nil
 	}
-	_, err := p.runReseed(ctx)
-	return err
 }
 
 func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest) *pluginsdk.ActionResponse {
@@ -624,8 +631,10 @@ func (p *Plugin) ServeProxyHTTP(w http.ResponseWriter, r *http.Request) {
 func (p *Plugin) clearHistory(ctx context.Context) error {
 	// 仅清空展示用运行记录；成功/失败缓存与待校验队列由「清除缓存后运行」或各自流程管理，
 	// 避免用户点击“清空记录”后意外重置辅种缓存导致重复查询/重复辅种。
-	p.runMu.Lock()
-	defer p.runMu.Unlock()
+	// 不再抢占 runMu（主任务可持锁数分钟）：仅用 persistMu 与 flushCaches 串行化快照+写入，
+	// 防止运行结束 flush 的旧快照在清空之后回写把已清空记录复活。
+	p.persistMu.Lock()
+	defer p.persistMu.Unlock()
 	p.mu.Lock()
 	p.history = nil
 	p.runStats = runStats{}
@@ -1989,13 +1998,16 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 				// Neo v1.0.15：宿主匹配到站点且具备 FetchSiteTorrent 能力时，可由宿主统一完成
 				// RSS rsskey/Passkey/Cookie/API 换票并 base64 无损取种，不再要求插件本地持有凭据。
 				hostTorrentCapable := p.hostTorrentFetchCapable(host, hs)
+				// M-Team(MTorrent) 的宿主取种固定走 API 换票（需宿主站点已配置 API Key/Token），
+				// 宿主站点仅有 Cookie/RSS 时不能视为可统一取种，否则会跳过插件侧专用链接回退导致必然失败。
+				hostMTeamCapable := hostTorrentCapable && hostAPIKey
 				// 通用模板若不依赖 passkey/uid 占位符（公共站点或模板已内置凭据），无凭据也可尝试下载；
 				// 显式依赖占位符时必须有 passkey、CookieCloud Cookie 或宿主统一取种能力。
 				canGeneric := pk != "" || ck != "" || !genericDownloadNeedsAuth(site) || hostTorrentCapable
 				canSpecial := false
 				switch specialKind {
 				case "mteam":
-					canSpecial = strings.TrimSpace(site.APIKey) != "" || hostAPIKey || hostTorrentCapable
+					canSpecial = strings.TrimSpace(site.APIKey) != "" || hostAPIKey || hostMTeamCapable
 				case "monika":
 					canSpecial = strings.TrimSpace(site.RSS) != "" || hostTorrentCapable || (hs != nil && hs.RSS)
 				case "gpw", "detail":
@@ -2074,7 +2086,7 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 				var specialErr error
 				// M-Team 在具备宿主 FetchSiteTorrent 能力时直接传 torrent_id 交给宿主完成 API 换票+取种，
 				// 避免插件侧重复换取一次性下载链接。
-				if !(specialKind == "mteam" && hostTorrentCapable) {
+				if !(specialKind == "mteam" && hostMTeamCapable) {
 					dlURL = buildIYUUDownloadURL(site, tid, pk)
 					// 专用站点下载链接（对齐 V3）：M-Team API、Monika RSS、GPW、特殊站点详情页。
 					if special, serr := p.buildSpecialDownloadURL(ctx, cli, host, hs, site, tid, ck, specialKind); serr != nil {
@@ -2099,7 +2111,7 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 						specialBuilt = true
 					}
 				}
-				if dlURL == "" && !hostTorrentCapable {
+				if dlURL == "" && !hostTorrentCapable && !hostMTeamCapable {
 					failedCnt++
 					cachedCnt++
 					p.recordErr(ctx, nh)
@@ -2361,11 +2373,20 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 			}
 		}
 		sb.WriteString(fmt.Sprintf("\n⏰ %s · 下载器 `%s`", nowStr, dlLabel))
-		_, _ = host.SendMessage(ctx, pluginsdk.NotifyMessageRequest{
+		res, nerr := host.SendMessage(ctx, pluginsdk.NotifyMessageRequest{
 			MType: "站点",
 			Title: "🌱 IYUU 自动辅种完成",
 			Text:  sb.String(),
 		})
+		if nerr != nil || res == nil || !res.Success {
+			status := "通知发送失败"
+			if nerr != nil {
+				status = "通知发送失败: " + truncateForLog(nerr.Error(), 120)
+			} else if res != nil && strings.TrimSpace(res.Message) != "" {
+				status = "通知发送失败: " + truncateForLog(res.Message, 120)
+			}
+			p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: "通知", Torrent: "", InfoHash: "", Status: status})
+		}
 	}
 	return msg, nil
 }
@@ -2911,13 +2932,20 @@ func (p *Plugin) downloadTorrentForCandidate(ctx context.Context, cli *http.Clie
 		if !canHostTorrent {
 			return false
 		}
+		// M-Team(MTorrent) 宿主通道必须依赖宿主站点的 API 换票；宿主站点无 API Key 时直接跳过，
+		// 避免无意义的失败请求并保留错误信息给其它兜底路径。
+		if specialKind == "mteam" && hs != nil && !hs.HasAPIKey {
+			lastErr = errors.New("宿主站点未配置 M-Team API Key，无法通过宿主 FetchSiteTorrent 换票取种")
+			return false
+		}
 		req := pluginsdk.SiteFetchTorrentRequest{SiteID: hs.ID, TimeoutSeconds: 60}
 		if validSiteTorrentID(tid) {
 			req.TorrentID = strings.TrimSpace(tid)
 		}
-		// M-Team 仅传 torrent_id 交给宿主执行 API 换票；其它站点在拥有下载链接时传入，便于宿主同站校验与凭据补全。
+		// M-Team 仅传 torrent_id 交给宿主执行 API 换票；其它站点在拥有下载链接时传入站内相对路径，
+		// 由宿主按自身站点主地址解析（避免 IYUU 返回的子域/镜像域或 http(s) 差异触发严格同站校验 403）。
 		if specialKind != "mteam" && strings.TrimSpace(dlURL) != "" && (specialBuilt || specialKind == "" || specialKind == "detail" || specialKind == "gpw" || specialKind == "monika") {
-			req.DownloadURL = strings.TrimSpace(dlURL)
+			req.DownloadURL = siteFetchRelativeURL(dlURL)
 		}
 		if req.TorrentID == "" && req.DownloadURL == "" {
 			lastErr = errors.New("宿主代发取种缺少 torrent_id 与 download_url")
@@ -3382,6 +3410,8 @@ func (p *Plugin) record(ctx context.Context, item HistoryItem) {
 
 // flushCaches 一次性把 history/doneSet/errSet/permErrSet 写回 KV，避免每条记录全量写入。
 func (p *Plugin) flushCaches(ctx context.Context) error {
+	p.persistMu.Lock()
+	defer p.persistMu.Unlock()
 	p.mu.RLock()
 	cp := append([]HistoryItem(nil), p.history...)
 	done := make(map[string]bool, len(p.doneSet))
@@ -3434,6 +3464,8 @@ func (p *Plugin) flushCaches(ctx context.Context) error {
 
 // persistRecheckState 将待校验队列与补发去重状态单独落盘（checkRecheck 定时任务使用）。
 func (p *Plugin) persistRecheckState(ctx context.Context) {
+	p.persistMu.Lock()
+	defer p.persistMu.Unlock()
 	p.mu.RLock()
 	snap := recheckState{Owners: map[string]string{}, Auto: map[string]bool{}}
 	for h, owner := range p.recheckOwner {

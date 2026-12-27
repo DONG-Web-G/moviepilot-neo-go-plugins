@@ -690,6 +690,21 @@ func extractSubscribeConfigForSnapshot(sub *SubscribeRecord) map[string]any {
 	if strings.TrimSpace(sub.EpisodeOffset) != "" {
 		m["episode_offset"] = sub.EpisodeOffset
 	}
+	if sub.UpgradeMinDelta > 0 {
+		m["upgrade_min_delta"] = sub.UpgradeMinDelta
+	}
+	if sub.SkipLibraryCheck {
+		m["skip_library_check"] = true
+	}
+	if sub.IncludeVariants {
+		m["include_variants"] = true
+	}
+	if len(sub.IncludeVariantTypes) > 0 {
+		m["include_variant_types"] = append([]string(nil), sub.IncludeVariantTypes...)
+	}
+	if vm := strings.TrimSpace(sub.VersionMode); vm != "" {
+		m["version_mode"] = vm
+	}
 	if sub.Filter != "" {
 		m["filter"] = sub.Filter
 	}

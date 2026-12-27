@@ -3,7 +3,7 @@ runtime: binary
 id: SubscribeAssistantEnhanced
 storage_namespace: SubscribeAssistantEnhanced
 name: 订阅助手（增强版）
-version: 0.9.16
+version: 0.9.17
 min_core_version: "1.0.0"
 description: 多场景管理订阅，实现订阅全生命周期管理：覆盖订阅待定、自动暂停、暂停低频补搜、无下载处理、下载超时/Tracker/手动删种与补搜、跳过近期删除、自动洗版与分集转全集、整理记录两阶段清理、完结守卫多信号引擎、站点集数探测、完成前观察、完成后增集自动纠错、识别增强及远程切换状态（Go 移植自 InfinityPacer/MoviePilot-Plugins V3 0.8.2）。
 author: ShowMak3r19 (port of InfinityPacer)
@@ -48,6 +48,62 @@ commands:
     desc: "暂停或恢复指定订阅：/subscribe_toggle <订阅ID或名称>"
 hooks:
   - plugin.data.reset
+  - subscribe.completion_check
+notice_types:
+  - type: pending
+    name: 待定通知
+    description: 订阅进入待定保护或待定解除时发送
+    sample:
+      title: 剧集信息待确认，订阅已进入待定
+      text: 已通知待定原因与恢复条件
+  - type: pause
+    name: 暂停/恢复通知
+    description: 自动暂停（未开播/断更/无下载）或恢复订阅时发送
+    sample:
+      title: 订阅已自动暂停
+      text: 已通知暂停原因与恢复计划
+  - type: no_download
+    name: 无下载处理通知
+    description: 长时间无下载命中并执行处理动作时发送
+    sample:
+      title: 订阅长时间无下载
+      text: 已通知处理动作与后续计划
+  - type: best_version
+    name: 洗版通知
+    description: 触发洗版订阅、达标或分集转全集时发送
+    sample:
+      title: 订阅洗版状态更新
+      text: 已通知洗版进度与结果
+  - type: download
+    name: 下载异常通知
+    description: 下载超时、Tracker 异常、手动删种与补搜时发送
+    sample:
+      title: 下载任务异常处理
+      text: 已通知异常原因与后续补搜计划
+  - type: cleanup
+    name: 清理通知
+    description: 整理记录两阶段清理与删种回退时发送
+    sample:
+      title: 订阅清理任务完成
+      text: 已通知清理统计与结果
+  - type: postcheck
+    name: 完成前观察/纠错通知
+    description: 完成前观察、自动纠错与完成快照触发时发送
+    sample:
+      title: 完成前观察结果
+      text: 已通知观察结论与后续动作
+  - type: recognition
+    name: 识别增强通知
+    description: 识别增强命中、纠偏或阻止错误下载时发送
+    sample:
+      title: 识别增强已介入
+      text: 已通知识别结论与处理结果
+  - type: maintenance
+    name: 维护与巡检通知
+    description: 手动/定时巡检、洗版回填与任务重置摘要
+    sample:
+      title: 插件维护任务完成
+      text: 已通知执行摘要与统计
 resources:
   max_memory_mb: 384
 http_proxy:

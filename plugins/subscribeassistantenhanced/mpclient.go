@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -323,6 +324,13 @@ func (c *MPClient) CreateSubscribe(ctx context.Context, payload map[string]any) 
 			res, herr := h.CreateSubscribe(ctx, pluginsdk.CreateSubscribeRequest(req))
 			switch {
 			case herr == nil && res != nil && res.Success && res.SubscribeID > 0:
+				// 宿主 AddSubscribeRequest 暂未覆盖 upgrade_min_delta/include_variants/include_variant_types/version_mode，
+				// 创建成功后立即通过受控 UpdateSubscribe 补齐（失败不回收已创建订阅，保留已生效部分）。
+				if follow := createSubscribeFollowUpPatch(payload); len(follow) > 0 {
+					if ureq, supported, _ := updateSubscribeRequestFromPatch(res.SubscribeID, follow); supported > 0 {
+						_, _ = h.UpdateSubscribe(ctx, ureq)
+					}
+				}
 				return res.SubscribeID, nil
 			case herr == nil && res != nil && strings.TrimSpace(res.Message) != "":
 				hostErr = fmt.Errorf("%s", strings.TrimSpace(res.Message))
@@ -1488,7 +1496,23 @@ func (c *MPClient) ListLastSearchCandidates(ctx context.Context) ([]DecisionCand
 	return out, nil
 }
 
-// HostBackfillSubscribeEpisodes 调用宿主受控回填能力；旧宿主无此端点时返回 (false,nil) 由调用方回退。
+// isHostEndpointUnsupportedError 判断 HostClient 错误是否表示旧宿主尚未提供该端点（可回退旧路径），
+// 与宿主真实执行失败（如 400/500 / Success=false）区分，避免把真实失败静默吞掉。
+func isHostEndpointUnsupportedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(strings.TrimSpace(err.Error()))
+	for _, needle := range []string{"接口路径不存在", "路径不存在", "未知路径", "method not allowed", "not implemented", "未实现"} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// HostBackfillSubscribeEpisodes 调用宿主受控回填能力；旧宿主无此端点时返回 (false,nil) 由调用方回退，
+// 新宿主真实失败时返回错误，交由调用方记录审计/提示，不再静默丢弃。
 func (c *MPClient) HostBackfillSubscribeEpisodes(ctx context.Context, subID int64, episodes []int, markBestSatisfied bool) (bool, error) {
 	h := c.hostClient()
 	if h == nil {
@@ -1499,13 +1523,27 @@ func (c *MPClient) HostBackfillSubscribeEpisodes(ctx context.Context, subID int6
 		Episodes:          episodes,
 		MarkBestSatisfied: markBestSatisfied,
 	})
-	if err != nil || res == nil || !res.Success {
-		return false, nil
+	if err != nil {
+		if isHostEndpointUnsupportedError(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if res == nil {
+		return false, errors.New("宿主回填订阅集数响应为空")
+	}
+	if !res.Success {
+		msg := strings.TrimSpace(res.Message)
+		if msg == "" {
+			msg = "未知错误"
+		}
+		return false, fmt.Errorf("宿主回填订阅集数失败: %s", msg)
 	}
 	return true, nil
 }
 
-// HostMutateBestVersion 调用宿主受控洗版达标/回滚能力；旧宿主无此端点时返回 (false,nil) 由调用方回退。
+// HostMutateBestVersion 调用宿主受控洗版达标/回滚能力；旧宿主无此端点时返回 (false,nil) 由调用方回退，
+// 新宿主真实失败时保留错误，便于调用方记录审计并感知优先级状态未变更。
 func (c *MPClient) HostMutateBestVersion(ctx context.Context, subID int64, action string, episodes []int, archiveIfComplete bool) (bool, error) {
 	h := c.hostClient()
 	if h == nil {
@@ -1517,8 +1555,21 @@ func (c *MPClient) HostMutateBestVersion(ctx context.Context, subID int64, actio
 		Episodes:          episodes,
 		ArchiveIfComplete: archiveIfComplete,
 	})
-	if err != nil || res == nil || !res.Success {
-		return false, nil
+	if err != nil {
+		if isHostEndpointUnsupportedError(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if res == nil {
+		return false, errors.New("宿主洗版语义动作响应为空")
+	}
+	if !res.Success {
+		msg := strings.TrimSpace(res.Message)
+		if msg == "" {
+			msg = "未知错误"
+		}
+		return false, fmt.Errorf("宿主洗版动作 %s 失败: %s", action, msg)
 	}
 	return true, nil
 }

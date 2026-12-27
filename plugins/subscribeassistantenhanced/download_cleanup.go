@@ -877,9 +877,9 @@ func (p *Plugin) runDownloadTimeoutCheck(ctx context.Context, cfg Config) (check
 //   - Neo v1.0.15+：completed_episodes 属于受保护运行态字段（REST PUT 与受控 UpdateSubscribe 均返回 422），
 //     自动回退宿主受控洗版优先级回滚（清除受影响集优先级与达标标记）并重算进度，同时记录审计提示；
 //     待宿主提供受控“回退已完成集”能力后再切换为直接移除 completed_episodes。
-func (p *Plugin) rollbackDeletedDownloadEpisodes(ctx context.Context, sub *SubscribeRecord, drop []int) {
+func (p *Plugin) rollbackDeletedDownloadEpisodes(ctx context.Context, sub *SubscribeRecord, drop []int) bool {
 	if sub == nil || sub.ID <= 0 {
-		return
+		return false
 	}
 	var patch map[string]any
 	if isTVSub(sub) && len(drop) > 0 {
@@ -894,24 +894,41 @@ func (p *Plugin) rollbackDeletedDownloadEpisodes(ctx context.Context, sub *Subsc
 	} else if isMovieSub(sub) {
 		patch = map[string]any{"completed_episodes": []int{}}
 	} else {
-		return
+		return false
 	}
 	err := p.api.UpdateSubscribe(ctx, sub.ID, patch)
-	_ = p.api.RecomputeSubscribeProgress(ctx, sub.ID)
 	if err == nil {
-		return
+		// 旧宿主直接移除 completed_episodes 成功后再重算，避免先重算把待回退集重新补回。
+		_ = p.api.RecomputeSubscribeProgress(ctx, sub.ID)
+		return false
 	}
-	if mut, ok := p.api.(hostSubscribeMutationAPI); ok {
-		eps := drop
-		if isMovieSub(sub) {
-			eps = nil
-		}
-		if applied, herr := mut.HostMutateBestVersion(ctx, sub.ID, "rollback", eps, false); herr == nil && applied {
-			p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "回退已完成集数(宿主受控回滚)", "宿主拒绝运行态字段更新: "+err.Error()+"；已回退受影响集洗版优先级并重算进度")
-			return
+	if sub.BestVersion {
+		if mut, ok := p.api.(hostSubscribeMutationAPI); ok {
+			eps := normalizePositiveInts(drop)
+			if isMovieSub(sub) {
+				eps = nil
+			} else if isTVSub(sub) && len(eps) == 0 {
+				// 分集洗版不得传空集（宿主空集语义=清空整部优先级）。
+				eps = nil
+			}
+			if isTVSub(sub) && !isFullBestVersionSub(sub) && len(eps) == 0 {
+				p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "回退已完成集数失败", "宿主拒绝运行态字段更新且缺少受影响集号，已跳过受控回滚: "+err.Error())
+				return false
+			}
+			applied, herr := mut.HostMutateBestVersion(ctx, sub.ID, "rollback", eps, false)
+			if herr == nil && applied {
+				_ = p.api.RecomputeSubscribeProgress(ctx, sub.ID)
+				p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "回退已完成集数(宿主受控回滚)", "宿主拒绝运行态字段更新: "+err.Error()+"；已回退受影响集洗版优先级并重算进度")
+				return true
+			}
+			if herr != nil {
+				p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "回退已完成集数失败", "受控回滚失败: "+herr.Error()+"；原更新错误: "+err.Error())
+				return false
+			}
 		}
 	}
 	p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "回退已完成集数失败", "宿主不支持受控回退 completed_episodes: "+err.Error())
+	return false
 }
 
 func (p *Plugin) handleTorrentDeleted(
@@ -939,11 +956,13 @@ func (p *Plugin) handleTorrentDeleted(
 	}
 
 	// 2. Rollback subscription progress / completed episodes
+	// 宿主受控回滚成功时记录 rolledBack，避免后续再次对同一订阅发起第二次洗版回滚（防重复/防过宽清优先级）。
+	rolledBack := false
 	if sub != nil && sub.ID > 0 {
 		if isTVSub(sub) && len(task.Episodes) > 0 {
-			p.rollbackDeletedDownloadEpisodes(ctx, sub, task.Episodes)
+			rolledBack = p.rollbackDeletedDownloadEpisodes(ctx, sub, task.Episodes)
 		} else if isMovieSub(sub) {
-			p.rollbackDeletedDownloadEpisodes(ctx, sub, nil)
+			rolledBack = p.rollbackDeletedDownloadEpisodes(ctx, sub, nil)
 		}
 	}
 
@@ -952,9 +971,9 @@ func (p *Plugin) handleTorrentDeleted(
 		_, _ = p.api.DeleteTorrent(ctx, downloader, torrentHash, true)
 	}
 
-	// 4. Rollback best-version priority if applicable
-	if sub != nil && sub.BestVersion {
-		p.rollbackBestVersionPriority(ctx, sub, task.Enclosure)
+	// 4. Rollback best-version priority if applicable (已由步骤 2 受控回滚则跳过，且仅回滚本次删除涉及集)
+	if sub != nil && sub.BestVersion && !rolledBack {
+		p.rollbackBestVersionPriorityWithEpisodes(ctx, sub, task.Enclosure, task.Episodes)
 	}
 
 	// 5. Clean local task & release download_pending

@@ -35,6 +35,8 @@ type ttMockHost struct {
 	deleteReqs   []pluginsdk.DeleteTorrentRequest
 	transferReqs []pluginsdk.TransferTorrentRequest
 	configSaves  []map[string]any
+	notifyReqs   []pluginsdk.NotifyMessageRequest
+	notifyFail   bool
 
 	onControl  func(req pluginsdk.ControlTorrentsRequest) (int, any)
 	onDelete   func(req pluginsdk.DeleteTorrentRequest) (int, any)
@@ -136,6 +138,13 @@ func (m *ttMockHost) handler() http.Handler {
 			writeJSON(w, 200, pluginsdk.TransferTorrentResponse{Success: true, SourceDownloader: req.SourceDownloader, TargetDownloader: req.TargetDownloader, SourceHash: req.Hash, Hash: req.Hash})
 			return
 		case r.URL.Path == "/host/v1/notify/send":
+			var req pluginsdk.NotifyMessageRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			m.notifyReqs = append(m.notifyReqs, req)
+			if m.notifyFail {
+				writeJSON(w, 200, map[string]any{"success": false, "message": "no channel matched"})
+				return
+			}
 			writeJSON(w, 200, map[string]any{"success": true})
 			return
 		}

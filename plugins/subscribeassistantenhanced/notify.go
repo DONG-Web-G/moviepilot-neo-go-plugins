@@ -309,11 +309,12 @@ func (p *Plugin) buildStructuredNotifyRequest(np notifyPayload) pluginsdk.Notify
 		mtype = "整理入库"
 	}
 	return pluginsdk.NotifyMessageRequest{
-		MType: mtype,
-		Title: np.Title,
-		Text:  strings.Join(lines, "\n"),
-		Image: image,
-		Link:  primaryLink,
+		MType:      mtype,
+		NoticeType: np.NoticeType,
+		Title:      np.Title,
+		Text:       strings.Join(lines, "\n"),
+		Image:      image,
+		Link:       primaryLink,
 	}
 }
 

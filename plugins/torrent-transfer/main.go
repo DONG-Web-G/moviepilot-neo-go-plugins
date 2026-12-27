@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	pluginVersion     = "1.0.21"
+	pluginVersion     = "1.0.22"
 	kvHistoryKey      = "history"
 	kvPendingRemovals = "pending_removals"
 	maxHistory        = 350
@@ -95,6 +95,7 @@ type HistoryItem struct {
 type Plugin struct {
 	mu              sync.RWMutex
 	runMu           sync.Mutex
+	saveMu          sync.Mutex
 	host            *pluginsdk.HostClient
 	cfg             Config
 	history         []HistoryItem
@@ -257,6 +258,25 @@ func (p *Plugin) cronJobsLocked() []pluginsdk.CronJobSpec {
 	return jobs
 }
 
+// kvGetWithRetry 读取启动态 KV：对瞬时错误重试 3 次，仍失败时返回 loaded=false 保留内存现状，
+// 避免启动期网络/宿主波动导致历史与待跟踪队列被当成空值后续覆盖写。
+func kvGetWithRetry(ctx context.Context, host *pluginsdk.HostClient, key string, dst any) (found bool, loaded bool) {
+	for attempt := 0; attempt < 3; attempt++ {
+		found, err := host.KVGet(ctx, key, dst)
+		if err == nil {
+			return found, true
+		}
+		if attempt < 2 {
+			select {
+			case <-ctx.Done():
+				return false, false
+			case <-time.After(150 * time.Millisecond):
+			}
+		}
+	}
+	return false, false
+}
+
 func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req pluginsdk.InitRequest) (*pluginsdk.InitResponse, error) {
 	p.mu.Lock()
 	p.host = host
@@ -276,16 +296,19 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 			_ = host.ConfigSave(ctx, cfgMap)
 		}
 		var saved []HistoryItem
-		if found, err := host.KVGet(ctx, kvHistoryKey, &saved); err == nil && found {
+		if found, loaded := kvGetWithRetry(ctx, host, kvHistoryKey, &saved); loaded {
 			if len(saved) > maxHistory {
 				saved = saved[:maxHistory]
 			}
 			p.mu.Lock()
-			p.history = saved
+			// 宿主 ConfigSave 热重载会重新派发 Init：内存中尚未落盘的新记录优先，仅首次启动时用 KV 回填。
+			if len(p.history) == 0 && found {
+				p.history = saved
+			}
 			p.mu.Unlock()
 		}
 		var pending map[string]pendingRemoval
-		if found, err := host.KVGet(ctx, kvPendingRemovals, &pending); err == nil && found && pending != nil {
+		if found, loaded := kvGetWithRetry(ctx, host, kvPendingRemovals, &pending); loaded && found && pending != nil {
 			normalized := make(map[string]pendingRemoval, len(pending))
 			migrated := false
 			for k, pr := range pending {
@@ -309,11 +332,30 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 				normalized[nk] = pr
 			}
 			p.mu.Lock()
-			p.pendingRemovals = normalized
-			p.pendingDirty = migrated
-			p.mu.Unlock()
+			if p.pendingRemovals == nil {
+				p.pendingRemovals = map[string]pendingRemoval{}
+			}
+			if len(p.pendingRemovals) == 0 {
+				p.pendingRemovals = normalized
+			} else {
+				// 热重载/运行中 Init：合并 KV 旧条目，保留内存中更新（含尚未 flush）的待跟踪项。
+				for k, v := range normalized {
+					if _, exists := p.pendingRemovals[k]; !exists {
+						p.pendingRemovals[k] = v
+					}
+				}
+			}
+			writeBack := migrated && !p.pendingDirty
 			if migrated {
-				if err := host.KVSet(context.WithoutCancel(ctx), kvPendingRemovals, normalized); err == nil {
+				p.pendingDirty = true
+			}
+			merged := make(map[string]pendingRemoval, len(p.pendingRemovals))
+			for k, v := range p.pendingRemovals {
+				merged[k] = v
+			}
+			p.mu.Unlock()
+			if writeBack {
+				if err := host.KVSet(context.WithoutCancel(ctx), kvPendingRemovals, merged); err == nil {
 					p.mu.Lock()
 					p.pendingDirty = false
 					p.mu.Unlock()
@@ -341,21 +383,27 @@ func (p *Plugin) RuntimeStatus(_ context.Context) (bool, []pluginsdk.SidebarNavI
 
 func (p *Plugin) OnCron(ctx context.Context, jobID string) error {
 	jobID = strings.TrimSpace(jobID)
-	if strings.Contains(jobID, "CheckJob") || jobID == "/recheck" {
+	// 宿主按 job.ID 精确派发（manager.go:3067）；只接受已知任务标识，未知/过期 jobID 直接忽略，
+	// 避免拼写变更或历史残留 ID 误触发全量转移。
+	switch jobID {
+	case "TorrentTransferCheckJob", "/recheck":
 		// 队列校验只依赖待跟踪队列与宿主下载器快照，不依赖主执行周期。
 		_, err := p.checkPendingQueue(ctx)
 		return err
-	}
-	p.mu.RLock()
-	en := p.cfg.Enabled
-	cronExpr := strings.TrimSpace(p.cfg.Cron)
-	p.mu.RUnlock()
-	if !en || cronExpr == "" {
-		// 主执行周期已清空（暂停定时转移）或插件禁用时不执行定时转移（手动 /run 不受此限制）。
+	case "TorrentTransferJob", "/run":
+		p.mu.RLock()
+		en := p.cfg.Enabled
+		cronExpr := strings.TrimSpace(p.cfg.Cron)
+		p.mu.RUnlock()
+		if !en || cronExpr == "" {
+			// 主执行周期已清空（暂停定时转移）或插件禁用时不执行定时转移（手动 /run 不受此限制）。
+			return nil
+		}
+		_, err := p.runTransfer(ctx)
+		return err
+	default:
 		return nil
 	}
-	_, err := p.runTransfer(ctx)
-	return err
 }
 
 func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest) *pluginsdk.ActionResponse {
@@ -406,6 +454,9 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 }
 
 func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
+	// 串行化完整 apply→ConfigSave→回滚 流程，避免并发保存（iframe/宿主配置页/动作）顺序倒置或回滚覆盖。
+	p.saveMu.Lock()
+	defer p.saveMu.Unlock()
 	p.mu.Lock()
 	oldCfg := p.cfg
 	p.applyConfigMap(body)
@@ -510,9 +561,17 @@ func (p *Plugin) panelStateData(ctx context.Context) map[string]any {
 	st := p.buildPanelState(ctx)
 	opts := []webui.SelectOption(nil)
 	for i := range st.Fields {
-		if (st.Fields[i].Key == "from_downloader" || st.Fields[i].Key == "to_downloader") && len(st.Fields[i].Options) > 0 {
+		if st.Fields[i].Key == "to_downloader" && len(st.Fields[i].Options) > 0 {
 			opts = st.Fields[i].Options
 			break
+		}
+	}
+	if len(opts) == 0 {
+		for i := range st.Fields {
+			if st.Fields[i].Key == "from_downloader" && len(st.Fields[i].Options) > 0 {
+				opts = st.Fields[i].Options
+				break
+			}
 		}
 	}
 	return map[string]any{
@@ -536,9 +595,9 @@ func (p *Plugin) serveState(w http.ResponseWriter, r *http.Request) {
 	webui.WriteOK(w, p.panelStateData(r.Context()), "ok")
 }
 
-func downloaderOptions(ctx context.Context, host *pluginsdk.HostClient) []webui.SelectOption {
+func downloaderOptions(ctx context.Context, host *pluginsdk.HostClient) (all []webui.SelectOption, qbitOnly []webui.SelectOption) {
 	if host == nil {
-		return nil
+		return nil, nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -547,17 +606,23 @@ func downloaderOptions(ctx context.Context, host *pluginsdk.HostClient) []webui.
 	defer cancel()
 	list, err := host.ListDownloaders(callCtx)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	out := make([]webui.SelectOption, 0, len(list))
+	all = make([]webui.SelectOption, 0, len(list))
+	qbitOnly = make([]webui.SelectOption, 0, len(list))
 	for _, d := range list {
 		label := d.Name
 		if label == "" {
 			label = d.Type
 		}
-		out = append(out, webui.SelectOption{Label: label, Value: d.Name})
+		opt := webui.SelectOption{Label: label, Value: d.Name}
+		all = append(all, opt)
+		// 宿主仅 qBittorrent 驱动支持远端导出原始 .torrent（Transmission/rTorrent 返回 ErrTorrentExportUnsupported）。
+		if isQBitType(d.Type) {
+			qbitOnly = append(qbitOnly, opt)
+		}
 	}
-	return out
+	return all, qbitOnly
 }
 
 func (p *Plugin) buildPanelState(ctx context.Context) webui.PanelState {
@@ -569,7 +634,10 @@ func (p *Plugin) buildPanelState(ctx context.Context) webui.PanelState {
 	pendingCount := len(p.pendingRemovals)
 	host := p.host
 	p.mu.RUnlock()
-	opts := downloaderOptions(ctx, host)
+	opts, sourceOpts := downloaderOptions(ctx, host)
+	if len(sourceOpts) == 0 {
+		sourceOpts = opts
+	}
 
 	rows := make([]map[string]any, 0, len(hist))
 	for _, h := range hist {
@@ -605,7 +673,7 @@ func (p *Plugin) buildPanelState(ctx context.Context) webui.PanelState {
 			{Key: "includecategory", Label: "转移种子分类", Type: "text"},
 			{Key: "nolabels", Label: "不转移种子标签", Type: "text"},
 			{Key: "includelabels", Label: "转移种子标签", Type: "text", Default: ""},
-			{Key: "from_downloader", Label: "源下载器", Type: "select", Default: "", Options: opts},
+			{Key: "from_downloader", Label: "源下载器", Type: "select", Default: "", Options: sourceOpts},
 			{Key: "fromtorrentpath", Label: "源下载器种子文件路径", Type: "text", Default: "/BT_backup"},
 			{Key: "frompath", Label: "源数据文件根路径（每行一个目录）", Type: "textarea", Placeholder: "每行一个源目录，与目标目录逐行对应"},
 			{Key: "to_downloader", Label: "目的下载器", Type: "select", Default: "", Options: opts},
@@ -702,6 +770,9 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 		if toSnapErr != "" {
 			return "", fmt.Errorf("读取目标下载器 %s 失败: %s", cfg.ToDownloader, redactErrorText(toSnapErr))
 		}
+		if strings.TrimSpace(cfg.FromType) != "" && !isQBitType(cfg.FromType) {
+			return "", fmt.Errorf("源下载器 %s（%s）不支持导出原始 .torrent，仅 qBittorrent 可作为源下载器", cfg.FromDownloader, cfg.FromType)
+		}
 	} else {
 		var err error
 		fromDL, err = downloader.New(downloader.Config{Type: cfg.FromType, Host: cfg.FromHost, Username: cfg.FromUser, Password: cfg.FromPass})
@@ -776,6 +847,11 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 
 		// Already in target downloader
 		hashKey := strings.ToLower(strings.TrimSpace(t.Hash))
+		if !validTorrentHash(hashKey) {
+			failed++
+			p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "失败", Detail: "无效 torrent hash"})
+			continue
+		}
 		if removedHashes[hashKey] {
 			// Source was just removed by pending-verification reconciliation; the source snapshot is stale.
 			continue
@@ -802,12 +878,7 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 			continue
 		}
 
-		hash := strings.ToLower(strings.TrimSpace(t.Hash))
-		if !validTorrentHash(hash) {
-			failed++
-			p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "失败", Detail: "无效 torrent hash"})
-			continue
-		}
+		hash := hashKey
 
 		// V3 paths: every mapping must match; otherwise fail this item rather than silently reusing an unmapped path.
 		savePath := t.SavePath
@@ -969,11 +1040,22 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 		fromLabel := chooseDownloaderLabel(cfg.FromDownloader, cfg.FromType)
 		toLabel := chooseDownloaderLabel(cfg.ToDownloader, cfg.ToType)
 		sb.WriteString(fmt.Sprintf("\n⏰ %s · 方向 `%s → %s`", nowStr, fromLabel, toLabel))
-		_, _ = host.SendMessage(ctx, pluginsdk.NotifyMessageRequest{
-			MType: "下载器",
+		// 宿主 v1.0.15 通知分类仅内置「资源下载/整理入库/订阅/站点/…/插件/系统」，旧的自定义 MType「下载器」
+		// 会落入 unknown 分类并被默认策略静默丢弃；改为内置「资源下载」并检查投递回执。
+		res, nerr := host.SendMessage(ctx, pluginsdk.NotifyMessageRequest{
+			MType: "资源下载",
 			Title: title,
 			Text:  sb.String(),
 		})
+		if nerr != nil || res == nil || !res.Success {
+			detail := "通知渠道未匹配或未启用（请在通知设置中为对应渠道勾选「资源下载」）"
+			if nerr != nil {
+				detail = "通知发送失败: " + redactErrorText(nerr.Error())
+			} else if res != nil && strings.TrimSpace(res.Message) != "" {
+				detail = "通知发送失败: " + redactErrorText(res.Message)
+			}
+			p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Status: "通知发送失败", Detail: detail})
+		}
 	}
 	return msg, nil
 }
@@ -1123,8 +1205,17 @@ func torrentsFromSnapshot(snap pluginsdk.DownloaderSnapshot) []downloader.Torren
 // 源任务已经被用户手动删除时，待删源记录应按完成处理而不是永久保留重试。
 func isTorrentMissingMessage(msg string) bool {
 	m := strings.ToLower(strings.TrimSpace(msg))
-	return strings.Contains(m, "不存在") || strings.Contains(m, "未找到") ||
-		strings.Contains(m, "not found") || strings.Contains(m, "no such")
+	// 必须只匹配“任务/种子不存在”，绝不能把宿主「未找到下载器: X」误判为源任务已删除，
+	// 否则下载器被移除时会清空待删队列并误记删源成功。
+	if strings.Contains(m, "未找到下载器") || strings.Contains(m, "下载器不存在") || strings.Contains(m, "downloader not found") {
+		return false
+	}
+	for _, needle := range []string{"下载任务不存在", "任务不存在", "种子不存在", "未找到种子", "torrent not found", "no such torrent", "no such task"} {
+		if strings.Contains(m, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *Plugin) deleteSourceOrHost(ctx context.Context, host *pluginsdk.HostClient, cfg Config, fallback interface {
@@ -1494,7 +1585,20 @@ func (p *Plugin) reconcilePendingRemovals(ctx context.Context, host *pluginsdk.H
 				Downloader: target, Hashes: []string{pr.Hash}, Action: "start",
 			})
 			if serr != nil || res == nil || !res.Success {
-				// 自动开始失败必须保留待跟踪状态与源任务，下一轮重试。
+				// 自动开始失败必须保留待跟踪状态与源任务；记录失败次数并在超出上限后停止跟踪（绝不删源）。
+				pr.Waits++
+				if pr.Waits >= maxPendingWaits {
+					p.removePendingRemoval(ctx, key)
+					detail := fmt.Sprintf("连续 %d 次自动开始失败，已停止跟踪且未删除源任务", pr.Waits)
+					if serr != nil {
+						detail += "：" + redactErrorText(serr.Error())
+					} else if res != nil && strings.TrimSpace(res.Message) != "" {
+						detail += "：" + redactErrorText(res.Message)
+					}
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: pr.Name, Hash: pr.Hash, Status: "自动开始失败停止跟踪", Detail: detail})
+					continue
+				}
+				p.updatePendingRemoval(key, pr)
 				continue
 			}
 		}
@@ -1631,9 +1735,9 @@ func (p *Plugin) transferViaHostOrClient(ctx context.Context, hash string, host 
 		hash = strings.ToLower(strings.TrimSpace(strings.TrimSuffix(opts.FileName, ".torrent")))
 	}
 	// V3 queue(): skip_checking 仅 qBittorrent 支持；Transmission 添加后会自行校验。
-	// 宿主 TransferTorrent 的 recheck 仅对实现 TorrentRechecker 的驱动有效（TR 不实现且会报错），
-	// 因此只对 qBittorrent 且未跳过校验时请求 recheck，避免目标种子已添加成功却被上报失败。
-	recheck := !opts.SkipChecking && isQBitType(cfg.ToType)
+	// Neo v1.0.15 已为 qBittorrent/Transmission/rTorrent 全部实现 TorrentRechecker；
+	// Transmission 继续依赖入种自动校验，其它驱动（qB/rTorrent）在未跳过校验时显式请求 recheck。
+	recheck := !opts.SkipChecking && !isTransmissionType(cfg.ToType)
 	resp, err := host.TransferTorrent(ctx, pluginsdk.TransferTorrentRequest{
 		SourceDownloader: cfg.FromDownloader,
 		TargetDownloader: cfg.ToDownloader,
@@ -1689,7 +1793,8 @@ func (p *Plugin) targetHasHashAfterTransferError(ctx context.Context, host *plug
 	if host == nil || strings.TrimSpace(targetName) == "" || strings.TrimSpace(hash) == "" {
 		return false
 	}
-	callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	// 调用方 ctx 可能因 TransferTorrent 超时/取消而失效；回查必须脱离已取消父 ctx，否则永远失败。
+	callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
 	snaps, err := host.ListDownloaders(callCtx)
 	if err != nil {
@@ -1722,6 +1827,14 @@ func redactErrorText(msg string) string {
 		s = string(rs[:240])
 	}
 	return s
+}
+
+func isTransmissionType(t string) bool {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case "tr", "transmission":
+		return true
+	}
+	return false
 }
 
 func isQBitType(t string) bool {

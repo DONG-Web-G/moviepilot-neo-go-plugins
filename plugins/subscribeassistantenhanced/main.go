@@ -29,10 +29,14 @@ type Plugin struct {
 	mu          sync.RWMutex
 	runMu       sync.Mutex
 	disappearMu sync.Mutex
-	watchMu     sync.Mutex
-	watchCancel context.CancelFunc
-	watchDone   chan struct{}
-	watchWake   chan struct{}
+	cmdDedupeMu sync.Mutex
+	// recentPluginActions 记录已处理 plugin.action 的 (channel|规范化命令文本) 与时间，
+	// 用于抑制宿主 Web 等入口同时投递 plugin.action + message.action 导致的重复执行。
+	recentPluginActions map[string]int64
+	watchMu             sync.Mutex
+	watchCancel         context.CancelFunc
+	watchDone           chan struct{}
+	watchWake           chan struct{}
 
 	host     *pluginsdk.HostClient
 	api      HostAPI
@@ -51,23 +55,25 @@ type Plugin struct {
 }
 
 var (
-	_ pluginsdk.Plugin                = (*Plugin)(nil)
-	_ pluginsdk.UISchemaPlugin        = (*Plugin)(nil)
-	_ pluginsdk.HTTPProxyPlugin       = (*Plugin)(nil)
-	_ pluginsdk.EventPlugin           = (*Plugin)(nil)
-	_ pluginsdk.CronPlugin            = (*Plugin)(nil)
-	_ pluginsdk.RuntimeStatusPlugin   = (*Plugin)(nil)
-	_ pluginsdk.PluginDataResetPlugin = (*Plugin)(nil)
+	_ pluginsdk.Plugin                         = (*Plugin)(nil)
+	_ pluginsdk.UISchemaPlugin                 = (*Plugin)(nil)
+	_ pluginsdk.HTTPProxyPlugin                = (*Plugin)(nil)
+	_ pluginsdk.EventPlugin                    = (*Plugin)(nil)
+	_ pluginsdk.CronPlugin                     = (*Plugin)(nil)
+	_ pluginsdk.RuntimeStatusPlugin            = (*Plugin)(nil)
+	_ pluginsdk.PluginDataResetPlugin          = (*Plugin)(nil)
+	_ pluginsdk.SubscribeCompletionCheckPlugin = (*Plugin)(nil)
 )
 
 func NewPlugin() *Plugin {
 	p := &Plugin{
-		cfg:       DefaultConfig(),
-		store:     NewTaskStore(nil),
-		timers:    NewTimerCoordinator(),
-		watchWake: make(chan struct{}, 1),
-		knownSubs: map[int64]subWatchSnapshot{},
-		nowFunc:   time.Now,
+		cfg:                 DefaultConfig(),
+		store:               NewTaskStore(nil),
+		timers:              NewTimerCoordinator(),
+		watchWake:           make(chan struct{}, 1),
+		knownSubs:           map[int64]subWatchSnapshot{},
+		recentPluginActions: map[string]int64{},
+		nowFunc:             time.Now,
 	}
 	mp := NewMPClient(nil, p.currentConfig)
 	p.api = mp
@@ -225,6 +231,79 @@ func (p *Plugin) OnPluginDataReset(ctx context.Context, req pluginsdk.PluginData
 		Message:       msg,
 		RestoredCount: pendingRestored + pauseRestored,
 	}, nil
+}
+
+// OnSubscribeCompletionCheck 实现 Neo v1.0.15 同步链式完成否决钩子：
+// 宿主在即将标记订阅完成并归档前同步调用（默认 3s 超时，fail-open）。钩子内只使用请求快照与本地 KV 缓存
+// （不发起 TMDB/站点联网），在插件自有巡检之外为“连载中/待定保护/下载在途/总集数波动”提供同步兜底否决，
+// 避免宿主在两次巡检间隙提前归档导致完结守卫失效。
+func (p *Plugin) OnSubscribeCompletionCheck(ctx context.Context, req pluginsdk.SubscribeCompletionCheckRequest) (pluginsdk.SubscribeCompletionCheckResponse, error) {
+	cfg := p.currentConfig()
+	if !cfg.Enabled || cfg.CompletionGuardMode == "off" {
+		return pluginsdk.SubscribeCompletionCheckResponse{}, nil
+	}
+	dto := req.Subscribe
+	sub := &SubscribeRecord{
+		ID: dto.SubscribeID, Name: dto.Name, Year: dto.Year, Type: dto.Type,
+		TMDBID: dto.TMDBID, IMDBID: dto.IMDBID, DoubanID: dto.DoubanID, BangumiID: dto.BangumiID,
+		MediaSource: dto.MediaSource, MediaID: dto.MediaID, Season: dto.Season,
+		BestVersion: dto.BestVersion, BestVersionFull: dto.BestVersionFull,
+	}
+	if eg := strings.TrimSpace(dto.EpisodeGroup); eg != "" {
+		sub.EpisodeGroup = &eg
+	}
+	if strings.TrimSpace(sub.Type) == "" && req.MediaInfo != nil {
+		sub.Type = req.MediaInfo.MediaType
+	}
+	if req.TotalEpisode > 0 {
+		sub.TotalEpisode = req.TotalEpisode
+	} else if dto.TotalEpisode != nil {
+		sub.TotalEpisode = *dto.TotalEpisode
+	}
+	if req.StartEpisode > 0 {
+		sub.StartEpisode = req.StartEpisode
+	} else if dto.StartEpisode != nil {
+		sub.StartEpisode = *dto.StartEpisode
+	}
+	// 完结守卫仅针对电视剧集且非整部洗版订阅（与 evaluateCompletionGuard 策略一致）。
+	if sub.ID <= 0 || resolveSubscribeMediaType(sub) != MediaTypeTV || isFullBestVersionSub(sub) {
+		return pluginsdk.SubscribeCompletionCheckResponse{}, nil
+	}
+	if p.hasActivePendingSources(ctx, sub.ID) {
+		return pluginsdk.SubscribeCompletionCheckResponse{
+			Cancel: true, Source: PendingSourceGuard,
+			Reason: "订阅仍处于插件待定保护中，完成前观察未结束，暂缓归档",
+		}, nil
+	}
+	if cfg.PendingDownloadEnabled && p.hasActiveDownloads(ctx, sub.ID) {
+		return pluginsdk.SubscribeCompletionCheckResponse{
+			Cancel: true, Source: "download_pending",
+			Reason: "存在进行中的下载任务，等待下载完成并转移入库后再归档",
+		}, nil
+	}
+	if cfg.VolatilityEnabled {
+		if stable, dir, detail := checkVolatilityStable(ctx, p.store, sub, cfg.VolatilityWindowSeconds(), float64(p.now().Unix())); !stable {
+			unstableReason := fmt.Sprintf("目标总集数最近 %d 天发生变化", cfg.VolatilityWindowDays)
+			if detail != "" {
+				unstableReason += "（" + detail + "）"
+			}
+			if dir == "down" || cfg.CompletionGuardMode == "strict" {
+				return pluginsdk.SubscribeCompletionCheckResponse{
+					Cancel: true, Source: PendingSourceGuard, Reason: unstableReason + "，暂缓归档",
+				}, nil
+			}
+		}
+	}
+	if cfg.CompletionGuardMode == "strict" && req.MediaInfo != nil {
+		switch strings.ToLower(strings.TrimSpace(req.MediaInfo.SeriesStatus)) {
+		case "returning series", "in production", "planned":
+			return pluginsdk.SubscribeCompletionCheckResponse{
+				Cancel: true, Source: PendingSourceGuard,
+				Reason: "TMDB 剧集状态为 " + req.MediaInfo.SeriesStatus + "，严格守卫模式下暂缓归档继续观察后续增集",
+			}, nil
+		}
+	}
+	return pluginsdk.SubscribeCompletionCheckResponse{}, nil
 }
 
 func (p *Plugin) RuntimeStatus(_ context.Context) (bool, []pluginsdk.SidebarNavItem, []pluginsdk.CronJobSpec) {
@@ -983,6 +1062,10 @@ func subscribeRecordFromEventPayload(payload map[string]any, id int64) *Subscrib
 		Effect:              payloadText(payload, "effect"),
 		ReleaseGroup:        payloadText(payload, "release_group"),
 		EpisodeOffset:       payloadText(payload, "episode_offset"),
+		UpgradeMinDelta:     int(toInt64Any(payload["upgrade_min_delta"])),
+		SkipLibraryCheck:    boolFromAny(payload["skip_library_check"]),
+		IncludeVariants:     boolFromAny(payload["include_variants"]),
+		VersionMode:         payloadText(payload, "version_mode"),
 		CustomWords:         payloadText(payload, "custom_words"),
 		SearchIMDBID:        boolFromAny(payload["search_imdbid"]),
 		Poster:              payloadText(payload, "poster"),
@@ -1004,6 +1087,9 @@ func subscribeRecordFromEventPayload(payload map[string]any, id int64) *Subscrib
 	}
 	if fg, ok := anyToStringSlice(payload["filter_groups"]); ok && len(fg) > 0 {
 		rec.FilterGroups = fg
+	}
+	if vt, ok := anyToStringSlice(payload["include_variant_types"]); ok && len(vt) > 0 {
+		rec.IncludeVariantTypes = vt
 	}
 	if v, ok := payload["season"]; ok && v != nil {
 		// 季号 0（特别篇 S00）是合法值，不能按 >0 过滤；缺省/null 才保持 nil。
@@ -1072,6 +1158,45 @@ func (p *Plugin) handleMessageActionCommand(ctx context.Context, cfg Config, pay
 		}
 	} else if !strings.EqualFold(rawCmd, "subscribe_toggle") {
 		return
+	}
+	// Neo v1.0.15 Web 消息入口会同时 DispatchPluginCommand（plugin.action）与 Publish(message.action)。
+	// 同一次命令若两条事件都消费会把暂停再恢复（净效果未切换）并重复回复；按 channel + 规范化命令文本
+	// 短期抑制：plugin.action 正常执行并登记，随后到达的同文本 message.action 跳过；旧宿主仅投递
+	// message.action 时无登记记录，照常执行。
+	pluginAction := strings.TrimSpace(strFromAny(payload["plugin_id"])) != "" || strings.TrimSpace(strFromAny(payload["command"])) != ""
+	dedupeRaw := rawText
+	if dedupeRaw == "" {
+		// message.action 的 text 可能已带参数（"/subscribe_toggle 701"），不能再重复追加 argStr。
+		if len(strings.Fields(rawCmd)) > 1 {
+			dedupeRaw = rawCmd
+		} else {
+			dedupeRaw = rawCmd
+			if argStr != "" {
+				dedupeRaw += " " + argStr
+			}
+		}
+	}
+	dedupeKey := strings.ToLower(strings.TrimSpace(strFromAny(payload["channel"]))) + "|" +
+		strings.ToLower(strings.Join(strings.Fields(dedupeRaw), " "))
+	if dedupeKey != "|" {
+		nowMs := p.now().UnixMilli()
+		p.cmdDedupeMu.Lock()
+		if p.recentPluginActions == nil {
+			p.recentPluginActions = map[string]int64{}
+		}
+		for k, ts := range p.recentPluginActions {
+			if nowMs-ts > 10_000 {
+				delete(p.recentPluginActions, k)
+			}
+		}
+		if pluginAction {
+			p.recentPluginActions[dedupeKey] = nowMs
+		} else if ts, ok := p.recentPluginActions[dedupeKey]; ok && nowMs-ts <= 10_000 {
+			delete(p.recentPluginActions, dedupeKey)
+			p.cmdDedupeMu.Unlock()
+			return
+		}
+		p.cmdDedupeMu.Unlock()
 	}
 	reply := p.executeSubscribeToggleCommand(ctx, cfg, argStr)
 	if reply != "" {

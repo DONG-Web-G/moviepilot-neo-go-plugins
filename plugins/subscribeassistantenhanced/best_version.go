@@ -368,6 +368,21 @@ func (p *Plugin) startBestVersionOnComplete(ctx context.Context, cfg Config, sub
 	if eo := strings.TrimSpace(sub.EpisodeOffset); eo != "" {
 		payload["episode_offset"] = eo
 	}
+	if sub.UpgradeMinDelta > 0 {
+		payload["upgrade_min_delta"] = sub.UpgradeMinDelta
+	}
+	if sub.SkipLibraryCheck {
+		payload["skip_library_check"] = true
+	}
+	if sub.IncludeVariants {
+		payload["include_variants"] = true
+	}
+	if len(sub.IncludeVariantTypes) > 0 {
+		payload["include_variant_types"] = append([]string(nil), sub.IncludeVariantTypes...)
+	}
+	if vm := strings.TrimSpace(sub.VersionMode); vm != "" {
+		payload["version_mode"] = vm
+	}
 
 	newID, err := p.api.CreateSubscribe(ctx, payload)
 	if err != nil {
@@ -455,6 +470,8 @@ func (p *Plugin) convertEpisodeBestVersionToFullIfReady(ctx context.Context, cfg
 		}
 		return false
 	}
+	// 受控 UpdateSubscribe 仅保存白名单配置字段，不重算派生进度；转换后显式刷新宿主进度与缺集口径。
+	_ = p.api.RecomputeSubscribeProgress(ctx, sub.ID)
 
 	// Step 4: Clean plugin tasks (non-fatal)
 	p.store.ClearTasks(ctx, sub.ID)
@@ -504,29 +521,71 @@ func (p *Plugin) capturePriorityBaseline(ctx context.Context, sub *SubscribeReco
 	})
 }
 
+// applyHostBestVersionRollback 调用宿主受控洗版回滚（清除指定集优先级并解除顶档状态）。
+// Neo v1.0.15 起 episode_priority/current_priority 属于受保护运行态字段，插件无法直接写回，
+// 删种/基线缺失时必须通过该受控动作释放优先级，避免订阅永久卡在顶档无法重新洗版。
+func (p *Plugin) applyHostBestVersionRollback(ctx context.Context, sub *SubscribeRecord, episodes []int, reason string) bool {
+	if sub == nil || sub.ID <= 0 {
+		return false
+	}
+	mut, ok := p.api.(hostSubscribeMutationAPI)
+	if !ok {
+		return false
+	}
+	applied, err := mut.HostMutateBestVersion(ctx, sub.ID, "rollback", episodes, false)
+	if err != nil || !applied {
+		if err != nil {
+			p.recordAudit(ctx, "订阅洗版", formatSubscribe(sub), "洗版优先级回滚失败", err.Error())
+		}
+		return false
+	}
+	p.recordAudit(ctx, "订阅洗版", formatSubscribe(sub), "洗版优先级回滚", "宿主受控回滚（"+nonEmptyOr(reason, "运行态字段受限")+"）")
+	if isTVSub(sub) {
+		_ = p.api.RecomputeSubscribeProgress(ctx, sub.ID)
+	}
+	return true
+}
+
 func (p *Plugin) rollbackBestVersionPriority(ctx context.Context, sub *SubscribeRecord, enclosure string) {
+	p.rollbackBestVersionPriorityWithEpisodes(ctx, sub, enclosure, nil)
+}
+
+// rollbackBestVersionPriorityWithEpisodes 同 rollbackBestVersionPriority，但允许调用方传入本次受影响集号；
+// 分集洗版在无优先级基线/VIP 字段受限时仅回滚已知集，绝不把空集传给宿主（宿主空集语义=清空整部优先级）。
+func (p *Plugin) rollbackBestVersionPriorityWithEpisodes(ctx context.Context, sub *SubscribeRecord, enclosure string, knownEpisodes []int) {
 	if sub == nil || sub.ID <= 0 || !sub.BestVersion {
 		return
 	}
 	sid := strconv.FormatInt(sub.ID, 10)
-	task, ok := p.store.GetSubscribeTask(ctx, sub.ID)
-	if !ok {
-		return
-	}
+	task, hasTask := p.store.GetSubscribeTask(ctx, sub.ID)
 	var base *PriorityBaseline
 	byEnclosure := false
-	if enclosure != "" && task.PriorityBaselines != nil {
+	if hasTask && enclosure != "" && task.PriorityBaselines != nil {
 		if b, exists := task.PriorityBaselines[enclosure]; exists {
 			cp := b
 			base = &cp
 			byEnclosure = true
 		}
 	}
-	if base == nil && task.PriorityBaseline != nil {
+	if base == nil && hasTask && task.PriorityBaseline != nil {
 		cp := *task.PriorityBaseline
 		base = &cp
 	}
+	// 受控回滚的集号边界：电影/整部洗版传 nil 表示清空整部；分集洗版必须带非空集号，否则跳过避免误清。
+	rollbackHost := func(eps []int, reason string) bool {
+		if isTVSub(sub) && !isFullBestVersionSub(sub) {
+			eps = normalizePositiveInts(eps)
+			if len(eps) == 0 {
+				return false
+			}
+		} else {
+			eps = nil
+		}
+		return p.applyHostBestVersionRollback(ctx, sub, eps, reason)
+	}
 	if base == nil {
+		// v1.0.15 受控 SubscribeItem 不再下发优先级数值，基线通常缺失；直接走宿主受控回滚释放目标集优先级。
+		rollbackHost(knownEpisodes, "缺少优先级基线")
 		return
 	}
 
@@ -560,19 +619,17 @@ func (p *Plugin) rollbackBestVersionPriority(ctx context.Context, sub *Subscribe
 		if err := p.api.UpdateSubscribe(ctx, sub.ID, patch); err != nil {
 			// Neo v1.0.15 起 PUT/受控 UpdateSubscribe 严格拒绝 episode_priority/current_priority 等运行态字段；
 			// 当旧 REST/受控更新失败时回退宿主受控洗版回滚（清除受影响集优先级并解除顶档状态），避免优先级永久卡住。
-			if mut, ok := p.api.(hostSubscribeMutationAPI); ok {
-				eps := affectedEps
-				if isFullBestVersionSub(sub) || !isTVSub(sub) {
-					eps = nil
-				}
-				if applied, herr := mut.HostMutateBestVersion(ctx, sub.ID, "rollback", eps, false); herr == nil && applied {
-					p.recordAudit(ctx, "订阅洗版", formatSubscribe(sub), "洗版优先级回滚", "宿主受控回滚（原更新失败: "+nonEmptyOr(err.Error(), "未知错误")+"）")
-				}
-			}
-		}
-		if isTVSub(sub) {
+			rollbackHost(affectedEps, "原更新失败: "+nonEmptyOr(err.Error(), "未知错误"))
+		} else if isTVSub(sub) {
 			_ = p.api.RecomputeSubscribeProgress(ctx, sub.ID)
 		}
+	} else {
+		// 基线存在但宿主路径缺少可写优先级字段时同样尝试受控回滚，避免空补丁直接跳过。
+		eps := affectedEps
+		if len(eps) == 0 && !isTVSub(sub) {
+			eps = nil
+		}
+		rollbackHost(eps, "运行态字段受限")
 	}
 	if byEnclosure {
 		_ = p.store.UpdateSubscribes(ctx, func(m map[string]SubscribeTask) bool {
@@ -626,8 +683,12 @@ func (p *Plugin) backfillExistingEpisodes(ctx context.Context, sub *SubscribeRec
 	// 新版 Neo 提供宿主受控回填（同时写 completed_episodes/顶档优先级并重算缺集）；
 	// 旧宿主无此端点时回退原有 PUT + recompute 路径。
 	if mut, ok := p.api.(hostSubscribeMutationAPI); ok {
-		if applied, err := mut.HostBackfillSubscribeEpisodes(ctx, sub.ID, setToSortedInts(unionSet), true); err == nil && applied {
+		applied, herr := mut.HostBackfillSubscribeEpisodes(ctx, sub.ID, setToSortedInts(unionSet), true)
+		if herr == nil && applied {
 			return true, filledCount
+		}
+		if herr != nil {
+			p.recordAudit(ctx, "订阅洗版", formatSubscribe(sub), "存量回填失败", herr.Error())
 		}
 	}
 	if err := p.api.UpdateSubscribe(ctx, sub.ID, map[string]any{"episode_priority": epPri}); err != nil {
@@ -680,8 +741,12 @@ func (p *Plugin) markBestVersionComplete(ctx context.Context, sub *SubscribeReco
 			eps = targetEpisodeRange(sub)
 		}
 		// 全集洗版/电影传空 episodes，让宿主按整部订阅执行 mark_satisfied（含 top_tier_reached）。
-		if applied, err := mut.HostMutateBestVersion(ctx, sub.ID, "mark_satisfied", eps, false); err == nil && applied {
+		applied, herr := mut.HostMutateBestVersion(ctx, sub.ID, "mark_satisfied", eps, false)
+		if herr == nil && applied {
 			return nil
+		}
+		if herr != nil {
+			return fmt.Errorf("宿主受控洗版达标失败: %w", herr)
 		}
 	}
 	if isTVEpisodeBestVersionSub(sub) {
@@ -748,6 +813,8 @@ func (p *Plugin) runBestVersionCheck(ctx context.Context, cfg Config) (checked, 
 										fmt.Sprintf("%s 分集洗版超过时限（%d天），已标记洗版优先级为完成", formatSubscribe(sub), cfg.BestVersionEpisodeRemainingDays),
 										"已标记洗版完成", "", false, cfg.BestVersionEpisodeRemainingDays)
 								}
+							} else {
+								p.recordAudit(ctx, "订阅洗版", formatSubscribe(sub), "分集洗版超时标记失败", err.Error())
 							}
 						}
 					}
@@ -791,6 +858,8 @@ func (p *Plugin) runBestVersionCheck(ctx context.Context, cfg Config) (checked, 
 							fmt.Sprintf("%s 洗版超过时限（%d天），已标记洗版优先级为完成", formatSubscribe(sub), days),
 							"已标记洗版完成", "", false, days)
 					}
+				} else {
+					p.recordAudit(ctx, "订阅洗版", formatSubscribe(sub), "洗版超时标记失败", err.Error())
 				}
 			}
 		}

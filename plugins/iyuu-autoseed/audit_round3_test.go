@@ -27,14 +27,15 @@ import (
 type mockHostBridge struct {
 	mu sync.Mutex
 
-	kv           map[string]json.RawMessage
-	configSaves  []map[string]any
-	failConfigN  int // 接下来前 N 次 ConfigSave 返回 500
-	snaps        []pluginsdk.DownloaderSnapshot
-	controlReqs  []pluginsdk.ControlTorrentsRequest
-	deleteReqs   []pluginsdk.DeleteTorrentRequest
-	siteFetchReq []pluginsdk.SiteFetchRequest
-	torrentReqs  []pluginsdk.SiteFetchTorrentRequest
+	kv               map[string]json.RawMessage
+	configSaves      []map[string]any
+	failConfigN      int // 接下来前 N 次 ConfigSave 返回 500
+	snaps            []pluginsdk.DownloaderSnapshot
+	controlReqs      []pluginsdk.ControlTorrentsRequest
+	deleteReqs       []pluginsdk.DeleteTorrentRequest
+	siteFetchReq     []pluginsdk.SiteFetchRequest
+	torrentReqs      []pluginsdk.SiteFetchTorrentRequest
+	downloadersCalls int
 
 	onControl      func(req pluginsdk.ControlTorrentsRequest) (int, any)
 	onSiteFetch    func(req pluginsdk.SiteFetchRequest) (int, any)
@@ -97,6 +98,7 @@ func (m *mockHostBridge) handler() http.Handler {
 				return
 			}
 		case r.URL.Path == "/host/v1/downloaders" && r.Method == http.MethodGet:
+			m.downloadersCalls++
 			snaps := m.snaps
 			if snaps == nil {
 				snaps = []pluginsdk.DownloaderSnapshot{}

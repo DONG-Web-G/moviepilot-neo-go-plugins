@@ -172,6 +172,11 @@ type SubscribeRecord struct {
 	TargetStorage                string                    `json:"target_storage,omitempty"`
 	ReleaseGroup                 string                    `json:"release_group,omitempty"`
 	EpisodeOffset                string                    `json:"episode_offset,omitempty"`
+	UpgradeMinDelta              int                       `json:"upgrade_min_delta,omitempty"`
+	SkipLibraryCheck             bool                      `json:"skip_library_check,omitempty"`
+	IncludeVariants              bool                      `json:"include_variants,omitempty"`
+	IncludeVariantTypes          []string                  `json:"include_variant_types,omitempty"`
+	VersionMode                  string                    `json:"version_mode,omitempty"`
 	CurrentPriority              int                       `json:"current_priority,omitempty"`
 	EpisodePriority              map[string]int            `json:"episode_priority,omitempty"`
 	EpisodeGroup                 *string                   `json:"episode_group,omitempty"`

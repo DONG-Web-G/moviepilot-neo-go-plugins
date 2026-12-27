@@ -113,6 +113,11 @@ func subscribeRecordFromHostItem(it pluginsdk.SubscribeItem) *SubscribeRecord {
 		Effect:                       it.Effect,
 		ReleaseGroup:                 it.ReleaseGroup,
 		EpisodeOffset:                it.EpisodeOffset,
+		UpgradeMinDelta:              it.UpgradeMinDelta,
+		SkipLibraryCheck:             it.SkipLibraryCheck,
+		IncludeVariants:              it.IncludeVariants,
+		IncludeVariantTypes:          append([]string(nil), it.IncludeVariantTypes...),
+		VersionMode:                  it.VersionMode,
 		CustomWords:                  it.CustomWords,
 		BestVersion:                  it.BestVersion,
 		BestVersionFull:              it.BestVersionFull,
@@ -440,6 +445,8 @@ func addSubscribeRequestFromPayload(payload map[string]any) (pluginsdk.AddSubscr
 	if strings.TrimSpace(req.Title) == "" || strings.TrimSpace(req.Type) == "" {
 		return req, false
 	}
+	// 插件程序化创建订阅（洗版/自动纠错重建）必须跳过求片审批拦截，避免与审批类插件形成递归/被拦截失败。
+	req.SkipIntercept = true
 	return req, true
 }
 
@@ -529,6 +536,37 @@ func decisionCandidatesFromHost(resp *pluginsdk.LastSearchResultsResponse) []Dec
 			Episodes:     append([]int(nil), it.Episodes...),
 			IsSeasonPack: it.IsSeasonPack,
 		})
+	}
+	return out
+}
+
+// createSubscribeFollowUpPatch 提取宿主 AddSubscribeRequest 尚未提供、但 UpdateSubscribeRequest
+// 白名单已支持的 v1.0.15 订阅配置字段（upgrade_min_delta / include_variants / include_variant_types /
+// version_mode），在宿主受控创建订阅成功后通过受控 UpdateSubscribe 补齐，避免洗版/纠错重建订阅时丢失多版本配置。
+func createSubscribeFollowUpPatch(payload map[string]any) map[string]any {
+	out := map[string]any{}
+	for rawKey, rawVal := range payload {
+		if rawVal == nil {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(rawKey)) {
+		case "upgrade_min_delta":
+			out["upgrade_min_delta"] = int(toInt64Any(rawVal))
+		case "include_variants":
+			out["include_variants"] = boolFromAny(rawVal)
+		case "include_variant_types":
+			if arr, ok := anyToStringSlice(rawVal); ok && len(arr) > 0 {
+				out["include_variant_types"] = arr
+			}
+		case "version_mode":
+			if v := strings.TrimSpace(anyToString(rawVal)); v != "" {
+				out["version_mode"] = v
+			}
+		case "media_category":
+			if v := strings.TrimSpace(anyToString(rawVal)); v != "" {
+				out["media_category"] = v
+			}
+		}
 	}
 	return out
 }
