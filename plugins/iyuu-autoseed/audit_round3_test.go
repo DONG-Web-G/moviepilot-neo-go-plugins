@@ -639,7 +639,7 @@ func TestRound3FetchPageRelativeURLFallbackAnd500(t *testing.T) {
 	defer srv.Close()
 
 	pageURL := srv.URL + "/details.php?id=77&hit=1#frag"
-	out, err := fetchPageHTML(context.Background(), srv.Client(), cliHost, hs, pageURL, "ck=1")
+	out, err := NewPlugin().fetchPageHTML(context.Background(), srv.Client(), cliHost, hs, pageURL, "ck=1")
 	if err != nil {
 		t.Fatalf("expected fallback to direct HTTP 500 page, got %v", err)
 	}
@@ -662,7 +662,7 @@ func TestRound3FetchPageRelativeURLFallbackAnd500(t *testing.T) {
 		return 200, pluginsdk.SiteFetchResponse{StatusCode: 200, Body: `<a href="https://host.example/dl/1">host</a>`}
 	}
 	m.mu.Unlock()
-	out2, err := fetchPageHTML(context.Background(), srv.Client(), cliHost, hs, pageURL, "ck=1")
+	out2, err := NewPlugin().fetchPageHTML(context.Background(), srv.Client(), cliHost, hs, pageURL, "ck=1")
 	if err != nil || !strings.Contains(string(out2), "host.example") || directHits != 1 {
 		t.Fatalf("host 200 path failed: out=%s err=%v hits=%d", out2, err, directHits)
 	}
@@ -680,7 +680,7 @@ func TestRound3ScrapeDetailRequiresIndexClass(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	got, err := scrapeDetailDownloadURL(context.Background(), srv.Client(), nil, nil, srv.URL, "55", "")
+	got, err := NewPlugin().scrapeDetailDownloadURL(context.Background(), srv.Client(), nil, nil, srv.URL, "55", "")
 	if err != nil {
 		t.Fatalf("scrapeDetailDownloadURL failed: %v", err)
 	}

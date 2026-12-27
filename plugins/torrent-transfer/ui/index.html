@@ -70,6 +70,12 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
 .close{width:30px;height:30px;border:0;background:transparent;color:var(--muted);cursor:pointer;border-radius:6px;font-size:18px;line-height:1;display:flex;align-items:center;justify-content:center;flex:none}
 .close:hover{color:var(--text);background:var(--hover)}
 .body{padding:14px 22px 0}
+[hidden]{display:none!important}
+.tabs{display:flex;gap:8px;padding:10px 22px 0;border-bottom:1px solid var(--line-soft)}
+.tab{border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;background:transparent;color:var(--text2);padding:7px 14px;font-family:inherit;font-size:13px;cursor:pointer}
+.tab:hover{color:var(--text);background:var(--hover)}
+.tab.active{color:var(--accent-text);background:var(--panel);border-color:var(--line);font-weight:600}
+.tab-count{display:inline-block;min-width:18px;padding:0 5px;margin-left:4px;border-radius:999px;background:var(--tt-accent-soft);color:var(--accent-text);font-size:11px;line-height:18px;text-align:center}
 .kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 0 14px}
 .kpi{border:1px solid var(--line);border-radius:var(--tt-radius);background:var(--panel);padding:10px 12px;min-width:0}
 .kpi-lbl{font-size:11px;line-height:1.35;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -113,7 +119,8 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
 .field input::placeholder,.field textarea::placeholder{color:var(--muted);opacity:.72}
 .field input,.field textarea{caret-color:var(--accent)}
 .ms{cursor:pointer}
-.ms-box{display:flex;align-items:center;gap:8px;min-height:26px}
+.ms-box{display:flex;align-items:center;gap:8px;min-height:26px;width:100%;background:transparent;border:0;color:var(--text);font:inherit;cursor:pointer;padding:0;text-align:left}
+.ms-box:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
 .ms-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;color:var(--text)}
 .ms-text.placeholder{color:var(--muted)}
 .ms-arrow{color:var(--muted);font-size:11px;transition:transform .15s;flex:none;line-height:1}
@@ -170,9 +177,15 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
     </div>
     <button class="close" id="btn-close" type="button" aria-label="关闭">×</button>
   </div>
-  <div class="body">
+  <div class="tabs" role="tablist" aria-label="页面">
+    <button class="tab active" id="tab-config" type="button" role="tab" aria-selected="true">配置</button>
+    <button class="tab" id="tab-history" type="button" role="tab" aria-selected="false">运行记录 <span class="tab-count" id="hist-tab-count"></span></button>
+  </div>
+  <div class="body" id="page-config" role="tabpanel" aria-labelledby="tab-config">
     <div id="kpis" class="kpis"></div>
     <div id="form"></div>
+  </div>
+  <div class="body" id="page-history" role="tabpanel" aria-labelledby="tab-history" hidden>
     <div class="sec">
       <div class="sec-head">
         <span class="sec-title">运行记录</span>
@@ -182,9 +195,11 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
     </div>
   </div>
   <div class="foot">
-    <div class="foot-left">
+    <div class="foot-left" id="foot-config">
       <button id="btn-run" class="btn ghost accent" type="button">立即执行</button>
       <button id="btn-recheck" class="btn ghost" type="button">校验检查</button>
+    </div>
+    <div class="foot-left" id="foot-history" hidden>
       <button id="btn-clear" class="btn ghost" type="button">清空记录</button>
     </div>
     <button id="btn-cancel" class="btn ghost" type="button">取消</button>
@@ -200,6 +215,22 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
   var state = null;
   var fields = [];
   var msState = {};
+  var activeTab = 'config';
+
+  function setActiveTab(tab) {
+    activeTab = tab === 'history' ? 'history' : 'config';
+    var cfg = document.getElementById('page-config');
+    var his = document.getElementById('page-history');
+    var tabCfg = document.getElementById('tab-config');
+    var tabHis = document.getElementById('tab-history');
+    if (cfg) cfg.hidden = activeTab !== 'config';
+    if (his) his.hidden = activeTab !== 'history';
+    if (tabCfg) { tabCfg.classList.toggle('active', activeTab === 'config'); tabCfg.setAttribute('aria-selected', activeTab === 'config' ? 'true' : 'false'); }
+    if (tabHis) { tabHis.classList.toggle('active', activeTab === 'history'); tabHis.setAttribute('aria-selected', activeTab === 'history' ? 'true' : 'false'); }
+    syncFooter();
+    try { if (window.history && window.history.replaceState) window.history.replaceState(null, '', '#' + activeTab); } catch (e) {}
+    setTimeout(notifyResize, 20);
+  }
 
   function callBridge(method, payload, timeoutMs) {
     var limit = typeof timeoutMs === 'number' ? timeoutMs : 60000;
@@ -392,9 +423,10 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
     var lbl = document.createElement('span');
     lbl.className = 'f-label';
     lbl.textContent = f.label || f.key;
-    var box = document.createElement('button');
-    box.type = 'button';
+    var box = document.createElement('div');
     box.className = 'ms-box';
+    box.tabIndex = 0;
+    box.setAttribute('role', 'combobox');
     box.setAttribute('aria-haspopup', 'listbox');
     box.setAttribute('aria-expanded', 'false');
     var txt = document.createElement('span');
@@ -439,6 +471,13 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
       }
     }
     box.addEventListener('click', function (ev) { ev.stopPropagation(); toggle(); });
+    box.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'ArrowDown') {
+        ev.preventDefault(); ev.stopPropagation(); toggle(true);
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault(); ev.stopPropagation(); toggle(false);
+      }
+    });
     panel.addEventListener('click', function (ev) { ev.stopPropagation(); });
     search.addEventListener('input', function () { renderList(ms, f, search.value); });
     clear.addEventListener('click', function (ev) {
@@ -567,6 +606,17 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
     setTimeout(notifyResize, 20);
   }
 
+  function syncFooter() {
+    var cfgFoot = document.getElementById('foot-config');
+    var histFoot = document.getElementById('foot-history');
+    var cancel = document.getElementById('btn-cancel');
+    var save = document.getElementById('btn-save');
+    if (cfgFoot) cfgFoot.hidden = activeTab !== 'config';
+    if (histFoot) histFoot.hidden = activeTab !== 'history';
+    if (cancel) cancel.hidden = activeTab !== 'config';
+    if (save) save.hidden = activeTab !== 'config';
+  }
+
   function renderKpis() {
     var box = document.getElementById('kpis');
     box.innerHTML = '';
@@ -599,6 +649,8 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
     var rows = (state && state.history) || [];
     box.innerHTML = '';
     if (countEl) countEl.textContent = rows.length ? ('共 ' + rows.length + ' 条') : '';
+    var tabCount = document.getElementById('hist-tab-count');
+    if (tabCount) tabCount.textContent = rows.length ? String(rows.length) : '';
     if (!cols.length || !rows.length) {
       var empty = document.createElement('div');
       empty.className = 'hist-empty';
@@ -673,6 +725,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
       showToast('加载失败: ' + e.message, true);
     });
   }
+  syncFooter();
 
   document.addEventListener('click', function () {
     document.querySelectorAll('.ms.open').forEach(function (o) { o.classList.remove('open'); });
@@ -680,6 +733,12 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
   document.addEventListener('keydown', function (ev) {
     if (ev.key === 'Escape') document.querySelectorAll('.ms.open').forEach(function (o) { o.classList.remove('open'); });
   });
+
+  var tabCfg = document.getElementById('tab-config');
+  var tabHis = document.getElementById('tab-history');
+  if (tabCfg) tabCfg.addEventListener('click', function () { setActiveTab('config'); });
+  if (tabHis) tabHis.addEventListener('click', function () { setActiveTab('history'); });
+  if (location.hash === '#history') setActiveTab('history');
 
   document.getElementById('btn-close').addEventListener('click', function () {
     document.querySelectorAll('.ms.open').forEach(function (o) { o.classList.remove('open'); });

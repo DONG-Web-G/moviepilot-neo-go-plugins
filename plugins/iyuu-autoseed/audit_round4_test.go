@@ -128,7 +128,7 @@ func TestRound4IYYUSiteFetchRawBodyBase64(t *testing.T) {
 		}
 	}
 	m.mu.Unlock()
-	page, err := fetchPageHTML(context.Background(), srv.Client(), cliHost, hs, "https://pt.example.com/details.php?id=1#frag", "")
+	page, err := NewPlugin().fetchPageHTML(context.Background(), srv.Client(), cliHost, hs, "https://pt.example.com/details.php?id=1#frag", "")
 	if err != nil || !strings.Contains(string(page), "detail page ok") {
 		t.Fatalf("fetchPageHTML base64 decode failed: %q err=%v", string(page), err)
 	}

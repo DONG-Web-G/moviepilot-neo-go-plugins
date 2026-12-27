@@ -159,6 +159,13 @@ button:focus-visible, .sw input:focus-visible + .track, .ms-search:focus { outli
 .foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 
 /* 表格 */
+[hidden] { display: none !important; }
+.tabs { display: flex; gap: 8px; margin-bottom: 12px; border-bottom: 1px solid var(--line-mid); }
+.tab { border: 1px solid transparent; border-bottom: 0; border-radius: 8px 8px 0 0; background: transparent; color: var(--text-2); padding: 8px 16px; }
+.tab:hover { background: var(--hover); border-color: transparent; }
+.tab.active { color: var(--accent-text); background: var(--card); border-color: var(--line-mid); font-weight: 600; }
+.tab-count { display: inline-block; min-width: 18px; margin-left: 4px; padding: 0 5px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-text); font-size: 11px; line-height: 18px; text-align: center; }
+.count { color: var(--muted); font-size: 12px; }
 table { width: 100%; border-collapse: collapse; font-size: 12px; }
 th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line-mid); vertical-align: top; word-break: break-all; color: var(--text); }
 th { color: var(--muted); font-weight: 500; }
@@ -171,28 +178,40 @@ tbody tr:hover td { background: var(--hover); }
 <div class="wrap">
   <div class="top">
     <span id="p-sub" class="sub" style="margin-right:auto"></span>
-    <div class="acts">
+    <div class="acts" id="acts-config">
       <button id="btn-refresh" type="button">刷新</button>
       <button id="btn-recheck" type="button">检查待校验</button>
       <button id="btn-run" type="button" class="primary">立即执行</button>
     </div>
-  </div>
-
-  <div id="kpis" class="kpis"></div>
-
-  <div class="card">
-    <div class="card-h"><h3><span class="dot"></span>插件配置</h3></div>
-    <div id="form" class="grid"></div>
-    <div id="alert-box" class="alert" style="display:none"></div>
-    <div class="foot">
-      <button id="btn-reset" type="button" class="ghost">取消</button>
-      <button id="btn-save" type="button" class="primary">保存</button>
+    <div class="acts" id="acts-history" hidden>
+      <button id="btn-refresh-history" type="button">刷新</button>
+      <button id="btn-clear" type="button" class="danger">清空记录</button>
     </div>
   </div>
 
-  <div class="card">
-    <div class="card-h"><h3><span class="dot"></span>运行记录</h3><button id="btn-clear" type="button" class="danger">清空记录</button></div>
-    <div id="hist"><div class="empty">暂无记录</div></div>
+  <div class="tabs" role="tablist" aria-label="页面">
+    <button id="tab-config" type="button" class="tab active" role="tab" aria-selected="true">配置</button>
+    <button id="tab-history" type="button" class="tab" role="tab" aria-selected="false">运行记录 <span class="tab-count" id="hist-tab-count"></span></button>
+  </div>
+
+  <div id="page-config" role="tabpanel" aria-labelledby="tab-config">
+    <div id="kpis" class="kpis"></div>
+    <div class="card">
+      <div class="card-h"><h3><span class="dot"></span>插件配置</h3></div>
+      <div id="form" class="grid"></div>
+      <div id="alert-box" class="alert" style="display:none"></div>
+      <div class="foot">
+        <button id="btn-reset" type="button" class="ghost">取消</button>
+        <button id="btn-save" type="button" class="primary">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="page-history" role="tabpanel" aria-labelledby="tab-history" hidden>
+    <div class="card">
+      <div class="card-h"><h3><span class="dot"></span>运行记录</h3><span id="hist-count" class="count"></span></div>
+      <div id="hist"><div class="empty">暂无记录</div></div>
+    </div>
   </div>
 </div>
 <div id="toast" class="toast"></div>
@@ -302,6 +321,25 @@ tbody tr:hover td { background: var(--hover); }
   var state = null;
   var fields = [];
   var msState = {};
+  var activeTab = 'config';
+
+  function setActiveTab(tab) {
+    activeTab = tab === 'history' ? 'history' : 'config';
+    var cfg = document.getElementById('page-config');
+    var his = document.getElementById('page-history');
+    var tabCfg = document.getElementById('tab-config');
+    var tabHis = document.getElementById('tab-history');
+    var actsCfg = document.getElementById('acts-config');
+    var actsHis = document.getElementById('acts-history');
+    if (cfg) cfg.hidden = activeTab !== 'config';
+    if (his) his.hidden = activeTab !== 'history';
+    if (actsCfg) actsCfg.hidden = activeTab !== 'config';
+    if (actsHis) actsHis.hidden = activeTab !== 'history';
+    if (tabCfg) { tabCfg.classList.toggle('active', activeTab === 'config'); tabCfg.setAttribute('aria-selected', activeTab === 'config' ? 'true' : 'false'); }
+    if (tabHis) { tabHis.classList.toggle('active', activeTab === 'history'); tabHis.setAttribute('aria-selected', activeTab === 'history' ? 'true' : 'false'); }
+    try { if (window.history && window.history.replaceState) window.history.replaceState(null, '', '#' + activeTab); } catch (e) {}
+    setTimeout(notifyResize, 20);
+  }
 
   function cfgVal(f) {
     if (state && state.config && state.config[f.key] !== undefined && state.config[f.key] !== null) return state.config[f.key];
@@ -606,6 +644,10 @@ tbody tr:hover td { background: var(--hover); }
     var box = document.getElementById('hist');
     var cols = (state && state.history_columns) || [];
     var rows = (state && state.history) || [];
+    var countEl = document.getElementById('hist-count');
+    var tabCount = document.getElementById('hist-tab-count');
+    if (countEl) countEl.textContent = rows.length ? ('共 ' + rows.length + ' 条') : '';
+    if (tabCount) tabCount.textContent = rows.length ? String(rows.length) : '';
     if (!rows.length || !cols.length) {
       box.innerHTML = '<div class="empty">暂无记录</div>';
       return;
@@ -652,7 +694,15 @@ tbody tr:hover td { background: var(--hover); }
     }
   });
 
+  var tabCfg = document.getElementById('tab-config');
+  var tabHis = document.getElementById('tab-history');
+  if (tabCfg) tabCfg.addEventListener('click', function () { setActiveTab('config'); });
+  if (tabHis) tabHis.addEventListener('click', function () { setActiveTab('history'); });
+  if (location.hash === '#history') setActiveTab('history');
+
   document.getElementById('btn-refresh').addEventListener('click', function () { load(); });
+  var btnRefreshHistory = document.getElementById('btn-refresh-history');
+  if (btnRefreshHistory) btnRefreshHistory.addEventListener('click', function () { load(); });
 
   document.getElementById('btn-recheck').addEventListener('click', function () {
     var btn = this;

@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	pluginVersion = "1.0.28"
+	pluginVersion = "1.0.29"
 	iyuuBaseURL   = "https://2025.iyuu.cn"
 	iyuuVersion   = "8.2.0"
 	kvHistoryKey  = "history"
@@ -40,6 +40,7 @@ const (
 	kvErrKey      = "reseed_error_hashes"      // 临时失败缓存（可重试）
 	kvPermErrKey  = "reseed_perm_error_hashes" // 永久失败缓存（种子不存在等，不再重试）
 	kvRateKey     = "site_rate_times"          // 单站取种限频：各站最近 24h 取种时间戳
+	kvHostRateKey = "host_site_rate_times"     // 宿主站点访问频率流控窗口：各宿主站点最近窗口内请求时间戳
 	kvRecheckKey  = "recheck_state"            // 待校验队列与已补发记录（重启后继续自动开始）
 	maxHistory    = 200
 	maxDoneSet    = 10000 // 已辅种缓存上限，避免 KV 无限膨胀
@@ -121,6 +122,7 @@ type Plugin struct {
 	recheckDirty bool
 	// hostFeatures 记录宿主 InitRequest.HostFeatures 宣告的能力特性，用于对新增宿主桥能力做兼容性门控。
 	hostFeatures map[string]bool
+	hostRate     *siteHostRateLimiter
 	lastRun      string
 
 	// 运行期计数（对齐 V3 auto_seed 的 total/realtotal/exist/success/fail/cached）
@@ -1885,6 +1887,29 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 		p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: "宿主站点", Torrent: "-", InfoHash: "", Status: msg})
 		return "", errors.New(msg)
 	}
+	// 宿主站点访问频率流控：读取宿主站点配置的 limit_interval/limit_count/limit_seconds
+	// 并在插件侧对每次真正外发到宿主的站点请求前置限流（即使宿主插件桥当前未执行限流）。
+	hostRateRules := map[int64]siteHostRateRule{}
+	for _, hs := range hostSites {
+		if (hs.LimitInterval > 0 && hs.LimitCount > 0) || hs.LimitSeconds > 0 {
+			hostRateRules[hs.ID] = siteHostRateRule{Interval: hs.LimitInterval, Count: hs.LimitCount, Seconds: hs.LimitSeconds}
+		}
+	}
+	var hostRateLimiter *siteHostRateLimiter
+	if host != nil && len(hostRateRules) > 0 {
+		saved := map[int64][]int64{}
+		if found, kerr := host.KVGet(ctx, kvHostRateKey, &saved); kerr == nil && found && saved != nil {
+			// 使用已持久化的窗口记录，避免跨轮/重启突破窗口次数
+		}
+		hostRateLimiter = newSiteHostRateLimiter(hostRateRules, saved, time.Now().Unix())
+		hostRateLimiter.setSaveFn(func(saveCtx context.Context, snap map[int64][]int64) {
+			_ = host.KVSet(saveCtx, kvHostRateKey, snap)
+		})
+		p.mu.Lock()
+		p.hostRate = hostRateLimiter
+		p.mu.Unlock()
+		defer func() { hostRateLimiter.save(context.WithoutCancel(ctx)) }()
+	}
 
 	// Query in batches of 200（与 V3 chunk_size 一致）
 	addedCnt := 0
@@ -1899,6 +1924,8 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 	lastSiteReq := map[int]time.Time{} // 按站点限速
 	// 单站取种限频：规则来自「单站取种限频」配置；空=沿用默认固定间隔。
 	rateRules, rateBad := parseSiteRateRules(cfg.SiteRateLimit)
+	// 宿主站点访问频率流控（limit_interval/limit_count/limit_seconds）由 siteHostRateLimiter 在每次实际外发前统一执行，
+	// 这里仍保留插件既有「单站取种限频」（每轮/24h）兼容配置；两者叠加时更严格的一方生效。
 	var rateTimes map[string][]int64
 	if len(rateRules) > 0 && host != nil {
 		saved := map[string][]int64{}
@@ -2118,7 +2145,7 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 				// 站点请求间隔/限频计数放在所有站点请求（专用页面抓取、通用种子下载）之前执行，
 				// 避免详情页/API 请求绕过间隔与计数。
 				gap := siteRequestGap
-				if hasRateRule {
+				if hasRateRule && rateRule.Interval > 0 {
 					gap = rateRule.Interval
 				}
 				if gap > 0 {
@@ -2185,12 +2212,14 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 				tBytes, lastStatus, derr := p.downloadTorrentForCandidate(ctx, cli, host, hs, dlURL, tid, specialBuilt, ck, pk, nh, specialKind)
 				if (derr != nil || len(tBytes) == 0) && specialKind == "mteam" && hostMTeamCapable && strings.TrimSpace(site.APIKey) != "" {
 					// 宿主 M-Team 换票取种失败时，若插件侧配置了 API Key，回退本地直连 API 换票再取种（校验 info_hash）。
-					if fbURL, fbErr := mteamDirectURL(ctx, cli, site, siteBaseURL(site), tid); fbErr == nil {
-						if fbBytes, code, ferr := fetchTorrentDirect(ctx, cli, applyHTTPSParam(fbURL), ck); ferr == nil && len(fbBytes) > 0 && len(fbBytes) <= maxTorrentBytes {
-							if got, ok := torrentInfoHash(fbBytes); ok && strings.EqualFold(got, nh) {
-								tBytes, derr = fbBytes, nil
-								if code != 0 {
-									lastStatus = code
+					if werr := p.waitHostSiteRate(ctx, hs); werr == nil {
+						if fbURL, fbErr := mteamDirectURL(ctx, cli, site, siteBaseURL(site), tid); fbErr == nil {
+							if fbBytes, code, ferr := fetchTorrentDirect(ctx, cli, applyHTTPSParam(fbURL), ck); ferr == nil && len(fbBytes) > 0 && len(fbBytes) <= maxTorrentBytes {
+								if got, ok := torrentInfoHash(fbBytes); ok && strings.EqualFold(got, nh) {
+									tBytes, derr = fbBytes, nil
+									if code != 0 {
+										lastStatus = code
+									}
 								}
 							}
 						}
@@ -2484,6 +2513,145 @@ type hostSiteInfo struct {
 	SupportsAPI bool
 	HasCookie   bool
 	HasAPIKey   bool
+	// 宿主站点「访问频率流控」配置（若无则为 0）：limit_interval 秒内最多 limit_count 次，
+	// 且相邻两次请求至少间隔 limit_seconds 秒。插件在宿主管流缺失时按同一窗口做前置限流。
+	LimitInterval int
+	LimitCount    int
+	LimitSeconds  int
+}
+type siteHostRateRule struct {
+	Interval int // 窗口秒数
+	Count    int // 窗口内最大次数
+	Seconds  int // 最小间隔秒数
+}
+type siteHostRateLimiter struct {
+	mu     sync.Mutex
+	rules  map[int64]siteHostRateRule
+	times  map[int64][]int64
+	saveFn func(context.Context, map[int64][]int64)
+	nowFn  func() time.Time
+}
+
+func newSiteHostRateLimiter(rules map[int64]siteHostRateRule, saved map[int64][]int64, now int64) *siteHostRateLimiter {
+	l := &siteHostRateLimiter{rules: rules, times: map[int64][]int64{}}
+	for id, arr := range saved {
+		kept := make([]int64, 0, len(arr))
+		for _, ts := range arr {
+			if now-ts < 86400 {
+				kept = append(kept, ts)
+			}
+		}
+		if len(kept) > 0 {
+			l.times[id] = kept
+		}
+	}
+	return l
+}
+func (l *siteHostRateLimiter) setSaveFn(fn func(context.Context, map[int64][]int64)) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	l.saveFn = fn
+	l.mu.Unlock()
+}
+func (l *siteHostRateLimiter) snapshot() map[int64][]int64 {
+	out := map[int64][]int64{}
+	if l == nil {
+		return out
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for k, v := range l.times {
+		out[k] = append([]int64(nil), v...)
+	}
+	return out
+}
+func (l *siteHostRateLimiter) save(ctx context.Context) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	fn := l.saveFn
+	snap := map[int64][]int64{}
+	for k, v := range l.times {
+		snap[k] = append([]int64(nil), v...)
+	}
+	l.mu.Unlock()
+	if fn != nil {
+		fn(ctx, snap)
+	}
+}
+
+// wait 在真正向宿主站点发起请求前等待窗口/最小间隔并记录本次请求；ctx 取消返回错误。
+func (l *siteHostRateLimiter) wait(ctx context.Context, siteID int64, nowFn func() time.Time) error {
+	if l == nil || siteID <= 0 {
+		return nil
+	}
+	l.mu.Lock()
+	rule, ok := l.rules[siteID]
+	if !ok || (rule.Interval <= 0 || rule.Count <= 0) && rule.Seconds <= 0 {
+		l.mu.Unlock()
+		return nil
+	}
+	if nowFn == nil {
+		nowFn = time.Now
+		if l.nowFn != nil {
+			nowFn = l.nowFn
+		}
+	}
+	for {
+		if ctx != nil && ctx.Err() != nil {
+			l.mu.Unlock()
+			return ctx.Err()
+		}
+		now := nowFn()
+		arr := l.times[siteID]
+		if rule.Interval > 0 && rule.Count > 0 {
+			cutoff := now.Unix() - int64(rule.Interval)
+			kept := arr[:0]
+			for _, ts := range arr {
+				if ts > cutoff {
+					kept = append(kept, ts)
+				}
+			}
+			arr = kept
+		}
+		var wait time.Duration
+		if rule.Seconds > 0 && len(arr) > 0 {
+			if next := time.Unix(arr[len(arr)-1], 0).Add(time.Duration(rule.Seconds) * time.Second); next.After(now) {
+				wait = next.Sub(now)
+			}
+		}
+		if rule.Interval > 0 && rule.Count > 0 && len(arr) >= rule.Count {
+			oldest := arr[len(arr)-rule.Count]
+			next := time.Unix(oldest, 0).Add(time.Duration(rule.Interval) * time.Second)
+			if next.After(now) && next.Sub(now) > wait {
+				wait = next.Sub(now)
+			}
+		}
+		if wait <= 0 {
+			l.times[siteID] = append(arr, now.Unix())
+			l.mu.Unlock()
+			l.save(ctx)
+			return nil
+		}
+		l.mu.Unlock()
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			return ctx.Err()
+		}
+		l.mu.Lock()
+		// 重新循环，按最新时间窗口判断
+	}
 }
 
 func normalizeSiteDomain(raw string) string {
@@ -2523,6 +2691,7 @@ func matchHostSite(domain string, sites []pluginsdk.SiteSummary) *hostSiteInfo {
 			ID: s.ID, Name: s.Name, Domain: s.Domain, Schema: s.Schema,
 			APIURLHost: s.APIURLHost, RSS: s.RSS, SupportsAPI: s.SupportsAPI,
 			HasCookie: s.HasCookie, HasAPIKey: s.HasAPIKey,
+			LimitInterval: s.LimitInterval, LimitCount: s.LimitCount, LimitSeconds: s.LimitSeconds,
 		}
 		switch {
 		case host == hd || strings.HasSuffix(host, "."+hd):
@@ -2571,12 +2740,12 @@ func (p *Plugin) buildSpecialDownloadURL(ctx context.Context, cli *http.Client, 
 	case "monika":
 		return monikaDownloadURL(site, base, tid)
 	case "gpw":
-		return gpwDownloadURL(ctx, cli, host, hs, base, tid, cookie)
+		return p.gpwDownloadURL(ctx, cli, host, hs, base, tid, cookie)
 	case "detail":
 		if base == "" {
 			return "", fmt.Errorf("站点未配置地址，无法抓取详情页")
 		}
-		return scrapeDetailDownloadURL(ctx, cli, host, hs, base, tid, cookie)
+		return p.scrapeDetailDownloadURL(ctx, cli, host, hs, base, tid, cookie)
 	}
 	return "", nil
 }
@@ -2622,37 +2791,47 @@ func (p *Plugin) mteamDownloadURL(ctx context.Context, cli *http.Client, host *p
 	// 当宿主已宣告 site.fetch.api.v1 且明确告知该站点 Schema 不支持 API 通道时跳过无意义的宿主调用。
 	hostAPISupported := !p.hostFeature(pluginsdk.HostFeatureSiteFetchAPI) || hs == nil || hs.SupportsAPI
 	if host != nil && hs != nil && hs.HasAPIKey && hostAPISupported {
-		res, err := host.SiteFetch(ctx, pluginsdk.SiteFetchRequest{
-			SiteID:         hs.ID,
-			Method:         http.MethodPost,
-			Target:         pluginsdk.SiteFetchTargetAPI,
-			URL:            "/api/torrent/genDlToken?id=" + url.QueryEscape(tid),
-			Headers:        map[string]string{"Accept": "application/json, text/plain, */*"},
-			TimeoutSeconds: 30,
-		})
-		switch {
-		case err != nil:
-			hostErr = fmt.Errorf("宿主代发 M-Team API 失败: %w", err)
-		case res == nil:
-			hostErr = errors.New("宿主未返回 M-Team API 响应")
-		case res.StatusCode < 200 || res.StatusCode >= 300:
-			hostErr = fmt.Errorf("M-Team API 返回 HTTP %d", res.StatusCode)
-		default:
-			body, rerr := res.RawBody()
-			if rerr != nil {
-				hostErr = fmt.Errorf("解析宿主代发 M-Team API 响应失败: %w", rerr)
-				break
-			}
-			if dl, perr := parseMTeamToken(string(body)); perr == nil {
-				return dl, nil
-			} else {
-				hostErr = perr
+		if werr := p.waitHostSiteRate(ctx, hs); werr != nil {
+			hostErr = fmt.Errorf("等待宿主站点流控失败: %w", werr)
+		} else {
+			res, err := host.SiteFetch(ctx, pluginsdk.SiteFetchRequest{
+				SiteID:         hs.ID,
+				Method:         http.MethodPost,
+				Target:         pluginsdk.SiteFetchTargetAPI,
+				URL:            "/api/torrent/genDlToken?id=" + url.QueryEscape(tid),
+				Headers:        map[string]string{"Accept": "application/json, text/plain, */*"},
+				TimeoutSeconds: 30,
+			})
+			switch {
+			case err != nil:
+				hostErr = fmt.Errorf("宿主代发 M-Team API 失败: %w", err)
+			case res == nil:
+				hostErr = errors.New("宿主未返回 M-Team API 响应")
+			case res.StatusCode < 200 || res.StatusCode >= 300:
+				hostErr = fmt.Errorf("M-Team API 返回 HTTP %d", res.StatusCode)
+			default:
+				body, rerr := res.RawBody()
+				if rerr != nil {
+					hostErr = fmt.Errorf("解析宿主代发 M-Team API 响应失败: %w", rerr)
+					break
+				}
+				if dl, perr := parseMTeamToken(string(body)); perr == nil {
+					return dl, nil
+				} else {
+					hostErr = perr
+				}
 			}
 		}
 	}
 	// 宿主代发失败（如 Schema 不在宿主 API 鉴权白名单、APIURL 非 HTTPS、APIURL 与路径前缀冲突）或宿主未配 Key 时，
 	// 若本地配置（site.APIKey）提供了 API Key，回退为插件直连 API 获取下载令牌。
 	if strings.TrimSpace(site.APIKey) != "" {
+		if werr := p.waitHostSiteRate(ctx, hs); werr != nil {
+			if hostErr != nil {
+				return "", fmt.Errorf("%w；等待宿主站点流控失败: %v", hostErr, werr)
+			}
+			return "", werr
+		}
 		dl, derr := mteamDirectURL(ctx, cli, site, base, tid)
 		if derr == nil {
 			return dl, nil
@@ -2724,12 +2903,12 @@ func monikaDownloadURL(site iyuuSite, base, tid string) (string, error) {
 	return base + "/torrents/download/" + url.PathEscape(tid) + "." + m[1], nil
 }
 
-func gpwDownloadURL(ctx context.Context, cli *http.Client, host *pluginsdk.HostClient, hs *hostSiteInfo, base, tid, cookie string) (string, error) {
+func (p *Plugin) gpwDownloadURL(ctx context.Context, cli *http.Client, host *pluginsdk.HostClient, hs *hostSiteInfo, base, tid, cookie string) (string, error) {
 	if base == "" {
 		return "", fmt.Errorf("GPW 未配置站点地址")
 	}
 	page := base + "/torrents.php?torrentid=" + url.QueryEscape(tid) + "&hit=1"
-	html, err := fetchPageHTML(ctx, cli, host, hs, page, cookie)
+	html, err := p.fetchPageHTML(ctx, cli, host, hs, page, cookie)
 	if err != nil {
 		return "", fmt.Errorf("GPW 页面请求失败: %w", err)
 	}
@@ -2762,9 +2941,9 @@ func siteScrapesDetailPage(site iyuuSite) bool {
 // scrapeDetailDownloadURL 对齐 V3 __get_torrent_url_from_page 的 xpath 选择顺序：
 // form[action 含 download.php?id=] → a[href 含 download.php?hash=] →
 // a[href 含 download.php?id=] → a[@class='index'][href 含 /dl/]。
-func scrapeDetailDownloadURL(ctx context.Context, cli *http.Client, host *pluginsdk.HostClient, hs *hostSiteInfo, base, tid, cookie string) (string, error) {
+func (p *Plugin) scrapeDetailDownloadURL(ctx context.Context, cli *http.Client, host *pluginsdk.HostClient, hs *hostSiteInfo, base, tid, cookie string) (string, error) {
 	page := base + "/details.php?id=" + url.QueryEscape(tid) + "&hit=1"
-	html, err := fetchPageHTML(ctx, cli, host, hs, page, cookie)
+	html, err := p.fetchPageHTML(ctx, cli, host, hs, page, cookie)
 	if err != nil {
 		return "", fmt.Errorf("详情页请求失败: %w", err)
 	}
@@ -2853,9 +3032,12 @@ func pageStatusOK(code int) bool {
 
 // fetchPageHTML 抓取详情页 HTML：优先由宿主站点代发 GET（自动注入宿主 Cookie，凭据不离开宿主），
 // 宿主未配置 Cookie、代发报错或返回非允许状态码时回退为插件直连（可带 CookieCloud cookie）。
-func fetchPageHTML(ctx context.Context, cli *http.Client, host *pluginsdk.HostClient, hs *hostSiteInfo, pageURL, cookie string) ([]byte, error) {
+func (p *Plugin) fetchPageHTML(ctx context.Context, cli *http.Client, host *pluginsdk.HostClient, hs *hostSiteInfo, pageURL, cookie string) ([]byte, error) {
 	var hostErr error
 	if host != nil && hs != nil && hs.HasCookie {
+		if werr := p.waitHostSiteRate(ctx, hs); werr != nil {
+			return nil, werr
+		}
 		res, err := host.SiteFetch(ctx, pluginsdk.SiteFetchRequest{
 			SiteID:         hs.ID,
 			Method:         http.MethodGet,
@@ -2870,6 +3052,9 @@ func fetchPageHTML(ctx context.Context, cli *http.Client, host *pluginsdk.HostCl
 			hostErr = errors.New("宿主未返回页面响应")
 		case !pageStatusOK(res.StatusCode):
 			hostErr = fmt.Errorf("宿主代发页面返回 HTTP %d", res.StatusCode)
+			if res.StatusCode == http.StatusTooManyRequests {
+				return nil, hostErr
+			}
 		default:
 			body, rerr := res.RawBody()
 			if rerr != nil {
@@ -2880,6 +3065,12 @@ func fetchPageHTML(ctx context.Context, cli *http.Client, host *pluginsdk.HostCl
 				return body, nil
 			}
 		}
+	}
+	if werr := p.waitHostSiteRate(ctx, hs); werr != nil {
+		if hostErr != nil {
+			return nil, fmt.Errorf("%v；等待宿主站点流控失败: %w", hostErr, werr)
+		}
+		return nil, werr
 	}
 	b, derr := fetchPageBytes(ctx, cli, pageURL, cookie)
 	if derr != nil && hostErr != nil {
@@ -2922,6 +3113,22 @@ func fetchPageBytes(ctx context.Context, cli *http.Client, pageURL, cookie strin
 const statusTorrentTooLarge = -1001
 
 // hostTorrentFetchCapable 判断宿主是否同时具备站点匹配与 v1.0.15 FetchSiteTorrent 能力。
+
+// waitHostSiteRate 在向宿主站点发出受控请求前应用宿主站点访问频率流控（limit_interval/count/seconds）。
+// 若宿主 SiteSummary 未提供限流字段（当前宿主版本），规则为空时直接放行。
+func (p *Plugin) waitHostSiteRate(ctx context.Context, hs *hostSiteInfo) error {
+	if p == nil || hs == nil || hs.ID <= 0 {
+		return nil
+	}
+	p.mu.RLock()
+	l := p.hostRate
+	p.mu.RUnlock()
+	if l == nil {
+		return nil
+	}
+	return l.wait(ctx, hs.ID, nil)
+}
+
 func (p *Plugin) hostTorrentFetchCapable(host *pluginsdk.HostClient, hs *hostSiteInfo) bool {
 	return host != nil && hs != nil && hs.ID > 0 && p.hostFeature(pluginsdk.HostFeatureSiteFetchTorrent)
 }
@@ -2989,6 +3196,10 @@ func (p *Plugin) downloadTorrentForCandidate(ctx context.Context, cli *http.Clie
 		if strings.TrimSpace(dlURL) == "" {
 			return false
 		}
+		if werr := p.waitHostSiteRate(ctx, hs); werr != nil {
+			lastErr = werr
+			return false
+		}
 		b, code, err := fetchTorrentDirect(ctx, cli, dlURL, cookie)
 		if code != 0 {
 			lastStatus = code
@@ -3023,6 +3234,10 @@ func (p *Plugin) downloadTorrentForCandidate(ctx context.Context, cli *http.Clie
 			lastErr = errors.New("宿主代发取种缺少 torrent_id 与 download_url")
 			return false
 		}
+		if werr := p.waitHostSiteRate(ctx, hs); werr != nil {
+			lastErr = werr
+			return false
+		}
 		res, err := host.FetchSiteTorrent(ctx, req)
 		if err != nil {
 			lastErr = fmt.Errorf("宿主代发取种失败: %v", err)
@@ -3048,6 +3263,10 @@ func (p *Plugin) downloadTorrentForCandidate(ctx context.Context, cli *http.Clie
 	// tryHost 调用 v1.0.15 SiteFetch TargetWeb（二进制响应 base64 编码，RawBody 无损解码）。
 	tryHost := func() bool {
 		if !canSiteFetch || strings.TrimSpace(dlURL) == "" {
+			return false
+		}
+		if werr := p.waitHostSiteRate(ctx, hs); werr != nil {
+			lastErr = werr
 			return false
 		}
 		res, err := host.SiteFetch(ctx, pluginsdk.SiteFetchRequest{

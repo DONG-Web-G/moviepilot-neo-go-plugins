@@ -257,3 +257,57 @@ func TestRound5LastRunStatsPersistAcrossInit(t *testing.T) {
 		t.Fatalf("last run stats must survive plugin restart: got %+v / %q", p2.runStats, p2.lastRun)
 	}
 }
+
+func TestRound5HostSiteRateLimiterWindowAndInterval(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.Local)
+	clock := now
+	rules := map[int64]siteHostRateRule{6: {Interval: 3600, Count: 2, Seconds: 20}}
+	l := newSiteHostRateLimiter(rules, nil, clock.Unix())
+	l.nowFn = func() time.Time { return clock }
+	// 第一次立即放行
+	if err := l.wait(context.Background(), 6, nil); err != nil {
+		t.Fatalf("first wait failed: %v", err)
+	}
+	// 未到最小间隔：调用方 context 很快取消，应返回 context 错误而不是提前放行
+	cctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := l.wait(cctx, 6, nil); err == nil {
+		t.Fatal("second request before minimum interval must wait/cancel, not pass immediately")
+	}
+	// 时钟推进 20 秒后第二次放行
+	clock = now.Add(20 * time.Second)
+	if err := l.wait(context.Background(), 6, nil); err != nil {
+		t.Fatalf("second wait after interval failed: %v", err)
+	}
+	// 窗口内已有 2 次，第三次未到 3600 秒不能立即放行
+	cctx2, cancel2 := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel2()
+	if err := l.wait(cctx2, 6, nil); err == nil {
+		t.Fatal("third request inside count window must wait/cancel, not pass immediately")
+	}
+	// 推进到第一条第 3600 秒之后（第一条已滑出窗口），第三条可放行
+	clock = now.Add(3600 * time.Second)
+	if err := l.wait(context.Background(), 6, nil); err != nil {
+		t.Fatalf("wait after window slide failed: %v", err)
+	}
+}
+
+func TestRound5HostSiteRateLimiterDoesNotResetOnClearCache(t *testing.T) {
+	cli, mock := newMockHostClient(t)
+	p := NewPlugin()
+	p.host = cli
+	// 写入宿主限流窗口记录，清缓存不应清掉它
+	pre := map[int64][]int64{6: {time.Now().Unix()}}
+	if err := cli.KVSet(context.Background(), kvHostRateKey, pre); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.clearCachesNow(context.Background(), cli); err != nil {
+		t.Fatal(err)
+	}
+	mock.mu.Lock()
+	raw, ok := mock.kv[kvHostRateKey]
+	mock.mu.Unlock()
+	if !ok || !strings.Contains(string(raw), `"6"`) {
+		t.Fatalf("clear cache must preserve host site rate limit state, got ok=%v raw=%s", ok, raw)
+	}
+}
