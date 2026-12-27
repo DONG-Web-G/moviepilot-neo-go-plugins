@@ -51,6 +51,7 @@ type Config struct {
 
 	RenderMode     string
 	LayoutMode     string
+	ImagePriority  string
 	CardWidth      int
 	RichWidth      int
 	BodyFontSize   int
@@ -59,6 +60,14 @@ type Config struct {
 	RequestTimeout int
 
 	TestOnSave bool
+
+	// 手机端 AI 可回复相关配置（截图配置项）
+	AgentEnabled  bool
+	AutoNotify    bool
+	ReplyCategory string
+	SessionID     string
+	APIKey        string
+	ManageServer  string
 }
 
 func defaultConfig() Config {
@@ -77,6 +86,7 @@ func defaultConfig() Config {
 		EnrichMetadata:  true,
 		RenderMode:      "auto",
 		LayoutMode:      "auto",
+		ImagePriority:   "poster",
 		CardWidth:       260,
 		RichWidth:       89,
 		BodyFontSize:    11,
@@ -84,6 +94,12 @@ func defaultConfig() Config {
 		UseProxy:        true,
 		RequestTimeout:  10,
 		TestOnSave:      false,
+		AgentEnabled:    true,
+		AutoNotify:      true,
+		ReplyCategory:   "CC通知",
+		SessionID:       "meow-agent",
+		APIKey:          "",
+		ManageServer:    "https://api.chuckfang.com:12500",
 	}
 }
 
@@ -108,6 +124,7 @@ func (c Config) ToMap() map[string]any {
 		"enrich_metadata":  c.EnrichMetadata,
 		"render_mode":      c.RenderMode,
 		"layout_mode":      c.LayoutMode,
+		"image_priority":   c.ImagePriority,
 		"card_width":       c.CardWidth,
 		"rich_width":       c.RichWidth,
 		"body_font_size":   c.BodyFontSize,
@@ -115,6 +132,12 @@ func (c Config) ToMap() map[string]any {
 		"use_proxy":        c.UseProxy,
 		"request_timeout":  c.RequestTimeout,
 		"test_on_save":     c.TestOnSave,
+		"agent_enabled":    c.AgentEnabled,
+		"auto_notify":      c.AutoNotify,
+		"reply_category":   c.ReplyCategory,
+		"session_id":       c.SessionID,
+		"api_key":          c.APIKey,
+		"manage_server":    c.ManageServer,
 	}
 }
 
@@ -139,6 +162,7 @@ func configFromMap(m map[string]any) (Config, error) {
 	cfg.EnrichMetadata = pickBool(m, "enrich_metadata", cfg.EnrichMetadata)
 	cfg.RenderMode = strings.ToLower(pickString(m, "render_mode", cfg.RenderMode))
 	cfg.LayoutMode = strings.ToLower(pickString(m, "layout_mode", cfg.LayoutMode))
+	cfg.ImagePriority = strings.ToLower(pickString(m, "image_priority", cfg.ImagePriority))
 	cfg.CardWidth = pickInt(m, "card_width", cfg.CardWidth)
 	cfg.RichWidth = pickInt(m, "rich_width", cfg.RichWidth)
 	cfg.BodyFontSize = pickInt(m, "body_font_size", cfg.BodyFontSize)
@@ -146,6 +170,12 @@ func configFromMap(m map[string]any) (Config, error) {
 	cfg.UseProxy = pickBool(m, "use_proxy", cfg.UseProxy)
 	cfg.RequestTimeout = pickInt(m, "request_timeout", cfg.RequestTimeout)
 	cfg.TestOnSave = pickBool(m, "test_on_save", cfg.TestOnSave)
+	cfg.AgentEnabled = pickBool(m, "agent_enabled", cfg.AgentEnabled)
+	cfg.AutoNotify = pickBool(m, "auto_notify", cfg.AutoNotify)
+	cfg.ReplyCategory = pickString(m, "reply_category", cfg.ReplyCategory)
+	cfg.SessionID = pickString(m, "session_id", cfg.SessionID)
+	cfg.APIKey = pickString(m, "api_key", cfg.APIKey)
+	cfg.ManageServer = pickString(m, "manage_server", cfg.ManageServer)
 	return cfg.normalize()
 }
 
@@ -212,6 +242,22 @@ func (c Config) normalize() (Config, error) {
 	}
 	if !isLayoutMode(c.LayoutMode) {
 		c.LayoutMode = "auto"
+	}
+	if c.ImagePriority != "image" {
+		c.ImagePriority = "poster"
+	}
+	c.ReplyCategory = strings.TrimSpace(c.ReplyCategory)
+	if c.ReplyCategory == "" {
+		c.ReplyCategory = "CC通知"
+	}
+	c.SessionID = strings.TrimSpace(c.SessionID)
+	if c.SessionID == "" {
+		c.SessionID = "meow-agent"
+	}
+	c.APIKey = strings.TrimSpace(c.APIKey)
+	c.ManageServer = strings.TrimRight(strings.TrimSpace(c.ManageServer), "/")
+	if c.ManageServer == "" {
+		c.ManageServer = "https://api.chuckfang.com:12500"
 	}
 
 	// ---- 数值范围 ----

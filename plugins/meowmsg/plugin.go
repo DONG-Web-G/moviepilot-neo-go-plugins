@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -19,7 +21,7 @@ import (
 const (
 	manifestID  = "MeowMsg"
 	pluginTitle = "MeoW消息通知"
-	pluginVer   = "1.0.16"
+	pluginVer   = "1.0.17"
 )
 
 // hostAPI 是本插件实际使用的 HostClient 能力子集；*pluginsdk.HostClient 天然实现该接口。
@@ -121,13 +123,13 @@ func builtinManifest() pluginsdk.Manifest {
 		Binary:           "meowmsg",
 		Permissions: []string{
 			pluginsdk.PermConfigRead, pluginsdk.PermConfigWrite, pluginsdk.PermKVRead, pluginsdk.PermKVWrite,
-			pluginsdk.PermNotifyRead, pluginsdk.PermMetadataRead,
+			pluginsdk.PermNotifyRead, pluginsdk.PermMetadataRead, pluginsdk.PermUIESM,
 		},
+		UI: pluginsdk.UISpec{Mode: pluginsdk.RenderModeHybrid, IframeEntry: "ui/index.html", MountProtocol: "iframe"},
 		Events: []string{
 			pluginsdk.EventNoticeMessage, pluginsdk.EventTransferComplete, pluginsdk.EventSubscribeMatched,
 			pluginsdk.EventDownloadAdded, pluginsdk.EventMediaScraped,
 		},
-		UI: pluginsdk.UISpec{Mode: pluginsdk.RenderModeJSONSchema},
 	}
 	cfg.Normalize()
 	return cfg
@@ -653,6 +655,129 @@ func firstAny(m map[string]any, keys ...string) any {
 		}
 	}
 	return nil
+}
+
+// ServeProxyHTTP 为 MeoW iframe 前端提供与动作 API 一致的代理入口。
+// panelState 返回 iframe 面板所需的配置与轻量概览（严格对应配置截图，不新增额外业务面板）。
+func (p *Plugin) panelState() map[string]any {
+	cfg := p.config()
+	ov := p.overview()
+	fields := make([]map[string]any, 0, len(configFieldSpecs()))
+	for _, f := range configFieldSpecs() {
+		item := map[string]any{
+			"key": f.Key, "label": f.Label, "type": f.Type, "default": f.Default,
+			"placeholder": f.Placeholder, "hint": f.Help,
+		}
+		if len(f.Options) > 0 {
+			opts := make([]map[string]any, 0, len(f.Options))
+			for _, o := range f.Options {
+				opts = append(opts, map[string]any{"label": o.Label, "value": o.Value})
+			}
+			item["options"] = opts
+		}
+		fields = append(fields, item)
+	}
+	return map[string]any{
+		"plugin_id": manifestID,
+		"title":     pluginTitle,
+		"version":   pluginVer,
+		"enabled":   cfg.Enabled,
+		"config":    cfg.ToMap(),
+		"fields":    fields,
+		"options":   map[string]any{"render_mode": renderOptions(), "layout_mode": layoutOptions(), "image_priority": imagePriorityOptions(), "msgtypes": categoryOptionsMap()},
+		"overview":  ov,
+		"can_save":  true,
+	}
+}
+
+func (p *Plugin) ServeProxyHTTP(w http.ResponseWriter, r *http.Request) {
+	clean := "/" + strings.TrimLeft(strings.TrimSpace(r.URL.Path), "/")
+	switch {
+	case clean == "/ping" && r.Method == http.MethodGet:
+		writeProxyJSON(w, http.StatusOK, map[string]any{"success": true, "data": map[string]any{"pong": true, "version": pluginVer}, "message": "ok"})
+	case clean == "/state" && r.Method == http.MethodGet:
+		writeProxyJSON(w, http.StatusOK, map[string]any{"success": true, "data": p.panelState(), "message": "ok"})
+	case clean == "/config" && (r.Method == http.MethodGet || r.Method == http.MethodPost || r.Method == http.MethodPut):
+		p.writeProxyAction(w, r, "/config")
+	case clean == "/overview" && r.Method == http.MethodGet:
+		p.writeProxyAction(w, r, "/overview")
+	case clean == "/history" && r.Method == http.MethodGet:
+		p.writeProxyAction(w, r, "/history")
+	case clean == "/options" && r.Method == http.MethodGet:
+		writeProxyJSON(w, http.StatusOK, map[string]any{"success": true, "data": map[string]any{
+			"render_mode":    renderOptions(),
+			"layout_mode":    layoutOptions(),
+			"image_priority": imagePriorityOptions(),
+			"msgtypes":       categoryOptions(),
+		}, "message": "ok"})
+	default:
+		writeProxyJSON(w, http.StatusNotFound, map[string]any{"success": false, "message": "未知路径"})
+	}
+}
+
+func writeProxyJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func (p *Plugin) writeProxyAction(w http.ResponseWriter, r *http.Request, action string) {
+	var body []byte
+	if r.Body != nil {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+		if err != nil {
+			writeProxyJSON(w, http.StatusBadRequest, map[string]any{"success": false, "message": "读取请求体失败"})
+			return
+		}
+		body = raw
+	}
+	resp := p.HandleAction(r.Context(), &pluginsdk.ActionRequest{Method: r.Method, Action: action, Body: body})
+	if resp == nil {
+		writeProxyJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "空响应"})
+		return
+	}
+	ct := resp.ContentType
+	if ct == "" {
+		ct = "application/json; charset=utf-8"
+	}
+	status := resp.StatusCode
+	if status == 0 {
+		status = http.StatusOK
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_, _ = w.Write(resp.Body)
+}
+
+func renderOptions() []map[string]any {
+	return []map[string]any{
+		{"label": "智能适配（富文本 / 图文 / 纯文本）", "value": "auto"},
+		{"label": "富文本优先（普通字段转表格）", "value": "rich"},
+		{"label": "强制 HTML 卡片", "value": "html"},
+		{"label": "始终纯文本（原生自适应）", "value": "text"},
+	}
+}
+func layoutOptions() []map[string]any {
+	return []map[string]any{
+		{"label": "智能双布局（竖图在左 / 横图在上）", "value": "auto"},
+		{"label": "统一左图右文（影院紧凑卡片）", "value": "portrait"},
+		{"label": "统一上图下文（宽幅海报卡片）", "value": "landscape"},
+	}
+}
+func imagePriorityOptions() []map[string]any {
+	return []map[string]any{
+		{"label": "海报优先（副图支持原位切换）", "value": "poster"},
+		{"label": "剧照/原图优先（副图支持原位切换）", "value": "image"},
+	}
+}
+func categoryOptionsMap() []map[string]any {
+	out := make([]map[string]any, 0, len(MessageCategories))
+	for _, c := range MessageCategories {
+		out = append(out, map[string]any{"label": c, "value": c})
+	}
+	return out
 }
 
 // ---- 历史 / 统计视图 ----

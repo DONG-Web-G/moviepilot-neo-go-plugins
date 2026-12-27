@@ -133,15 +133,15 @@ func TestManifestFileAndBuiltin(t *testing.T) {
 	if m.ID != manifestID || m.Version != pluginVer || m.Runtime != pluginsdk.RuntimeBinary || m.Binary != "meowmsg" {
 		t.Fatalf("manifest 基本信息不符: id=%s ver=%s runtime=%s binary=%s", m.ID, m.Version, m.Runtime, m.Binary)
 	}
-	if m.StorageNamespace != manifestID || m.UI.Mode != pluginsdk.RenderModeJSONSchema {
-		t.Fatalf("命名空间/UI 模式异常: %s %s", m.StorageNamespace, m.UI.Mode)
+	if m.StorageNamespace != manifestID || m.UI.Mode != pluginsdk.RenderModeHybrid || m.UI.IframeEntry != "ui/index.html" || m.UI.MountProtocol != "iframe" {
+		t.Fatalf("命名空间/UI 模式异常: %s %s entry=%s mount=%s", m.StorageNamespace, m.UI.Mode, m.UI.IframeEntry, m.UI.MountProtocol)
 	}
 	for _, perm := range m.Permissions {
 		if !pluginsdk.IsValidPermission(perm) {
 			t.Errorf("非法权限: %s", perm)
 		}
 	}
-	wantPerms := []string{"config:read", "config:write", "kv:read", "kv:write", "notify:read", "metadata:read"}
+	wantPerms := []string{"config:read", "config:write", "kv:read", "kv:write", "notify:read", "metadata:read", "ui:esm"}
 	for _, want := range wantPerms {
 		if !m.HasPermission(want) {
 			t.Errorf("manifest 缺少权限 %s", want)

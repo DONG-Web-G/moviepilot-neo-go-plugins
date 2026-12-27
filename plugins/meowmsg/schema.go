@@ -68,11 +68,16 @@ func configFieldSpecs() []pluginsdk.UIFormField {
 			Help: "对应 MeoW 2.13.0 的 auto / rich / html / text 四种模式"},
 		{Key: "layout_mode", Label: "海报图文布局", Type: "select", Default: d.LayoutMode,
 			Options: []pluginsdk.UIOption{
-				{Label: "智能双布局（有图即左图右文）", Value: "auto", Description: "未实现图片比例探测，有主图时按竖版海报左图右文排版"},
-				{Label: "左图右文", Value: "portrait", Description: "竖版海报在左，正文在右"},
-				{Label: "上图下文", Value: "landscape", Description: "横图在上，正文在下"},
+				{Label: "智能双布局（竖图在左 / 横图在上）", Value: "auto", Description: "用户未指定布局时按图片比例自动判断"},
+				{Label: "统一左图右文（影院紧凑卡片）", Value: "portrait", Description: "竖版海报在左，正文在右"},
+				{Label: "统一上图下文（宽幅海报卡片）", Value: "landscape", Description: "横图在上，正文在下"},
 			},
-			Help: "仅影响 HTML 卡片的主图排版"},
+			Help: "自动将竖图放左侧、横图放上方，也可指定统一布局"},
+		{Key: "image_priority", Label: "多图优先展示", Type: "select", Default: d.ImagePriority,
+			Options: []pluginsdk.UIOption{
+				{Label: "海报优先（副图支持原位切换）", Value: "poster"}, {Label: "剧照/原图优先（副图支持原位切换）", Value: "image"},
+			},
+			Help: "海报优先 / 剧照或原图优先；主副图可在卡片内一键互换"},
 		{Key: "card_width", Label: "卡片宽度校准（vp）", Type: "number", Default: d.CardWidth, Min: numPtr(180), Max: numPtr(500), Step: numPtr(10),
 			Help: "用于估算正文字号与自动高度（默认 260）"},
 		{Key: "rich_width", Label: "富文本宽度（%）", Type: "number", Default: d.RichWidth, Min: numPtr(70), Max: numPtr(100), Step: numPtr(1),
@@ -85,6 +90,18 @@ func configFieldSpecs() []pluginsdk.UIFormField {
 		// ---- 测试 ----
 		{Key: "test_on_save", Label: "保存后发送图文测试", Type: "boolean", Default: d.TestOnSave,
 			Help: "保存配置时立即推送一条字段表格测试卡片并自动复位本开关；测试推送计入历史与统计"},
+
+		// ---- 手机可回复 ----
+		{Key: "agent_enabled", Label: "启用手机可回复", Type: "boolean", Default: d.AgentEnabled,
+			Help: "启用后由 MeoW Agent 推送可回复消息；关闭时仅做普通推送"},
+		{Key: "auto_notify", Label: "CC 通知也走可回复", Type: "boolean", Default: d.AutoNotify,
+			Help: "宿主通知也走手机可回复通道"},
+		{Key: "reply_category", Label: "可回复消息分类", Type: "text", Default: d.ReplyCategory, Placeholder: "CC通知"},
+		{Key: "session_id", Label: "默认 AI 会话 ID", Type: "text", Default: d.SessionID, Placeholder: "meow-agent"},
+		{Key: "api_key", Label: "MeoW Agent API Key", Type: "password", Default: d.APIKey, ColSpan: 2, Placeholder: "mw_ 开头；留空则仅做普通推送",
+			Help: "MeoW Agent 管理接口 API Key；留空则仅做普通推送"},
+		{Key: "manage_server", Label: "MeoW 管理服务地址", Type: "text", Default: d.ManageServer, ColSpan: 2, Placeholder: "https://api.chuckfang.com:12500",
+			Help: "MeoW Agent 管理服务地址"},
 	}
 }
 
@@ -108,7 +125,12 @@ var configSectionPlan = []struct {
 	{
 		ID: "layout", Title: "排版与卡片",
 		Description: "排版模式、主图布局、宽度、字号与高度（对应 MeoW 2.13.0 的排版配置项）",
-		Keys:        []string{"render_mode", "layout_mode", "card_width", "rich_width", "body_font_size", "html_height"},
+		Keys:        []string{"render_mode", "layout_mode", "image_priority", "card_width", "rich_width", "body_font_size", "html_height"},
+	},
+	{
+		ID: "reply", Title: "手机可回复",
+		Description: "MeoW Agent 手机可回复配置",
+		Keys:        []string{"agent_enabled", "auto_notify", "reply_category", "session_id", "api_key", "manage_server"},
 	},
 	{
 		ID: "test", Title: "测试",
