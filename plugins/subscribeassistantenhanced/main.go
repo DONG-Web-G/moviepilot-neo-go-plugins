@@ -1963,6 +1963,11 @@ func (p *Plugin) setLastRun(summary string) {
 // ==================== Action & HTTP Proxy Handlers ====================
 
 func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest) *pluginsdk.ActionResponse {
+	// 禁用插件时只允许读取状态/配置与探活；所有巡检、回填、重置、切换和清理动作统一拒绝，
+	// 避免通过宿主 proxy/action 绕过 enabled 开关执行破坏性操作。
+	if req.Action != "/ping" && req.Action != "/state" && req.Action != "/summary" && req.Action != "/config" && !p.currentConfig().Enabled {
+		return pluginsdk.Fail("插件已禁用，当前动作不可用")
+	}
 	switch req.Action {
 	case "/summary":
 		return pluginsdk.OK(p.buildSummaryPayload(ctx))

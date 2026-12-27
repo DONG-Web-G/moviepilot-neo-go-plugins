@@ -255,6 +255,7 @@ document.getElementById('btn-run').onclick = async () => {
   finally { btn.disabled = false; btn.textContent = '立即执行'; }
 };
 document.getElementById('btn-clear').onclick = async () => {
+  if (!window.confirm('确定清空全部运行记录？\n仅清空审计历史，不影响订阅、下载任务与配置。')) return;
   try {
     await apiFetch('/clear', 'POST', {});
     showToast('已清空记录');

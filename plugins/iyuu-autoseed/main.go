@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	pluginVersion = "1.0.26"
+	pluginVersion = "1.0.27"
 	iyuuBaseURL   = "https://2025.iyuu.cn"
 	iyuuVersion   = "8.2.0"
 	kvHistoryKey  = "history"
@@ -895,7 +895,10 @@ func (s *iyuuSite) parseHTTPS() (bool, bool) {
 func iyuuReq(ctx context.Context, cli *http.Client, token, method, path string, body any, out any) error {
 	var rdr io.Reader
 	if body != nil {
-		raw, _ := json.Marshal(body)
+		raw, merr := json.Marshal(body)
+		if merr != nil {
+			return fmt.Errorf("编码 IYUU 请求体失败: %w", merr)
+		}
 		rdr = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, iyuuBaseURL+path, rdr)
@@ -907,7 +910,11 @@ func iyuuReq(ctx context.Context, cli *http.Client, token, method, path string, 
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := cli.Do(req)
+	// IYUU API 请求携带 token，禁止跨域重定向，避免凭据被转发到非官方主机；同域重定向也不自动跟随，
+	// 由上层按原始 API 错误处理，避免重定向页面被误当作接口响应。
+	apiCli := *cli
+	apiCli.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := apiCli.Do(req)
 	if err != nil {
 		return err
 	}
