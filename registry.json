@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "MoviePilot Neo Go 插件",
-  "updated_at": "2026-12-27T11:25:30Z",
+  "updated_at": "2026-12-27T11:30:00Z",
   "plugins": [
     {
       "id": "LibraryScraper",
@@ -61,7 +61,7 @@
     {
       "id": "TorrentTransfer",
       "name": "自动转移做种",
-      "version": "1.0.24",
+      "version": "1.0.25",
       "api_version": 1,
       "runtime": "binary",
       "description": "将 qBittorrent 种子转移到宿主已配置的其它下载器（支持 Transmission/rTorrent 等）：读取源种子、路径映射、校验后自动开始、待跟踪队列、删除源种子与历史记录，复用宿主下载器与通知。",
@@ -70,8 +70,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz",
-          "size": 3462202,
-          "sha256": "5a28fc7ba2cdbd62058feb6a136ebf94190f8b6946fdbcc7fc839e2b265a0f21"
+          "size": 3462310,
+          "sha256": "51205e97aa9d6bdc6c18998a3f9b00353dcffadb10958f26ca94988189495006"
         }
       },
       "permissions": [
@@ -88,7 +88,7 @@
     {
       "id": "MeowMsg",
       "name": "MeoW消息通知",
-      "version": "1.0.20",
+      "version": "1.0.21",
       "api_version": 1,
       "runtime": "binary",
       "description": "MeoW 推送、富文本卡片、HTTPS 图片、分档降级、历史统计与事件通知。",
@@ -97,8 +97,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/meowmsg/meowmsg-linux-amd64.tar.gz",
-          "size": 3491637,
-          "sha256": "a6588636e12daf8d4a593eee677fdc2cb73db0d04b0de4222a03d389d481d0f0"
+          "size": 3491833,
+          "sha256": "7fbbe51e15e9435aea2d4039e932c98c33d51a8cbadf036114466624941e0b46"
         }
       },
       "permissions": [

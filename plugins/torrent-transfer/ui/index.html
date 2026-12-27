@@ -90,8 +90,9 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
 .toggles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 18px;align-items:center;margin:0 0 12px}
 .toggles.row-bottom{margin-top:2px;margin-bottom:10px}
 .toggles.two{grid-template-columns:repeat(2,minmax(0,1fr))}
-.grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:12px 14px}
-.f{min-width:0;grid-column:span 12}
+.grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:12px 14px;align-items:stretch}
+.f{min-width:0;grid-column:span 12;display:flex;min-height:0}
+.f>.field{flex:1 1 auto;width:100%;height:100%;min-height:100%}
 .f.c4{grid-column:span 4}.f.c6{grid-column:span 6}.f.c12{grid-column:span 12}
 .sw{display:inline-flex;align-items:center;gap:10px;cursor:pointer;user-select:none;min-height:32px;min-width:0}
 .sw input{position:absolute;opacity:0;width:0;height:0}
@@ -101,14 +102,14 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
 .sw input:checked+.track .thumb{transform:translateX(14px)}
 .sw input:focus-visible+.track{outline:2px solid var(--accent);outline-offset:2px}
 .sw-lbl{font-size:12.5px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.field{position:relative;border:1px solid var(--line);border-radius:var(--tt-radius);background:var(--field);padding:6px 12px 8px;min-width:0;transition:border-color .15s,background-color .15s}
+.field{position:relative;border:1px solid var(--line);border-radius:var(--tt-radius);background:var(--field);padding:6px 12px 8px;min-width:0;transition:border-color .15s,background-color .15s;display:flex;flex-direction:column}
 .field input:-webkit-autofill{-webkit-text-fill-color:var(--text);box-shadow:0 0 0 1000px var(--field) inset;transition:background-color 9999s}
 .field:hover{border-color:var(--line-strong)}
 .field:focus-within{border-color:var(--accent)}
 .f-label{display:block;font-size:11px;line-height:1.35;color:var(--muted);margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .field input[type=text],.field textarea{width:100%;border:0;outline:0;background:transparent;color:var(--text);font-family:inherit;font-size:13px;padding:0}
 .field input[type=text]{height:26px}
-.field textarea{min-height:66px;resize:vertical;line-height:1.5;font-family:inherit}
+.field textarea{min-height:66px;resize:vertical;line-height:1.5;font-family:inherit;flex:1 1 auto;height:auto}
 .field input::placeholder,.field textarea::placeholder{color:var(--muted);opacity:.72}
 .field input,.field textarea{caret-color:var(--accent)}
 .ms{cursor:pointer}

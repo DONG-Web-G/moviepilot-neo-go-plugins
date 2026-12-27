@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
@@ -8,6 +8,10 @@
 :root { color-scheme: dark; --canvas: var(--bg-canvas, #121418); --surface: var(--bg-surface, #181a20); --card: var(--bg-elevated, #20232b); --panel: var(--bg-elevated, #20232b); --field: var(--field-bg, #111318); --line: var(--border-subtle, rgba(255,255,255,.07)); --line-mid: var(--border-hairline, rgba(255,255,255,.09)); --line-strong: var(--border-strong, rgba(255,255,255,.16)); --text: var(--fg-primary, #f4f4f6); --text-2: var(--fg-secondary, #b2b7c4); --muted: var(--fg-muted, #969caa); --accent: var(--accent-primary, #6c5ae0); --accent-text: var(--accent-text, var(--accent)); --accent-soft: var(--accent-soft, rgba(108,90,224,.14)); --accent-fg: var(--accent-fg, #fff); --err: var(--status-err, #f87171); --off: var(--mp-switch-off-bg, #333640); --hover: var(--tile-hover-bg, rgba(140,146,165,.12)); --radius: 10px; --shadow-pop: var(--menu-shadow, 0 16px 40px rgba(0,0,0,.45)); }
 html { background-color: #121418; }
 html[data-theme="light"] { color-scheme: light; background-color: #f3f4f8; --canvas: #f3f4f8; --surface: #fff; --card: #fff; --panel: #fff; --field: #f6f7fb; --line: #e3e6ee; --line-mid: #e7eaf1; --line-strong: #cfd4e0; --text: #16181f; --text-2: #3d4352; --muted: #5e6679; --accent: #6450c8; --accent-text: #5b47c2; --accent-soft: rgba(100,80,200,.11); --off: #c9cedb; --hover: rgba(15,23,42,.06); }
+@media (prefers-color-scheme: light) {
+  html:not([data-theme]) { color-scheme: light; background-color: #f3f4f8; --canvas: #f3f4f8; --surface: #fff; --card: #fff; --panel: #fff; --field: #f6f7fb; --line: #e3e6ee; --line-mid: #e7eaf1; --line-strong: #cfd4e0; --text: #16181f; --text-2: #3d4352; --muted: #5e6679; --accent: #6450c8; --accent-text: #5b47c2; --accent-soft: rgba(100,80,200,.11); --off: #c9cedb; --hover: rgba(15,23,42,.06); }
+}
+html[data-theme="dark"] { color-scheme: dark; background-color: #121418; }
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; }
 body { background: var(--surface); color: var(--text); font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif); font-size: 13px; line-height: 1.5; padding: 12px 14px 0; }
@@ -231,6 +235,12 @@ button:disabled { opacity: .55; cursor: not-allowed; }
   setInterval(function () { if (!document.hidden) notifyResize(); }, 1000);
   if (typeof ResizeObserver === 'function') { try { var w = document.querySelector('.wrap'); if (w) new ResizeObserver(function () { notifyResize(); }).observe(w); } catch (e) {} }
   function handshake(n) { try { window.parent.postMessage({ channel: 'mp-plugin-bridge', version: 1, type: 'ready' }, '*'); } catch (e) {} callBridge('getTheme', {}, 4000).then(function (r) { if (r) applyTheme(r); }).catch(function () {}); if (!themeApplied && n < 6) setTimeout(function () { handshake(n + 1); }, 500); }
+  if (window.matchMedia) {
+    var mq = window.matchMedia('(prefers-color-scheme: light)');
+    var syncSystemTheme = function () { if (!themeApplied) { document.documentElement.setAttribute('data-theme', mq.matches ? 'light' : 'dark'); document.documentElement.style.colorScheme = mq.matches ? 'light' : 'dark'; } };
+    syncSystemTheme();
+    if (mq.addEventListener) mq.addEventListener('change', syncSystemTheme); else if (mq.addListener) mq.addListener(syncSystemTheme);
+  }
   handshake(0); load();
 })();
 </script>
