@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	pluginVersion     = "1.0.26"
+	pluginVersion     = "1.0.27"
 	kvHistoryKey      = "history"
 	kvPendingRemovals = "pending_removals"
 	maxHistory        = 350

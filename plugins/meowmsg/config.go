@@ -387,7 +387,7 @@ func isLayoutMode(v string) bool {
 }
 
 func clampInt(v, lo, hi, def int) int {
-	if v == 0 && (def < lo || def > hi) {
+	if v == 0 {
 		return def
 	}
 	if v < lo {

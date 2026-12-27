@@ -51,6 +51,9 @@ func TestConfigNormalize(t *testing.T) {
 	if got := mustConfig(t, map[string]any{"msgtypes": "订阅, 站点，下载"}); strings.Join(got.MsgTypes, ",") != "资源下载,订阅,站点" {
 		t.Errorf("字符串多选异常: %+v", got)
 	}
+	if got := mustConfig(t, map[string]any{"card_width": 0, "request_timeout": 0}); got.CardWidth != 260 || got.RequestTimeout != 10 {
+		t.Errorf("空数值应回默认值: %+v", got)
+	}
 
 	bad := []map[string]any{
 		{"nickname": "a/b"},
@@ -152,7 +155,7 @@ func TestManifestFileAndBuiltin(t *testing.T) {
 			t.Errorf("未知事件: %s", ev)
 		}
 	}
-	wantEvents := []string{pluginsdk.EventNoticeMessage, pluginsdk.EventTransferComplete, pluginsdk.EventSubscribeMatched, pluginsdk.EventDownloadAdded, pluginsdk.EventMediaScraped}
+	wantEvents := []string{pluginsdk.EventNoticeMessage, pluginsdk.EventTransferComplete, pluginsdk.EventSubscribeMatched, "subscribe.added", "subscribe.complete", pluginsdk.EventDownloadAdded, pluginsdk.EventMediaScraped}
 	for _, want := range wantEvents {
 		found := false
 		for _, ev := range m.Events {
@@ -171,6 +174,9 @@ func TestManifestFileAndBuiltin(t *testing.T) {
 	if m.HasPermission("notify:send") {
 		t.Errorf("manifest 不应再申请 notify:send 权限")
 	}
+	if !m.HTTPProxy.Enabled || m.HTTPProxy.MaxBodyMB != 8 || m.HTTPProxy.MaxConcurrency != 4 {
+		t.Fatalf("manifest http_proxy 配置异常: %+v", m.HTTPProxy)
+	}
 
 	p := newPlugin()
 	pm := p.Manifest()
@@ -178,7 +184,7 @@ func TestManifestFileAndBuiltin(t *testing.T) {
 		t.Fatalf("Plugin.Manifest() 应与 manifest.yaml 一致: %+v", pm)
 	}
 	builtin := builtinManifest()
-	if builtin.ID != m.ID || builtin.Version != m.Version || len(builtin.Permissions) != len(m.Permissions) || len(builtin.Events) != len(m.Events) || builtin.Binary != m.Binary {
+	if builtin.ID != m.ID || builtin.Version != m.Version || len(builtin.Permissions) != len(m.Permissions) || len(builtin.Events) != len(m.Events) || builtin.Binary != m.Binary || builtin.HTTPProxy.Enabled != m.HTTPProxy.Enabled || builtin.HTTPProxy.MaxBodyMB != m.HTTPProxy.MaxBodyMB || builtin.HTTPProxy.MaxConcurrency != m.HTTPProxy.MaxConcurrency {
 		t.Fatalf("内置清单与 manifest.yaml 不一致: %+v", builtin)
 	}
 	// 内置清单也必须通过同样校验
@@ -494,6 +500,38 @@ func TestConfigActions(t *testing.T) {
 		}
 		if host.fetchCount() != 0 {
 			t.Fatalf("未勾选 test_on_save 不应发送测试")
+		}
+	})
+
+	t.Run("partial iframe save preserves hidden config", func(t *testing.T) {
+		p, host := newReadyPlugin(t, map[string]any{
+			"notice_enabled": false, "event_transfer": false, "use_proxy": false, "request_timeout": 24, "enrich_metadata": false,
+		}, now)
+		out := okJSON(t, p.HandleAction(ctx, actionReq("/config", "POST", map[string]any{
+			"enabled": true, "server": "https://api.chuckfang.com", "nickname": "tester", "render_mode": "rich",
+		})))
+		if out["success"] != true {
+			t.Fatalf("partial save failed: %v", out)
+		}
+		cfg := p.config()
+		if cfg.NoticeEnabled || cfg.EventTransfer || cfg.UseProxy || cfg.RequestTimeout != 24 || cfg.EnrichMetadata {
+			t.Fatalf("隐藏字段被静默重置: %+v", cfg)
+		}
+		if c, ok := host.savedConfig["notice_enabled"].(bool); !ok || c {
+			t.Fatalf("notice_enabled 持久化被重置: %v", host.savedConfig["notice_enabled"])
+		}
+		if c, ok := host.savedConfig["use_proxy"].(bool); !ok || c {
+			t.Fatalf("use_proxy 持久化被重置: %v", host.savedConfig["use_proxy"])
+		}
+		var gotTimeout int64
+		switch x := host.savedConfig["request_timeout"].(type) {
+		case int:
+			gotTimeout = int64(x)
+		case float64:
+			gotTimeout = int64(x)
+		}
+		if gotTimeout != 24 {
+			t.Fatalf("request_timeout 持久化被重置: %v", host.savedConfig["request_timeout"])
 		}
 	})
 

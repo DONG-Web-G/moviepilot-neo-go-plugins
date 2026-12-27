@@ -12,7 +12,7 @@
 | --- | --- |
 | MeoW 推送 | `HostClient.NetFetch` POST `{server}/{昵称}?msgType=html&htmlHeight=N`（JSON：`title`、`msg`、`imgUrl`、`category`、`url`）。需要宿主 `net.fetch.v1` 特性与 `metadata:read` 授权（宿主 `/host/v1/net/fetch` 的权限门禁即 `metadata:read`） |
 | 宿主通知转发 | 订阅 `notice.message`（`notify:read`），按 `mtype` 分类过滤、可跳过定向通知、按开关转发 |
-| 业务事件直连卡片 | 订阅 `transfer.complete`、`subscribe.matched`、`download.added`、`media.scraped`，生成字段表格卡片；带 TMDB ID 时用 `GetTMDBMetadata`（`metadata:read`）补全 HTTPS 海报、评分、类型、简介（10 分钟内存缓存） |
+| 业务事件直连卡片 | 订阅 `transfer.complete`、`subscribe.matched`、`subscribe.added`、`subscribe.complete`、`download.added`、`media.scraped`，生成字段表格卡片；带 TMDB ID 时用 `GetTMDBMetadata`（`metadata:read`）补全 HTTPS 海报、评分、类型、简介（10 分钟内存缓存） |
 | 富文本 / HTTPS 图片 | 白名单 HTML 清洗器 + 基础 Markdown 转换器；`<img>`/主图仅接受 HTTPS，拒绝 `javascript:`、`data:`、`http://`、事件属性、`style`/`class`、`script` 等 |
 | 分档降级 | `full`（完整 HTML 卡片）→ `mini_html`（极简保图，仅在有主图时生成）→ `summary`（纯文本摘要）→ `compact`（560 单元短摘要）。预计超限的档位跳过；仅在 MeoW 明确返回 413（HTTP 状态码或业务码）时切到下一档 |
 | 历史与统计 | KV 持久化：最近 30 条推送记录、累计成功/失败、今日计数（可超过 30，历史被截断时显示 `N+` 下限）、最近推送时间 |
@@ -20,11 +20,11 @@
 | 消息类型过滤 | `msgtypes` 多选（资源下载、整理入库、订阅、站点、115风控、媒体服务器、手动处理、插件、系统），留空接收全部；未标明 `mtype` 按「系统」；同时作用于宿主通知与业务事件 |
 | 测试发送 | 顶部「发送测试」动作 `/test`，以及配置项 `test_on_save`（保存后自动推送测试卡片并复位开关）；测试卡片含字段表格 + 折叠详情 + 纯文本回退，计入历史统计 |
 | 手动发送 | 插件动作 `POST /send`（含 UI「手动发送」表单）；`title` 默认 `MoviePilot`，`category` 默认 `插件` |
-| 声明式 UI | `ui.mode: json_schema`，`UISchema()` 返回 KPI + 5 个标签页（概览 / 配置 / 推送记录 / 手动发送 / 运行日志），完整列出 21 个配置项与全部操作 |
+| 配置界面 | `ui.mode: hybrid`（`mount_protocol: iframe`），`ui/index.html` 提供与 MeoW 截图一致的双列卡片配置页（20 个配置字段 + 底部保存/取消），通过 `http_proxy` 调用 `/state`、`/config` |
 
 ### 权限声明（manifest）
 
-`config:read`、`config:write`、`kv:read`、`kv:write`、`notify:read`、`metadata:read`
+`config:read`、`config:write`、`kv:read`、`kv:write`、`notify:read`、`metadata:read`、`ui:esm`
 
 - `metadata:read`：宿主 `net/fetch` 与 `metadata/tmdb` 两个桥端点的统一权限门禁（宿主实现如此，不是插件额外要求）。
 - `notify:read`：订阅 `notice.message` 必需的权限。
@@ -34,10 +34,10 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| `manifest.yaml` | Plugin API v1 清单：事件、权限、`ui.mode: json_schema` |
+| `manifest.yaml` | Plugin API v1 清单：事件、权限、`ui.mode: hybrid` + `iframe_entry: ui/index.html` + `http_proxy` |
 | `main.go` | `pluginsdk.Serve(newPlugin())` 入口 |
 | `plugin.go` | `Plugin` 结构、`Init/Stop/RuntimeStatus`、动作路由、配置保存、手动发送、异步事件 worker、四类业务事件卡片、TMDB 缓存 |
-| `config.go` | 21 项强类型配置、规范化与校验、分类归一化、展示文案 |
+| `config.go` | 28 项强类型配置、规范化与校验、分类归一化、展示文案 |
 | `render.go` | 卡片构建（auto/rich/html/text）、按需精简 CSS、HTML 文档、高度近似估算、UTF-16/JSON 包预算、档位选择与载荷 |
 | `sanitize.go` | 白名单 HTML 清洗器与 URL 安全校验 |
 | `markdown.go` | 基础 Markdown → HTML、`字段：值` 表格识别与渲染 |
@@ -46,7 +46,7 @@
 | `schema.go` | 声明式 JSON UI Schema：KPI、顶部动作、5 个标签页、配置/发送表单字段 |
 | `*_test.go` | 单元测试、假宿主测试、真实 `HostClient` + 模拟宿主 UDS 集成测试、官方一致性套件 |
 
-## 配置项（21 项，`/config` GET/POST）
+## 配置项（28 项，`/config` GET/POST）
 
 | 键 | 类型 | 默认 | 说明 |
 | --- | --- | --- | --- |
@@ -71,6 +71,13 @@
 | `use_proxy` | boolean | `true` | `NetFetch` 是否复用宿主全局代理（宿主未配置代理时仍直连） |
 | `request_timeout` | number | `10` | 3–30 秒（宿主 net/fetch 上限 30 秒） |
 | `test_on_save` | boolean | `false` | 保存后发送图文测试并自动复位 |
+| `image_priority` | select | `poster` | `poster` 海报优先 / `image` 剧照原图优先 |
+| `agent_enabled` | boolean | `true` | 启用手机可回复（MeoW Agent 兼容项；Neo 当前无 AI 会话接口，仅保存配置） |
+| `auto_notify` | boolean | `true` | CC 通知也走可回复通道（兼容项） |
+| `reply_category` | text | `CC通知` | 可回复消息分类 |
+| `session_id` | text | `meow-agent` | 默认 AI 会话 ID |
+| `api_key` | password | 空 | MeoW Agent API Key（兼容项；留空仅普通推送） |
+| `manage_server` | text | `https://api.chuckfang.com:12500` | MeoW 管理服务地址 |
 
 > 旧配置中残留的已移除键（如 `fallback_channel`、`daily_report_enabled` 等）在解析时被忽略，不会报错。
 

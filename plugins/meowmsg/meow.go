@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
@@ -93,17 +94,54 @@ func (p *Plugin) deliverCard(ctx context.Context, cfg Config, card *Card, record
 	outcome := pushOutcome{Tier: "full"}
 	endpoint, err := meowEndpoint(cfg.Server, cfg.Nickname)
 	if err != nil {
-		// 与 MeoW 2.13.0 一致：未配置有效地址与昵称时不发起请求，也不计入统计。
 		outcome.Detail = "请检查 MeoW 服务器地址和昵称（" + err.Error() + "）"
 		outcome.Mode, outcome.Height = tierModeLabel(card, "full")
 		return outcome
 	}
+	if cfg.AgentEnabled && strings.TrimSpace(cfg.APIKey) != "" {
+		return p.deliverCardAtWithAgent(ctx, cfg, card, record, endpoint, newTaskID())
+	}
+	return p.deliverCardAt(ctx, cfg, card, record, endpoint)
+}
+
+func (p *Plugin) deliverAgentCard(ctx context.Context, cfg Config, card *Card, record bool, taskID string) pushOutcome {
+	if !cfg.AgentEnabled {
+		return pushOutcome{Detail: "手机可回复未启用"}
+	}
+	if strings.TrimSpace(cfg.APIKey) == "" {
+		return pushOutcome{Detail: "未配置 MeoW Agent API Key"}
+	}
+	manage := strings.TrimRight(strings.TrimSpace(cfg.ManageServer), "/")
+	if manage == "" {
+		manage = "https://api.chuckfang.com:12500"
+	}
+	if _, err := normalizeServer(manage); err != nil {
+		return pushOutcome{Detail: "管理服务地址不合法：" + err.Error()}
+	}
+	endpoint, err := meowEndpoint(cfg.Server, cfg.Nickname)
+	if err != nil {
+		return pushOutcome{Detail: "请检查 MeoW 服务器地址和昵称（" + err.Error() + "）"}
+	}
+	return p.deliverCardAtWithAgent(ctx, cfg, card, record, endpoint, strings.TrimSpace(taskID))
+}
+
+func newTaskID() string {
+	return fmt.Sprintf("meow-%d", time.Now().UnixNano())
+}
+
+func (p *Plugin) deliverCardAt(ctx context.Context, cfg Config, card *Card, record bool, endpoint string) pushOutcome {
+	return p.deliverCardAtWithAgent(ctx, cfg, card, record, endpoint, "")
+}
+
+func (p *Plugin) deliverCardAtWithAgent(ctx context.Context, cfg Config, card *Card, record bool, endpoint, taskID string) pushOutcome {
+	outcome := pushOutcome{Tier: "full"}
 
 	tiers := card.DeliveryTiers()
 	ok, uncertain := false, false
 	detail := ""
 	code, source := 0, ""
 	tier := tiers[0]
+	agentMode := taskID != "" && cfg.AgentEnabled && strings.TrimSpace(cfg.APIKey) != ""
 
 	if reason := p.capabilityBlockReason(); reason != "" {
 		detail = reason
@@ -111,6 +149,10 @@ func (p *Plugin) deliverCard(ctx context.Context, cfg Config, card *Card, record
 		for idx, t := range tiers {
 			tier = t
 			payload, params := card.Payload(t)
+			if agentMode {
+				payload.TaskID = taskID
+				payload.Category = cfg.ReplyCategory
+			}
 			raw, mErr := json.Marshal(payload)
 			if mErr != nil {
 				detail = "请求编码失败"
@@ -124,10 +166,14 @@ func (p *Plugin) deliverCard(ctx context.Context, cfg Config, card *Card, record
 				}
 				target += "?" + q.Encode()
 			}
+			headers := map[string]string{"Content-Type": "application/json", "Accept": "application/json"}
+			if agentMode {
+				headers["Authorization"] = "Bearer " + cfg.APIKey
+			}
 			res, fErr := p.host.NetFetch(ctx, pluginsdk.NetFetchRequest{
 				Method:         http.MethodPost,
 				URL:            target,
-				Headers:        map[string]string{"Content-Type": "application/json", "Accept": "application/json"},
+				Headers:        headers,
 				Body:           string(raw),
 				UseProxy:       cfg.UseProxy,
 				TimeoutSeconds: cfg.RequestTimeout,
@@ -189,7 +235,11 @@ func (p *Plugin) deliverCard(ctx context.Context, cfg Config, card *Card, record
 				}
 				if bizCode == 200 && body.Data != nil && *body.Data {
 					ok = true
-					detail = "OK"
+					if agentMode {
+						detail = "已受理（可回复）"
+					} else {
+						detail = "OK"
+					}
 					break
 				}
 				if body.Data != nil && !*body.Data && bizCode >= 100 && bizCode <= 599 {

@@ -90,7 +90,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
 .toggles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 18px;align-items:center;margin:0 0 12px}
 .toggles.row-bottom{margin-top:2px;margin-bottom:10px}
 .toggles.two{grid-template-columns:repeat(2,minmax(0,1fr))}
-.grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:12px 14px;align-items:stretch}
+.grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:12px 14px;align-items:stretch;margin:0 0 12px}
 .f{min-width:0;grid-column:span 12;display:flex;min-height:0}
 .f>.field{flex:1 1 auto;width:100%;height:100%;min-height:100%}
 .f.c4{grid-column:span 4}.f.c6{grid-column:span 6}.f.c12{grid-column:span 12}
@@ -107,8 +107,8 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
 .field:hover{border-color:var(--line-strong)}
 .field:focus-within{border-color:var(--accent)}
 .f-label{display:block;font-size:11px;line-height:1.35;color:var(--muted);margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.field input[type=text],.field textarea{width:100%;border:0;outline:0;background:transparent;color:var(--text);font-family:inherit;font-size:13px;padding:0}
-.field input[type=text]{height:26px}
+.field>input[type=text],.field>textarea{width:100%;border:0;outline:0;background:transparent;color:var(--text);font-family:inherit;font-size:13px;padding:0}
+.field>input[type=text]{height:26px}
 .field textarea{min-height:42px;resize:vertical;line-height:1.45;font-family:inherit;flex:1 1 auto;height:auto}
 .field input::placeholder,.field textarea::placeholder{color:var(--muted);opacity:.72}
 .field input,.field textarea{caret-color:var(--accent)}
@@ -149,7 +149,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
   .toggles{grid-template-columns:repeat(2,minmax(0,1fr))}
   .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .f{grid-column:span 2!important}
-  .f.c4,.f.c6{grid-column:span 2!important}
+  .f.c4{grid-column:span 1!important}
 }
 @media(max-width:520px){
   .kpis{grid-template-columns:1fr}
@@ -225,12 +225,19 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
   });
 
   var themeApplied = false;
+  function systemTheme() {
+    return (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
+  }
   function applyTheme(d) {
     if (!d) return;
     var root = document.documentElement;
     if (d.theme) {
-      root.setAttribute('data-theme', d.theme);
-      root.style.colorScheme = (String(d.theme).toLowerCase() === 'light') ? 'light' : 'dark';
+      var raw = String(d.theme).toLowerCase();
+      var t = raw === 'light' ? 'light' : raw === 'dark' ? 'dark' : systemTheme();
+      root.setAttribute('data-theme', t);
+      root.style.colorScheme = t;
+      root.setAttribute('data-host-theme', '1');
+      themeApplied = true;
     }
     if (d.tokens && typeof d.tokens === 'object') {
       Object.keys(d.tokens).forEach(function (k) {
@@ -244,7 +251,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
   function notifyResize() {
     var w = document.getElementById('wrap');
     if (!w) return;
-    var h = Math.ceil(w.getBoundingClientRect().height + 12);
+    var h = Math.ceil(w.getBoundingClientRect().bottom + 2);
     if (h < 360) h = 360;
     // 宿主对 iframe 高度有 4096 上限 clamp，上报超过上限会导致高度永远对不上而每 2s 无限重试。
     if (h > 4096) h = 4096;
@@ -363,7 +370,10 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
       ml.textContent = o.label;
       item.appendChild(cb);
       item.appendChild(ml);
-      item.addEventListener('click', function (ev) { ev.stopPropagation(); });
+      item.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        if (cb.checked) { ms.classList.remove('open'); summary(ms, f); }
+      });
       list.appendChild(item);
     });
     if (!shown) {
@@ -382,8 +392,11 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
     var lbl = document.createElement('span');
     lbl.className = 'f-label';
     lbl.textContent = f.label || f.key;
-    var box = document.createElement('div');
+    var box = document.createElement('button');
+    box.type = 'button';
     box.className = 'ms-box';
+    box.setAttribute('aria-haspopup', 'listbox');
+    box.setAttribute('aria-expanded', 'false');
     var txt = document.createElement('span');
     txt.className = 'ms-text placeholder';
     txt.textContent = '请选择';
@@ -417,10 +430,12 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
       var will = open === undefined ? !ms.classList.contains('open') : open;
       document.querySelectorAll('.ms.open').forEach(function (o) { if (o !== ms) o.classList.remove('open'); });
       ms.classList.toggle('open', will);
+      box.setAttribute('aria-expanded', will ? 'true' : 'false');
       if (will) {
         renderList(ms, f, '');
         search.value = '';
         setTimeout(function () { try { search.focus(); } catch (e) {} }, 0);
+        notifyResize();
       }
     }
     box.addEventListener('click', function (ev) { ev.stopPropagation(); toggle(); });
@@ -757,6 +772,19 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
     try { window.parent.postMessage({ channel: 'mp-plugin-bridge', version: 1, type: 'ready' }, '*'); } catch (e) {}
     callBridge('getTheme', {}, 4000).then(function (r) { if (r) applyTheme(r); }).catch(function () {});
     if (!themeApplied && n < 6) setTimeout(function () { handshake(n + 1); }, 500);
+  }
+  function applySystemIfNeeded() {
+    if (themeApplied) return;
+    var r = document.documentElement;
+    var t = systemTheme();
+    r.setAttribute('data-theme', t);
+    r.style.colorScheme = t;
+  }
+  applySystemIfNeeded();
+  if (window.matchMedia) {
+    var mq = window.matchMedia('(prefers-color-scheme: light)');
+    var syncSystem = function () { if (!themeApplied && !document.documentElement.hasAttribute('data-host-theme')) applySystemIfNeeded(); };
+    if (mq.addEventListener) mq.addEventListener('change', syncSystem); else if (mq.addListener) mq.addListener(syncSystem);
   }
   handshake(0);
   load();

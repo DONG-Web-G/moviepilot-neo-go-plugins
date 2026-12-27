@@ -21,7 +21,7 @@ import (
 const (
 	manifestID  = "MeowMsg"
 	pluginTitle = "MeoW消息通知"
-	pluginVer   = "1.0.22"
+	pluginVer   = "1.0.23"
 )
 
 // hostAPI 是本插件实际使用的 HostClient 能力子集；*pluginsdk.HostClient 天然实现该接口。
@@ -128,8 +128,9 @@ func builtinManifest() pluginsdk.Manifest {
 		UI: pluginsdk.UISpec{Mode: pluginsdk.RenderModeHybrid, IframeEntry: "ui/index.html", MountProtocol: "iframe"},
 		Events: []string{
 			pluginsdk.EventNoticeMessage, pluginsdk.EventTransferComplete, pluginsdk.EventSubscribeMatched,
-			pluginsdk.EventDownloadAdded, pluginsdk.EventMediaScraped,
+			"subscribe.added", "subscribe.complete", pluginsdk.EventDownloadAdded, pluginsdk.EventMediaScraped,
 		},
+		HTTPProxy: pluginsdk.HTTPProxySpec{Enabled: true, MaxBodyMB: 8, MaxConcurrency: 4},
 	}
 	cfg.Normalize()
 	return cfg
@@ -484,17 +485,29 @@ func (p *Plugin) saveConfig(ctx context.Context, body []byte) *pluginsdk.ActionR
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return pluginsdk.Fail("配置格式错误")
 	}
-	cfg, err := configFromMap(raw)
+	if raw == nil {
+		raw = map[string]any{}
+	}
+	// iframe 配置页只展示截图中的 20 个字段，避免保存时把隐藏的
+	// 通知来源/代理/超时等字段静默重置为默认值。
+	merged := p.config().ToMap()
+	for k, v := range raw {
+		merged[k] = v
+	}
+	cfg, err := configFromMap(merged)
 	if err != nil {
 		return pluginsdk.Fail(err.Error())
 	}
 	wantTest := cfg.TestOnSave
 	cfg.TestOnSave = false
 
-	if p.host == nil {
+	p.mu.RLock()
+	host := p.host
+	p.mu.RUnlock()
+	if host == nil {
 		return pluginsdk.Fail("保存配置失败：宿主未初始化")
 	}
-	if err := p.host.ConfigSave(ctx, cfg.ToMap()); err != nil {
+	if err := host.ConfigSave(ctx, cfg.ToMap()); err != nil {
 		return pluginsdk.Fail("保存配置失败: " + err.Error())
 	}
 	p.setConfig(cfg)
@@ -681,20 +694,31 @@ func (p *Plugin) panelState() map[string]any {
 			"placeholder": f.Placeholder, "hint": f.Help,
 		}
 		if f.Key == "enabled" || f.Key == "include_directed" || f.Key == "test_on_save" || f.Key == "agent_enabled" || f.Key == "auto_notify" {
-			item["hint"] = map[string]string{
+			hint := map[string]string{
 				"include_directed": "转发指定其他渠道/用户的普通通知，私聊消息仍留原渠道",
 				"test_on_save":     "保存后立即推送测试卡片并自动复位",
 			}[f.Key]
+			if hint != "" {
+				item["hint"] = hint
+			}
 		}
-		if f.Key == "render_mode" {
-			item["default"] = "rich"
-		}
-		if f.Key == "body_font_size" || f.Key == "card_width" || f.Key == "rich_width" || f.Key == "html_height" || f.Key == "enabled" || f.Key == "include_directed" || f.Key == "test_on_save" || f.Key == "agent_enabled" || f.Key == "auto_notify" {
+		if f.Key == "body_font_size" || f.Key == "card_width" || f.Key == "rich_width" || f.Key == "html_height" || f.Key == "enabled" || f.Key == "include_directed" || f.Key == "test_on_save" || f.Key == "agent_enabled" || f.Key == "auto_notify" || f.Key == "server" || f.Key == "nickname" || f.Key == "render_mode" || f.Key == "layout_mode" || f.Key == "image_priority" || f.Key == "reply_category" || f.Key == "session_id" {
 			item["span"] = 6
 		} else if f.Key == "msgtypes" || f.Key == "icon_url" || f.Key == "api_key" || f.Key == "manage_server" {
 			item["span"] = 12
 		} else {
 			item["span"] = 6
+		}
+		if f.Key == "card_width" || f.Key == "rich_width" || f.Key == "body_font_size" || f.Key == "html_height" {
+			if f.Min != nil {
+				item["min"] = *f.Min
+			}
+			if f.Max != nil {
+				item["max"] = *f.Max
+			}
+			if f.Step != nil {
+				item["step"] = *f.Step
+			}
 		}
 		if len(f.Options) > 0 {
 			opts := make([]map[string]any, 0, len(f.Options))
@@ -962,7 +986,7 @@ func noticeCategory(mtype string) string {
 	if cat == "" {
 		return "系统"
 	}
-	return cat
+	return normalizeMType(cat)
 }
 
 func (p *Plugin) shouldHandleEvent(cfg Config, ev pluginsdk.PluginEvent) bool {
@@ -1009,7 +1033,9 @@ func (p *Plugin) processEvent(ctx context.Context, ev pluginsdk.PluginEvent) err
 		return err
 	case pluginsdk.EventTransferComplete:
 		return p.handleTransferEvent(ctx, cfg, ev.Payload)
-	case pluginsdk.EventSubscribeMatched, "subscribe.added", "subscribe.complete":
+	case "subscribe.added", "subscribe.complete":
+		return p.handleSubscribeLifecycleEvent(ctx, cfg, ev.Type, ev.Payload)
+	case pluginsdk.EventSubscribeMatched:
 		return p.handleSubscribeEvent(ctx, cfg, ev.Payload)
 	case pluginsdk.EventDownloadAdded:
 		return p.handleDownloadEvent(ctx, cfg, ev.Payload)
@@ -1021,6 +1047,10 @@ func (p *Plugin) processEvent(ctx context.Context, ev pluginsdk.PluginEvent) err
 
 // sendCard 构建卡片并推送（记录历史）；返回的 outcome 仅在未配置地址昵称时可能未记录。
 func (p *Plugin) sendCard(ctx context.Context, cfg Config, in RenderInput) (*pushOutcome, error) {
+	return p.sendCardWithOutcome(ctx, cfg, in)
+}
+
+func (p *Plugin) sendCardWithOutcome(ctx context.Context, cfg Config, in RenderInput) (*pushOutcome, error) {
 	card := buildCard(cfg, in)
 	out := p.deliverCard(ctx, cfg, card, true)
 	fields := map[string]any{"ok": out.OK, "uncertain": out.Uncertain, "tier": out.Tier, "mode": out.Mode, "category": card.Category, "title": card.Title, "detail": out.Detail}
@@ -1114,6 +1144,11 @@ func formatBytes(n int64) string {
 }
 
 func (p *Plugin) sendEventWith(ctx context.Context, cfg Config, en eventNotice) error {
+	_, err := p.sendEventWithOutcome(ctx, cfg, en)
+	return err
+}
+
+func (p *Plugin) sendEventWithOutcome(ctx context.Context, cfg Config, en eventNotice) (*pushOutcome, error) {
 	pairs := append([][2]string(nil), en.Pairs...)
 	image := en.Image
 	if cfg.EnrichMetadata && en.TMDBID > 0 && en.MediaType != "" {
@@ -1141,8 +1176,7 @@ func (p *Plugin) sendEventWith(ctx context.Context, cfg Config, en eventNotice) 
 		RichMessage: renderFieldTable(pairs), RichFormat: "html",
 		Image: image, Link: en.Link, Category: en.Category,
 	}
-	_, err := p.sendCard(ctx, cfg, in)
-	return err
+	return p.sendCardWithOutcome(ctx, cfg, in)
 }
 
 func tmdbPoster(posterPath string) string {
@@ -1259,6 +1293,51 @@ func (p *Plugin) handleSubscribeEvent(ctx context.Context, cfg Config, payload m
 		addField(&pairs, "订阅 ID", strconv.FormatInt(d.SubscribeID, 10))
 	}
 	return p.sendEventWith(ctx, cfg, eventNotice{Title: "订阅命中", Category: "订阅", Pairs: pairs, TMDBID: d.TMDBID, MediaType: d.MediaType, Link: tmdbLink(d.MediaType, d.TMDBID)})
+}
+
+func (p *Plugin) handleSubscribeLifecycleEvent(ctx context.Context, cfg Config, eventType string, payload map[string]any) error {
+	title := firstString(payload, "title", "name")
+	titleYear := firstString(payload, "title_year")
+	if title == "" {
+		title = titleYear
+	}
+	year := toStr(payload["year"])
+	name := firstString(payload, "name", "title", "title_year")
+	if name == "" {
+		name = title
+	}
+	state := firstString(payload, "state", "status")
+	mediaType := firstString(payload, "media_type", "type")
+	d := pluginsdk.SubscribeMatchedEventData{
+		SubscribeID:  toInt64(payload["subscribe_id"]),
+		Title:        name,
+		Year:         year,
+		MediaType:    normalizeMediaType(mediaType),
+		TMDBID:       int(toInt64(firstAny(payload, "tmdb_id", "tmdbid"))),
+		Season:       toIntPtr(payload["season"]),
+		TorrentTitle: firstString(payload, "torrent_title", "original_name"),
+		Site:         firstString(payload, "site", "site_name"),
+	}
+	if d.Title == "" {
+		return nil
+	}
+	pairs := [][2]string{}
+	addField(&pairs, "订阅", joinTitleYear(d.Title, d.Year))
+	addField(&pairs, "季集", formatEpisode(d.Season, nil))
+	addField(&pairs, "媒体类型", mediaType)
+	addField(&pairs, "状态", state)
+	addField(&pairs, "站点", d.Site)
+	if d.SubscribeID > 0 {
+		addField(&pairs, "订阅 ID", strconv.FormatInt(d.SubscribeID, 10))
+	}
+	if len(pairs) == 0 {
+		return nil
+	}
+	cardTitle := "订阅命中"
+	if eventType == "subscribe.complete" {
+		cardTitle = "订阅已完成"
+	}
+	return p.sendEventWith(ctx, cfg, eventNotice{Title: cardTitle, Category: "订阅", Pairs: pairs, TMDBID: d.TMDBID, MediaType: d.MediaType, Link: tmdbLink(d.MediaType, d.TMDBID)})
 }
 
 func (p *Plugin) handleDownloadEvent(ctx context.Context, cfg Config, payload map[string]any) error {
@@ -1419,6 +1498,20 @@ func toIntPtr(v any) *int {
 		}
 	}
 	return nil
+}
+
+// normalizeMType 归一化宿主/插件传来的通知类型，兼容空值与 "其它"/"交互" 等别名。
+func normalizeMType(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "系统"
+	}
+	switch strings.ToLower(s) {
+	case "其它", "其他", "other", "交互", "interaction":
+		return "系统"
+	default:
+		return s
+	}
 }
 
 func toBoolDefault(v any, def bool) bool {

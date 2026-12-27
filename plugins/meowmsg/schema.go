@@ -29,7 +29,7 @@ func configFieldSpecs() []pluginsdk.UIFormField {
 		// ---- 基础连接 ----
 		{Key: "enabled", Label: "启用插件", Type: "boolean", Default: d.Enabled, Help: "开启后处理宿主通知、业务事件、手动发送与测试；关闭时插件保持空闲"},
 		{Key: "server", Label: "MeoW 服务器地址", Type: "text", Required: true, Default: d.Server, Placeholder: DefaultServer, ColSpan: 2,
-			Help: "自建服务可改为自己的地址；推送经宿主 net/fetch 代发（SSRF 校验，可复用宿主全局代理）"},
+			Help: "推送经宿主 net/fetch 代发（SSRF 校验，可复用宿主全局代理）；仅支持公网地址，局域网自建服务会被宿主策略拦截"},
 		{Key: "nickname", Label: "MeoW 昵称", Type: "text", Default: d.Nickname, Placeholder: "MeoW App 中绑定的昵称",
 			Help: "不支持包含斜杠或不可见字符；留空时插件保持未就绪"},
 		{Key: "icon_url", Label: "通知图标 URL（可选）", Type: "text", Default: d.IconURL, Placeholder: MPIcon, ColSpan: 2,
@@ -93,7 +93,7 @@ func configFieldSpecs() []pluginsdk.UIFormField {
 
 		// ---- 手机可回复 ----
 		{Key: "agent_enabled", Label: "启用手机可回复", Type: "boolean", Default: d.AgentEnabled,
-			Help: "启用后由 MeoW Agent 推送可回复消息；关闭时仅做普通推送"},
+			Help: "启用后由 MeoW Agent 推送可回复消息；关闭时仅做普通推送（Neo 当前无 AI 会话接口，留作兼容配置）"},
 		{Key: "auto_notify", Label: "CC 通知也走可回复", Type: "boolean", Default: d.AutoNotify,
 			Help: "宿主通知也走手机可回复通道"},
 		{Key: "reply_category", Label: "可回复消息分类", Type: "text", Default: d.ReplyCategory, Placeholder: "CC通知"},

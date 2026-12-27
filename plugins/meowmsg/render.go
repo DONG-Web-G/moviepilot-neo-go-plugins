@@ -649,6 +649,7 @@ type meowPayload struct {
 	ImgURL   string `json:"imgUrl"`
 	Category string `json:"category,omitempty"`
 	URL      string `json:"url,omitempty"`
+	TaskID   string `json:"taskId,omitempty"`
 }
 
 func (c *Card) titleFor(tier string) string {

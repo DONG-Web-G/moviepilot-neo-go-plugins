@@ -157,7 +157,12 @@ button:disabled { opacity: .55; cursor: not-allowed; }
   function toBool(v) { if (typeof v === 'boolean') return v; if (typeof v === 'number') return v !== 0; var l = String(v || '').trim().toLowerCase(); return l === 'true' || l === '1' || l === 'yes' || l === 'on'; }
   var state = null, fields = [], msState = {};
   function cfgVal(f) { if (state && state.config && state.config[f.key] !== undefined && state.config[f.key] !== null) return state.config[f.key]; return f.default !== undefined && f.default !== null ? f.default : (f.type === 'boolean' ? false : ''); }
-  function spanOf(f) { if (f.key === 'enabled' || f.key === 'msgtypes' || f.key === 'icon_url' || f.key === 'api_key' || f.key === 'manage_server') return 'span-2'; return ''; }
+  function spanOf(f) {
+    if (f.span === 12 || f.span === '12') return 'span-2';
+    if (f.span === 6 || f.span === '6') return '';
+    if (f.key === 'enabled' || f.key === 'msgtypes' || f.key === 'icon_url' || f.key === 'api_key' || f.key === 'manage_server') return 'span-2';
+    return '';
+  }
 
   function buildSwitch(f) {
     var lab = document.createElement('label'); lab.className = 'tile switch ' + spanOf(f);
@@ -209,7 +214,7 @@ button:disabled { opacity: .55; cursor: not-allowed; }
     var leg = document.createElement('div'); leg.className = 'lbl'; leg.textContent = f.label || f.key;
     var el;
     if (f.type === 'textarea') { el = document.createElement('textarea'); el.id = 'f_' + f.key; el.value = String(cfgVal(f) || ''); }
-    else { el = document.createElement('input'); el.type = f.type === 'password' ? 'password' : (f.type === 'number' ? 'number' : 'text'); el.id = 'f_' + f.key; el.value = String(cfgVal(f) === undefined || cfgVal(f) === null ? '' : cfgVal(f)); if (f.placeholder) el.placeholder = f.placeholder; el.spellcheck = false; el.autocomplete = 'off'; if (f.min !== undefined) el.min = f.min; if (f.max !== undefined) el.max = f.max; if (f.step !== undefined) el.step = f.step; }
+    else { el = document.createElement('input'); el.type = f.type === 'password' ? 'password' : (f.type === 'number' ? 'number' : 'text'); el.id = 'f_' + f.key; var v = cfgVal(f); el.value = (v === undefined || v === null) ? '' : String(v); if (f.placeholder) el.placeholder = f.placeholder; el.spellcheck = false; el.autocomplete = 'off'; if (f.min !== undefined) el.min = f.min; if (f.max !== undefined) el.max = f.max; if (f.step !== undefined) el.step = f.step; }
     if (f.type === 'url') el.type = 'url';
     wrap.appendChild(leg);
     if (f.type === 'password') {
@@ -233,7 +238,7 @@ button:disabled { opacity: .55; cursor: not-allowed; }
       if (f.type === 'boolean') { var cb = document.getElementById('f_' + f.key); if (cb) out[f.key] = cb.checked; }
       else if (f.type === 'multiselect') out[f.key] = selVals(f).slice();
       else if (f.type === 'select') { var sel = document.getElementById('f_' + f.key); out[f.key] = sel ? sel.value : ''; }
-      else { var el = document.getElementById('f_' + f.key); if (!el) return; if (f.type === 'number') { var n = Number(el.value); out[f.key] = el.value === '' ? 0 : (Number.isFinite(n) ? n : 0); } else out[f.key] = el.value; }
+      else { var el = document.getElementById('f_' + f.key); if (!el) return; if (f.type === 'number') { var txt = String(el.value || '').trim(); if (txt !== '') { var n = Number(txt); out[f.key] = Number.isFinite(n) ? n : 0; } } else out[f.key] = el.value; }
     });
     return out;
   }
