@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "MoviePilot Neo Go 插件",
-  "updated_at": "2026-12-27T11:23:00Z",
+  "updated_at": "2026-12-27T11:25:30Z",
   "plugins": [
     {
       "id": "LibraryScraper",
@@ -88,7 +88,7 @@
     {
       "id": "MeowMsg",
       "name": "MeoW消息通知",
-      "version": "1.0.19",
+      "version": "1.0.20",
       "api_version": 1,
       "runtime": "binary",
       "description": "MeoW 推送、富文本卡片、HTTPS 图片、分档降级、历史统计与事件通知。",
@@ -97,8 +97,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/meowmsg/meowmsg-linux-amd64.tar.gz",
-          "size": 3491733,
-          "sha256": "886f4a8d25c6afd81af9f7df95b9f67c38b21da47002e14acbf8f5a690040577"
+          "size": 3491637,
+          "sha256": "a6588636e12daf8d4a593eee677fdc2cb73db0d04b0de4222a03d389d481d0f0"
         }
       },
       "permissions": [

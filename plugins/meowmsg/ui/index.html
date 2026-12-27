@@ -61,7 +61,6 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 <div class="wrap">
   <div class="top">
     <h1 class="title">MeoW消息通知（自用）· 配置 <small id="ver"></small></h1>
-    <button id="btn-refresh" class="ghost" type="button">刷新</button>
   </div>
   <div id="form" class="grid"></div>
 </div>
@@ -220,7 +219,6 @@ button:disabled { opacity: .55; cursor: not-allowed; }
   }
   function load() { return api('/state', 'GET').then(function (res) { state = res.data || res; render(true); }).catch(function (e) { showToast('加载失败: ' + e.message, true); }); }
   document.addEventListener('click', function () { document.querySelectorAll('.ms.open').forEach(function (o) { o.classList.remove('open'); }); });
-  document.getElementById('btn-refresh').addEventListener('click', load);
   document.getElementById('btn-reset').addEventListener('click', function () { load().then(function () { showToast('已还原为已保存配置'); }).catch(function (e) { showToast('还原失败: ' + e.message, true); }); });
   document.getElementById('btn-save').addEventListener('click', function () {
     var btn = this; if (btn.disabled) return; btn.disabled = true; btn.textContent = '保存中…';
