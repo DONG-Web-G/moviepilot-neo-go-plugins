@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	pluginVersion     = "1.0.23"
+	pluginVersion     = "1.0.24"
 	kvHistoryKey      = "history"
 	kvPendingRemovals = "pending_removals"
 	maxHistory        = 350
@@ -985,7 +985,21 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 			}
 		}
 		if alreadyExists {
-			// V3 submit_one(): target already has the hash -> duplicate/skipped, never count as added or queue source removal.
+			// 宿主 TransferTorrent 在目标已存在时返回 AlreadyExists：若配置了删除重复种子，
+			// 应遵循 deleteduplicate 执行去重删源；删除失败时保留现有行为并明确记录失败，不伪造成功。
+			if cfg.DeleteDuplicate {
+				if derr := p.deleteSourceOrHost(ctx, host, cfg, fromDL, t.Hash); derr == nil {
+					dupRemoved++
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "已去重删除源", Detail: "宿主回执目标已存在且启用删除重复种子"})
+					detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "♻️ 去重删源", "目标下载器已存在"})
+					continue
+				} else {
+					failed++
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "去重删源失败", Detail: redactErrorText(derr.Error())})
+					continue
+				}
+			}
+			// 未启用删除重复种子：保留源任务，按已存在跳过。
 			skippedExists++
 			p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "目标已存在", Detail: "宿主回执已存在，跳过转移"})
 			detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "♻️ 已存在", "目标下载器已存在"})

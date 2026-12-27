@@ -194,3 +194,31 @@ func TestRound5UIFrontendGuards(t *testing.T) {
 		}
 	}
 }
+
+func TestRound5AlreadyExistsHonorsDeleteDuplicate(t *testing.T) {
+	host, mock := newTTMockHost(t)
+	h := ttHash(76)
+	srcTorrent := ttSeedState(h, "seeding", 100, true)
+	srcTorrent["save_path"] = "/data"
+	srcTorrent["tags"] = []any{"电影"}
+	mock.snaps = []pluginsdk.DownloaderSnapshot{
+		{Name: "src", Type: "qbittorrent", Torrents: []map[string]any{srcTorrent}},
+		{Name: "dst", Type: "qbittorrent"},
+	}
+	mock.onTransfer = func(m *ttMockHost, req pluginsdk.TransferTorrentRequest) (int, any) {
+		return 200, pluginsdk.TransferTorrentResponse{Success: true, AlreadyExists: true}
+	}
+	p := NewPlugin()
+	p.host = host
+	p.cfg = Config{Enabled: true, FromDownloader: "src", ToDownloader: "dst", DeleteDuplicate: true}
+	msg, err := p.runTransfer(context.Background())
+	if err != nil {
+		t.Fatalf("runTransfer failed: %v", err)
+	}
+	if !strings.Contains(msg, "去重删源 1 个") {
+		t.Fatalf("alreadyExists response with DeleteDuplicate must remove source, got %q", msg)
+	}
+	if len(mock.deleteReqs) != 1 || mock.deleteReqs[0].Downloader != "src" || mock.deleteReqs[0].Hash != h {
+		t.Fatalf("expected source delete request for duplicate, got %#v", mock.deleteReqs)
+	}
+}
