@@ -1,6 +1,6 @@
 # MeoW消息通知（MeowMsg）— Neo binary 插件
 
-参考 **XIGUA 的 MeoW 消息通知 2.13.0**（MoviePilot V3 插件）的功能清单，在 **MoviePilot Neo Plugin API v1（Go binary 插件）** 上重新设计的 MeoW 推送插件。
+版本 `1.0.24`。参考 **XIGUA 的 MeoW 消息通知 2.13.0**（MoviePilot V3 插件）的功能清单，在 **MoviePilot Neo Plugin API v1（Go binary 插件）** 上重新设计的 MeoW 推送插件。
 
 > 这不是 1:1 移植：原插件是 V3 的 Python 插件 + Vue 联邦前端，本插件是 Neo 的 Go binary 插件 + 声明式 JSON UI Schema，并受 Neo 宿主能力（`HostClient`）边界约束。相同点与降级项见下文「与 MeoW 2.13.0 的差异与降级项」。功能设计参考自 MeoW消息通知（作者 XIGUA，`wangtao6616-gif/MoviePilot-Plugins-XIGUA`），未复用其代码或资源文件。
 >
@@ -21,6 +21,7 @@
 | 测试发送 | 顶部「发送测试」动作 `/test`，以及配置项 `test_on_save`（保存后自动推送测试卡片并复位开关）；测试卡片含字段表格 + 折叠详情 + 纯文本回退，计入历史统计 |
 | 手动发送 | 插件动作 `POST /send`（含 UI「手动发送」表单）；`title` 默认 `MoviePilot`，`category` 默认 `插件` |
 | 配置界面 | `ui.mode: hybrid`（`mount_protocol: iframe`），`ui/index.html` 提供与 MeoW 截图一致的双列卡片配置页（20 个配置字段 + 底部保存/取消），通过 `http_proxy` 调用 `/state`、`/config` |
+| 推送网络 | 经宿主 `net/fetch` 代发，固定直连（`use_proxy` 已移除；SSRF 校验，仅支持公网地址） |
 
 ### 权限声明（manifest）
 
@@ -130,7 +131,7 @@
 9. **图片仅 HTTPS**：2.13.0 接受 http/https；本插件按需求收紧为 HTTPS，HTTP 图片被丢弃（通知降级为无图或纯文本）；TMDB 海报直接使用 `https://image.tmdb.org`，不做镜像替换。
 10. **事件处理为异步队列**：宿主 `/_internal/event` 投递硬超时 2 秒，`OnEvent` 只做过滤并入队（容量 64，满则丢弃并告警），由后台 worker 以 45 秒超时调用 `NetFetch` 推送；`Stop` 时最多等待 1.5 秒，未处理事件计入日志。
 11. **依赖宿主实现细节**：`net.fetch.v1` 缺失或未授予 `metadata:read` 时，`Init` 后会被能力门禁拦截并明确告知（不发起请求）；能力探测失败（老宿主无 `/host/v1/capabilities`）时乐观尝试并在失败时给出原因。
-12. **go.mod 的 `replace` 为工作区路径**：与同仓库其他 Go 插件一致，当前指向 `../../vendor/github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk`；发布/独立构建前应改为 SDK 模块版本或 vendored 依赖。
+12. **go.mod 的 `replace` 为仓库内 vendor 路径**：与同仓库其他 Go 插件一致，`replace github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk => ../../vendor/github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk`；在仓库内构建可直接复用 `vendor/` 下的 SDK。独立构建时需将该 `replace` 改为对应 SDK 模块版本。
 
 ## 构建与测试
 
@@ -143,7 +144,7 @@ go test ./...
 
 # 交叉编译 Linux amd64（已实测通过）
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o meowmsg .
-tar -czf meowmsg-linux-amd64.tar.gz manifest.yaml meowmsg
+tar -czf meowmsg-linux-amd64.tar.gz manifest.yaml meowmsg ui/index.html
 ```
 
 测试覆盖（`go test ./...` 全绿，另在 Windows 临时目录用 `meowmsg.exe` 跑通官方 `conformance.Run` 全部 10 项检查）：
@@ -156,7 +157,7 @@ tar -czf meowmsg-linux-amd64.tar.gz manifest.yaml meowmsg
 - `integration_test.go`：真实 `*pluginsdk.HostClient` 经 Unix Socket 对模拟宿主桥完成 Init → `/test` → KV → 异步事件 → `/config` → 重启恢复 → 两步清空全链路；
 - `conformance_test.go`：官方一致性套件（Linux/macOS 运行；Windows 跳过，已用临时清单人工验证通过）。
 
-## 尚未执行的事项
+## 发布状态
 
-- 未提交 git、未修改 `registry.json` / 根 `README.md`、未打包发布归档、未安装到任何 Neo 实例。
-- 发布前需：确认 SDK 依赖来源（`go.mod` 的 `replace`）、构建 `linux/amd64`（及需要的 arm64）产物、在 `registry.json` 增加 `MeowMsg` 条目（id `MeowMsg`、version `1.0.1`、artifact url/size/sha256）。
+- 当前版本 `1.0.24` 已打包为 `meowmsg-linux-amd64.tar.gz` 并登记在 `registry.json`（id `MeowMsg`，含 size / sha256）。
+- 每次发版需同步更新：`manifest.yaml` 版本、`plugin.go` 的 `pluginVer`、`registry.json` 版本与包校验值、仓库二进制与安装包。

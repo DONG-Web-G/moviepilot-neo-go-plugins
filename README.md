@@ -1,6 +1,6 @@
 # MoviePilot Neo Go 插件
 
-本仓库维护面向 MoviePilot Neo（binary 插件 API v1）的插件源码、发布包和插件源索引。
+本仓库维护面向 **MoviePilot Neo（binary 插件 API v1）** 的插件源码、发布包与插件源索引。
 
 ## 插件源
 
@@ -10,102 +10,180 @@
 https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/registry.json
 ```
 
+`registry.json` 中每个插件都包含 `id`、`version`、`permissions`、平台安装包 URL、文件大小和 `sha256`；Neo 安装时会按索引校验安装包完整性。
 
-## 当前插件
+## 当前插件（v2026-12-27）
+
+| 插件 | ID | 版本 | 说明 | 安装包 |
+| --- | --- | --- | --- | --- |
+| 媒体库刮削 | `LibraryScraper` | `3.1.2` | 定时刮削媒体库，补齐元数据与图片 | `library-scraper/LibraryScraper-3.1.2-linux-amd64.tar.gz` |
+| 自动转移做种 | `TorrentTransfer` | `1.0.28` | qBittorrent 做种转移到其他下载器 | `plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz` |
+| MeoW消息通知 | `MeowMsg` | `1.0.24` | MeoW 推送、富文本卡片、事件通知 | `plugins/meowmsg/meowmsg-linux-amd64.tar.gz` |
+| IYUU自动辅种 | `IYUUAutoSeed` | `1.0.29` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
+| 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.19` | 订阅全生命周期自动化管理 | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
+
+> 旧版 `subscribe-assistant-enhanced`（0.1.0）已废弃并从仓库与索引中移除；请使用 `SubscribeAssistantEnhanced`。
 
 ### 媒体库刮削（LibraryScraper）
 
 - 版本：`3.1.2`
-- 类型：Neo binary 插件
-- 来源：基于 `jxxghp/MoviePilot-Plugins` V3 的 `libraryscraper` 功能移植
-- 作者归属：`DONG-Web-G`
-- 作者主页：`https://github.com/DONG-Web-G/moviepilot-neo-go-plugins`
+- 来源：基于 `jxxghp/MoviePilot-Plugins` V3 `libraryscraper` 功能移植
+- 作者：`DONG-Web-G`
 
 功能：
 
-- 定时执行媒体库刮削
-- 支持立即运行一次（`onlyonce`）
-- 支持自定义 5 位 cron 表达式
-- 支持多目录扫描，每行一个目录
-- 支持使用 `#电影` / `#电视剧` 强制指定媒体类型
-- 支持排除目录，每行一个目录
+- 定时执行媒体库刮削，支持立即运行一次（`onlyonce`）
+- 支持自定义 5 位 cron 表达式与多目录扫描（每行一个目录）
+- 支持 `#电影` / `#电视剧` 强制指定媒体类型，支持排除目录
 - 自动跳过 Jellyfin `.trickplay` 预览缓存目录
 - 自动识别电影和电视剧目录/文件
-- 自动读取 NFO 中的 TMDB / IMDb / TVDB 媒体身份
-- 支持空值、占位文本和非法 TMDB ID 过滤
+- 自动读取 NFO 中的 TMDB / IMDb / TVDB 媒体身份，过滤空值、占位文本与非法 TMDB ID
 - 调用 Neo 内置 `/api/v1/media/scrape/local` 执行真实刮削
-- 支持两种覆盖模式：
-  - 空值：不覆盖已有元数据
-  - `force_all`：覆盖所有元数据和图片
+- 覆盖模式：空值不覆盖已有元数据；`force_all` 覆盖所有元数据与图片
 - 提供配置页、保存配置、扫描目标、立即运行和状态查询动作
 
-插件目录：
+### 自动转移做种（TorrentTransfer）
 
-```text
-library-scraper/
-```
+- 版本：`1.0.28`
+- 来源：移植自 `jxxghp/MoviePilot-Plugins` 的 TorrentTransfer（原作者 ShowMak3r19）
+- 作者：`DONG-Web-G`
 
-安装包：
+功能：
 
-```text
-library-scraper/LibraryScraper-3.1.2-linux-amd64.tar.gz
-```
+- 基于宿主 `HostClient` 的 `ListDownloaders` / `TransferTorrent` 将 qBittorrent 已完成做种转移到宿主已配置的其他下载器（Transmission / rTorrent 等）
+- 支持源/目标下载器、路径映射、标签过滤、体积过滤
+- 校验后自动开始、待跟踪队列、删除源种子、重复检测与历史记录
+- 复用宿主下载器与通知能力
+- 自定义 iframe 配置页（`ui.mode: hybrid`），适配宿主亮/暗色与自定义主题令牌
+- 「配置」与「运行记录」拆分为独立页签，支持 `#history` 深链定位
+
+### MeoW消息通知（MeowMsg）
+
+- 版本：`1.0.24`
+- 来源：参考 MeoW 消息通知 2.13.0 的 Neo 重新设计实现
+- 作者：`DONG-Web-G`
+
+功能：
+
+- MeoW 推送、富文本 / HTTPS 图片卡片、413 分档降级、历史统计
+- 订阅事件：`notice.message`、`transfer.complete`、`subscribe.matched`、`subscribe.added`、`subscribe.complete`、`download.added`、`media.scraped`
+- 消息类型过滤、手动发送与测试发送
+- 推送经宿主 `net/fetch` 代发（SSRF 校验，仅支持公网地址）
+- 自定义 iframe 配置页（20 个配置字段 + 底部保存/取消），适配宿主主题令牌
+- 已移除「系统代理 / 宿主全局代理」配置项，请求固定直连
+
+### IYUU自动辅种（IYUUAutoSeed）
+
+- 版本：`1.0.29`
+- 来源：基于 `jxxghp/MoviePilot-Plugins` V3 `iyuuautoseed` 逻辑移植（原作者 jxxghp / CKun / ShowMak3r19）
+- 作者：`DONG-Web-G`
+
+功能：
+
+- 对接新版 `2025.iyuu.cn` API，批量查询下载器已完成种子的可辅站点并自动辅种
+- 支持 qBittorrent / Transmission，并复用宿主下载器与站点 Cookie / API Key
+- 支持跳过校验（`skipverify`）、辅种后自动开始、复用保存路径、站点域名标签
+- 支持不辅种标签、不辅种目录（`nopaths`）、最小体积（`size`）
+- 支持 CookieCloud 与站点 Passkey（精确/子域匹配）
+- 支持 `https=1` 特殊站点参数与 M-Team / Monika / GPW / 详情页抓取等专用下载链接
+- 对齐 V3 的校验完成检查（`check_recheck`，每 3 分钟一次）与成功/临时失败/永久失败缓存
+- 自定义 iframe 配置页，「配置」与「运行记录」拆分为独立页签
+
+### 订阅助手（增强版）（SubscribeAssistantEnhanced）
+
+- 版本：`0.9.19`
+- 来源：Go 移植自 `InfinityPacer/MoviePilot-Plugins` V3 0.8.2（原作者 InfinityPacer）
+- 作者：`DONG-Web-G`
+
+功能：
+
+- 多场景管理订阅，覆盖订阅待定、自动暂停、暂停低频补搜、无下载处理
+- 下载超时 / Tracker / 手动删种与补搜、跳过近期删除
+- 自动洗版与分集转全集、整理记录两阶段清理
+- 完结守卫多信号引擎、站点集数探测、完成前观察、完成后增集自动纠错
+- 识别增强及远程切换状态
+- 声明自定义通知类型（待定、暂停/恢复、无下载、洗版、下载异常、清理、完成前观察/纠错、识别增强、维护巡检）
+- 命令 `/subscribe_toggle`，事件与 hooks 接入宿主生命周期
+- 自定义 iframe 配置页（`ui.mode: hybrid`）
 
 ## 构建
 
-需要 Go 1.19 或更高版本：
+各插件均可独立构建，需要 Go 1.27 或更高版本（`go.mod` 分别要求 1.19 / 1.27）：
 
 ```bash
 cd library-scraper
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -mod=mod -o libraryscraper .
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=mod -trimpath -ldflags "-s -w" -o libraryscraper .
+tar -czf LibraryScraper-3.1.2-linux-amd64.tar.gz manifest.yaml libraryscraper
 ```
 
-打包：
+带 iframe 前端的插件（hybrid 模式）需要把 `ui/index.html` 一并打入安装包：
 
 ```bash
-tar -czf LibraryScraper-3.1.2-linux-amd64.tar.gz manifest.yaml libraryscraper
+cd plugins/meowmsg
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=mod -trimpath -ldflags "-s -w" -o meowmsg .
+tar -czf meowmsg-linux-amd64.tar.gz manifest.yaml meowmsg ui/index.html
+```
+
+校验：
+
+```bash
+go vet -mod=mod ./...
+go test -mod=mod -count=1 ./...
 ```
 
 ## 目录结构
 
 ```text
 .
-├── library-scraper/
-│   ├── manifest.yaml
-│   ├── main.go
-│   ├── go.mod
-│   ├── go.sum
-│   ├── libraryscraper
-│   └── LibraryScraper-3.1.2-linux-amd64.tar.gz
-├── registry.json
-└── README.md
+├── registry.json                       插件源索引
+├── README.md
+├── library-scraper/                    LibraryScraper 3.1.2
+├── plugins/
+│   ├── torrent-transfer/               TorrentTransfer 1.0.28
+│   ├── meowmsg/                        MeowMsg 1.0.24
+│   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.29
+│   └── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.19
+├── main.go / manifest.yaml             早期 MeowNotify 1.0.0 示例（非当前发布插件）
+└── vendor/                             Plugin SDK 依赖
 ```
 
-## registry.json
+## 发布规范
 
-插件源索引包含插件 ID、版本、权限、平台包 URL、文件大小和 SHA256 校验值。Neo 安装插件时会使用索引中的 `sha256` 验证下载包完整性。
+- 每次发布需同步更新：`manifest.yaml` 版本、`registry.json` 版本 / `updated_at` / 包 `size` / `sha256`、安装包与仓库二进制
+- 安装包内必须包含 `manifest.yaml`、Linux 二进制，以及 hybrid 插件的 `ui/index.html`
+- 安装包文件名固定为 `*-linux-amd64.tar.gz`，与 `registry.json` 中 URL 一致
+- 提交信息建议使用 `fix:` / `feat:` / `chore:` 前缀，并注明涉及插件与版本
 
 ## 版本更新记录
 
-### 2026-12-26
+### 2026-12-27
+
+- 移除废弃的 `subscribe-assistant-enhanced` 0.1.0 旧目录与 `registry.json` 条目
+- 仓库当前保留 5 个有效插件：LibraryScraper 3.1.2、TorrentTransfer 1.0.28、MeowMsg 1.0.24、IYUUAutoSeed 1.0.29、SubscribeAssistantEnhanced 0.9.19
+
+### 2026-12-27（MeoW 1.0.24 / TT 1.0.28 / IYUU 1.0.29）
+
+- MeoW：移除系统代理配置 `use_proxy` 及请求代理字段；修复 iframe 保存隐藏字段、多选下拉、数字校验、主题对比度与 resize
+- TorrentTransfer：修复下拉搜索框、卡片行高对齐、主题令牌与系统主题适配；运行记录拆分为独立页签
+- IYUUAutoSeed：运行记录拆分为独立页签；补充站点限流与分页相关测试
+
+### 2026-12-26（IYUUAutoSeed 1.0.6）
+
+- 新增 `IYUUAutoSeed` IYUU 自动辅种插件（Go 移植版）
+- 对齐上游 V3 逻辑：重检队列与每 3 分钟校验检查、统计口径、200 条分批查询、`sid_sha1` 过期重试、源种子失败缓存跳过
+- 支持特殊下载链接：M-Team API、Monika RSS key、GPW 详情页、hdchina/hdsky/hdcity/totheglory 详情页抓取
+- 修复 bencode 解析越界/递归深度、CookieCloud 域名匹配方向、qB 添加结果判定、TR RPC 参数校验等问题
+- 增加单元测试并更新 `registry.json` 包大小与 SHA256
+
+### 2026-12-26（LibraryScraper）
 
 - 新增 `LibraryScraper` 媒体库刮削插件
 - 补齐配置页、动作接口、NFO 识别、路径类型识别、排除路径和 `.trickplay` 跳过
-- 接入 Neo 本地媒体刮削接口
-- 修正插件作者归属为 `DONG-Web-G`
+- 接入 Neo 本地媒体刮削接口，修正插件作者归属为 `DONG-Web-G`
 - 增加 GitHub 插件源索引和 Linux amd64 安装归档
-- 补全仓库介绍和插件使用说明
 
-### 2026-12-26（MeoW 1.0.16）
+### 2026-12-26（MeoW 1.0.16 / 1.0.1）
 
-- 兼容 Neo 宿主的 `subscribe.added`、`subscribe.complete` 事件，与 `subscribe.matched` 统一走订阅通知逻辑
-- 订阅事件兼容宿主字段别名：`name`、`type`、`tmdbid`、`original_name`、`site_name`
-- 下载事件兼容宿主 `download.added` 字段别名：`title_year`、`torrent_title`、`hash`、`path`、`site_name`，卡片新增「种子」「站点」字段
-- 补充事件兼容单元测试，`registry.json` 同步 1.0.16 包大小与 SHA256
-
-### 2026-12-26（MeoW 1.0.1）
-
-- MeoW 插件按上游 2.13.0 裁剪：移除上游没有的每日统计报告/定时任务、宿主渠道回退、工作流/MCP/导出入口、去重、默认分类配置和 TMDB 镜像配置
-- 保留 MeoW 推送、富文本模板、HTTPS 图片、消息类型过滤、历史统计、手动/测试发送、事件通知和 413 分档降级
-- 测试通知模板精简为媒体入库示例，字段表样式与上游风格对齐，并更新 README 与版本号
+- MeoW 1.0.16：兼容 `subscribe.added`、`subscribe.complete` 事件，兼容订阅/下载事件字段别名，卡片新增「种子」「站点」字段
+- MeoW 1.0.1：按上游 2.13.0 裁剪，移除每日统计报告/定时任务、宿主渠道回退、工作流/MCP/导出入口、去重等；保留推送、富文本模板、HTTPS 图片、消息类型过滤、历史统计与 413 分档降级
 - 修正 `registry.json` 权限声明，三个插件均可从最新索引正常安装

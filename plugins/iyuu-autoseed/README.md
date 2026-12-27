@@ -1,0 +1,53 @@
+# IYUU自动辅种（IYUUAutoSeed）
+
+MoviePilot Neo binary 插件，版本 `1.0.29`。
+
+对接 `2025.iyuu.cn` API，自动查询下载器中已完成种子的可辅站点并执行跨站辅种。
+
+## 功能
+
+- 基于宿主 `HostClient` 复用下载器（qBittorrent / Transmission）与站点 Cookie / API Key，无需在插件内重复填写下载器或站点凭据
+- 对接新版 `2025.iyuu.cn` API，批量（200 条）查询可辅站点并自动辅种
+- 支持跳过校验（`skipverify`）、辅种后自动开始、复用保存路径、站点域名标签
+- 支持不辅种标签、不辅种目录（`nopaths`）、最小体积（`size`）
+- 支持 CookieCloud 与站点 Passkey（精确 / 子域匹配）
+- 支持 `https=1` 特殊站点参数与 M-Team / Monika / GPW / 详情页抓取等专用下载链接
+- 对齐 V3 的校验完成检查（`check_recheck`，每 3 分钟一次）、成功 / 临时失败 / 永久失败缓存
+- 宿主站点限流与分页查询支持；`sid_sha1` 过期自动重试；源种子失败缓存跳过
+- 定时任务：
+  - `IYUUAutoSeedJob`（默认 `23 4 * * *`）定时自动辅种
+  - `IYUUAutoSeedRecheckJob`（默认 `*/3 * * * *`）校验完成检查
+- 通知：通过宿主 `notify:send` 发送运行结果
+- 配置界面：`ui.mode: hybrid`（`mount_protocol: iframe`）
+  - 「配置」与「运行记录」为独立页签，支持 `#history` hash 定位
+  - 适配宿主亮/暗主题令牌
+
+## 权限
+
+`kv:read`、`kv:write`、`config:read`、`config:write`、`notify:send`、`downloader:read`、`downloader:write`、`site:read`、`site:fetch`、`ui:esm`
+
+## 动作接口
+
+| 动作 | 说明 |
+| --- | --- |
+| `/run` | 立即执行一轮辅种 |
+| `/recheck` | 检查待校验任务 |
+| `/config` | 读取 / 保存配置 |
+| `/clear` | 清空运行记录 |
+| `/diag` | 下载器诊断 |
+
+## 目录
+
+```text
+plugins/iyuu-autoseed/
+├── manifest.yaml
+├── main.go
+├── internal/          bencode / cookiecloud / downloader / webui 辅助
+├── ui/index.html      hybrid 配置页
+├── iyuuautoseed       Linux amd64 二进制
+└── iyuu-autoseed-linux-amd64.tar.gz
+```
+
+## 来源
+
+基于 `jxxghp/MoviePilot-Plugins` V3 `iyuuautoseed` 逻辑移植（原作者 jxxghp / CKun / ShowMak3r19）。

@@ -4,16 +4,17 @@ MoviePilot Neo binary 插件，版本 `3.1.2`。
 
 ## 功能
 
-- 定时对配置的媒体目录进行刮削
-- 支持立即运行一次
-- 支持 cron 周期配置
-- 支持多目录扫描
-- 支持 `#电影` / `#电视剧` 强制类型
-- 支持排除目录
-- 自动跳过 `.trickplay` 预览缓存
-- 支持 NFO 媒体身份识别
+- 定时对配置的媒体目录进行刮削，支持立即运行一次（`onlyonce`）
+- 支持自定义 5 位 cron 周期表达式
+- 支持多目录扫描（每行一个目录）
+- 支持 `#电影` / `#电视剧` 强制指定媒体类型
+- 支持排除目录（每行一个目录）
+- 自动跳过 Jellyfin `.trickplay` 预览缓存目录
+- 自动识别电影和电视剧目录 / 文件
+- 支持 NFO 媒体身份识别（TMDB / IMDb / TVDB）
 - 支持空值、占位文本和非法 TMDB ID 过滤
 - 调用 Neo `/api/v1/media/scrape/local` 执行真实刮削
+- 支持覆盖模式：空值不覆盖已有元数据；`force_all` 覆盖所有元数据和图片
 
 ## 配置项
 
@@ -48,6 +49,10 @@ MoviePilot Neo binary 插件，版本 `3.1.2`。
 | `/scan` | POST | 扫描待刮削目标 |
 | `/run` | POST | 扫描并执行刮削 |
 | `/status` | POST | 查看当前状态 |
+
+## 权限
+
+`config:read`、`config:write`、`kv:read`、`kv:write`
 
 ## 移植说明
 

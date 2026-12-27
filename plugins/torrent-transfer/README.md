@@ -1,6 +1,51 @@
-# 自动转移做种（Neo）
+# 自动转移做种（TorrentTransfer）
 
-基于 HostClient `ListDownloaders` 与 `TransferTorrent`，支持源/目标下载器、路径映射及基础转移能力。
+MoviePilot Neo binary 插件，版本 `1.0.28`。
 
-## 降级说明
-Neo HostClient 未提供统一的跨下载器删除源任务、种子文件导出、Tracker 细节和实时进度字段，因此不宣称远程 TorrentTransfer 1:1。当前仅创建目标任务并 recheck；源任务保留以避免不可逆操作。复杂过滤、重复检测、历史和通知需后续按宿主新增能力补齐。
+将源下载器（qBittorrent）中已完成做种的种子，转移到宿主已配置的其他下载器（支持 Transmission / rTorrent 等），并复用宿主下载器与通知能力。
+
+## 功能
+
+- 基于宿主 `HostClient` 的 `ListDownloaders` / `TransferTorrent` 读取源种子并创建目标任务
+- 支持源 / 目标下载器选择与路径映射
+- 标签过滤、体积过滤、重复检测可配置是否删除重复项
+- 目标校验通过后自动开始；维护待跟踪队列，避免不可逆操作
+- 支持删除源种子、转移运行记录
+- 定时任务：
+  - `TorrentTransferJob`（默认 `0 2 * * *`）定时执行转移
+  - `TorrentTransferCheckJob`（默认 `*/2 * * * *`）周期检查转移队列
+- 通知：通过宿主 `notify:send` 发送转移结果
+- 配置界面：`ui.mode: hybrid`（`mount_protocol: iframe`），`ui/index.html` 提供配置页与运行记录页
+  - 「配置」与「运行记录」为独立页签，支持 `#history` hash 定位
+  - 适配宿主亮/暗主题与自定义主题令牌
+- 支持 `sidebar_nav` 侧边栏入口
+
+## 权限
+
+`kv:read`、`kv:write`、`config:read`、`config:write`、`notify:send`、`downloader:read`、`downloader:write`、`ui:esm`
+
+## 动作接口
+
+| 动作 | 说明 |
+| --- | --- |
+| `/run` | 立即执行一轮转移 |
+| `/recheck` | 执行转移队列校验检查 |
+| `/state` | 查看运行状态与运行记录 |
+| `/config` | 读取 / 保存配置 |
+| `/clear` | 清空运行记录 |
+
+## 目录
+
+```text
+plugins/torrent-transfer/
+├── manifest.yaml
+├── main.go
+├── internal/          下载器与 webui 辅助
+├── ui/index.html      hybrid 配置页
+├── torrenttransfer    Linux amd64 二进制
+└── torrent-transfer-linux-amd64.tar.gz
+```
+
+## 说明
+
+Neo `HostClient` 未提供统一的跨下载器删除源任务、种子文件导出、Tracker 细节和实时进度字段，因此源任务默认保留，避免不可逆操作；复杂过滤、重复检测、历史和通知按宿主能力补齐。

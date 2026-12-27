@@ -1,0 +1,8 @@
+# 本地构建 / 临时产物
+*.exe
+_tmp_audit4/
+__pycache__/
+*.pyc
+
+# vendor 依赖由仓库统一维护
+# vendor/ 下的 SDK 由各插件 go.mod replace 引用
