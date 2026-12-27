@@ -678,6 +678,18 @@ func extractSubscribeConfigForSnapshot(sub *SubscribeRecord) map[string]any {
 	if sub.Downloader != "" {
 		m["downloader"] = sub.Downloader
 	}
+	if u := strings.TrimSpace(sub.Username); u != "" {
+		m["username"] = u
+	}
+	if strings.TrimSpace(sub.TargetStorage) != "" {
+		m["target_storage"] = sub.TargetStorage
+	}
+	if strings.TrimSpace(sub.ReleaseGroup) != "" {
+		m["release_group"] = sub.ReleaseGroup
+	}
+	if strings.TrimSpace(sub.EpisodeOffset) != "" {
+		m["episode_offset"] = sub.EpisodeOffset
+	}
 	if sub.Filter != "" {
 		m["filter"] = sub.Filter
 	}
@@ -778,6 +790,10 @@ func resolveRebuildMode(ctx context.Context, api HostAPI, snap CompletionSnapsho
 	if api != nil {
 		defBV, defBVF = api.GetDefaultTVSubscribeMode(ctx)
 	}
+	return resolveRebuildModeWithDefault(snap, defBV, defBVF)
+}
+
+func resolveRebuildModeWithDefault(snap CompletionSnapshot, defBV, defBVF bool) (bestVersion bool, bestVersionFull bool) {
 	if !defBVF {
 		return defBV, false
 	}
@@ -822,8 +838,15 @@ func (p *Plugin) runCompletionVerifyAll(ctx context.Context, cfg Config) (checke
 	if len(snaps) == 0 {
 		return 0, 0
 	}
-	existingSubs, _ := p.api.ListAllSubscribes(ctx)
+	existingSubs, listErr := p.api.ListAllSubscribes(ctx)
+	if listErr != nil {
+		// 无法确认存量订阅时必须中止本轮，否则会把已有订阅误判为不存在而重复重建。
+		p.recordAudit(ctx, "自动纠错", "完成快照校验", "读取订阅列表失败，跳过本轮重建", listErr.Error())
+		return 0, 0
+	}
 	removeKeys := map[string]bool{}
+	defBVLoaded := false
+	defBV, defBVF := false, false
 
 	for _, snap := range snaps {
 		// 先迁移旧快照身份，确保匹配既有订阅、生成重建 payload 与移除键都使用同一规范媒体身份。
@@ -864,7 +887,11 @@ func (p *Plugin) runCompletionVerifyAll(ctx context.Context, cfg Config) (checke
 				fullBV = append(fullBV, s)
 			}
 		}
-		wantBV, _ := resolveRebuildMode(ctx, p.api, normalizedSnap)
+		if !defBVLoaded {
+			defBV, defBVF = p.api.GetDefaultTVSubscribeMode(ctx)
+			defBVLoaded = true
+		}
+		wantBV, _ := resolveRebuildModeWithDefault(normalizedSnap, defBV, defBVF)
 		reqStart := normalizedSnap.TotalAtCompletion + 1
 		if len(fullBV) > 0 {
 			for _, s := range fullBV {
@@ -920,7 +947,7 @@ func (p *Plugin) runCompletionVerifyAll(ctx context.Context, cfg Config) (checke
 		payload["total_episode"] = curTotal
 		payload["lack_episode"] = curTotal - normalizedSnap.TotalAtCompletion
 		payload["state"] = "N"
-		payload["username"] = pluginName
+		// 保留快照记录的原订阅归属；旧快照无 username 时留空由宿主按当前管理员归属，绝不改为插件名。
 
 		newID, cerr := p.api.CreateSubscribe(ctx, payload)
 		if cerr != nil || newID <= 0 {

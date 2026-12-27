@@ -72,6 +72,12 @@ type HostAPI interface {
 	SendNotify(ctx context.Context, req pluginsdk.NotifyMessageRequest) error
 }
 
+// hostSubscribeMutationAPI 是宿主受控订阅变更能力（新版 Neo 提供；旧宿主不实现时调用方回退 REST/PUT）。
+type hostSubscribeMutationAPI interface {
+	HostBackfillSubscribeEpisodes(ctx context.Context, subID int64, episodes []int, markBestSatisfied bool) (bool, error)
+	HostMutateBestVersion(ctx context.Context, subID int64, action string, episodes []int, archiveIfComplete bool) (bool, error)
+}
+
 // MPClient is the production HostAPI implementation combining HostClient UDS + local MP REST + TMDB NetFetch.
 type MPClient struct {
 	host    *pluginsdk.HostClient
@@ -188,21 +194,27 @@ func (c *MPClient) ListAllSubscribes(ctx context.Context) ([]*SubscribeRecord, e
 	out := make([]*SubscribeRecord, 0, len(items))
 	for _, it := range items {
 		rec := &SubscribeRecord{
-			ID:              it.ID,
-			Name:            it.Name,
-			Year:            it.Year,
-			Type:            it.Type,
-			TMDBID:          it.TMDBID,
-			DoubanID:        it.DoubanID,
-			BangumiID:       it.BangumiID,
-			State:           it.State,
-			Username:        it.Username,
-			BestVersion:     it.BestVersion,
-			BestVersionFull: it.BestVersionFull,
-			UserNote:        it.UserNote,
-			Poster:          it.Poster,
-			Date:            it.Date,
-			LastUpdate:      it.LastUpdate,
+			ID:                           it.ID,
+			Name:                         it.Name,
+			Year:                         it.Year,
+			Type:                         it.Type,
+			TMDBID:                       it.TMDBID,
+			DoubanID:                     it.DoubanID,
+			BangumiID:                    it.BangumiID,
+			State:                        it.State,
+			Username:                     it.Username,
+			Vote:                         it.Vote,
+			BestVersion:                  it.BestVersion,
+			BestVersionFull:              it.BestVersionFull,
+			BestVersionSatisfied:         it.BestVersionSatisfied,
+			BestVersionSatisfiedEpisodes: append([]int(nil), it.BestVersionSatisfiedEpisodes...),
+			HoldForBestVersion:           it.HoldForBestVersion,
+			ReplaceOldOnUpgrade:          it.ReplaceOldOnUpgrade,
+			CompletedEpisodes:            append([]int(nil), it.CompletedEpisodes...),
+			UserNote:                     it.UserNote,
+			Poster:                       it.Poster,
+			Date:                         it.Date,
+			LastUpdate:                   it.LastUpdate,
 		}
 		if strings.TrimSpace(it.EpisodeGroup) != "" {
 			eg := strings.TrimSpace(it.EpisodeGroup)
@@ -214,6 +226,9 @@ func (c *MPClient) ListAllSubscribes(ctx context.Context) ([]*SubscribeRecord, e
 		}
 		if it.TotalEpisode != nil {
 			rec.TotalEpisode = *it.TotalEpisode
+		}
+		if it.StartEpisode != nil {
+			rec.StartEpisode = *it.StartEpisode
 		}
 		if it.LackEpisode != nil {
 			rec.LackEpisode = *it.LackEpisode
@@ -254,6 +269,27 @@ func (c *MPClient) UpdateSubscribe(ctx context.Context, id int64, patch map[stri
 	}
 	payload["id"] = id
 	raw, code, err := c.doMP(ctx, http.MethodPut, fmt.Sprintf("/api/v1/subscribe/%d", id), payload)
+	if err == nil && code >= 200 && code < 300 {
+		if aerr := mpAPIResponseError(raw); aerr == nil {
+			return nil
+		}
+	}
+	// REST 不可用/失败时，仅状态切换可回退宿主能力桥 SetSubscribeState（subscribe:write），
+	// 避免无本机 API Token 时暂停/恢复完全失效。
+	if len(patch) == 1 {
+		if st, ok := patch["state"].(string); ok {
+			st = strings.ToUpper(strings.TrimSpace(st))
+			if st == "S" || st == "R" {
+				if h := c.hostClient(); h != nil {
+					if res, herr := h.SetSubscribeState(ctx, pluginsdk.SetSubscribeStateRequest{IDs: []int64{id}, State: st}); herr == nil && res != nil {
+						if _, failed := res.FailedIDs[id]; !failed {
+							return nil
+						}
+					}
+				}
+			}
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -328,29 +364,31 @@ func buildArchiveSubscribeRequest(sub *SubscribeRecord) pluginsdk.AddSubscribeRe
 		return pluginsdk.AddSubscribeRequest{}
 	}
 	req := pluginsdk.AddSubscribeRequest{
-		Title:        sub.Name,
-		Year:         sub.Year,
-		Type:         sub.Type,
-		Keyword:      sub.Keyword,
-		IMDBID:       sub.IMDBID,
-		DoubanID:     sub.DoubanID,
-		Poster:       sub.Poster,
-		Backdrop:     sub.Backdrop,
-		Description:  sub.Description,
-		Downloader:   sub.Downloader,
-		SavePath:     sub.SavePath,
-		Quality:      sub.Quality,
-		Resolution:   sub.Resolution,
-		Effect:       sub.Effect,
-		Include:      sub.Include,
-		Exclude:      sub.Exclude,
-		CustomWords:  sub.CustomWords,
-		UserNote:     sub.UserNote,
-		Username:     sub.Username,
-		Sites:        sub.Sites,
-		FilterGroups: sub.FilterGroups,
-		SearchIMDBID: sub.SearchIMDBID,
-		ExistOK:      false,
+		Title:         sub.Name,
+		Year:          sub.Year,
+		Type:          sub.Type,
+		Keyword:       sub.Keyword,
+		IMDBID:        sub.IMDBID,
+		DoubanID:      sub.DoubanID,
+		Poster:        sub.Poster,
+		Backdrop:      sub.Backdrop,
+		Description:   sub.Description,
+		Downloader:    sub.Downloader,
+		SavePath:      sub.SavePath,
+		TargetStorage: sub.TargetStorage,
+		Quality:       sub.Quality,
+		Resolution:    sub.Resolution,
+		Effect:        sub.Effect,
+		ReleaseGroup:  sub.ReleaseGroup,
+		Include:       sub.Include,
+		Exclude:       sub.Exclude,
+		CustomWords:   sub.CustomWords,
+		UserNote:      sub.UserNote,
+		Username:      sub.Username,
+		Sites:         sub.Sites,
+		FilterGroups:  sub.FilterGroups,
+		SearchIMDBID:  sub.SearchIMDBID,
+		ExistOK:       false,
 	}
 	if src, id := subscribeMediaIdentity(sub); src != "" && id != "" {
 		req.MediaSource = src
@@ -430,6 +468,12 @@ func (c *MPClient) ForceSearchSubscribe(ctx context.Context, id int64) error {
 }
 
 func (c *MPClient) RecomputeSubscribeProgress(ctx context.Context, id int64) error {
+	// 优先使用宿主受控重算（复用宿主媒体库/整理历史，且不依赖本机 API Token）。
+	if h := c.hostClient(); h != nil {
+		if res, herr := h.RefreshSubscribeProgress(ctx, id); herr == nil && res != nil && res.Success {
+			return nil
+		}
+	}
 	raw, code, err := c.doMP(ctx, http.MethodPost, fmt.Sprintf("/api/v1/subscribe/%d/recompute-progress", id), map[string]any{})
 	if err != nil {
 		return err
@@ -471,14 +515,59 @@ func (c *MPClient) ListSubscribeHistory(ctx context.Context, mtype string, limit
 		limit = 100
 	}
 	raw, code, err := c.doMP(ctx, http.MethodGet, fmt.Sprintf("/api/v1/subscribe/history/%s?page=1&count=%d", seg, limit), nil)
-	if err != nil || code != http.StatusOK {
+	if err == nil && code == http.StatusOK {
+		var list []*SubscribeRecord
+		if json.Unmarshal(raw, &list) == nil {
+			return filterNilSubscribes(list), nil
+		}
+	}
+	// REST 不可用时回退宿主能力桥（subscribe:read），不依赖本机 API Token。
+	if h := c.hostClient(); h != nil {
+		if items, herr := h.ListSubscribeHistory(ctx, limit); herr == nil {
+			return subscribeRecordsFromHistoryItems(items, mtype), nil
+		}
+	}
+	if err != nil {
 		return nil, err
 	}
-	var list []*SubscribeRecord
-	if json.Unmarshal(raw, &list) == nil {
-		return filterNilSubscribes(list), nil
-	}
 	return nil, nil
+}
+
+// subscribeRecordsFromHistoryItems 将宿主归档历史摘要映射为插件内部订阅记录，
+// 供轮询发现“订阅已完成并归档”时回退使用。
+func subscribeRecordsFromHistoryItems(items []pluginsdk.SubscribeHistoryItem, mtype string) []*SubscribeRecord {
+	want := normalizeMediaType(mtype)
+	out := make([]*SubscribeRecord, 0, len(items))
+	for _, it := range items {
+		mt := normalizeMediaType(it.Type)
+		if want != MediaTypeUnknown && mt != want {
+			continue
+		}
+		rec := &SubscribeRecord{
+			ID:           it.ID,
+			Name:         it.Name,
+			Year:         it.Year,
+			Type:         mt,
+			TMDBID:       it.TMDBID,
+			Poster:       it.Poster,
+			Backdrop:     it.Backdrop,
+			Date:         it.Date,
+			Username:     it.Username,
+			TotalEpisode: it.TotalEpisode,
+		}
+		if mt == MediaTypeUnknown {
+			rec.Type = strings.TrimSpace(it.Type)
+		}
+		if mt == MediaTypeTV {
+			sn := it.Season
+			rec.Season = &sn
+		}
+		if eg := strings.TrimSpace(it.EpisodeGroup); eg != "" {
+			rec.EpisodeGroup = &eg
+		}
+		out = append(out, rec)
+	}
+	return out
 }
 
 func filterNilSubscribes(in []*SubscribeRecord) []*SubscribeRecord {
@@ -647,22 +736,43 @@ func (c *MPClient) FetchMediaInfo(ctx context.Context, sub *SubscribeRecord) (*M
 	// Douban fallback for release_date / basic info
 	if strings.TrimSpace(sub.DoubanID) != "" && h != nil {
 		if dm, err := h.GetDoubanMetadata(ctx, sub.DoubanID, mt); err == nil && dm != nil {
-			return &MediaInfo{
-				Type:        mt,
-				MediaSource: "douban",
-				MediaID:     sub.DoubanID,
-				DoubanID:    sub.DoubanID,
-				Title:       nonEmptyOr(dm.Title, sub.Name),
-				Year:        nonEmptyOr(dm.Year, sub.Year),
-				TitleYear:   formatTitleYearSimple(nonEmptyOr(dm.Title, sub.Name), nonEmptyOr(dm.Year, sub.Year)),
-				ReleaseDate: dm.Year,
-				PosterPath:  dm.PosterPath,
-				VoteAverage: dm.VoteAverage,
-				Overview:    dm.Overview,
-			}, nil
+			return mediaInfoFromDouban(dm, sub, mt), nil
 		}
 	}
 	return nil, nil
+}
+
+// mediaInfoFromDouban 将宿主豆瓣元数据映射为统一 MediaInfo。
+// 注意 release_date 必须是真实上映/开播日期（宿主支持时），不能用 year（如 "2027"）冒充日期。
+func mediaInfoFromDouban(dm *pluginsdk.DoubanMetadataResponse, sub *SubscribeRecord, mt string) *MediaInfo {
+	if dm == nil {
+		return nil
+	}
+	subName, subYear, subDouban := "", "", ""
+	if sub != nil {
+		subName, subYear, subDouban = sub.Name, sub.Year, strings.TrimSpace(sub.DoubanID)
+	}
+	title := firstNonEmpty(dm.Title, subName)
+	year := firstNonEmpty(dm.Year, subYear)
+	mi := &MediaInfo{
+		Type:          mt,
+		MediaSource:   "douban",
+		MediaID:       firstNonEmpty(strings.TrimSpace(dm.DoubanID), subDouban),
+		DoubanID:      firstNonEmpty(strings.TrimSpace(dm.DoubanID), subDouban),
+		IMDBID:        strings.TrimSpace(dm.IMDBID),
+		Title:         title,
+		OriginalTitle: strings.TrimSpace(dm.OriginalTitle),
+		Year:          year,
+		TitleYear:     formatTitleYearSimple(title, year),
+		ReleaseDate:   strings.TrimSpace(dm.ReleaseDate),
+		PosterPath:    dm.PosterPath,
+		VoteAverage:   dm.VoteAverage,
+		Overview:      dm.Overview,
+	}
+	if len(dm.Genres) > 0 {
+		mi.Genres = append([]string(nil), dm.Genres...)
+	}
+	return mi
 }
 
 func (c *MPClient) fetchTMDBTV(ctx context.Context, tmdbID int) (*MediaInfo, error) {
@@ -1216,6 +1326,41 @@ func (c *MPClient) ListLastSearchCandidates(ctx context.Context) ([]DecisionCand
 	return out, nil
 }
 
+// HostBackfillSubscribeEpisodes 调用宿主受控回填能力；旧宿主无此端点时返回 (false,nil) 由调用方回退。
+func (c *MPClient) HostBackfillSubscribeEpisodes(ctx context.Context, subID int64, episodes []int, markBestSatisfied bool) (bool, error) {
+	h := c.hostClient()
+	if h == nil {
+		return false, nil
+	}
+	res, err := h.BackfillSubscribeEpisodes(ctx, pluginsdk.BackfillSubscribeEpisodesRequest{
+		SubscribeID:       subID,
+		Episodes:          episodes,
+		MarkBestSatisfied: markBestSatisfied,
+	})
+	if err != nil || res == nil || !res.Success {
+		return false, nil
+	}
+	return true, nil
+}
+
+// HostMutateBestVersion 调用宿主受控洗版达标/回滚能力；旧宿主无此端点时返回 (false,nil) 由调用方回退。
+func (c *MPClient) HostMutateBestVersion(ctx context.Context, subID int64, action string, episodes []int, archiveIfComplete bool) (bool, error) {
+	h := c.hostClient()
+	if h == nil {
+		return false, nil
+	}
+	res, err := h.MutateSubscribeBestVersion(ctx, pluginsdk.MutateSubscribeBestVersionRequest{
+		SubscribeID:       subID,
+		Action:            action,
+		Episodes:          episodes,
+		ArchiveIfComplete: archiveIfComplete,
+	})
+	if err != nil || res == nil || !res.Success {
+		return false, nil
+	}
+	return true, nil
+}
+
 func (c *MPClient) SendNotify(ctx context.Context, req pluginsdk.NotifyMessageRequest) error {
 	h := c.hostClient()
 	if h == nil {
@@ -1230,13 +1375,13 @@ func (c *MPClient) SendNotify(ctx context.Context, req pluginsdk.NotifyMessageRe
 func normalizeHostTorrent(dlName, dlType string, raw map[string]any) NormalizedTorrent {
 	hash := strings.ToLower(strings.TrimSpace(webui.AsString(raw, "hash", "")))
 	state := strings.TrimSpace(webui.AsString(raw, "state", ""))
+	rawState := strings.TrimSpace(webui.AsString(raw, "raw_state", ""))
 	lowState := strings.ToLower(state)
+	lowRawState := strings.ToLower(rawState)
 	rawProgress := webui.AsFloat(raw, "progress", 0)
 	// MP-Go DownloaderSnapshot reports progress in 0..100; normalize cleanly to 0.0..1.0.
-	progress := rawProgress
-	if progress > 1.0 {
-		progress = progress / 100.0
-	}
+	// 不能再用 >1 才除 100 的启发式：进度恰为 0.5/0.9/1.0（即 0.5%/0.9%/1%）会被误判为 50%/90%/100%。
+	progress := rawProgress / 100.0
 	if progress < 0 {
 		progress = 0
 	}
@@ -1280,11 +1425,24 @@ func normalizeHostTorrent(dlName, dlType string, raw map[string]any) NormalizedT
 		trackerResponses = append(trackerResponses, errStr)
 	}
 
-	// 3-tier completion detection aligned with download/torrent.py
+	// 3-tier completion detection aligned with download/torrent.py; 同时兼容宿主未来透传的
+	// raw_state / completed 字段（旧宿主只给归一化 state 时由时间戳与进度兜底）。
 	completed := false
-	switch lowState {
-	case "uploading", "stalledup", "checkingup", "pausedup", "stoppedup", "queuedup", "forcedup", "seeding", "seed_pending", "seed pending":
-		completed = true
+	for _, st := range []string{lowState, lowRawState} {
+		switch st {
+		case "uploading", "stalledup", "checkingup", "pausedup", "stoppedup", "queuedup", "forcedup", "seeding", "seed_pending", "seed pending":
+			completed = true
+		}
+	}
+	if v, ok := raw["completed"]; ok {
+		switch x := v.(type) {
+		case bool:
+			completed = completed || x
+		case float64:
+			completed = completed || x != 0
+		case int:
+			completed = completed || x != 0
+		}
 	}
 	if !completed && (compOn > 0 || seedingSec > 0) {
 		completed = true
@@ -1294,7 +1452,12 @@ func normalizeHostTorrent(dlName, dlType string, raw map[string]any) NormalizedT
 	}
 
 	// Exact queue waiting states aligned with TorrentInfo.queue_waiting
-	queueWaiting := lowState == "queueddl" || lowState == "download pending" || lowState == "download_pending" || lowState == "queued"
+	queueWaiting := false
+	for _, st := range []string{lowState, lowRawState} {
+		if st == "queueddl" || st == "download pending" || st == "download_pending" || st == "queued" {
+			queueWaiting = true
+		}
+	}
 
 	return NormalizedTorrent{
 		Downloader:       dlName,

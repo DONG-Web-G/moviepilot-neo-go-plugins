@@ -547,14 +547,16 @@ func (p *Plugin) pauseSubscribe(ctx context.Context, cfg Config, sub *SubscribeR
 		return true
 	})
 
-	if isRefresh {
-		return false, nil
-	}
+	stateChanged := false
 	if !strings.EqualFold(sub.State, "S") {
 		if err := p.api.UpdateSubscribe(ctx, sub.ID, map[string]any{"state": "S"}); err != nil {
 			return false, err
 		}
 		sub.State = "S"
+		stateChanged = true
+	}
+	if isRefresh && !stateChanged {
+		return false, nil
 	}
 	p.recordAudit(ctx, "订阅暂停", formatSubscribe(sub), "已标记暂停("+pauseReasonLabel(rec.Reason)+")", rec.Detail)
 	if notify && cfg.Notify && rec.Reason != PauseReasonNoDownload {
@@ -574,13 +576,14 @@ func (p *Plugin) resumeSubscribe(ctx context.Context, cfg Config, sub *Subscribe
 		reason = current.Reason
 		detail = current.Detail
 	}
-	p.clearPauseRecord(ctx, sub.ID, false)
 	if strings.EqualFold(sub.State, "S") {
 		if err := p.api.UpdateSubscribe(ctx, sub.ID, map[string]any{"state": "R"}); err != nil {
+			// 恢复失败时保留暂停记录，避免丢失原始暂停原因导致重试/通知失真。
 			return false, err
 		}
 		sub.State = "R"
 	}
+	p.clearPauseRecord(ctx, sub.ID, false)
 	resumeDetail := formatPauseResumeDetail(reason, detail)
 	p.recordAudit(ctx, "订阅暂停", formatSubscribe(sub), "恢复启用("+pauseReasonLabel(reason)+")", resumeDetail)
 	if notify && cfg.Notify {
@@ -1482,14 +1485,23 @@ func (p *Plugin) toggleSubscribeByCommand(ctx context.Context, cfg Config, sub *
 		if p.getPauseRecord(ctx, sub.ID) == nil {
 			p.adoptExternalPause(ctx, sub, "插件命令手动暂停")
 		}
-		_, _ = p.resumeSubscribe(ctx, cfg, sub, nil, false)
-		return LifecycleResult{Changed: true, State: "R", Reason: PauseReasonExternal}
+		changed, err := p.resumeSubscribe(ctx, cfg, sub, nil, false)
+		if err != nil {
+			return LifecycleResult{Changed: false, State: "S", Reason: PauseReasonExternal, Message: "恢复订阅失败：" + err.Error()}
+		}
+		return LifecycleResult{Changed: changed, State: "R", Reason: PauseReasonExternal}
 	}
-	_, _ = p.pauseSubscribe(ctx, cfg, sub, nil, PauseRecord{
+	changed, err := p.pauseSubscribe(ctx, cfg, sub, nil, PauseRecord{
 		Reason: PauseReasonExternal,
 		Detail: "插件命令手动暂停",
 	}, false)
-	return LifecycleResult{Changed: true, State: "S", Reason: PauseReasonExternal}
+	if err != nil {
+		return LifecycleResult{Changed: false, State: sub.State, Reason: PauseReasonExternal, Message: "暂停订阅失败：" + err.Error()}
+	}
+	if !strings.EqualFold(sub.State, "S") {
+		return LifecycleResult{Changed: changed, State: sub.State, Reason: PauseReasonExternal, Message: "未能切换订阅状态"}
+	}
+	return LifecycleResult{Changed: changed, State: "S", Reason: PauseReasonExternal}
 }
 
 // restoreOwnedStatesBeforeReset restores plugin-owned pending and auto-pause (pre_air/airing_gap) states before wiping KV.

@@ -153,6 +153,14 @@ func (s *TaskStore) UpdateSiteEvidence(ctx context.Context, fn func(m map[string
 	return updateBucket[SiteEvidenceRow](ctx, s, kvSiteEvidence, fn)
 }
 
+func (s *TaskStore) ReadSubscribeEventMarkers(ctx context.Context) map[string]SubscribeEventMarker {
+	return readBucket[SubscribeEventMarker](ctx, s, kvSubscribeEvents)
+}
+
+func (s *TaskStore) UpdateSubscribeEventMarkers(ctx context.Context, fn func(m map[string]SubscribeEventMarker) bool) error {
+	return updateBucket[SubscribeEventMarker](ctx, s, kvSubscribeEvents, fn)
+}
+
 func (s *TaskStore) ReadCleanupHistories(ctx context.Context) map[string]CleanupSnapshot {
 	return readBucket[CleanupSnapshot](ctx, s, kvCleanupHistory)
 }

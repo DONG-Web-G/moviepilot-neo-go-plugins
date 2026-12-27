@@ -292,6 +292,16 @@ func (p *Plugin) startBestVersionOnComplete(ctx context.Context, cfg Config, sub
 		payload["media_source"] = src
 		payload["media_id"] = id
 	}
+	if u := strings.TrimSpace(sub.Username); u != "" {
+		// 保留原订阅归属，避免插件创建的洗版订阅变成无主/管理员专属订阅。
+		payload["username"] = u
+	}
+	if strings.TrimSpace(sub.TargetStorage) != "" {
+		payload["target_storage"] = sub.TargetStorage
+	}
+	if strings.TrimSpace(sub.ReleaseGroup) != "" {
+		payload["release_group"] = sub.ReleaseGroup
+	}
 	if mt == MediaTypeTV {
 		payload["best_version_full"] = true
 		if sub.Season != nil {
@@ -562,6 +572,13 @@ func (p *Plugin) backfillExistingEpisodes(ctx context.Context, sub *SubscribeRec
 	if filledCount == 0 {
 		return false, 0
 	}
+	// 新版 Neo 提供宿主受控回填（同时写 completed_episodes/顶档优先级并重算缺集）；
+	// 旧宿主无此端点时回退原有 PUT + recompute 路径。
+	if mut, ok := p.api.(hostSubscribeMutationAPI); ok {
+		if applied, err := mut.HostBackfillSubscribeEpisodes(ctx, sub.ID, setToSortedInts(unionSet), true); err == nil && applied {
+			return true, filledCount
+		}
+	}
 	if err := p.api.UpdateSubscribe(ctx, sub.ID, map[string]any{"episode_priority": epPri}); err != nil {
 		return false, 0
 	}
@@ -569,13 +586,14 @@ func (p *Plugin) backfillExistingEpisodes(ctx context.Context, sub *SubscribeRec
 	return true, filledCount
 }
 
-func (p *Plugin) runBackfillNow(ctx context.Context, cfg Config) (scanned, updated, skipped, filled int) {
+func (p *Plugin) runBackfillNow(ctx context.Context, cfg Config) (scanned, updated, skipped, filled int, err error) {
 	// 与定时巡检串行，避免回填同时后台洗版/通用巡检并发写同一订阅优先级。
 	p.runMu.Lock()
 	defer p.runMu.Unlock()
-	subs, err := p.api.ListAllSubscribes(ctx)
-	if err != nil {
-		return 0, 0, 0, 0
+	subs, lerr := p.api.ListAllSubscribes(ctx)
+	if lerr != nil {
+		p.recordAudit(ctx, "订阅洗版", "存量回填", "读取订阅列表失败", lerr.Error())
+		return 0, 0, 0, 0, lerr
 	}
 	for _, sub := range subs {
 		st := strings.ToUpper(strings.TrimSpace(sub.State))
@@ -596,12 +614,24 @@ func (p *Plugin) runBackfillNow(ctx context.Context, cfg Config) (scanned, updat
 	if cfg.Notify {
 		p.notifyMaintenanceBackfill(ctx, scanned, updated, skipped, filled)
 	}
-	return scanned, updated, skipped, filled
+	return scanned, updated, skipped, filled, nil
 }
 
 func (p *Plugin) markBestVersionComplete(ctx context.Context, sub *SubscribeRecord) error {
 	if sub == nil || sub.ID <= 0 {
 		return nil
+	}
+	// 新版 Neo 通过受控语义动作维护内部 EncodePriority/状态机，优先走宿主能力；
+	// 旧宿主不支持时回退原有字段写回。
+	if mut, ok := p.api.(hostSubscribeMutationAPI); ok {
+		var eps []int
+		if isTVEpisodeBestVersionSub(sub) {
+			eps = targetEpisodeRange(sub)
+		}
+		// 全集洗版/电影传空 episodes，让宿主按整部订阅执行 mark_satisfied（含 top_tier_reached）。
+		if applied, err := mut.HostMutateBestVersion(ctx, sub.ID, "mark_satisfied", eps, false); err == nil && applied {
+			return nil
+		}
 	}
 	if isTVEpisodeBestVersionSub(sub) {
 		target := targetEpisodeRange(sub)
@@ -624,13 +654,13 @@ func (p *Plugin) markBestVersionComplete(ctx context.Context, sub *SubscribeReco
 	return p.api.UpdateSubscribe(ctx, sub.ID, map[string]any{"current_priority": 100})
 }
 
-func (p *Plugin) runBestVersionCheck(ctx context.Context, cfg Config) (checked, converted, completed int) {
+func (p *Plugin) runBestVersionCheck(ctx context.Context, cfg Config) (checked, converted, completed int, err error) {
 	if cfg.BestVersionType == "no" {
-		return 0, 0, 0
+		return 0, 0, 0, nil
 	}
-	subs, err := p.api.ListAllSubscribes(ctx)
-	if err != nil {
-		return 0, 0, 0
+	subs, lerr := p.api.ListAllSubscribes(ctx)
+	if lerr != nil {
+		return 0, 0, 0, lerr
 	}
 	now := p.now()
 	nowSec := float64(now.Unix())
@@ -714,5 +744,5 @@ func (p *Plugin) runBestVersionCheck(ctx context.Context, cfg Config) (checked, 
 			}
 		}
 	}
-	return checked, converted, completed
+	return checked, converted, completed, nil
 }

@@ -158,13 +158,13 @@ func TestBestVersionRequiresMediaInfo(t *testing.T) {
 		m["97"] = task
 		return true
 	})
-	_, _, completed := p.runBestVersionCheck(ctx, p.cfg)
+	_, _, completed, _ := p.runBestVersionCheck(ctx, p.cfg)
 	if completed != 0 || mock.subs[97].CurrentPriority == 100 {
 		t.Fatalf("verify job must skip overdue completion without mediainfo, completed=%d sub=%+v", completed, mock.subs[97])
 	}
 	// 有媒体信息后正常完成
 	mock.mediaInfos[97] = &MediaInfo{Type: MediaTypeTV, TMDBID: 970, Title: "全集洗版", TMDBFound: true}
-	_, _, completed = p.runBestVersionCheck(ctx, p.cfg)
+	_, _, completed, _ = p.runBestVersionCheck(ctx, p.cfg)
 	if completed != 1 || mock.subs[97].CurrentPriority != 100 {
 		t.Fatalf("verify job should complete overdue full best-version with mediainfo, completed=%d sub=%+v", completed, mock.subs[97])
 	}

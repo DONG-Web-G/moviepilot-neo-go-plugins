@@ -889,8 +889,9 @@ func (p *Plugin) handleTorrentDeleted(
 		task = TorrentTask{Hash: torrentHash, SubscribeID: subID, Downloader: downloader}
 	}
 
-	// 1. Archive delete fingerprint BEFORE cleaning torrent task
-	if cfg.DownloadMonitorEnabled && torrentHash != "" {
+	// 1. Archive delete fingerprint BEFORE cleaning torrent task.
+	// 删除指纹同时服务于“跳过近期删除资源”，即使下载监控关闭也要记录识别增强/其他路径触发的删除。
+	if torrentHash != "" {
 		saveDeleteFingerprint(ctx, p.store, task, reason, p.now())
 	}
 
@@ -959,8 +960,8 @@ func (p *Plugin) postCheckNewDownload(ctx context.Context, cfg Config, sub *Subs
 		return true
 	})
 
-	// (A) Skip recently deleted resources
-	if cfg.SkipDeletion && cfg.DownloadMonitorEnabled {
+	// (A) Skip recently deleted resources（独立开关：不依赖下载超时监控同时开启）
+	if cfg.SkipDeletion {
 		if hit, rec := matchDeleteFingerprint(ctx, p.store, []string{task.Hash}, task.Site, task.SiteName, task.Enclosure, task.PageURL, true); hit {
 			detail := fmt.Sprintf("事后秒级核验命中近期删除指纹（原删除原因：%s）", downloadReasonLabel(rec.DeleteType))
 			p.handleTorrentDeleted(ctx, cfg, sub, task.Hash, "skip_deleted", detail, task.Downloader, true, cfg.AutoSearchWhenDelete)

@@ -163,7 +163,7 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 		oneShotChanged = true
 	}
 	if nextCfg.BackfillBestVersionNow {
-		p.runBackfillNow(ctx, nextCfg)
+		_, _, _, _, _ = p.runBackfillNow(ctx, nextCfg)
 		nextCfg.BackfillBestVersionNow = false
 		oneShotChanged = true
 	}
@@ -322,6 +322,8 @@ func (p *Plugin) runWatchTick(ctx context.Context, cfg Config) {
 	p.mu.Unlock()
 
 	if !seeded {
+		// 冷启动/重启后先消费上次运行遗留的宿主订阅生命周期事件标记，避免错过完结/删除。
+		p.handleDisappearedSubscribes(ctx, cfg, nil, curMap)
 		// On cold start, check any newly-added unassessed N/R TV subscriptions immediately
 		for _, s := range curMap {
 			if !isTVSub(s) || s.BestVersion {
@@ -379,38 +381,118 @@ func (p *Plugin) runWatchTick(ctx context.Context, cfg Config) {
 	}
 
 	// 2. Detect disappeared subscriptions (completed & archived vs deleted)
-	var disappeared []*SubscribeRecord
+	p.handleDisappearedSubscribes(ctx, cfg, prev, curMap)
+
+	// 3. Seconds-level post-download check for any newly added active downloads not yet evaluated
+	if shouldSyncRecentDownloads(cfg) {
+		p.syncRecentDownloads(ctx, cfg, curMap)
+	}
+}
+
+// handleDisappearedSubscribes 处理从活跃订阅列表消失的订阅：优先使用宿主 subscribe.complete /
+// subscribe.deleted 事件标记精确区分完结归档与手动删除，无标记时才回退历史归档记录推断。
+func (p *Plugin) handleDisappearedSubscribes(ctx context.Context, cfg Config, prev map[int64]subWatchSnapshot, curMap map[int64]*SubscribeRecord) {
+	markers := p.store.ReadSubscribeEventMarkers(ctx)
+	removeMarkerAt := map[string]int64{}
+	disappearedIDs := make([]int64, 0)
+	seenIDs := map[int64]struct{}{}
 	for id, old := range prev {
-		if _, still := curMap[id]; !still && old.Sub != nil {
-			disappeared = append(disappeared, old.Sub)
+		if _, still := curMap[id]; still || old.Sub == nil {
+			continue
+		}
+		seenIDs[id] = struct{}{}
+		disappearedIDs = append(disappearedIDs, id)
+	}
+	for key, marker := range markers {
+		id := marker.ID
+		if id <= 0 {
+			if parsed, err := strconv.ParseInt(key, 10, 64); err == nil {
+				id = parsed
+			}
+		}
+		if id <= 0 {
+			continue
+		}
+		if _, still := curMap[id]; still {
+			continue
+		}
+		if _, seen := seenIDs[id]; seen {
+			continue
+		}
+		if marker.Event == "deleted" || marker.Sub != nil {
+			// 冷启动/重启后 prev 为空，仍消费尚未过期的宿主事件标记；
+			// 仅删除事件没有订阅快照，也需清理残留任务。
+			seenIDs[id] = struct{}{}
+			disappearedIDs = append(disappearedIDs, id)
 		}
 	}
-	if len(disappeared) > 0 {
-		tvHist, _ := p.api.ListSubscribeHistory(ctx, MediaTypeTV, 30)
-		mvHist, _ := p.api.ListSubscribeHistory(ctx, MediaTypeMovie, 30)
-		allHist := append(tvHist, mvHist...)
-		for _, oldSub := range disappeared {
+	sort.Slice(disappearedIDs, func(i, j int) bool { return disappearedIDs[i] < disappearedIDs[j] })
+
+	if len(disappearedIDs) > 0 {
+		var allHist []*SubscribeRecord
+		historyLoaded := false
+		for _, id := range disappearedIDs {
+			key := strconv.FormatInt(id, 10)
+			marker, hasMarker := markers[key]
+			var oldSub *SubscribeRecord
+			if snap, ok := prev[id]; ok {
+				oldSub = snap.Sub
+			}
+			if oldSub == nil && hasMarker {
+				oldSub = marker.Sub
+			}
 			completed := false
-			for _, h := range allHist {
-				if subscribeCompletedByHistory(oldSub, h) {
-					completed = true
-					break
+			if hasMarker {
+				completed = marker.Event == "complete" && oldSub != nil
+			} else if oldSub != nil {
+				if !historyLoaded {
+					tvHist, _ := p.api.ListSubscribeHistory(ctx, MediaTypeTV, 30)
+					mvHist, _ := p.api.ListSubscribeHistory(ctx, MediaTypeMovie, 30)
+					allHist = append(tvHist, mvHist...)
+					historyLoaded = true
+				}
+				for _, h := range allHist {
+					if subscribeCompletedByHistory(oldSub, h) {
+						completed = true
+						break
+					}
 				}
 			}
 			if completed {
 				mi, _ := p.api.FetchMediaInfo(ctx, oldSub)
 				saveCompletionSnapshot(ctx, p.store, oldSub, mi, "", p.now())
-				p.store.ClearTasks(ctx, oldSub.ID)
+				p.store.ClearTasks(ctx, id)
 				p.startBestVersionOnComplete(ctx, cfg, oldSub, mi)
 			} else {
-				p.store.ClearTasks(ctx, oldSub.ID)
+				p.store.ClearTasks(ctx, id)
+			}
+			if hasMarker {
+				removeMarkerAt[key] = marker.At
 			}
 		}
 	}
 
-	// 3. Seconds-level post-download check for any newly added active downloads not yet evaluated
-	if shouldSyncRecentDownloads(cfg) {
-		p.syncRecentDownloads(ctx, cfg, curMap)
+	// 过期事件标记清理：避免事件到达但订阅长期未消失时无限累积。
+	markerTTL := int64(6 * 3600)
+	nowSec := p.now().Unix()
+	for key, marker := range markers {
+		if marker.At > 0 && nowSec-marker.At > markerTTL {
+			removeMarkerAt[key] = marker.At
+		} else if marker.At == 0 {
+			removeMarkerAt[key] = 0
+		}
+	}
+	if len(removeMarkerAt) > 0 {
+		_ = p.store.UpdateSubscribeEventMarkers(ctx, func(m map[string]SubscribeEventMarker) bool {
+			changed := false
+			for key, at := range removeMarkerAt {
+				if cur, ok := m[key]; ok && cur.At == at {
+					delete(m, key)
+					changed = true
+				}
+			}
+			return changed
+		})
 	}
 }
 
@@ -691,6 +773,12 @@ func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 		}
 
 	case pluginsdk.EventTransferComplete:
+		// 仅处理成功整理事件；若载荷显式标记失败则跳过清理/待定/订阅联动，避免破坏性误操作。
+		if v, ok := ev.Payload["success"]; ok && v != nil {
+			if b, ok2 := v.(bool); ok2 && !b {
+				return nil
+			}
+		}
 		tmdbID := int(toInt64Any(ev.Payload["tmdb_id"]))
 		mediaType := strings.TrimSpace(fmt.Sprint(ev.Payload["media_type"]))
 		if mediaType == "<nil>" {
@@ -776,10 +864,125 @@ func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 			}
 		}()
 
+	case pluginsdk.EventSubscribeAdded, pluginsdk.EventSubscribeModified:
+		// 新增/修改（含暂停恢复、重置进度、优先级变更）立即唤醒秒级监听，无需等待下一轮定时轮询。
+		p.triggerWatchWake()
+
+	case pluginsdk.EventSubscribeComplete:
+		p.handleSubscribeLifecycleEvent(ctx, "complete", ev.Payload)
+
+	case pluginsdk.EventSubscribeDeleted:
+		p.handleSubscribeLifecycleEvent(ctx, "deleted", ev.Payload)
+
 	case pluginsdk.EventMessageAction:
 		p.handleMessageActionCommand(ctx, cfg, ev.Payload)
 	}
 	return nil
+}
+
+// handleSubscribeLifecycleEvent records a short-lived marker for subscribe.complete / subscribe.deleted.
+// The watch tick consumes the marker when the subscription disappears from the active list so that
+// completion side effects (snapshot / best-version) only fire for archived subscriptions, never for
+// manually deleted ones (even if an older archived history entry matches the same media).
+func (p *Plugin) handleSubscribeLifecycleEvent(ctx context.Context, event string, payload map[string]any) {
+	if p.store == nil || payload == nil {
+		return
+	}
+	id := toInt64Any(payload["subscribe_id"])
+	if id <= 0 {
+		id = toInt64Any(payload["id"])
+	}
+	if id <= 0 {
+		return
+	}
+	marker := SubscribeEventMarker{ID: id, Event: event, At: p.now().Unix()}
+	if event == "complete" {
+		marker.Sub = subscribeRecordFromEventPayload(payload, id)
+	}
+	p.recordSubscribeEventMarker(ctx, marker)
+	p.triggerWatchWake()
+}
+
+func boolFromAny(v any) bool {
+	switch x := v.(type) {
+	case bool:
+		return x
+	case string:
+		s := strings.ToLower(strings.TrimSpace(x))
+		return s == "true" || s == "1" || s == "yes" || s == "on"
+	case int:
+		return x != 0
+	case int64:
+		return x != 0
+	case float64:
+		return x != 0
+	}
+	return false
+}
+
+// subscribeRecordFromEventPayload converts a host subscribe.complete payload into the subset of
+// fields needed for completion snapshots and best-version subscription creation.
+func subscribeRecordFromEventPayload(payload map[string]any, id int64) *SubscribeRecord {
+	if payload == nil || id <= 0 {
+		return nil
+	}
+	rec := &SubscribeRecord{
+		ID:              id,
+		Name:            payloadText(payload, "name", "title"),
+		Year:            payloadText(payload, "year"),
+		Type:            normalizeMediaType(payloadText(payload, "type", "media_type")),
+		TMDBID:          int(toInt64Any(payload["tmdbid"])),
+		IMDBID:          payloadText(payload, "imdbid"),
+		DoubanID:        payloadText(payload, "doubanid"),
+		BangumiID:       int(toInt64Any(payload["bangumiid"])),
+		MediaSource:     payloadText(payload, "media_source"),
+		MediaID:         payloadText(payload, "media_id"),
+		State:           payloadText(payload, "state"),
+		Username:        payloadText(payload, "username"),
+		SavePath:        payloadText(payload, "save_path"),
+		TargetStorage:   payloadText(payload, "target_storage"),
+		ReleaseGroup:    payloadText(payload, "release_group"),
+		EpisodeOffset:   payloadText(payload, "episode_offset"),
+		Poster:          payloadText(payload, "poster"),
+		TotalEpisode:    int(toInt64Any(payload["total_episode"])),
+		StartEpisode:    int(toInt64Any(payload["start_episode"])),
+		LackEpisode:     int(toInt64Any(payload["lack_episode"])),
+		BestVersion:     boolFromAny(payload["best_version"]),
+		BestVersionFull: boolFromAny(payload["best_version_full"]),
+		UserNote:        payloadText(payload, "user_note"),
+		Date:            payloadText(payload, "date"),
+		LastUpdate:      payloadText(payload, "last_update"),
+	}
+	if v, ok := payload["season"]; ok && v != nil {
+		if n := int(toInt64Any(v)); n > 0 {
+			rec.Season = &n
+		}
+	}
+	if eg := payloadText(payload, "episode_group"); eg != "" {
+		rec.EpisodeGroup = &eg
+	}
+	return rec
+}
+
+func (p *Plugin) recordSubscribeEventMarker(ctx context.Context, marker SubscribeEventMarker) {
+	if p.store == nil || marker.ID <= 0 || marker.Event == "" {
+		return
+	}
+	_ = p.store.UpdateSubscribeEventMarkers(ctx, func(m map[string]SubscribeEventMarker) bool {
+		key := strconv.FormatInt(marker.ID, 10)
+		if prev, ok := m[key]; ok {
+			// complete 优先于 deleted：插件自身“无下载处理→完成归档”会先归档再删除订阅，
+			// 随后到达的 subscribe.deleted 不得把已确认的完结覆盖成普通删除。
+			if marker.Event == "deleted" && prev.Event == "complete" {
+				return false
+			}
+			if prev.Event == marker.Event && marker.Sub == nil {
+				return false
+			}
+		}
+		m[key] = marker
+		return true
+	})
 }
 
 // handleMessageActionCommand supports `/subscribe_toggle <id|name>` remote command.
@@ -847,6 +1050,9 @@ func (p *Plugin) executeSubscribeToggleCommand(ctx context.Context, cfg Config, 
 		return "回复对应指令切换订阅状态：/subscribe_toggle [id]\n" + strings.Join(lines, "\n")
 	}
 	res := p.toggleSubscribeByCommand(ctx, cfg, matched[0])
+	if strings.TrimSpace(res.Message) != "" {
+		return res.Message
+	}
 	if res.State == "S" {
 		return fmt.Sprintf("%s 已禁用", formatSubscribe(matched[0]))
 	}
@@ -1016,7 +1222,10 @@ func (p *Plugin) runBestVersionJob(ctx context.Context) (string, error) {
 	if cfg.BestVersionType == "no" {
 		return "", nil
 	}
-	checked, converted, completed := p.runBestVersionCheck(ctx, cfg)
+	checked, converted, completed, err := p.runBestVersionCheck(ctx, cfg)
+	if err != nil {
+		return "", err
+	}
 	msg := fmt.Sprintf("洗版巡检 %d 项（转全集 %d，超时完成 %d）", checked, converted, completed)
 	p.setLastRun(msg)
 	return msg, nil
@@ -1151,12 +1360,17 @@ func (p *Plugin) runCommonCheck(ctx context.Context) (string, error) {
 					p.recordAudit(ctx, "无下载处理", formatSubscribe(s), "删除失败", err.Error())
 					continue
 				}
+				subCopy := *s
+				p.recordSubscribeEventMarker(ctx, SubscribeEventMarker{ID: s.ID, Event: "complete", Sub: &subCopy, At: p.now().Unix()})
+				p.triggerWatchWake()
 				p.store.ClearTasks(ctx, s.ID)
 			case "delete":
 				if err := p.api.DeleteSubscribe(ctx, s.ID); err != nil {
 					p.recordAudit(ctx, "无下载处理", formatSubscribe(s), "删除失败", err.Error())
 					continue
 				}
+				p.recordSubscribeEventMarker(ctx, SubscribeEventMarker{ID: s.ID, Event: "deleted", At: p.now().Unix()})
+				p.triggerWatchWake()
 				p.store.ClearTasks(ctx, s.ID)
 			}
 			noDLHandled++
@@ -1198,10 +1412,8 @@ func (p *Plugin) runCommonCheck(ctx context.Context) (string, error) {
 		}
 	}
 
-	// 6. 删除记录清理
-	if cfg.DownloadMonitorEnabled {
-		cleanupExpiredDeletes(ctx, p.store, cfg.DeleteRecordRetentionHours, now)
-	}
+	// 6. 删除记录清理（删除指纹也服务于独立的 skip_deletion / 识别增强拦截，不受下载监控开关限制）
+	cleanupExpiredDeletes(ctx, p.store, cfg.DeleteRecordRetentionHours, now)
 	// 7. 完成快照清理
 	cleanupExpiredSnapshots(ctx, p.store, cfg.VerifyRetentionDays, now)
 	// 8. 订阅清理事务快照清理 (36h TTL)
@@ -1389,6 +1601,7 @@ func (p *Plugin) panelStateJSON(ctx context.Context) map[string]any {
 		"name":                  pluginName,
 		"version":               pluginVersion,
 		"config":                cfg.ToMap(),
+		"config_warnings":       append([]string{}, cfg.RecognitionConfigWarnings...),
 		"download_directories":  downloadDirs,
 		"last_run":              lastRun,
 		"last_summary":          lastSummary,
@@ -1445,7 +1658,7 @@ func (p *Plugin) saveConfigMap(ctx context.Context, body map[string]any) error {
 		p.executeResetTasks(ctx, nextCfg)
 	}
 	if backfillNow {
-		p.runBackfillNow(ctx, nextCfg)
+		_, _, _, _, _ = p.runBackfillNow(ctx, nextCfg)
 	}
 	p.triggerWatchWake()
 	if runOnce && nextCfg.Enabled {
@@ -1510,7 +1723,10 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 		}
 		return pluginsdk.OK(map[string]any{"message": msg}, msg)
 	case "/backfill":
-		sc, up, sk, fl := p.runBackfillNow(ctx, p.currentConfig())
+		sc, up, sk, fl, err := p.runBackfillNow(ctx, p.currentConfig())
+		if err != nil {
+			return pluginsdk.Fail(err.Error())
+		}
 		msg := fmt.Sprintf("存量回填完成：扫描 %d、更新 %d、跳过 %d、补写 %d 集", sc, up, sk, fl)
 		return pluginsdk.OK(map[string]any{"message": msg, "scanned": sc, "updated": up, "skipped": sk, "filled": fl}, msg)
 	case "/reset-pending":
@@ -1541,7 +1757,11 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 			if err := p.saveConfigMap(ctx, body); err != nil {
 				return pluginsdk.Fail("保存配置失败: " + err.Error())
 			}
-			return pluginsdk.OK(p.currentConfig().ToMap(), "配置已保存并生效")
+			msg := "配置已保存并生效"
+			if warnings := p.currentConfig().RecognitionConfigWarnings; len(warnings) > 0 {
+				msg += "（配置告警：" + strings.Join(warnings, "；") + "）"
+			}
+			return pluginsdk.OK(p.currentConfig().ToMap(), msg)
 		}
 		return pluginsdk.OK(p.currentConfig().ToMap())
 	default:

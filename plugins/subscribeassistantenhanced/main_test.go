@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -43,6 +44,12 @@ type mockHostAPI struct {
 	downloadDirs           []DownloadDirectory
 	downloadDirsErr        error
 	archiveErr             error
+	listErr                error
+	updateErr              error
+	hostBackfillOK         bool
+	hostMutateOK           bool
+	hostBackfillCalls      []int64
+	hostMutateCalls        []string
 }
 
 func newMockHostAPI() *mockHostAPI {
@@ -61,6 +68,9 @@ func newMockHostAPI() *mockHostAPI {
 func (m *mockHostAPI) ListAllSubscribes(_ context.Context) ([]*SubscribeRecord, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.listErr != nil {
+		return nil, m.listErr
+	}
 	out := make([]*SubscribeRecord, 0, len(m.subs))
 	for _, s := range m.subs {
 		cp := *s
@@ -83,6 +93,9 @@ func (m *mockHostAPI) GetSubscribe(_ context.Context, id int64) (*SubscribeRecor
 func (m *mockHostAPI) UpdateSubscribe(_ context.Context, id int64, patch map[string]any) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.updateErr != nil {
+		return m.updateErr
+	}
 	s, ok := m.subs[id]
 	if !ok {
 		return nil
@@ -153,6 +166,8 @@ func (m *mockHostAPI) CreateSubscribe(_ context.Context, payload map[string]any)
 		CurrentPriority: parseFlexInt(payload, "current_priority", 0),
 		Username:        strFromAny(payload["username"]),
 		SavePath:        strFromAny(payload["save_path"]),
+		TargetStorage:   strFromAny(payload["target_storage"]),
+		ReleaseGroup:    strFromAny(payload["release_group"]),
 	}
 	if sn, ok := payload["season"]; ok && sn != nil {
 		v := parseFlexInt(payload, "season", 0)
@@ -163,6 +178,20 @@ func (m *mockHostAPI) CreateSubscribe(_ context.Context, payload map[string]any)
 	}
 	m.subs[id] = rec
 	return id, nil
+}
+
+func (m *mockHostAPI) HostBackfillSubscribeEpisodes(_ context.Context, subID int64, episodes []int, markBestSatisfied bool) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.hostBackfillCalls = append(m.hostBackfillCalls, subID)
+	return m.hostBackfillOK, nil
+}
+
+func (m *mockHostAPI) HostMutateBestVersion(_ context.Context, subID int64, action string, episodes []int, archiveIfComplete bool) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.hostMutateCalls = append(m.hostMutateCalls, fmt.Sprintf("%d:%s", subID, action))
+	return m.hostMutateOK, nil
 }
 
 func (m *mockHostAPI) DeleteSubscribe(_ context.Context, id int64) error {

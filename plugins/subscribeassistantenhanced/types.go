@@ -12,6 +12,9 @@ const (
 	kvSiteEvidence   = "site_evidence"
 	kvCleanupHistory = "subscription_cleanup_histories"
 	kvAuditHistory   = "history"
+	// kvSubscribeEvents 记录宿主 subscribe.complete / subscribe.deleted 事件标记，
+	// 用于订阅从活跃列表消失时精确区分“完结归档”与“手动删除”。
+	kvSubscribeEvents = "subscribe_events"
 )
 
 var allDomainKVBuckets = []string{
@@ -24,6 +27,15 @@ var allDomainKVBuckets = []string{
 	kvVolatility,
 	kvSiteEvidence,
 	kvCleanupHistory,
+	kvSubscribeEvents,
+}
+
+// SubscribeEventMarker 是宿主订阅生命周期事件的短期标记。
+type SubscribeEventMarker struct {
+	ID    int64            `json:"id"`
+	Event string           `json:"event"` // complete | deleted
+	Sub   *SubscribeRecord `json:"sub,omitempty"`
+	At    int64            `json:"at"`
 }
 
 // Pending source constants in priority order.
@@ -118,54 +130,61 @@ func (a SubscribeIdentity) Empty() bool {
 
 // SubscribeRecord mirrors MP-Go's /api/v1/subscribe/{id} full payload.
 type SubscribeRecord struct {
-	ID                 int64                     `json:"id"`
-	Name               string                    `json:"name"`
-	Year               string                    `json:"year,omitempty"`
-	Type               string                    `json:"type"`
-	Keyword            string                    `json:"keyword,omitempty"`
-	TMDBID             int                       `json:"tmdbid,omitempty"`
-	IMDBID             string                    `json:"imdbid,omitempty"`
-	DoubanID           string                    `json:"doubanid,omitempty"`
-	BangumiID          int                       `json:"bangumiid,omitempty"`
-	MediaSource        string                    `json:"media_source,omitempty"`
-	MediaID            string                    `json:"media_id,omitempty"`
-	ManualTotalEpisode bool                      `json:"manual_total_episode,omitempty"`
-	Season             *int                      `json:"season,omitempty"`
-	Poster             string                    `json:"poster,omitempty"`
-	Backdrop           string                    `json:"backdrop,omitempty"`
-	Description        string                    `json:"description,omitempty"`
-	Vote               float64                   `json:"vote,omitempty"`
-	CustomWords        string                    `json:"custom_words,omitempty"`
-	TotalEpisode       int                       `json:"total_episode,omitempty"`
-	StartEpisode       int                       `json:"start_episode,omitempty"`
-	LackEpisode        int                       `json:"lack_episode"`
-	State              string                    `json:"state"`
-	Username           string                    `json:"username,omitempty"`
-	Sites              []int64                   `json:"sites,omitempty"`
-	Downloader         string                    `json:"downloader,omitempty"`
-	SavePath           string                    `json:"save_path,omitempty"`
-	Filter             string                    `json:"filter,omitempty"`
-	FilterGroups       []string                  `json:"filter_groups,omitempty"`
-	Include            string                    `json:"include,omitempty"`
-	Exclude            string                    `json:"exclude,omitempty"`
-	Quality            string                    `json:"quality,omitempty"`
-	Resolution         string                    `json:"resolution,omitempty"`
-	Effect             string                    `json:"effect,omitempty"`
-	BestVersion        bool                      `json:"best_version"`
-	BestVersionFull    bool                      `json:"best_version_full"`
-	CurrentPriority    int                       `json:"current_priority,omitempty"`
-	EpisodePriority    map[string]int            `json:"episode_priority,omitempty"`
-	EpisodeGroup       *string                   `json:"episode_group,omitempty"`
-	SearchIMDBID       bool                      `json:"search_imdbid,omitempty"`
-	MediaCategory      string                    `json:"media_category,omitempty"`
-	MissingEpisodes    map[string][]int          `json:"missing_episodes,omitempty"`
-	CompletedEpisodes  []int                     `json:"completed_episodes,omitempty"`
-	InFlightEpisodes   []int                     `json:"in_flight_episodes,omitempty"`
-	Note               map[string]any            `json:"note,omitempty"`
-	UserNote           string                    `json:"user_note,omitempty"`
-	DecisionSummary    *SubscribeDecisionSummary `json:"decision_summary,omitempty"`
-	Date               string                    `json:"date,omitempty"`
-	LastUpdate         string                    `json:"last_update,omitempty"`
+	ID                           int64                     `json:"id"`
+	Name                         string                    `json:"name"`
+	Year                         string                    `json:"year,omitempty"`
+	Type                         string                    `json:"type"`
+	Keyword                      string                    `json:"keyword,omitempty"`
+	TMDBID                       int                       `json:"tmdbid,omitempty"`
+	IMDBID                       string                    `json:"imdbid,omitempty"`
+	DoubanID                     string                    `json:"doubanid,omitempty"`
+	BangumiID                    int                       `json:"bangumiid,omitempty"`
+	MediaSource                  string                    `json:"media_source,omitempty"`
+	MediaID                      string                    `json:"media_id,omitempty"`
+	ManualTotalEpisode           bool                      `json:"manual_total_episode,omitempty"`
+	Season                       *int                      `json:"season,omitempty"`
+	Poster                       string                    `json:"poster,omitempty"`
+	Backdrop                     string                    `json:"backdrop,omitempty"`
+	Description                  string                    `json:"description,omitempty"`
+	Vote                         float64                   `json:"vote,omitempty"`
+	CustomWords                  string                    `json:"custom_words,omitempty"`
+	TotalEpisode                 int                       `json:"total_episode,omitempty"`
+	StartEpisode                 int                       `json:"start_episode,omitempty"`
+	LackEpisode                  int                       `json:"lack_episode"`
+	State                        string                    `json:"state"`
+	Username                     string                    `json:"username,omitempty"`
+	Sites                        []int64                   `json:"sites,omitempty"`
+	Downloader                   string                    `json:"downloader,omitempty"`
+	SavePath                     string                    `json:"save_path,omitempty"`
+	Filter                       string                    `json:"filter,omitempty"`
+	FilterGroups                 []string                  `json:"filter_groups,omitempty"`
+	Include                      string                    `json:"include,omitempty"`
+	Exclude                      string                    `json:"exclude,omitempty"`
+	Quality                      string                    `json:"quality,omitempty"`
+	Resolution                   string                    `json:"resolution,omitempty"`
+	Effect                       string                    `json:"effect,omitempty"`
+	BestVersion                  bool                      `json:"best_version"`
+	BestVersionFull              bool                      `json:"best_version_full"`
+	BestVersionSatisfied         bool                      `json:"best_version_satisfied,omitempty"`
+	BestVersionSatisfiedEpisodes []int                     `json:"best_version_satisfied_episodes,omitempty"`
+	HoldForBestVersion           bool                      `json:"hold_for_best_version,omitempty"`
+	ReplaceOldOnUpgrade          bool                      `json:"replace_old_on_upgrade,omitempty"`
+	TargetStorage                string                    `json:"target_storage,omitempty"`
+	ReleaseGroup                 string                    `json:"release_group,omitempty"`
+	EpisodeOffset                string                    `json:"episode_offset,omitempty"`
+	CurrentPriority              int                       `json:"current_priority,omitempty"`
+	EpisodePriority              map[string]int            `json:"episode_priority,omitempty"`
+	EpisodeGroup                 *string                   `json:"episode_group,omitempty"`
+	SearchIMDBID                 bool                      `json:"search_imdbid,omitempty"`
+	MediaCategory                string                    `json:"media_category,omitempty"`
+	MissingEpisodes              map[string][]int          `json:"missing_episodes,omitempty"`
+	CompletedEpisodes            []int                     `json:"completed_episodes,omitempty"`
+	InFlightEpisodes             []int                     `json:"in_flight_episodes,omitempty"`
+	Note                         map[string]any            `json:"note,omitempty"`
+	UserNote                     string                    `json:"user_note,omitempty"`
+	DecisionSummary              *SubscribeDecisionSummary `json:"decision_summary,omitempty"`
+	Date                         string                    `json:"date,omitempty"`
+	LastUpdate                   string                    `json:"last_update,omitempty"`
 }
 
 type SubscribeDecisionSummary struct {
