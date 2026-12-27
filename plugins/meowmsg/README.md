@@ -1,6 +1,6 @@
 # MeoW消息通知（MeowMsg）— Neo binary 插件
 
-版本 `1.0.24`。参考 **XIGUA 的 MeoW 消息通知 2.13.0**（MoviePilot V3 插件）的功能清单，在 **MoviePilot Neo Plugin API v1（Go binary 插件）** 上重新设计的 MeoW 推送插件。
+版本 `1.0.25`。参考 **XIGUA 的 MeoW 消息通知 2.13.0**（MoviePilot V3 插件）的功能清单，在 **MoviePilot Neo Plugin API v1（Go binary 插件）** 上重新设计的 MeoW 推送插件。
 
 > 这不是 1:1 移植：原插件是 V3 的 Python 插件 + Vue 联邦前端，本插件是 Neo 的 Go binary 插件 + 声明式 JSON UI Schema，并受 Neo 宿主能力（`HostClient`）边界约束。相同点与降级项见下文「与 MeoW 2.13.0 的差异与降级项」。功能设计参考自 MeoW消息通知（作者 XIGUA，`wangtao6616-gif/MoviePilot-Plugins-XIGUA`），未复用其代码或资源文件。
 >

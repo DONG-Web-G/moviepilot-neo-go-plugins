@@ -1,6 +1,6 @@
 # 订阅助手（增强版）（SubscribeAssistantEnhanced）
 
-MoviePilot Neo binary 插件，版本 `0.9.19`。
+MoviePilot Neo binary 插件，版本 `0.9.20`。
 
 Go 移植自 `InfinityPacer/MoviePilot-Plugins` V3 0.8.2（原作者 InfinityPacer），在 Neo SDK 上实现订阅全生命周期管理。
 

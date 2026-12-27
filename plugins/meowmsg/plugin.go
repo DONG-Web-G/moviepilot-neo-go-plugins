@@ -21,7 +21,7 @@ import (
 const (
 	manifestID  = "MeowMsg"
 	pluginTitle = "MeoW消息通知"
-	pluginVer   = "1.0.24"
+	pluginVer   = "1.0.25"
 )
 
 // hostAPI 是本插件实际使用的 HostClient 能力子集；*pluginsdk.HostClient 天然实现该接口。
@@ -427,6 +427,7 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 	if req == nil {
 		return pluginsdk.Fail("无效请求")
 	}
+	pluginsdk.LogInfo("MeoW 动作请求", map[string]any{"action": req.Action, "method": req.Method})
 	switch req.Action {
 	case "/config":
 		if req.Method == "GET" {
@@ -748,6 +749,9 @@ func (p *Plugin) panelState() map[string]any {
 
 func (p *Plugin) ServeProxyHTTP(w http.ResponseWriter, r *http.Request) {
 	clean := "/" + strings.TrimLeft(strings.TrimSpace(r.URL.Path), "/")
+	if r.Method == http.MethodPost || r.Method == http.MethodPut {
+		pluginsdk.LogInfo("MeoW 代理请求", map[string]any{"path": clean, "method": r.Method})
+	}
 	switch {
 	case clean == "/ping" && r.Method == http.MethodGet:
 		writeProxyJSON(w, http.StatusOK, map[string]any{"success": true, "data": map[string]any{"pong": true, "version": pluginVer}, "message": "ok"})

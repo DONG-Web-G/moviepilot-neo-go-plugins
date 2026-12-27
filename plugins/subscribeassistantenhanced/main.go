@@ -121,6 +121,12 @@ func (p *Plugin) recordAudit(ctx context.Context, domain, title, action, reason 
 	if p.store == nil {
 		return
 	}
+	auditFields := map[string]any{"domain": domain, "title": title, "action": action, "reason": reason}
+	if strings.Contains(action, "失败") || strings.Contains(title, "失败") {
+		pluginsdk.LogWarn("SubscribeAssistantEnhanced 审计记录", auditFields)
+	} else {
+		pluginsdk.LogInfo("SubscribeAssistantEnhanced 审计记录", auditFields)
+	}
 	p.store.AppendAuditHistory(ctx, AuditHistoryItem{
 		Time:   p.now().Format("2006-01-02 15:04:05"),
 		Domain: domain,
@@ -216,6 +222,15 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 			_, _ = p.runAllChecks(bgCtx)
 		}()
 	}
+	pluginsdk.LogInfo("SubscribeAssistantEnhanced 插件初始化完成", map[string]any{
+		"enabled": nextCfg.Enabled, "only_once": runOnce,
+		"site_total_probe": nextCfg.SiteTotalProbeEnabled,
+		"download_monitor": nextCfg.DownloadMonitorEnabled,
+		"pending_download": nextCfg.PendingDownloadEnabled,
+	})
+	if !nextCfg.Enabled {
+		pluginsdk.LogInfo("SubscribeAssistantEnhanced 当前为禁用状态，定时任务不会执行", nil)
+	}
 
 	p.startWatcherLoop()
 	return &pluginsdk.InitResponse{
@@ -229,6 +244,7 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 func (p *Plugin) Stop(_ context.Context) error {
 	p.timers.StopAll()
 	p.stopWatcherLoop()
+	pluginsdk.LogInfo("SubscribeAssistantEnhanced 插件已停止", nil)
 	return nil
 }
 
@@ -845,6 +861,7 @@ func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 	if !cfg.Enabled {
 		return nil
 	}
+	pluginsdk.LogInfo("SubscribeAssistantEnhanced 收到事件", map[string]any{"event": ev.Type})
 	switch ev.Type {
 	case pluginsdk.EventDownloadAdded:
 		hash := strings.ToLower(payloadText(ev.Payload, "download_hash", "hash"))
@@ -1307,6 +1324,7 @@ func (p *Plugin) executeSubscribeToggleCommand(ctx context.Context, cfg Config, 
 // ==================== Scheduled Jobs & Orchestration ====================
 
 func (p *Plugin) OnCron(ctx context.Context, jobID string) error {
+	pluginsdk.LogInfo("SubscribeAssistantEnhanced 定时任务触发", map[string]any{"job_id": jobID})
 	cfg := p.currentConfig()
 	if !cfg.Enabled {
 		return nil
@@ -1361,11 +1379,15 @@ func (p *Plugin) runAllChecks(ctx context.Context) (string, error) {
 	summary := strings.Join(parts, "；")
 	p.setLastRun(summary)
 	if len(failures) > 0 {
+		pluginsdk.LogWarn("SubscribeAssistantEnhanced 全量巡检完成（部分失败）", map[string]any{
+			"summary": summary, "failures": strings.Join(failures, "；"),
+		})
 		if summary == "" {
 			return "", fmt.Errorf("巡检失败：%s", strings.Join(failures, "；"))
 		}
 		return summary, fmt.Errorf("巡检部分失败：%s", strings.Join(failures, "；"))
 	}
+	pluginsdk.LogInfo("SubscribeAssistantEnhanced 全量巡检完成", map[string]any{"summary": summary})
 	return summary, nil
 }
 
@@ -1451,6 +1473,7 @@ func (p *Plugin) runMetaCheck(ctx context.Context) (string, error) {
 	wg.Wait()
 	msg := fmt.Sprintf("元数据巡检 %d 项（变更 %d）", checked, changed)
 	p.setLastRun(msg)
+	pluginsdk.LogInfo("SubscribeAssistantEnhanced 元数据巡检完成", map[string]any{"checked": checked, "changed": changed, "message": msg})
 	return msg, nil
 }
 
@@ -1464,6 +1487,7 @@ func (p *Plugin) runDownloadCheck(ctx context.Context) (string, error) {
 	checked, deleted, doneClean := p.runDownloadTimeoutCheck(ctx, cfg)
 	msg := fmt.Sprintf("下载巡检 %d 任务（删除 %d，完成清理 %d）", checked, deleted, doneClean)
 	p.setLastRun(msg)
+	pluginsdk.LogInfo("SubscribeAssistantEnhanced 下载巡检完成", map[string]any{"checked": checked, "deleted": deleted, "done_clean": doneClean, "message": msg})
 	return msg, nil
 }
 
@@ -1480,6 +1504,7 @@ func (p *Plugin) runBestVersionJob(ctx context.Context) (string, error) {
 	}
 	msg := fmt.Sprintf("洗版巡检 %d 项（转全集 %d，超时完成 %d）", checked, converted, completed)
 	p.setLastRun(msg)
+	pluginsdk.LogInfo("SubscribeAssistantEnhanced 洗版巡检完成", map[string]any{"checked": checked, "converted": converted, "completed": completed, "message": msg})
 	return msg, nil
 }
 
@@ -1490,6 +1515,7 @@ func (p *Plugin) runVerifyJob(ctx context.Context) (string, error) {
 	checked, rebuilt := p.runCompletionVerifyAll(ctx, cfg)
 	msg := fmt.Sprintf("自动纠错复核 %d 快照（重建 %d）", checked, rebuilt)
 	p.setLastRun(msg)
+	pluginsdk.LogInfo("SubscribeAssistantEnhanced 自动纠错复核完成", map[string]any{"checked": checked, "rebuilt": rebuilt, "message": msg})
 	return msg, nil
 }
 
@@ -1685,6 +1711,10 @@ func (p *Plugin) runCommonCheck(ctx context.Context) (string, error) {
 	msg := fmt.Sprintf("通用巡检完成：释放待定 %d，对账 %d，无下载处理 %d，补搜排程 %d，站点采样 %d",
 		released, reconciled, noDLHandled, probed, siteScanned)
 	p.setLastRun(msg)
+	pluginsdk.LogInfo("SubscribeAssistantEnhanced 通用巡检完成", map[string]any{
+		"released_pending": released, "reconciled": reconciled, "no_download": noDLHandled,
+		"probed": probed, "site_scanned": siteScanned, "message": msg,
+	})
 	return msg, nil
 }
 
@@ -1950,6 +1980,9 @@ func (p *Plugin) saveConfigMap(ctx context.Context, body map[string]any) error {
 			_, _ = p.runAllChecks(bgCtx)
 		}()
 	}
+	pluginsdk.LogInfo("SubscribeAssistantEnhanced 配置已保存", map[string]any{
+		"enabled": nextCfg.Enabled, "reset_task": resetTask, "backfill_now": backfillNow, "only_once": runOnce,
+	})
 	return nil
 }
 
@@ -1963,6 +1996,7 @@ func (p *Plugin) setLastRun(summary string) {
 // ==================== Action & HTTP Proxy Handlers ====================
 
 func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest) *pluginsdk.ActionResponse {
+	pluginsdk.LogInfo("SubscribeAssistantEnhanced 动作请求", map[string]any{"action": req.Action, "method": req.Method})
 	// 禁用插件时只允许读取状态/配置与探活；所有巡检、回填、重置、切换和清理动作统一拒绝，
 	// 避免通过宿主 proxy/action 绕过 enabled 开关执行破坏性操作。
 	if req.Action != "/ping" && req.Action != "/state" && req.Action != "/summary" && req.Action != "/config" && !p.currentConfig().Enabled {
@@ -2072,6 +2106,9 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 
 func (p *Plugin) ServeProxyHTTP(w http.ResponseWriter, r *http.Request) {
 	clean := "/" + strings.TrimLeft(strings.TrimSpace(r.URL.Path), "/")
+	if r.Method == http.MethodPost || r.Method == http.MethodPut {
+		pluginsdk.LogInfo("SubscribeAssistantEnhanced 代理请求", map[string]any{"path": clean, "method": r.Method})
+	}
 	switch {
 	case clean == "/ping":
 		webui.WriteOK(w, map[string]any{"pong": true, "version": pluginVersion}, "ok")

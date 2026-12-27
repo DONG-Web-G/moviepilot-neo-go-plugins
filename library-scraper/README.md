@@ -1,6 +1,6 @@
 # 媒体库刮削（LibraryScraper）
 
-MoviePilot Neo binary 插件，版本 `3.1.2`。
+MoviePilot Neo binary 插件，版本 `3.1.3`。
 
 ## 功能
 

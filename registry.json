@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "name": "MoviePilot Neo Go 插件",
-  "updated_at": "2026-12-27T12:46:34Z",
+  "updated_at": "2026-12-27T13:48:48Z",
   "plugins": [
     {
       "id": "LibraryScraper",
       "name": "媒体库刮削",
-      "version": "3.1.2",
+      "version": "3.1.3",
       "api_version": 1,
       "runtime": "binary",
       "description": "定时对媒体库进行刮削，补齐缺失元数据和图片。",
@@ -14,9 +14,9 @@
       "author_url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins",
       "artifacts": {
         "linux/amd64": {
-          "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/library-scraper/LibraryScraper-3.1.2-linux-amd64.tar.gz",
-          "size": 6336569,
-          "sha256": "b446415b65476e45809870f5632e4ddeb9a73033ffb8471e37de78b1be4d7f94"
+          "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/library-scraper/LibraryScraper-3.1.3-linux-amd64.tar.gz",
+          "size": 3251921,
+          "sha256": "36edbc12c0e07aa9b07375ccb4dafc58d5a67b0e2bb215e1582de109022ee8e0"
         }
       },
       "permissions": [
@@ -29,7 +29,7 @@
     {
       "id": "TorrentTransfer",
       "name": "自动转移做种",
-      "version": "1.0.28",
+      "version": "1.0.29",
       "api_version": 1,
       "runtime": "binary",
       "description": "将 qBittorrent 种子转移到宿主已配置的其它下载器（支持 Transmission/rTorrent 等）：读取源种子、路径映射、校验后自动开始、待跟踪队列、删除源种子与历史记录，复用宿主下载器与通知。",
@@ -38,8 +38,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz",
-          "size": 3463250,
-          "sha256": "3db1d048be7c9c8f4ecb37f55c420a4e6348c3dfa7752eaac8f047364f3f6d68"
+          "size": 3470207,
+          "sha256": "0d0d3bf1f205a4cf149829dd86e9744014f80b84dda060bff8eab27faeea8a1a"
         }
       },
       "permissions": [
@@ -56,7 +56,7 @@
     {
       "id": "MeowMsg",
       "name": "MeoW消息通知",
-      "version": "1.0.24",
+      "version": "1.0.25",
       "api_version": 1,
       "runtime": "binary",
       "description": "MeoW 推送、富文本卡片、HTTPS 图片、分档降级、历史统计与事件通知。",
@@ -65,8 +65,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/meowmsg/meowmsg-linux-amd64.tar.gz",
-          "size": 3496130,
-          "sha256": "fcd816d794295b41a00ed3657d969d84186cc7f2fb20aa2c1cd610e146c95170"
+          "size": 3496648,
+          "sha256": "a13308cbdb24d7f9df774c604273f330aa295f9f9d20d834246b1aea0a8a10a2"
         }
       },
       "permissions": [
@@ -82,7 +82,7 @@
     {
       "id": "IYUUAutoSeed",
       "name": "IYUU自动辅种",
-      "version": "1.0.29",
+      "version": "1.0.30",
       "api_version": 1,
       "runtime": "binary",
       "description": "对接 2025.iyuu.cn API 自动辅种：批量查询可辅站点、复用宿主下载器与站点 Cookie/API Key（无需填写下载器/站点凭据）、校验重检、路径与体积过滤、M-Team 等特殊站点适配及运行通知。",
@@ -91,8 +91,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz",
-          "size": 3500186,
-          "sha256": "55536653e1b58c614cd826f2fa3a8c85911d2b6d41090193d7b3fc420f4f0003"
+          "size": 3507330,
+          "sha256": "7105f473c04d467d64ad4a64fd370dd35a7704be5c397e7c8cd936ea31262a30"
         }
       },
       "permissions": [
@@ -111,7 +111,7 @@
     {
       "id": "SubscribeAssistantEnhanced",
       "name": "订阅助手（增强版）",
-      "version": "0.9.19",
+      "version": "0.9.20",
       "api_version": 1,
       "runtime": "binary",
       "description": "多场景管理订阅，实现订阅全生命周期管理：覆盖订阅待定、自动暂停、暂停低频补搜、无下载处理、下载超时/Tracker/手动删种与补搜、跳过近期删除、自动洗版与分集转全集、整理记录两阶段清理、完结守卫多信号引擎、站点集数探测、完成前观察、完成后增集自动纠错、识别增强及远程切换状态。",
@@ -120,8 +120,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz",
-          "size": 3809370,
-          "sha256": "42ed8742ee5f7e370e213b629adde7f62892bf861b7c7061afd0b4d41c8a828c"
+          "size": 3815530,
+          "sha256": "eaa94be39e24ae1edb4967f0dc7cef907e8c3b7e801b1c168fe16d635366222f"
         }
       },
       "permissions": [

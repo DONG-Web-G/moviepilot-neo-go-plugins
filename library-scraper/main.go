@@ -41,7 +41,7 @@ type Plugin struct {
 
 func defaults() Config { return Config{Enabled: false, Cron: "0 0 */7 * *", Mode: ""} }
 func (p *Plugin) Manifest() pluginsdk.Manifest {
-	return pluginsdk.Manifest{APIVersion: 1, Runtime: "binary", ID: "LibraryScraper", StorageNamespace: "LibraryScraper", Name: "媒体库刮削", Version: "3.1.2", Description: "定时对媒体库进行刮削，补齐缺失元数据和图片。", Binary: "libraryscraper", Events: []string{"transfer.complete", "media.scraped"}, Permissions: []string{"config:read", "config:write", "kv:read", "kv:write", "media:read", "metadata:read", "media:write"}}
+	return pluginsdk.Manifest{APIVersion: 1, Runtime: "binary", ID: "LibraryScraper", StorageNamespace: "LibraryScraper", Name: "媒体库刮削", Version: "3.1.3", Description: "定时对媒体库进行刮削，补齐缺失元数据和图片。", Binary: "libraryscraper", Events: []string{"transfer.complete", "media.scraped"}, Permissions: []string{"config:read", "config:write", "kv:read", "kv:write", "media:read", "metadata:read", "media:write"}}
 }
 func (p *Plugin) Init(ctx context.Context, h *pluginsdk.HostClient, r pluginsdk.InitRequest) (*pluginsdk.InitResponse, error) {
 	p.host = h
@@ -65,6 +65,12 @@ func (p *Plugin) Init(ctx context.Context, h *pluginsdk.HostClient, r pluginsdk.
 				p.cfg.ErrHosts = fmt.Sprint(v)
 			}
 		}
+	}
+	pluginsdk.LogInfo("LibraryScraper 插件初始化完成", map[string]any{
+		"enabled": p.cfg.Enabled, "only_once": p.cfg.OnlyOnce, "cron": p.cfg.Cron, "mode": p.cfg.Mode,
+	})
+	if !p.cfg.Enabled {
+		pluginsdk.LogInfo("LibraryScraper 当前为禁用状态", nil)
 	}
 	return &pluginsdk.InitResponse{OK: true, Enabled: p.cfg.Enabled}, nil
 }
@@ -104,6 +110,7 @@ func (p *Plugin) UISchema(context.Context) (*pluginsdk.UISchema, error) {
 	}, nil
 }
 func (p *Plugin) HandleAction(ctx context.Context, r *pluginsdk.ActionRequest) *pluginsdk.ActionResponse {
+	pluginsdk.LogInfo("LibraryScraper 动作请求", map[string]any{"action": r.Action, "method": r.Method})
 	switch r.Action {
 	case "/config":
 		if r.Method == "GET" {
@@ -117,15 +124,36 @@ func (p *Plugin) HandleAction(ctx context.Context, r *pluginsdk.ActionRequest) *
 		p.cfg = c
 		p.mu.Unlock()
 		if err := p.host.ConfigSave(ctx, map[string]any{"enabled": c.Enabled, "onlyonce": c.OnlyOnce, "cron": c.Cron, "mode": c.Mode, "scraper_paths": c.ScraperPaths, "exclude_paths": c.ExcludePaths, "err_hosts": c.ErrHosts}); err != nil {
+			pluginsdk.LogError("LibraryScraper 保存配置失败", map[string]any{"error": err.Error()})
 			return pluginsdk.Fail(err.Error())
 		}
+		pluginsdk.LogInfo("LibraryScraper 配置已保存", map[string]any{
+			"enabled": c.Enabled, "only_once": c.OnlyOnce, "cron": c.Cron, "mode": c.Mode,
+		})
 		return pluginsdk.OK(c, "配置已保存")
 	case "/scan":
 		items := p.scan()
+		pluginsdk.LogInfo("LibraryScraper 扫描完成", map[string]any{"count": len(items)})
 		return pluginsdk.OK(items)
 	case "/run":
+		pluginsdk.LogInfo("LibraryScraper 开始刮削", map[string]any{"mode": p.cfg.Mode})
 		items := p.scan()
 		results := p.runScrape(ctx, items)
+		okCount := 0
+		for _, res := range results {
+			if res.OK {
+				okCount++
+			}
+		}
+		failCount := len(results) - okCount
+		runFields := map[string]any{
+			"scanned": len(items), "ok": okCount, "failed": failCount,
+		}
+		if failCount > 0 {
+			pluginsdk.LogWarn("LibraryScraper 本轮刮削完成（存在失败）", runFields)
+		} else {
+			pluginsdk.LogInfo("LibraryScraper 本轮刮削完成", runFields)
+		}
 		return pluginsdk.OK(map[string]any{"count": len(items), "items": items, "results": results, "last_run": time.Now().Format(time.RFC3339)}, "扫描已完成")
 	case "/status":
 		return pluginsdk.OK(map[string]any{"enabled": p.cfg.Enabled, "cron": p.cfg.Cron, "paths": p.cfg.ScraperPaths})
@@ -284,6 +312,15 @@ func (p *Plugin) runScrape(ctx context.Context, items []ScrapeItem) []scrapeResu
 		}
 		if err != nil {
 			res.Message = err.Error()
+		}
+		if res.OK {
+			pluginsdk.LogInfo("LibraryScraper 刮削目标完成", map[string]any{
+				"path": it.Path, "type": it.Type, "target_type": it.TargetType, "ok": true,
+			})
+		} else {
+			pluginsdk.LogWarn("LibraryScraper 刮削目标失败", map[string]any{
+				"path": it.Path, "type": it.Type, "target_type": it.TargetType, "ok": false, "message": res.Message,
+			})
 		}
 		out = append(out, res)
 	}

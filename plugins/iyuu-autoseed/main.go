@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	pluginVersion = "1.0.29"
+	pluginVersion = "1.0.30"
 	iyuuBaseURL   = "https://2025.iyuu.cn"
 	iyuuVersion   = "8.2.0"
 	kvHistoryKey  = "history"
@@ -461,6 +461,21 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 	if p.consumeOneShot(ctx) {
 		p.runOnceAsync()
 	}
+	p.mu.RLock()
+	pendRecheck := len(p.recheckSet)
+	histN := len(p.history)
+	tokenSet := strings.TrimSpace(p.cfg.Token) != ""
+	cronExpr := p.cfg.Cron
+	p.mu.RUnlock()
+	pluginsdk.LogInfo("IYUUAutoSeed 插件初始化完成", map[string]any{
+		"enabled": en, "cron": cronExpr, "token_configured": tokenSet,
+		"recheck_pending": pendRecheck, "history": histN,
+	})
+	if !en {
+		pluginsdk.LogInfo("IYUUAutoSeed 当前为禁用状态，定时任务不会执行", nil)
+	} else if !tokenSet {
+		pluginsdk.LogWarn("IYUUAutoSeed 未配置 IYUU Token，定时辅种不会执行", nil)
+	}
 	m := p.Manifest()
 	return &pluginsdk.InitResponse{OK: true, Enabled: en, SidebarNav: m.SidebarNav, CronJobs: crons}, nil
 }
@@ -480,6 +495,7 @@ func (p *Plugin) RuntimeStatus(_ context.Context) (bool, []pluginsdk.SidebarNavI
 
 func (p *Plugin) OnCron(ctx context.Context, jobID string) error {
 	jobID = strings.TrimSpace(jobID)
+	pluginsdk.LogInfo("IYUUAutoSeed 定时任务触发", map[string]any{"job_id": jobID})
 	// 宿主按 job.ID 精确派发（manager.go:3067）；只接受已知任务标识，未知/过期 jobID 直接忽略，
 	// 避免拼写变更或历史残留 ID 误触发全量辅种。
 	switch jobID {
@@ -504,6 +520,7 @@ func (p *Plugin) OnCron(ctx context.Context, jobID string) error {
 }
 
 func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest) *pluginsdk.ActionResponse {
+	pluginsdk.LogInfo("IYUUAutoSeed 动作请求", map[string]any{"action": req.Action, "method": req.Method})
 	switch req.Action {
 	case "/run":
 		msg, err := p.runReseed(ctx)
@@ -589,6 +606,14 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	if clear || once {
 		p.runOnceAsync()
 	}
+	p.mu.RLock()
+	tokenSet := strings.TrimSpace(p.cfg.Token) != ""
+	cronExpr := p.cfg.Cron
+	p.mu.RUnlock()
+	pluginsdk.LogInfo("IYUUAutoSeed 配置已保存", map[string]any{
+		"enabled": p.cfg.Enabled, "cron": cronExpr, "token_configured": tokenSet,
+		"clear_cache": clear, "only_once": once,
+	})
 	return nil
 }
 
@@ -624,6 +649,9 @@ func (p *Plugin) clearCachesNow(ctx context.Context, host *pluginsdk.HostClient)
 
 func (p *Plugin) ServeProxyHTTP(w http.ResponseWriter, r *http.Request) {
 	clean := "/" + strings.TrimLeft(strings.TrimSpace(r.URL.Path), "/")
+	if r.Method == http.MethodPost || r.Method == http.MethodPut {
+		pluginsdk.LogInfo("IYUUAutoSeed 代理请求", map[string]any{"path": clean, "method": r.Method})
+	}
 	switch {
 	case clean == "/ping" && r.Method == http.MethodGet:
 		webui.WriteOK(w, map[string]any{"pong": true}, "ok")
@@ -1623,8 +1651,13 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 	p.mu.RUnlock()
 
 	if cfg.Token == "" {
+		pluginsdk.LogWarn("IYUUAutoSeed 跳过运行：未配置 IYUU Token", nil)
 		return "", fmt.Errorf("未配置 IYUU Token")
 	}
+	pluginsdk.LogInfo("IYUUAutoSeed 开始辅种", map[string]any{
+		"cron": cfg.Cron, "notify": cfg.Notify, "host_downloaders": cfg.HostDownloaders,
+		"delete_missing": cfg.DeleteMissing,
+	})
 
 	allTargets, err := p.resolveTargets(ctx, host)
 	if err != nil {
@@ -1643,8 +1676,12 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 		managedTargets = append(managedTargets, tgt)
 	}
 	if len(managedTargets) == 0 {
+		pluginsdk.LogWarn("IYUUAutoSeed 跳过运行：所选下载器不存在或不可用", map[string]any{"host_downloaders": cfg.HostDownloaders})
 		return "", fmt.Errorf("所选下载器不存在或不可用，请重新选择下载器")
 	}
+	pluginsdk.LogInfo("IYUUAutoSeed 下载器目标就绪", map[string]any{
+		"target_count": len(managedTargets), "host_downloaders": cfg.HostDownloaders,
+	})
 	scanTargets := append([]*targetDownloader(nil), managedTargets...)
 	// 主辅分离：可多选「辅种下载器」，新辅种统一加入这些下载器；它们不参与来源扫描
 	// （若排除后没有其它来源下载器，则来源扫描回退为原勾选，允许辅种下载器同时作为来源）。
@@ -2421,6 +2458,16 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 	p.mu.Unlock()
 
 	msg := fmt.Sprintf("IYUU 辅种完成：扫描 %d 种子，返回可辅种 %d 条，实际辅种 %d 条，成功 %d 条，失败 %d 条", len(queryHashes), totalCnt, matchedCnt, addedCnt, failedCnt)
+	sumFields := map[string]any{
+		"scanned": len(queryHashes), "total": totalCnt, "matched": matchedCnt,
+		"added": addedCnt, "failed": failedCnt, "exist": existCnt,
+		"api_failed": apiFailedCnt, "cached": cachedCnt, "message": msg,
+	}
+	if failedCnt > 0 || apiFailedCnt > 0 {
+		pluginsdk.LogWarn("IYUUAutoSeed 本轮辅种完成", sumFields)
+	} else {
+		pluginsdk.LogInfo("IYUUAutoSeed 本轮辅种完成", sumFields)
+	}
 	if existCnt > 0 {
 		msg += fmt.Sprintf("，已存在 %d 条", existCnt)
 	}
@@ -3695,6 +3742,19 @@ func (p *Plugin) addRecheck(ctx context.Context, dlName, hash string) {
 }
 
 func (p *Plugin) record(ctx context.Context, item HistoryItem) {
+	status := strings.TrimSpace(item.Status)
+	fields := map[string]any{
+		"site": item.Site, "torrent": item.Torrent, "info_hash": item.InfoHash, "status": item.Status,
+	}
+	if item.Site == "IYUU API" || item.Site == "CookieCloud" || item.Site == "宿主站点" || item.Site == "下载器" || item.Site == "通知" {
+		pluginsdk.LogWarn("IYUUAutoSeed 辅助流程记录", fields)
+	} else if strings.Contains(status, "成功") {
+		pluginsdk.LogInfo("IYUUAutoSeed 辅种结果", fields)
+	} else if strings.Contains(status, "失败") || strings.Contains(status, "缺失") || strings.Contains(status, "失败") || strings.Contains(status, "无法构造") || strings.Contains(status, "无法构造") || strings.Contains(status, "已存在") || strings.Contains(status, "已清理") {
+		pluginsdk.LogWarn("IYUUAutoSeed 辅种结果", fields)
+	} else {
+		pluginsdk.LogInfo("IYUUAutoSeed 辅种结果", fields)
+	}
 	p.mu.Lock()
 	p.history = append([]HistoryItem{item}, p.history...)
 	if len(p.history) > maxHistory {
@@ -3825,6 +3885,7 @@ func (p *Plugin) checkRecheck(ctx context.Context) error {
 	if len(recheck) == 0 {
 		return nil
 	}
+	pluginsdk.LogInfo("IYUUAutoSeed 开始检查待校验队列", map[string]any{"recheck_pending": len(recheck)})
 	// 队列发生任何移除/补发后都落盘，保证宿主重启后校验完成仍能自动开始。
 	defer p.persistRecheckState(context.WithoutCancel(ctx))
 
@@ -4004,8 +4065,12 @@ func (p *Plugin) checkRecheck(ctx context.Context) error {
 		}
 	}
 	if len(errs) > 0 {
+		pluginsdk.LogWarn("IYUUAutoSeed 待校验队列检查存在异常", map[string]any{
+			"errors": strings.Join(errs, "; "),
+		})
 		return errors.New(strings.Join(errs, "; "))
 	}
+	pluginsdk.LogInfo("IYUUAutoSeed 待校验队列检查完成", nil)
 	return nil
 }
 

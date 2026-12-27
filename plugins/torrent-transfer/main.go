@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	pluginVersion     = "1.0.28"
+	pluginVersion     = "1.0.29"
 	kvHistoryKey      = "history"
 	kvPendingRemovals = "pending_removals"
 	maxHistory        = 350
@@ -386,6 +386,19 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 	if onlyOnce {
 		go p.runOnceAsync()
 	}
+	p.mu.RLock()
+	pend := len(p.pendingRemovals)
+	hist := len(p.history)
+	from, to := p.cfg.FromDownloader, p.cfg.ToDownloader
+	cronExpr := p.cfg.Cron
+	p.mu.RUnlock()
+	pluginsdk.LogInfo("TorrentTransfer 插件初始化完成", map[string]any{
+		"enabled": en, "cron": cronExpr, "from_downloader": from, "to_downloader": to,
+		"pending": pend, "history": hist, "only_once": onlyOnce,
+	})
+	if !en {
+		pluginsdk.LogInfo("TorrentTransfer 当前为禁用状态，定时任务不会执行", nil)
+	}
 	m := p.Manifest()
 	return &pluginsdk.InitResponse{OK: true, Enabled: en, SidebarNav: m.SidebarNav, CronJobs: crons}, nil
 }
@@ -403,6 +416,7 @@ func (p *Plugin) RuntimeStatus(_ context.Context) (bool, []pluginsdk.SidebarNavI
 
 func (p *Plugin) OnCron(ctx context.Context, jobID string) error {
 	jobID = strings.TrimSpace(jobID)
+	pluginsdk.LogInfo("TorrentTransfer 定时任务触发", map[string]any{"job_id": jobID})
 	// 宿主按 job.ID 精确派发（manager.go:3067）；只接受已知任务标识，未知/过期 jobID 直接忽略，
 	// 避免拼写变更或历史残留 ID 误触发全量转移。
 	switch jobID {
@@ -427,6 +441,7 @@ func (p *Plugin) OnCron(ctx context.Context, jobID string) error {
 }
 
 func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest) *pluginsdk.ActionResponse {
+	pluginsdk.LogInfo("TorrentTransfer 动作请求", map[string]any{"action": req.Action, "method": req.Method})
 	switch req.Action {
 	case "/run":
 		msg, err := p.runTransfer(ctx)
@@ -503,6 +518,14 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	if onlyOnce {
 		go p.runOnceAsync()
 	}
+	p.mu.RLock()
+	from, to := p.cfg.FromDownloader, p.cfg.ToDownloader
+	p.mu.RUnlock()
+	pluginsdk.LogInfo("TorrentTransfer 配置已保存", map[string]any{
+		"enabled": p.cfg.Enabled, "from_downloader": from, "to_downloader": to,
+		"only_once": onlyOnce, "autostart": p.cfg.AutoStart, "deletesource": p.cfg.DeleteSource,
+		"deleteduplicate": p.cfg.DeleteDuplicate, "notify": p.cfg.Notify,
+	})
 	return nil
 }
 
@@ -514,6 +537,9 @@ func (p *Plugin) runOnceAsync() {
 
 func (p *Plugin) ServeProxyHTTP(w http.ResponseWriter, r *http.Request) {
 	clean := "/" + strings.TrimLeft(strings.TrimSpace(r.URL.Path), "/")
+	if r.Method == http.MethodPost || r.Method == http.MethodPut {
+		pluginsdk.LogInfo("TorrentTransfer 代理请求", map[string]any{"path": clean, "method": r.Method})
+	}
 	switch {
 	case clean == "/ping":
 		webui.WriteOK(w, map[string]any{"pong": true}, "ok")
@@ -560,6 +586,7 @@ func (p *Plugin) ServeProxyHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Plugin) clearHistory(ctx context.Context) error {
+	pluginsdk.LogInfo("TorrentTransfer 清空运行记录", nil)
 	// 与 flushHistory 共用 ioMu 串行化：避免清空后仍有在途 flush 把旧快照写回 KV。
 	p.ioMu.Lock()
 	defer p.ioMu.Unlock()
@@ -739,8 +766,13 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 	host := p.host
 	p.mu.RUnlock()
 	if strings.TrimSpace(cfg.FromDownloader) == "" || strings.TrimSpace(cfg.ToDownloader) == "" {
+		pluginsdk.LogWarn("TorrentTransfer 跳过运行：未配置源/目标下载器", nil)
 		return "", fmt.Errorf("请先选择源下载器与目的下载器")
 	}
+	pluginsdk.LogInfo("TorrentTransfer 开始转移", map[string]any{
+		"from_downloader": cfg.FromDownloader, "to_downloader": cfg.ToDownloader,
+		"cron": cfg.Cron, "notify": cfg.Notify,
+	})
 
 	var srcList, dstList []downloader.Torrent
 	var hostTargets map[string]targetSnapshot
@@ -818,6 +850,10 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 			return "", fmt.Errorf("获取目标下载器种子失败: %w", err)
 		}
 	}
+	pluginsdk.LogInfo("TorrentTransfer 下载器快照读取完成", map[string]any{
+		"from_downloader": cfg.FromDownloader, "to_downloader": cfg.ToDownloader,
+		"source_torrents": len(srcList), "target_torrents": len(dstList),
+	})
 	dstHashes := map[string]bool{}
 	dstSeedStates := map[string]torrentState{}
 	for _, t := range dstList {
@@ -1052,6 +1088,16 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 	p.mu.Unlock()
 
 	msg := fmt.Sprintf("转移做种完成：成功 %d 个，去重删源 %d 个，已存在跳过 %d 个，校验后删源 %d 个，失败 %d 个，待跟踪 %d 个", transferred, dupRemoved, skippedExists, removedPending, failed, pendingLeft)
+	fields := map[string]any{
+		"transferred": transferred, "dup_removed": dupRemoved,
+		"skipped_exists": skippedExists, "removed_pending": removedPending,
+		"failed": failed, "pending_left": pendingLeft, "message": msg,
+	}
+	if failed > 0 {
+		pluginsdk.LogWarn("TorrentTransfer 本轮运行完成", fields)
+	} else {
+		pluginsdk.LogInfo("TorrentTransfer 本轮运行完成", fields)
+	}
 	if cfg.Notify && host != nil && (transferred > 0 || dupRemoved > 0 || skippedExists > 0 || removedPending > 0 || failed > 0) {
 		title := "🚚 自动转移做种完成"
 		if failed > 0 {
@@ -1103,6 +1149,17 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 // record 仅追加内存运行记录并标记脏状态；由 runTransfer/checkPendingQueue 结束时统一 flush 落盘，
 // 避免一次批量转移每条记录都全量 KVSet 历史数组。
 func (p *Plugin) record(_ context.Context, item HistoryItem) {
+	level := "INFO"
+	status := strings.TrimSpace(item.Status)
+	if strings.Contains(status, "失败") || strings.Contains(status, "异常") || strings.Contains(status, "未找到") || strings.Contains(status, "无效") {
+		level = "WARN"
+	}
+	fields := map[string]any{"name": item.Name, "hash": item.Hash, "status": item.Status, "detail": item.Detail}
+	if level == "WARN" {
+		pluginsdk.LogWarn("TorrentTransfer 种子处理结果", fields)
+	} else {
+		pluginsdk.LogInfo("TorrentTransfer 种子处理结果", fields)
+	}
 	p.mu.Lock()
 	p.history = append([]HistoryItem{item}, p.history...)
 	if len(p.history) > maxHistory {
@@ -1736,6 +1793,7 @@ func (p *Plugin) checkPendingQueue(ctx context.Context) (string, error) {
 	cfg := p.cfg
 	host := p.host
 	p.mu.RUnlock()
+	pluginsdk.LogInfo("TorrentTransfer 开始检查待跟踪队列", map[string]any{"pending": pendingCount})
 	if pendingCount == 0 {
 		return "没有待跟踪的转移任务", nil
 	}
@@ -1752,6 +1810,9 @@ func (p *Plugin) checkPendingQueue(ctx context.Context) (string, error) {
 		p.mu.RLock()
 		left := len(p.pendingRemovals)
 		p.mu.RUnlock()
+		pluginsdk.LogInfo("TorrentTransfer 待跟踪队列检查完成", map[string]any{
+			"pending": pendingCount, "processed": pendingCount - left, "removed": removed, "left": left,
+		})
 		return fmt.Sprintf("已检查待跟踪任务：处理 %d 个，校验完成删源 %d 个，剩余跟踪 %d 个", pendingCount-left, removed, left), nil
 	}
 
@@ -1785,6 +1846,9 @@ func (p *Plugin) checkPendingQueue(ctx context.Context) (string, error) {
 	p.mu.RLock()
 	left := len(p.pendingRemovals)
 	p.mu.RUnlock()
+	pluginsdk.LogInfo("TorrentTransfer 待跟踪队列检查完成", map[string]any{
+		"pending": pendingCount, "processed": pendingCount - left, "removed": removed, "left": left, "mode": "direct",
+	})
 	return fmt.Sprintf("已检查待跟踪任务：处理 %d 个，校验完成删源 %d 个，剩余跟踪 %d 个", pendingCount-left, removed, left), nil
 }
 
