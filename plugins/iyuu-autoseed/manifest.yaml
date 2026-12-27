@@ -3,7 +3,7 @@ runtime: binary
 id: IYUUAutoSeed
 storage_namespace: IYUUAutoSeed
 name: IYUU自动辅种
-version: 1.0.27
+version: 1.0.28
 min_core_version: "1.0.0"
 description: 对接 2025.iyuu.cn API 自动辅种：批量查询可辅站点、复用宿主下载器与站点 Cookie/API Key（无需填写下载器/站点凭据）、校验重检、路径与体积过滤、M-Team 等特殊站点适配及运行通知。
 author: ShowMak3r19 (port of jxxghp, CKun)

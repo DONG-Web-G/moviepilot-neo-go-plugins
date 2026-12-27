@@ -31,10 +31,11 @@ import (
 )
 
 const (
-	pluginVersion = "1.0.27"
+	pluginVersion = "1.0.28"
 	iyuuBaseURL   = "https://2025.iyuu.cn"
 	iyuuVersion   = "8.2.0"
 	kvHistoryKey  = "history"
+	kvLastRunKey  = "last_run_stats"
 	kvCacheKey    = "reseed_done_hashes"
 	kvErrKey      = "reseed_error_hashes"      // 临时失败缓存（可重试）
 	kvPermErrKey  = "reseed_perm_error_hashes" // 永久失败缓存（种子不存在等，不再重试）
@@ -134,6 +135,11 @@ type runStats struct {
 	Success   int // 成功
 	Fail      int // 失败
 	Cached    int // 加入失败缓存的数量
+}
+
+type lastRunStats struct {
+	LastRun string   `json:"last_run"`
+	Stats   runStats `json:"stats"`
 }
 
 var (
@@ -383,6 +389,13 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 			p.mu.Lock()
 			p.permErrSet = permCache
 			trimBoolSet(p.permErrSet, maxErrCache)
+			p.mu.Unlock()
+		}
+		var lr lastRunStats
+		if found, err := host.KVGet(ctx, kvLastRunKey, &lr); err == nil && found {
+			p.mu.Lock()
+			p.lastRun = lr.LastRun
+			p.runStats = lr.Stats
 			p.mu.Unlock()
 		}
 		var rq recheckState
@@ -673,6 +686,7 @@ func (p *Plugin) clearHistory(ctx context.Context) error {
 		if err := host.KVSet(ctx, kvHistoryKey, []HistoryItem{}); err != nil {
 			return err
 		}
+		_ = host.KVSet(ctx, kvLastRunKey, lastRunStats{})
 	}
 	return nil
 }
@@ -2196,9 +2210,9 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 					failedCnt++
 					cachedCnt++
 					status := describeTorrentDownloadFailure(derr, lastStatus)
-					// 仅"种子不存在/无法找到"类错误（404/410）或确认超限永久缓存；
-					// 5xx、429 限流、403 等鉴权/临时故障按临时缓存，下次可重试。
-					if lastStatus == http.StatusNotFound || lastStatus == http.StatusGone || lastStatus == statusTorrentTooLarge {
+					// 仅明确的种子超限永久缓存；404/410 以及详情页解析失败/网络/鉴权错误都可能由
+					// 站点临时反爬、Cookie 过期、页面模板变化或种子延迟发布引起，必须按临时失败处理以便下次重试。
+					if lastStatus == statusTorrentTooLarge {
 						p.recordPermErr(ctx, nh)
 					} else {
 						p.recordErr(ctx, nh)
@@ -3500,12 +3514,13 @@ func (p *Plugin) flushCaches(ctx context.Context) error {
 	for h, v := range p.autoRechecked {
 		recheckSnap.Auto[h] = v
 	}
+	lastRunSnap := lastRunStats{LastRun: p.lastRun, Stats: p.runStats}
 	host := p.host
 	p.mu.RUnlock()
 	if host == nil {
 		return nil
 	}
-	// 五个键尽力全部写入，返回首个错误，避免前一个失败导致后续缓存不落盘。
+	// 六个键尽力全部写入，返回首个错误，避免前一个失败导致后续缓存不落盘。
 	var firstErr error
 	for _, kv := range []struct {
 		key string
@@ -3516,6 +3531,7 @@ func (p *Plugin) flushCaches(ctx context.Context) error {
 		{kvErrKey, errs},
 		{kvPermErrKey, permerrs},
 		{kvRecheckKey, recheckSnap},
+		{kvLastRunKey, lastRunSnap},
 	} {
 		if err := host.KVSet(ctx, kv.key, kv.val); err != nil && firstErr == nil {
 			firstErr = err

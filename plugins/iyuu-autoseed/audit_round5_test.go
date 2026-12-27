@@ -237,3 +237,23 @@ func TestRound5UIFrontendGuards(t *testing.T) {
 		t.Fatal("IYUU btn-reset must surface load failure instead of claiming success")
 	}
 }
+
+func TestRound5LastRunStatsPersistAcrossInit(t *testing.T) {
+	cli, _ := newMockHostClient(t)
+	p := NewPlugin()
+	p.host = cli
+	p.lastRun = "2026-12-27 13:00:00"
+	p.runStats = runStats{Total: 12, RealTotal: 8, Exist: 2, Success: 3, Fail: 1, Cached: 4}
+	if err := p.flushCaches(context.Background()); err != nil {
+		t.Fatalf("flushCaches failed: %v", err)
+	}
+	p2 := NewPlugin()
+	if _, err := p2.Init(context.Background(), cli, pluginsdk.InitRequest{Config: map[string]any{"enabled": true}}); err != nil {
+		t.Fatalf("Init failed: %v", err)
+	}
+	p2.mu.RLock()
+	defer p2.mu.RUnlock()
+	if p2.lastRun != p.lastRun || p2.runStats != p.runStats {
+		t.Fatalf("last run stats must survive plugin restart: got %+v / %q", p2.runStats, p2.lastRun)
+	}
+}
