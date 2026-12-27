@@ -13,7 +13,7 @@ import (
 const (
 	pluginID            = "SubscribeAssistantEnhanced"
 	pluginName          = "订阅助手（增强版）"
-	pluginVersion       = "0.9.10"
+	pluginVersion       = "0.9.11"
 	defaultMPAPIURL     = "http://127.0.0.1:13000"
 	defaultTMDBDomain   = "api.themoviedb.org"
 	defaultTMDBAPIKey   = "db55323b8d3e4154498498a75642b381"
@@ -374,9 +374,9 @@ func (c Config) ToMap() map[string]any {
 		"notify":                              c.Notify,
 		"onlyonce":                            c.OnlyOnce,
 		"reset_task":                          c.ResetTask,
-		"auto_check_interval_minutes":         strconv.Itoa(c.AutoCheckIntervalMinutes),
-		"download_check_interval_minutes":     strconv.Itoa(c.DownloadCheckIntervalMinutes),
-		"meta_check_interval_hours":           strconv.Itoa(c.MetaCheckIntervalHours),
+		"auto_check_interval_minutes":         c.AutoCheckIntervalMinutes,
+		"download_check_interval_minutes":     c.DownloadCheckIntervalMinutes,
+		"meta_check_interval_hours":           c.MetaCheckIntervalHours,
 		"best_version_cron":                   c.BestVersionCron,
 		"download_monitor_enabled":            c.DownloadMonitorEnabled,
 		"manual_delete_listen":                c.ManualDeleteListen,
@@ -415,7 +415,7 @@ func (c Config) ToMap() map[string]any {
 		"site_total_probe_enabled":            c.SiteTotalProbeEnabled,
 		"paused_probe_reasons":                nonNilStrSlice(c.PausedProbeReasons),
 		"paused_probe_min_pause_days":         c.PausedProbeMinPauseDays,
-		"paused_probe_interval_hours":         strconv.Itoa(c.PausedProbeIntervalHours),
+		"paused_probe_interval_hours":         c.PausedProbeIntervalHours,
 		"best_version_type":                   c.BestVersionType,
 		"best_version_movie_remaining_days":   c.BestVersionMovieRemainingDays,
 		"best_version_tv_remaining_days":      c.BestVersionTVRemainingDays,
@@ -841,7 +841,7 @@ func ParseConfig(base Config, raw map[string]any) (Config, bool) {
 		cfg.CadenceMultiplier = 2.5
 	}
 	cfg.CadenceMinWindowDays = max(1, parseFlexInt(raw, "cadence_min_window_days", cfg.CadenceMinWindowDays))
-	cfg.CadenceMinEpisodes = max(2, parseFlexInt(raw, "cadence_min_episodes", cfg.CadenceMinEpisodes))
+	cfg.CadenceMinEpisodes = max(1, parseFlexInt(raw, "cadence_min_episodes", cfg.CadenceMinEpisodes))
 	cfg.SeasonCooldownDays = max(0, parseFlexInt(raw, "season_cooldown_days", cfg.SeasonCooldownDays))
 	cfg.VerifyEnabled = parseFlexBool(raw, "verify_enabled", cfg.VerifyEnabled)
 	cfg.VerifyIntervalHours = max(1, parseFlexInt(raw, "verify_interval_hours", cfg.VerifyIntervalHours))

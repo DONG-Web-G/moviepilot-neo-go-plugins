@@ -1081,14 +1081,25 @@ func (p *Plugin) handleDownloadStageHistoryCleanup(ctx context.Context, cfg Conf
 		return
 	}
 	var matched []TransferHistoryEntry
+	subYear := extractYearStr(sub.Year)
 	for _, h := range histories {
-		if sub.TMDBID > 0 && h.TMDBID > 0 && h.TMDBID != sub.TMDBID {
-			continue
-		}
 		if normalizeMediaType(h.Type) != mt {
 			continue
 		}
-		if seasonStr != "" && h.Seasons != "" && !strings.EqualFold(strings.TrimSpace(h.Seasons), seasonStr) {
+		if sub.TMDBID > 0 && h.TMDBID > 0 {
+			if h.TMDBID != sub.TMDBID {
+				continue
+			}
+		} else if !strings.EqualFold(strings.TrimSpace(h.Title), strings.TrimSpace(sub.Name)) {
+			// 缺 TMDBID 时至少要标题完全一致，不能用搜索返回的相似标题记录执行不可逆删除。
+			continue
+		}
+		if subYear != "" {
+			if hy := extractYearStr(h.Year); hy != "" && hy != subYear {
+				continue
+			}
+		}
+		if seasonStr != "" && !historySeasonIncludes(h.Seasons, seasonStr) {
 			continue
 		}
 		if len(targetEps) > 0 {

@@ -307,23 +307,51 @@ func (c *MPClient) DeleteSubscribe(ctx context.Context, id int64) error {
 	return nil
 }
 
-func (c *MPClient) ArchiveSubscribeHistory(ctx context.Context, sub *SubscribeRecord) error {
-	h := c.hostClient()
-	if h == nil || sub == nil {
-		return nil
+// buildArchiveSubscribeRequest maps the full subscribe record onto the host
+// AddSubscribeHistory DTO so history keeps identity/scope/progress instead of a minimal shell.
+func buildArchiveSubscribeRequest(sub *SubscribeRecord) pluginsdk.AddSubscribeRequest {
+	if sub == nil {
+		return pluginsdk.AddSubscribeRequest{}
 	}
 	req := pluginsdk.AddSubscribeRequest{
-		Title:    sub.Name,
-		Year:     sub.Year,
-		Type:     sub.Type,
-		DoubanID: sub.DoubanID,
-		Username: sub.Username,
-		Poster:   sub.Poster,
-		Backdrop: sub.Backdrop,
+		Title:        sub.Name,
+		Year:         sub.Year,
+		Type:         sub.Type,
+		Keyword:      sub.Keyword,
+		IMDBID:       sub.IMDBID,
+		DoubanID:     sub.DoubanID,
+		Poster:       sub.Poster,
+		Backdrop:     sub.Backdrop,
+		Description:  sub.Description,
+		Downloader:   sub.Downloader,
+		SavePath:     sub.SavePath,
+		Quality:      sub.Quality,
+		Resolution:   sub.Resolution,
+		Effect:       sub.Effect,
+		Include:      sub.Include,
+		Exclude:      sub.Exclude,
+		CustomWords:  sub.CustomWords,
+		UserNote:     sub.UserNote,
+		Username:     sub.Username,
+		Sites:        sub.Sites,
+		FilterGroups: sub.FilterGroups,
+		SearchIMDBID: sub.SearchIMDBID,
+		ExistOK:      false,
+	}
+	if src, id := subscribeMediaIdentity(sub); src != "" && id != "" {
+		req.MediaSource = src
+		req.MediaID = id
+	}
+	if eg := subscribeEpisodeGroup(sub); eg != "" {
+		req.EpisodeGroup = eg
 	}
 	if sub.TMDBID > 0 {
-		tid := sub.TMDBID
-		req.TMDBID = &tid
+		v := sub.TMDBID
+		req.TMDBID = &v
+	}
+	if sub.BangumiID > 0 {
+		v := sub.BangumiID
+		req.BangumiID = &v
 	}
 	if sub.Season != nil {
 		v := *sub.Season
@@ -333,7 +361,27 @@ func (c *MPClient) ArchiveSubscribeHistory(ctx context.Context, sub *SubscribeRe
 		v := sub.TotalEpisode
 		req.TotalEpisode = &v
 	}
-	return h.AddSubscribeHistory(ctx, req)
+	if sub.StartEpisode > 0 {
+		v := sub.StartEpisode
+		req.StartEpisode = &v
+	}
+	if sub.Vote > 0 {
+		v := sub.Vote
+		req.Vote = &v
+	}
+	if sub.BestVersion {
+		req.BestVersion = 1
+	}
+	req.BestVersionFull = sub.BestVersionFull
+	return req
+}
+
+func (c *MPClient) ArchiveSubscribeHistory(ctx context.Context, sub *SubscribeRecord) error {
+	h := c.hostClient()
+	if h == nil || sub == nil {
+		return nil
+	}
+	return h.AddSubscribeHistory(ctx, buildArchiveSubscribeRequest(sub))
 }
 
 func (c *MPClient) ForceSearchSubscribe(ctx context.Context, id int64) error {
@@ -820,35 +868,52 @@ func (c *MPClient) CheckMediaExists(ctx context.Context, sub *SubscribeRecord) (
 	if len(target) == 0 {
 		return false, nil, nil, nil
 	}
-	existingSet := map[int]bool{}
 	h := c.hostClient()
-	season := subscribeSeasonInt(sub)
-	if h != nil {
-		sn := season
-		if resp, err := h.CheckMediaLibraryExists(ctx, pluginsdk.MediaLibraryExistsRequest{
-			Title:        sub.Name,
-			Year:         extractYearStr(sub.Year),
-			Type:         "电视剧",
-			TMDBID:       sub.TMDBID,
-			Season:       &sn,
-			TotalEpisode: sub.TotalEpisode,
-		}); err == nil && resp != nil {
-			if resp.Complete && len(resp.ExistingEpisodes) == 0 {
-				for _, e := range target {
-					existingSet[e] = true
-				}
-			}
-			for _, e := range resp.ExistingEpisodes {
-				if e > 0 {
-					existingSet[e] = true
-				}
-			}
-		}
+	if h == nil {
+		return false, nil, append([]int(nil), target...), fmt.Errorf("宿主客户端不可用，无法核验媒体库")
 	}
-	// Also union subscription's own completed_episodes
-	for _, e := range sub.CompletedEpisodes {
-		if e > 0 {
+	sn := subscribeSeasonInt(sub)
+	resp, err := h.CheckMediaLibraryExists(ctx, pluginsdk.MediaLibraryExistsRequest{
+		Title:        sub.Name,
+		Year:         extractYearStr(sub.Year),
+		Type:         "电视剧",
+		TMDBID:       sub.TMDBID,
+		Season:       &sn,
+		TotalEpisode: sub.TotalEpisode,
+	})
+	if err != nil {
+		return false, nil, append([]int(nil), target...), err
+	}
+	return mediaLibraryTVResult(resp, target)
+}
+
+// mediaLibraryTVResult 统一处理宿主媒体库核验结果：
+// Verified=false 表示无法确认入库，必须按查询失败处理（上游探测失败按目标集全部缺失），
+// 不能把订阅自身 completed_episodes 当成媒体库事实，避免回填/转全集/完成信号误判。
+func mediaLibraryTVResult(resp *pluginsdk.MediaLibraryExistsResponse, target []int) (bool, []int, []int, error) {
+	if len(target) == 0 {
+		return false, nil, nil, nil
+	}
+	if resp == nil {
+		return false, nil, append([]int(nil), target...), fmt.Errorf("媒体库核验返回为空")
+	}
+	if !resp.Verified {
+		reason := strings.TrimSpace(resp.Reason)
+		if reason == "" {
+			reason = "媒体库未连接且本地快照为空"
+		}
+		return false, nil, append([]int(nil), target...), fmt.Errorf("媒体库核验不可用：%s", reason)
+	}
+	existingSet := map[int]bool{}
+	if resp.Complete {
+		for _, e := range target {
 			existingSet[e] = true
+		}
+	} else {
+		for _, e := range resp.ExistingEpisodes {
+			if e > 0 {
+				existingSet[e] = true
+			}
 		}
 	}
 	var existing, missing []int
@@ -859,7 +924,7 @@ func (c *MPClient) CheckMediaExists(ctx context.Context, sub *SubscribeRecord) (
 			missing = append(missing, e)
 		}
 	}
-	return len(missing) == 0 && len(target) > 0, existing, missing, nil
+	return len(missing) == 0, existing, missing, nil
 }
 
 func (c *MPClient) RecognizeTitle(ctx context.Context, title, subtitle, mediaType string) (*MediaInfo, error) {

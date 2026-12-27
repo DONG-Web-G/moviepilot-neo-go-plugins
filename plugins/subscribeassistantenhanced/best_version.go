@@ -99,6 +99,13 @@ func (p *Plugin) relatedNonPackDownloadHistories(ctx context.Context, sub *Subsc
 			} else if strings.EqualFold(strings.TrimSpace(r.Title), strings.TrimSpace(sub.Name)) {
 				matched = true
 			}
+			if matched {
+				if sy := extractYearStr(sub.Year); sy != "" {
+					if ry := extractYearStr(r.Year); ry != "" && ry != sy {
+						continue
+					}
+				}
+			}
 		}
 		if !matched {
 			continue
@@ -109,7 +116,7 @@ func (p *Plugin) relatedNonPackDownloadHistories(ctx context.Context, sub *Subsc
 			}
 		}
 		if mt == MediaTypeTV {
-			if subSeasonStr != "" && r.Seasons != "" && !strings.EqualFold(strings.TrimSpace(r.Seasons), subSeasonStr) {
+			if subSeasonStr != "" && !historySeasonIncludes(r.Seasons, subSeasonStr) {
 				continue
 			}
 			if epGroup != "" && r.EpisodeGroup != "" && r.EpisodeGroup != epGroup {
@@ -280,6 +287,10 @@ func (p *Plugin) startBestVersionOnComplete(ctx context.Context, cfg Config, sub
 		"best_version":         true,
 		"manual_total_episode": false,
 		"state":                "N",
+	}
+	if src, id := subscribeMediaIdentity(sub); src != "" && id != "" {
+		payload["media_source"] = src
+		payload["media_id"] = id
 	}
 	if mt == MediaTypeTV {
 		payload["best_version_full"] = true

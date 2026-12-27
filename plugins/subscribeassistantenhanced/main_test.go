@@ -102,6 +102,7 @@ func (m *mockHostAPI) UpdateSubscribe(_ context.Context, id int64, patch map[str
 		s.UserNote = v
 	}
 	if v, ok := patch["manual_total_episode"].(bool); ok {
+		s.ManualTotalEpisode = v
 		if s.Note == nil {
 			s.Note = map[string]any{}
 		}

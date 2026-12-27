@@ -360,6 +360,13 @@ func (p *Plugin) runWatchTick(ctx context.Context, cfg Config) {
 			if detail, derr := p.api.GetSubscribe(ctx, id); derr == nil && detail != nil && isTVEpisodeBestVersionSub(detail) {
 				_, _ = p.backfillExistingEpisodes(ctx, detail)
 			}
+		} else if cfg.BestVersionBackfillEnabled && old.BestVersion && s.BestVersion &&
+			isTVEpisodeBestVersionSub(s) && subscribeResetFieldsChanged(old.Sub, s) {
+			// Neo 不暴露 SubscribeModified(scene=reset) 事件，用字段变化近似补偿：重置进度/优先级后
+			// 重新回填已下载/在库集，避免分集洗版重复下载已有集。
+			if detail, derr := p.api.GetSubscribe(ctx, id); derr == nil && detail != nil && isTVEpisodeBestVersionSub(detail) {
+				_, _ = p.backfillExistingEpisodes(ctx, detail)
+			}
 		}
 	}
 
@@ -377,7 +384,7 @@ func (p *Plugin) runWatchTick(ctx context.Context, cfg Config) {
 		for _, oldSub := range disappeared {
 			completed := false
 			for _, h := range allHist {
-				if h != nil && subIdentitySimilar(oldSub, h) {
+				if subscribeCompletedByHistory(oldSub, h) {
 					completed = true
 					break
 				}
@@ -406,10 +413,69 @@ func subIdentitySimilar(a, b *SubscribeRecord) bool {
 	if resolveSubscribeMediaType(a) != resolveSubscribeMediaType(b) {
 		return false
 	}
-	if a.TMDBID > 0 && b.TMDBID > 0 && a.TMDBID == b.TMDBID {
-		return subscribeSeasonInt(a) == subscribeSeasonInt(b)
+	srcA, idA := subscribeMediaIdentity(a)
+	srcB, idB := subscribeMediaIdentity(b)
+	if srcA != "" && srcB != "" && idA != "" && idB != "" {
+		return srcA == srcB && idA == idB && subscribeSeasonInt(a) == subscribeSeasonInt(b)
 	}
 	return strings.EqualFold(strings.TrimSpace(a.Name), strings.TrimSpace(b.Name)) && subscribeSeasonInt(a) == subscribeSeasonInt(b)
+}
+
+// subscribeCompletedByHistory 判断消失的订阅是否确实完成了（而不是完成过同作品旧订阅后被手动删除/重建）。
+// Neo 缺少 subscribe.complete/deleted 事件，只能靠历史记录推断；历史归档时间早于当前订阅创建/更新时间时，
+// 说明匹配到的是上一轮同作品历史，不能登记完成快照或自动创建洗版。
+func subscribeCompletedByHistory(sub, history *SubscribeRecord) bool {
+	if sub == nil || history == nil || !subIdentitySimilar(sub, history) {
+		return false
+	}
+	histDate, ok := parseDateTimeFlex(history.Date)
+	if !ok {
+		return true
+	}
+	for _, raw := range []string{sub.Date, sub.LastUpdate} {
+		subDate, has := parseDateTimeFlex(raw)
+		if has {
+			return !histDate.Before(subDate)
+		}
+	}
+	return true
+}
+
+// subscribeResetFieldsChanged 近似订阅重置事件的字段变化（note/lack/priority），
+// 不含 state 以避免普通暂停/恢复触发回填。
+func subscribeResetFieldsChanged(oldSub, cur *SubscribeRecord) bool {
+	if oldSub == nil || cur == nil {
+		return false
+	}
+	if oldSub.LackEpisode != cur.LackEpisode ||
+		oldSub.CurrentPriority != cur.CurrentPriority ||
+		oldSub.ManualTotalEpisode != cur.ManualTotalEpisode {
+		return true
+	}
+	if len(oldSub.EpisodePriority) != len(cur.EpisodePriority) {
+		return true
+	}
+	for k, v := range oldSub.EpisodePriority {
+		if cv, ok := cur.EpisodePriority[k]; !ok || cv != v {
+			return true
+		}
+	}
+	if len(oldSub.CompletedEpisodes) != len(cur.CompletedEpisodes) {
+		return true
+	}
+	for i := range oldSub.CompletedEpisodes {
+		if oldSub.CompletedEpisodes[i] != cur.CompletedEpisodes[i] {
+			return true
+		}
+	}
+	// note 里的 missing_episodes/existing_rel_paths 等运行态键每轮搜索都会变化，
+	// 只比较与重置/下载事实相关的键，避免每个 watcher tick 都触发回填。
+	for _, k := range []string{"completed_episodes", "manual_total_episode", "user_note"} {
+		if fmt.Sprint(oldSub.Note[k]) != fmt.Sprint(cur.Note[k]) {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *Plugin) syncRecentDownloads(ctx context.Context, cfg Config, activeSubs map[int64]*SubscribeRecord) {
@@ -418,7 +484,7 @@ func (p *Plugin) syncRecentDownloads(ctx context.Context, cfg Config, activeSubs
 	}
 	torrents := p.store.ReadTorrents(ctx)
 	dlSnaps, _ := p.api.ListDownloadersSnapshot(ctx)
-	dlHists, _ := p.api.ListDownloadHistory(ctx, 30)
+	dlHists, _ := p.api.ListDownloadHistory(ctx, 100)
 	histByHash := map[string]DownloadHistoryRow{}
 	for _, r := range dlHists {
 		if nh := strings.ToLower(strings.TrimSpace(r.DownloadHash)); nh != "" {
@@ -478,6 +544,46 @@ func (p *Plugin) syncRecentDownloads(ctx context.Context, cfg Config, activeSubs
 	}
 }
 
+// lookupDownloadHistoryForEvent 按下载哈希（若事件携带）或订阅+标题，从下载历史补齐
+// download.added 缺失的集数、描述与站点上下文。带 hash 但未命中时不回退，避免拿同标题旧记录污染本轮。
+func (p *Plugin) lookupDownloadHistoryForEvent(ctx context.Context, subID int64, hash, title string) *DownloadHistoryRow {
+	if p == nil || p.api == nil {
+		return nil
+	}
+	rows, err := p.api.ListDownloadHistory(ctx, 100)
+	if err != nil || len(rows) == 0 {
+		return nil
+	}
+	normHash := strings.ToLower(strings.TrimSpace(hash))
+	if normHash != "" {
+		for i := range rows {
+			if strings.EqualFold(strings.TrimSpace(rows[i].DownloadHash), normHash) {
+				cp := rows[i]
+				return &cp
+			}
+		}
+		return nil
+	}
+	normTitle := strings.TrimSpace(title)
+	for i := range rows {
+		r := rows[i]
+		if subID > 0 && r.SubscribeID > 0 && r.SubscribeID != subID {
+			continue
+		}
+		if normTitle != "" {
+			if !strings.EqualFold(strings.TrimSpace(r.TorrentName), normTitle) &&
+				!strings.EqualFold(strings.TrimSpace(r.Title), normTitle) {
+				continue
+			}
+		} else if subID <= 0 || r.SubscribeID != subID {
+			continue
+		}
+		cp := r
+		return &cp
+	}
+	return nil
+}
+
 // ==================== Events & Remote Commands ====================
 
 // payloadText returns the first non-empty string value for the given payload keys.
@@ -521,15 +627,32 @@ func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 			defer cancel()
 			if subID > 0 {
 				if sub, err := p.api.GetSubscribe(bgCtx, subID); err == nil && sub != nil {
+					regTitle, regDesc, regSite := title, desc, siteName
 					eps := evEps
+					// Neo download.added DTO 不含 episodes/description/site（issue #393），
+					// 下载历史已落库时按 hash（无 hash 时按订阅+标题）补齐，避免清理覆盖校验与登记丢集数。
+					if hist := p.lookupDownloadHistoryForEvent(bgCtx, sub.ID, hash, regTitle); hist != nil {
+						if len(eps) == 0 {
+							eps = parseHistoryEpisodes(hist.Episodes)
+						}
+						if regDesc == "" {
+							regDesc = hist.TorrentDesc
+						}
+						if regSite == "" {
+							regSite = hist.TorrentSite
+						}
+						if regTitle == "" {
+							regTitle = firstNonEmpty(hist.TorrentName, hist.Title)
+						}
+					}
 					if len(eps) == 0 {
-						eps = parseTitleEpisodes(title)
+						eps = parseTitleEpisodes(regTitle + " " + regDesc)
 					}
 					if cfg.PendingDownloadEnabled || cfg.DownloadMonitorEnabled {
-						p.registerDownloadAdded(bgCtx, cfg, sub, hash, dlName, title, desc, enclosure, pageURL, siteName, eps)
+						p.registerDownloadAdded(bgCtx, cfg, sub, hash, dlName, regTitle, regDesc, enclosure, pageURL, regSite, eps)
 					}
 					p.handleDownloadAddedResume(bgCtx, cfg, sub)
-					p.handleDownloadStageHistoryCleanup(bgCtx, cfg, sub, title, eps)
+					p.handleDownloadStageHistoryCleanup(bgCtx, cfg, sub, regTitle, eps)
 					if task, ok := p.store.ReadTorrents(bgCtx)[hash]; ok && !task.PostCheckEvaluated {
 						p.postCheckNewDownload(bgCtx, cfg, sub, task)
 					}
@@ -578,6 +701,11 @@ func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 		if dlHash == "<nil>" {
 			dlHash = ""
 		}
+		mode := strings.ToLower(strings.TrimSpace(fmt.Sprint(ev.Payload["mode"])))
+		if mode == "<nil>" {
+			mode = ""
+		}
+		eventSubID := toInt64Any(ev.Payload["subscribe_id"])
 		eventEps := coerceIntSlice(ev.Payload["episodes"])
 		if len(eventEps) == 0 && epPtr != nil {
 			eventEps = []int{*epPtr}
@@ -591,15 +719,17 @@ func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 			// Stage 2 cleanup of old library dest files
 			p.handleTransferStageHistoryCleanup(bgCtx, cfg, tmdbID, mediaType, seasonPtr, epPtr, destPath)
 
-			// Clear download_pending & check airing_gap / episode_to_full
-			var subID int64
+			// Clear download_pending & check airing_gap / episode_to_full.
+			// Neo PR #406 已在 transfer.complete DTO 补齐 subscribe_id/download_hash/episodes/mode，
+			// 优先直接使用权威 subscribe_id，缺失时才回退本地任务记录与唯一 TMDB 匹配。
+			subID := eventSubID
 			if dlHash != "" {
-				if tt, ok := p.store.ReadTorrents(bgCtx)[dlHash]; ok {
+				if tt, ok := p.store.ReadTorrents(bgCtx)[dlHash]; ok && subID <= 0 {
 					subID = tt.SubscribeID
 				}
-				if subID > 0 {
-					p.clearDownloadPendingHash(bgCtx, cfg, subID, dlHash)
-				}
+			}
+			if subID > 0 && dlHash != "" {
+				p.clearDownloadPendingHash(bgCtx, cfg, subID, dlHash)
 			}
 			if subID <= 0 && tmdbID > 0 {
 				// 仅在订阅归属唯一时兜底，避免同 TMDB/季多订阅时误触他人待定与转全集。
@@ -615,9 +745,14 @@ func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 					}
 				}
 			}
+			if dlHash != "" && mode == "move" {
+				// 移动模式下下载源已转走，与上游 TransferComplete 一致：只同步清理插件任务记录，
+				// 不调用下载器删除 API，也不影响整理完成后的订阅状态复核。
+				p.cleanLocalTorrentTask(bgCtx, cfg, subID, dlHash)
+			}
 			if subID > 0 {
 				if dlHash == "" && len(eventEps) > 0 {
-					// Neo transfer.complete DTO 暂不携带 download_hash，按整理集数清理同订阅下载待定。
+					// 兼容旧 Neo 版本（DTO 缺 download_hash）按整理集数清理同订阅下载待定。
 					p.clearDownloadPendingByEpisodes(bgCtx, cfg, subID, eventEps)
 				}
 				p.handleLibraryUpdated(bgCtx, cfg, subID)

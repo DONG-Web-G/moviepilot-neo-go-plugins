@@ -127,8 +127,12 @@ func (p *Plugin) applyMPGoPendingProtection(ctx context.Context, cfg Config, sub
 	if sub.Note == nil {
 		sub.Note = map[string]any{}
 	}
-	if _, ok := patch["manual_total_episode"]; ok {
-		sub.Note["manual_total_episode"] = true
+	if v, ok := patch["manual_total_episode"].(bool); ok {
+		sub.ManualTotalEpisode = v
+		if sub.Note == nil {
+			sub.Note = map[string]any{}
+		}
+		sub.Note["manual_total_episode"] = v
 	}
 	return lockedTotal, true, nil
 }
@@ -185,8 +189,11 @@ func (p *Plugin) releaseMPGoPendingProtection(ctx context.Context, cfg Config, s
 	if un, ok := patch["user_note"].(string); ok {
 		sub.UserNote = un
 	}
-	if _, ok := patch["manual_total_episode"]; ok && sub.Note != nil {
-		sub.Note["manual_total_episode"] = false
+	if v, ok := patch["manual_total_episode"].(bool); ok {
+		sub.ManualTotalEpisode = v
+		if sub.Note != nil {
+			sub.Note["manual_total_episode"] = v
+		}
 	}
 	_ = p.api.RecomputeSubscribeProgress(ctx, sub.ID)
 	return true, nil
@@ -1733,21 +1740,34 @@ func (p *Plugin) findLastDownloadDate(ctx context.Context, sub *SubscribeRecord)
 	if mt == MediaTypeTV && sub.Season != nil {
 		seasonStr = fmt.Sprintf("S%02d", *sub.Season)
 	}
+	subYear := extractYearStr(sub.Year)
 	var latest *time.Time
 	for _, r := range rows {
 		if normalizeMediaType(r.Type) != mt {
 			continue
 		}
 		matched := false
-		if sub.TMDBID > 0 && r.TMDBID == sub.TMDBID {
-			matched = true
-		} else if strings.EqualFold(strings.TrimSpace(r.Title), strings.TrimSpace(sub.Name)) {
-			matched = true
+		authoritative := false
+		if r.SubscribeID > 0 {
+			authoritative = true
+			matched = r.SubscribeID == sub.ID
+		}
+		if !authoritative {
+			if sub.TMDBID > 0 && r.TMDBID > 0 {
+				matched = r.TMDBID == sub.TMDBID
+			} else {
+				matched = strings.EqualFold(strings.TrimSpace(r.Title), strings.TrimSpace(sub.Name))
+			}
+			if matched && subYear != "" {
+				if ry := extractYearStr(r.Year); ry != "" && ry != subYear {
+					matched = false
+				}
+			}
 		}
 		if !matched {
 			continue
 		}
-		if seasonStr != "" && r.Seasons != "" && !strings.EqualFold(strings.TrimSpace(r.Seasons), seasonStr) {
+		if mt == MediaTypeTV && seasonStr != "" && !historySeasonIncludes(r.Seasons, seasonStr) {
 			continue
 		}
 		if dt, ok := parseDateTimeFlex(r.Date); ok {

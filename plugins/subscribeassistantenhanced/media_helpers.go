@@ -60,6 +60,13 @@ func subscribeMediaIdentity(sub *SubscribeRecord) (source string, id string) {
 	if sub == nil {
 		return "", ""
 	}
+	// V3 规范媒体身份优先；主程序对 TMDB/豆瓣/Bangumi 订阅会同步回填，
+	// 非标准来源（如 imdb/custom）只能依赖显式 media_source/media_id，不能按外部 ID 猜测。
+	if src := strings.TrimSpace(sub.MediaSource); src != "" {
+		if mid := strings.TrimSpace(sub.MediaID); mid != "" {
+			return src, mid
+		}
+	}
 	if sub.TMDBID > 0 {
 		return "themoviedb", strconv.Itoa(sub.TMDBID)
 	}
@@ -129,7 +136,13 @@ func makeSubscribeIdentity(sub *SubscribeRecord) SubscribeIdentity {
 }
 
 func isManualTotalEpisode(sub *SubscribeRecord) bool {
-	if sub == nil || sub.Note == nil {
+	if sub == nil {
+		return false
+	}
+	if sub.ManualTotalEpisode {
+		return true
+	}
+	if sub.Note == nil {
 		return false
 	}
 	v, ok := sub.Note["manual_total_episode"]
@@ -430,6 +443,42 @@ func pendingSubscriptionEpisodes(sub *SubscribeRecord) []int {
 		}
 	}
 	return pending
+}
+
+// normalizeSeasonToken 将 S1/S01/season 1/1 统一为 Sxx，便于下载/整理历史季号匹配。
+func normalizeSeasonToken(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	low := strings.ToLower(s)
+	low = strings.TrimPrefix(low, "season")
+	low = strings.TrimPrefix(low, "s")
+	low = strings.TrimSpace(strings.TrimLeft(low, " -_"))
+	n, err := strconv.Atoi(low)
+	if err != nil || n < 0 {
+		return ""
+	}
+	return fmt.Sprintf("S%02d", n)
+}
+
+// historySeasonIncludes 判断历史记录的季号文本是否包含目标季；空值表示未知，按匹配处理。
+func historySeasonIncludes(raw, want string) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return true
+	}
+	wantNorm := normalizeSeasonToken(want)
+	if wantNorm == "" {
+		return strings.EqualFold(raw, strings.TrimSpace(want))
+	}
+	replacer := strings.NewReplacer("，", ",", ";", ",", "|", ",", "/", ",")
+	for _, part := range strings.Split(replacer.Replace(raw), ",") {
+		if normalizeSeasonToken(part) == wantNorm {
+			return true
+		}
+	}
+	return false
 }
 
 func sameOptionalSeason(epSeason int, hasEpSeason bool, subSeason *int, episodeGroup string) bool {

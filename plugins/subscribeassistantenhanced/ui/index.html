@@ -643,10 +643,17 @@ button,input,select,textarea{font-family:inherit}
     var unit=document.createElement('span'); unit.className='unit'; unit.textContent=r.unit || '';
     var dec = r.decimals || 0;
     function parse(v){ var n=parseFloat(v); return isFinite(n) ? n : 0; }
+    function parseInput(v, current){
+      if (v === null || v === undefined) return current;
+      var s = String(v).trim();
+      if (!s) return current;
+      var n = Number(s);
+      return isFinite(n) ? n : current;
+    }
     function clamp(v){ if (r.min !== undefined && v < r.min) v = r.min; if (r.max !== undefined && v > r.max) v = r.max; return v; }
     function fmt(v){ return dec > 0 ? String(Math.round(v*Math.pow(10,dec))/Math.pow(10,dec)) : String(Math.round(v)); }
-    function set(v){ v=clamp(parse(v)); cfg[r.k]=v; input.value=fmt(v); }
-    set(parse(cfg[r.k]));
+    function set(v){ var cur = parse(cfg[r.k]); var n = parseInput(v, cur); v=clamp(n); cfg[r.k]=v; input.value=fmt(v); }
+    set(cfg[r.k]);
     minus.addEventListener('click', function(){ set(parse(cfg[r.k]) - (r.step || 1)); });
     plus.addEventListener('click', function(){ set(parse(cfg[r.k]) + (r.step || 1)); });
     input.addEventListener('change', function(){ set(input.value); });
@@ -766,7 +773,11 @@ button,input,select,textarea{font-family:inherit}
   });
   document.getElementById('btn-run').addEventListener('click', function(){
     var btn=this; btn.disabled=true; var sp=btn.querySelector('span'); var old=sp.textContent; sp.textContent='运行中…';
-    api('/run','POST', {}, 600000).then(function(r){
+    // 对齐上游 runOnce：先保存当前草稿配置（一次性动作交由本次运行完成，不同时触发重置），再立即执行巡检。
+    cfg.onlyonce=false; cfg.reset_task=false;
+    api('/config','POST', cfg, 60000).then(function(){
+      return api('/run','POST', {}, 600000);
+    }).then(function(r){
       toast((r && r.message) || (r && r.data && r.data.message) || '执行完成', false);
       return load();
     }).catch(function(e){ toast('运行失败：' + e.message, true); }).finally(function(){ btn.disabled=false; sp.textContent=old; });
