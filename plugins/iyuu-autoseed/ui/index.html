@@ -516,7 +516,7 @@ tbody tr:hover td { background: var(--hover); }
     var el;
     if (f.type === 'textarea') {
       el = document.createElement('textarea');
-      el.rows = f.key === 'site_rate_limit' ? 1 : 4;
+      el.rows = f.key === 'site_rate_limit' ? 3 : 4;
       el.id = 'f_' + f.key;
       var raw = cfgVal(f);
       el.value = Array.isArray(raw) ? raw.join('\n') : String(raw);

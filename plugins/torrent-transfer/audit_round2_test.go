@@ -92,6 +92,51 @@ func TestPanelStateHidesLegacyPasswordsAndHasVersion(t *testing.T) {
 	}
 }
 
+func TestPathMappingFieldsUseTextarea(t *testing.T) {
+	p := NewPlugin()
+	st := p.buildPanelState(context.Background())
+	want := map[string]bool{"frompath": true, "topath": true, "nopaths": true}
+	for _, f := range st.Fields {
+		if want[f.Key] {
+			if f.Type != "textarea" {
+				t.Errorf("field %s type=%q, want textarea (multi-line mappings/nopaths)", f.Key, f.Type)
+			}
+			delete(want, f.Key)
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing fields: %v", want)
+	}
+}
+
+func TestCronCanBeExplicitlyCleared(t *testing.T) {
+	p := NewPlugin()
+	p.applyConfigMap(map[string]any{"enabled": true})
+	if p.cfg.Cron == "" {
+		t.Fatal("absent cron key must preserve existing value")
+	}
+	p.applyConfigMap(map[string]any{"cron": ""})
+	if p.cfg.Cron != "" {
+		t.Fatalf("explicit empty cron should disable schedule, got %q", p.cfg.Cron)
+	}
+	if jobs := p.cronJobsLocked(); len(jobs) != 0 {
+		t.Fatalf("empty cron should produce no cron jobs, got %#v", jobs)
+	}
+}
+
+func TestTorrentMissingMessageDetection(t *testing.T) {
+	for _, msg := range []string{"下载任务不存在: abc", "torrent not found", "未找到种子", "No such torrent"} {
+		if !isTorrentMissingMessage(msg) {
+			t.Errorf("expected missing message: %q", msg)
+		}
+	}
+	for _, msg := range []string{"权限不足", "宿主未删除种子", "connection reset"} {
+		if isTorrentMissingMessage(msg) {
+			t.Errorf("unexpected missing classification: %q", msg)
+		}
+	}
+}
+
 func TestUnknownActionReturnsFailure(t *testing.T) {
 	p := NewPlugin()
 	resp := p.HandleAction(context.Background(), &pluginsdk.ActionRequest{Action: "/does-not-exist", Method: http.MethodPost})

@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	pluginVersion     = "1.0.17"
+	pluginVersion     = "1.0.18"
 	kvHistoryKey      = "history"
 	kvPendingRemovals = "pending_removals"
 	maxHistory        = 350
@@ -149,8 +149,9 @@ func (p *Plugin) applyConfigMap(m map[string]any) {
 	p.cfg.OnlyOnce = webui.AsBool(m, "onlyonce", p.cfg.OnlyOnce)
 	p.cfg.FromDownloader = strings.TrimSpace(webui.AsString(m, "from_downloader", p.cfg.FromDownloader))
 	p.cfg.ToDownloader = strings.TrimSpace(webui.AsString(m, "to_downloader", p.cfg.ToDownloader))
-	if c := strings.TrimSpace(webui.AsString(m, "cron", "")); c != "" {
-		p.cfg.Cron = c
+	if _, ok := m["cron"]; ok {
+		// 显式清空执行周期允许关闭定时任务（cronJobsLocked 在 Cron 为空时返回 nil）。
+		p.cfg.Cron = strings.TrimSpace(webui.AsString(m, "cron", ""))
 	}
 	if v := strings.TrimSpace(webui.AsString(m, "from_type", "")); v != "" {
 		p.cfg.FromType = v
@@ -519,10 +520,10 @@ func (p *Plugin) buildPanelState(ctx context.Context) webui.PanelState {
 			{Key: "includelabels", Label: "转移种子标签", Type: "text", Default: ""},
 			{Key: "from_downloader", Label: "源下载器", Type: "select", Default: "", Options: opts},
 			{Key: "fromtorrentpath", Label: "源下载器种子文件路径", Type: "text", Default: "/BT_backup"},
-			{Key: "frompath", Label: "源数据文件根路径", Type: "text"},
+			{Key: "frompath", Label: "源数据文件根路径（每行一个目录）", Type: "textarea", Placeholder: "每行一个源目录，与目标目录逐行对应"},
 			{Key: "to_downloader", Label: "目的下载器", Type: "select", Default: "", Options: opts},
-			{Key: "topath", Label: "目的数据文件根路径", Type: "text"},
-			{Key: "nopaths", Label: "不转移数据文件目录", Type: "text", Full: true},
+			{Key: "topath", Label: "目的数据文件根路径（每行一个目录）", Type: "textarea", Placeholder: "每行一个目标目录，与源目录逐行对应"},
+			{Key: "nopaths", Label: "不转移数据文件目录（每行一个）", Type: "textarea", Full: true, Placeholder: "每行一个不转移目录"},
 			{Key: "autostart", Label: "校验完成后自动开始", Type: "boolean", Default: false},
 			{Key: "skipverify", Label: "跳过校验(仅QB有效)", Type: "boolean", Default: false},
 			{Key: "deletesource", Label: "删除源种子", Type: "boolean", Default: false},
@@ -693,7 +694,7 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 					detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "♻️ 去重删源", "目标下载器已存在且完整"})
 				} else {
 					failed++
-					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "去重删源失败", Detail: derr.Error()})
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "去重删源失败", Detail: redactErrorText(derr.Error())})
 				}
 			} else if !target.readyToSeed() {
 				// V3 skip_duplicate: incomplete target is skipped as waiting_target/target_error, not a hard failure.
@@ -940,6 +941,14 @@ func torrentsFromSnapshot(snap pluginsdk.DownloaderSnapshot) []downloader.Torren
 	return out
 }
 
+// isTorrentMissingMessage 判断宿主删种失败原因是否为“源任务已不存在”。
+// 源任务已经被用户手动删除时，待删源记录应按完成处理而不是永久保留重试。
+func isTorrentMissingMessage(msg string) bool {
+	m := strings.ToLower(strings.TrimSpace(msg))
+	return strings.Contains(m, "不存在") || strings.Contains(m, "未找到") ||
+		strings.Contains(m, "not found") || strings.Contains(m, "no such")
+}
+
 func (p *Plugin) deleteSourceOrHost(ctx context.Context, host *pluginsdk.HostClient, cfg Config, fallback interface {
 	DeleteTorrents(context.Context, []string, bool) error
 }, hash string) error {
@@ -951,6 +960,10 @@ func (p *Plugin) deleteSourceOrHost(ctx context.Context, host *pluginsdk.HostCli
 		if !ok {
 			if msg == "" {
 				msg = "宿主未删除种子"
+			}
+			if isTorrentMissingMessage(msg) {
+				// 幂等：源任务已不存在视为删源目标已达成。
+				return nil
 			}
 			return errors.New(msg)
 		}
@@ -1203,6 +1216,7 @@ func (p *Plugin) reconcilePendingRemovals(ctx context.Context, host *pluginsdk.H
 			}
 		}
 		var derr error
+		sourceAlreadyGone := false
 		if host != nil && source != "" {
 			okDel, msg, err := host.DeleteTorrent(ctx, pluginsdk.DeleteTorrentRequest{Downloader: source, Hash: pr.Hash, DeleteFiles: false})
 			if err != nil {
@@ -1211,7 +1225,12 @@ func (p *Plugin) reconcilePendingRemovals(ctx context.Context, host *pluginsdk.H
 				if msg == "" {
 					msg = "宿主未删除种子"
 				}
-				derr = errors.New(msg)
+				if isTorrentMissingMessage(msg) {
+					// 源任务已被手动删除：删除目标已达成，清掉待删记录，避免永久残留重试。
+					sourceAlreadyGone = true
+				} else {
+					derr = errors.New(msg)
+				}
 			}
 		} else if fallback != nil {
 			derr = fallback.DeleteTorrents(ctx, []string{pr.Hash}, false)
@@ -1225,7 +1244,13 @@ func (p *Plugin) reconcilePendingRemovals(ctx context.Context, host *pluginsdk.H
 		p.removePendingRemoval(ctx, key)
 		removed++
 		removedHashes[hashKey] = true
-		p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: pr.Name, Hash: pr.Hash, Status: "校验完成删除源", Detail: "目标下载器校验通过并开始做种，已删除源任务（保留数据文件）"})
+		detail := "目标下载器校验通过并开始做种，已删除源任务（保留数据文件）"
+		status := "校验完成删除源"
+		if sourceAlreadyGone {
+			detail = "目标下载器校验通过，源任务已不存在，已清理待删记录"
+			status = "校验完成清理待删源"
+		}
+		p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: pr.Name, Hash: pr.Hash, Status: status, Detail: detail})
 	}
 	return removed, removedHashes
 }

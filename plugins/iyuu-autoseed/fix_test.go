@@ -127,6 +127,17 @@ func TestTruncateForLog(t *testing.T) {
 	if got := truncateForLog("short", 10); got != "short" {
 		t.Errorf("got %q", got)
 	}
+	got := truncateForLog(`Get "https://pt.example/download.php?id=1&passkey=SECRET123": timeout`, 120)
+	if strings.Contains(got, "SECRET123") || strings.Contains(got, "pt.example") {
+		t.Errorf("URL/passkey leaked in log text: %q", got)
+	}
+	if !strings.Contains(got, "[url]") {
+		t.Errorf("expected redacted URL marker, got %q", got)
+	}
+	got2 := redactLogSecrets("token=abc123&x=1")
+	if strings.Contains(got2, "abc123") {
+		t.Errorf("query secret leaked: %q", got2)
+	}
 }
 
 func TestPathWithin(t *testing.T) {
@@ -156,6 +167,12 @@ func TestHTTPSParam(t *testing.T) {
 	}
 	if got := applyHTTPSParam("https://hdsky.me/download.php?id=1"); got != "https://hdsky.me/download.php?id=1" {
 		t.Errorf("hdsky should not get https=1: got %q", got)
+	}
+	if got := applyHTTPSParam("https://a.com/download.php?id=1&https=1"); got != "https://a.com/download.php?id=1&https=1" {
+		t.Errorf("already https=1 must stay unchanged: got %q", got)
+	}
+	if got := applyHTTPSParam("https://a.com/download.php?id=1&https=0"); got != "https://a.com/download.php?id=1&https=1" {
+		t.Errorf("https=0 should be replaced: got %q", got)
 	}
 }
 

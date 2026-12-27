@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	pluginVersion = "1.0.20"
+	pluginVersion = "1.0.21"
 	iyuuBaseURL   = "https://2025.iyuu.cn"
 	iyuuVersion   = "8.2.0"
 	kvHistoryKey  = "history"
@@ -813,8 +813,22 @@ func iyuuReq(ctx context.Context, cli *http.Client, token, method, path string, 
 	return nil
 }
 
+var (
+	reLogURL         = regexp.MustCompile(`https?://[^\s"'<>]+`)
+	reLogSecretParam = regexp.MustCompile(`(?i)\b(passkey|authkey|rsskey|token|apikey|api_key|password)=([^&\s"'<>]+)`)
+)
+
+// redactLogSecrets 脱敏错误文本中的完整 URL 与常见凭据查询参数，避免下载 URL 的 passkey/token
+// 通过历史记录、状态或错误信息泄露。
+func redactLogSecrets(s string) string {
+	s = reLogURL.ReplaceAllString(s, "[url]")
+	s = reLogSecretParam.ReplaceAllString(s, "$1=***")
+	return s
+}
+
 // truncateForLog 截断字符串用于日志/错误信息（按 rune 安全截断）。
 func truncateForLog(s string, maxRunes int) string {
+	s = redactLogSecrets(s)
 	if maxRunes <= 0 {
 		return s
 	}
@@ -1681,6 +1695,13 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 		}
 	}
 	rateRun := map[string]int{} // 本轮各站点已取种次数
+	// 限频计数在每次取种前就扣减；无论本轮正常结束、取消还是中途报错都必须落盘，
+	// 否则中断的运行会丢掉已消耗的每日额度（defer 使用不可取消上下文）。
+	if len(rateRules) > 0 && host != nil {
+		defer func() {
+			_ = host.KVSet(context.WithoutCancel(ctx), kvRateKey, rateTimes)
+		}()
+	}
 	const batchSize = 200
 
 	// 对齐 V3：sid_sha1 过期（站点哈希值 require）时重新上报站点并重试一次。
@@ -2209,9 +2230,6 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 			Text:  sb.String(),
 		})
 	}
-	if len(rateRules) > 0 && host != nil {
-		_ = host.KVSet(context.WithoutCancel(ctx), kvRateKey, rateTimes)
-	}
 	return msg, nil
 }
 
@@ -2670,6 +2688,15 @@ func pathWithin(savePath, nopath string) bool {
 func applyHTTPSParam(torrentURL string) string {
 	if strings.Contains(torrentURL, "hdsky.me") {
 		return torrentURL
+	}
+	low := strings.ToLower(torrentURL)
+	// 幂等：已带 https=1 的链接不能重复追加；已有 https=0 时替换为 https=1。
+	if strings.Contains(low, "https=1") {
+		return torrentURL
+	}
+	if strings.Contains(low, "https=0") {
+		re := regexp.MustCompile(`(?i)([?&])https=0\b`)
+		return re.ReplaceAllString(torrentURL, "${1}https=1")
 	}
 	if strings.Contains(torrentURL, "?") {
 		return torrentURL + "&https=1"
