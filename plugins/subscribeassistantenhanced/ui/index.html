@@ -301,7 +301,7 @@ button,input,select,textarea{font-family:inherit}
   'use strict';
   var pending = new Map(), seq = 1;
   var state = null, cfg = {}, activeTab = 'global';
-  var editKey = null, confirmCb = null;
+  var editKey = null, confirmCb = null, opsBusy = false;
 
   function callBridge(method, payload, timeoutMs){
     var limit = typeof timeoutMs === 'number' ? timeoutMs : 60000;
@@ -547,6 +547,11 @@ button,input,select,textarea{font-family:inherit}
 
   var OPS_ACTIONS = [
     {label:'立即全量巡检', path:'/run', timeout:600000, desc:'依次执行元数据、下载、洗版、自动纠错与通用巡检。'},
+    {label:'元数据检查', path:'/meta-check', timeout:180000, desc:'仅执行订阅元数据、待定与自动暂停状态复核。'},
+    {label:'下载检查', path:'/download-check', timeout:180000, desc:'仅检查下载进度、超时、Tracker 关键字与手动删种。'},
+    {label:'洗版检查', path:'/best-version-check', timeout:180000, desc:'仅执行洗版时限巡检与分集转全集转换。'},
+    {label:'自动纠错', path:'/verify-check', timeout:180000, desc:'仅复核完成快照并重建出现新增集的订阅。'},
+    {label:'通用巡检', path:'/common-check', timeout:300000, desc:'仅执行待定释放、一致性对账、无下载处理、补搜排程与清理。'},
     {label:'存量洗版回填', path:'/backfill', timeout:300000, desc:'扫描全部活跃分集洗版订阅，将媒体库已有集回填为顶档（100）。'},
     {label:'释放全部待定', path:'/reset-pending', timeout:180000, desc:'恢复插件持有待定剧集的真实总集数，并移除备注 [待定] 标记。',
       confirm:['确认释放全部待定保护？','将恢复所有插件持有待定剧集的真实总集数并清除 [待定] 标记。']},
@@ -760,15 +765,21 @@ button,input,select,textarea{font-family:inherit}
       renderSide();
     }).catch(function(e){ toast('刷新状态失败：' + e.message, true); });
   }
+  function setOpsBusy(busy){
+    opsBusy = busy;
+    document.querySelectorAll('.op-card .btn').forEach(function(x){ x.disabled = busy; });
+  }
   function runOpsAction(act, btn){
+    if (opsBusy) { toast('已有运维动作执行中，请稍候', true); return; }
     var old = btn.textContent;
-    btn.disabled = true; btn.textContent = '执行中…';
+    setOpsBusy(true);
+    btn.textContent = '执行中…';
     api(act.path, 'POST', {}, act.timeout || 120000).then(function(r){
       var msg = (r && r.message) || (r && r.data && r.data.message) || (act.label + '完成');
       toast(msg, false);
       return refreshOpsState();
-    }).catch(function(e){ toast(act.label + '失败：' + e.message, true); })
-      .finally(function(){ btn.disabled = false; btn.textContent = old; });
+    }).catch(function(e){ toast(act.label + '失败：' + e.message, true); return refreshOpsState(); })
+      .finally(function(){ setOpsBusy(false); btn.textContent = old; });
   }
   function addSpan(row, cls, text){
     var s = document.createElement('span'); s.className = cls; s.textContent = text; row.appendChild(s); return s;
@@ -935,7 +946,7 @@ button,input,select,textarea{font-family:inherit}
     }).then(function(r){
       toast((r && r.message) || (r && r.data && r.data.message) || '执行完成', false);
       return load();
-    }).catch(function(e){ toast('运行失败：' + e.message, true); }).finally(function(){ btn.disabled=false; sp.textContent=old; });
+    }).catch(function(e){ toast('运行失败：' + e.message, true); return load(); }).finally(function(){ btn.disabled=false; sp.textContent=old; });
   });
   document.getElementById('btn-close').addEventListener('click', function(){
     callBridge('navigate', {to:'/plugins'}, 3000).catch(function(){ try { window.history.back(); } catch(e){} });

@@ -193,70 +193,95 @@ func (c *MPClient) ListAllSubscribes(ctx context.Context) ([]*SubscribeRecord, e
 	}
 	out := make([]*SubscribeRecord, 0, len(items))
 	for _, it := range items {
-		rec := &SubscribeRecord{
-			ID:                           it.ID,
-			Name:                         it.Name,
-			Year:                         it.Year,
-			Type:                         it.Type,
-			TMDBID:                       it.TMDBID,
-			DoubanID:                     it.DoubanID,
-			BangumiID:                    it.BangumiID,
-			State:                        it.State,
-			Username:                     it.Username,
-			Vote:                         it.Vote,
-			BestVersion:                  it.BestVersion,
-			BestVersionFull:              it.BestVersionFull,
-			BestVersionSatisfied:         it.BestVersionSatisfied,
-			BestVersionSatisfiedEpisodes: append([]int(nil), it.BestVersionSatisfiedEpisodes...),
-			HoldForBestVersion:           it.HoldForBestVersion,
-			ReplaceOldOnUpgrade:          it.ReplaceOldOnUpgrade,
-			CompletedEpisodes:            append([]int(nil), it.CompletedEpisodes...),
-			UserNote:                     it.UserNote,
-			Poster:                       it.Poster,
-			Date:                         it.Date,
-			LastUpdate:                   it.LastUpdate,
-		}
-		if strings.TrimSpace(it.EpisodeGroup) != "" {
-			eg := strings.TrimSpace(it.EpisodeGroup)
-			rec.EpisodeGroup = &eg
-		}
-		if it.Season != nil {
-			v := *it.Season
-			rec.Season = &v
-		}
-		if it.TotalEpisode != nil {
-			rec.TotalEpisode = *it.TotalEpisode
-		}
-		if it.StartEpisode != nil {
-			rec.StartEpisode = *it.StartEpisode
-		}
-		if it.LackEpisode != nil {
-			rec.LackEpisode = *it.LackEpisode
-		}
-		out = append(out, rec)
+		out = append(out, subscribeRecordFromHostItem(it))
 	}
 	return out, nil
 }
 
+// subscribeRecordFromHostItem 将宿主 SDK 的 SubscribeItem 映射为插件内部订阅记录。
+func subscribeRecordFromHostItem(it pluginsdk.SubscribeItem) *SubscribeRecord {
+	rec := &SubscribeRecord{
+		ID:                           it.ID,
+		Name:                         it.Name,
+		Year:                         it.Year,
+		Type:                         it.Type,
+		TMDBID:                       it.TMDBID,
+		DoubanID:                     it.DoubanID,
+		BangumiID:                    it.BangumiID,
+		State:                        it.State,
+		Username:                     it.Username,
+		Vote:                         it.Vote,
+		BestVersion:                  it.BestVersion,
+		BestVersionFull:              it.BestVersionFull,
+		BestVersionSatisfied:         it.BestVersionSatisfied,
+		BestVersionSatisfiedEpisodes: append([]int(nil), it.BestVersionSatisfiedEpisodes...),
+		HoldForBestVersion:           it.HoldForBestVersion,
+		ReplaceOldOnUpgrade:          it.ReplaceOldOnUpgrade,
+		CompletedEpisodes:            append([]int(nil), it.CompletedEpisodes...),
+		UserNote:                     it.UserNote,
+		Poster:                       it.Poster,
+		Date:                         it.Date,
+		LastUpdate:                   it.LastUpdate,
+	}
+	if strings.TrimSpace(it.EpisodeGroup) != "" {
+		eg := strings.TrimSpace(it.EpisodeGroup)
+		rec.EpisodeGroup = &eg
+	}
+	if it.Season != nil {
+		v := *it.Season
+		rec.Season = &v
+	}
+	if it.TotalEpisode != nil {
+		rec.TotalEpisode = *it.TotalEpisode
+	}
+	if it.StartEpisode != nil {
+		rec.StartEpisode = *it.StartEpisode
+	}
+	if it.LackEpisode != nil {
+		rec.LackEpisode = *it.LackEpisode
+	}
+	return rec
+}
+
 func (c *MPClient) GetSubscribe(ctx context.Context, id int64) (*SubscribeRecord, error) {
+	if id <= 0 {
+		return nil, nil
+	}
 	raw, code, err := c.doMP(ctx, http.MethodGet, fmt.Sprintf("/api/v1/subscribe/%d", id), nil)
+	if err == nil && code == http.StatusNotFound {
+		return nil, nil
+	}
+	if err == nil && code >= 200 && code < 300 {
+		var rec SubscribeRecord
+		if uerr := json.Unmarshal(raw, &rec); uerr == nil && rec.ID != 0 {
+			return &rec, nil
+		}
+		// 兼容 {"success":true,"data":{...}} 包装响应，避免把有效订阅误判为不存在。
+		var env struct {
+			Data *SubscribeRecord `json:"data"`
+		}
+		if uerr := json.Unmarshal(raw, &env); uerr == nil && env.Data != nil && env.Data.ID != 0 {
+			return env.Data, nil
+		}
+	}
+	// REST 不可用或返回异常时回退宿主 subscribe:read 列表接口，按 ID 读取。
+	if h := c.hostClient(); h != nil {
+		if items, herr := h.ListSubscribes(ctx, ""); herr == nil {
+			for _, it := range items {
+				if it.ID == id {
+					return subscribeRecordFromHostItem(it), nil
+				}
+			}
+			return nil, nil
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
-	if code == http.StatusNotFound {
-		return nil, nil
+	if code >= 200 && code < 300 {
+		return nil, fmt.Errorf("GET /api/v1/subscribe/%d 响应缺少订阅记录", id)
 	}
-	if code < 200 || code >= 300 {
-		return nil, fmt.Errorf("GET /api/v1/subscribe/%d 返回 HTTP %d: %s", id, code, strings.TrimSpace(string(raw)))
-	}
-	var rec SubscribeRecord
-	if err := json.Unmarshal(raw, &rec); err != nil {
-		return nil, err
-	}
-	if rec.ID == 0 {
-		return nil, nil
-	}
-	return &rec, nil
+	return nil, fmt.Errorf("GET /api/v1/subscribe/%d 返回 HTTP %d: %s", id, code, strings.TrimSpace(string(raw)))
 }
 
 func (c *MPClient) UpdateSubscribe(ctx context.Context, id int64, patch map[string]any) error {

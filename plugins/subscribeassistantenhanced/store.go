@@ -78,15 +78,23 @@ func updateBucket[T any](ctx context.Context, s *TaskStore, key string, fn func(
 	mu := s.lockFor(key)
 	mu.Lock()
 	defer mu.Unlock()
-	m := readBucketLocked[T](ctx, s, key)
-	if !fn(m) {
-		return nil
-	}
 	b := s.getBackend()
 	if b == nil {
 		return nil
 	}
-	return b.KVSet(ctx, key, m)
+	out := map[string]T{}
+	found, err := b.KVGet(ctx, key, &out)
+	if err != nil {
+		// 读取失败时绝不能把空 map 当作当前快照写回，否则一次瞬时 KV 错误会清空整个桶。
+		return err
+	}
+	if !found || out == nil {
+		out = map[string]T{}
+	}
+	if !fn(out) {
+		return nil
+	}
+	return b.KVSet(ctx, key, out)
 }
 
 // ---- Typed helpers for the 9 domain KV buckets ----
@@ -197,7 +205,9 @@ func (s *TaskStore) UpdateSnapshots(ctx context.Context, fn func(list []Completi
 		return nil
 	}
 	var env snapshotsEnvelope
-	_, _ = b.KVGet(ctx, kvSnapshots, &env)
+	if _, err := b.KVGet(ctx, kvSnapshots, &env); err != nil {
+		return err
+	}
 	next, changed := fn(env.List)
 	if !changed {
 		return nil
@@ -232,7 +242,10 @@ func (s *TaskStore) AppendAuditHistory(ctx context.Context, item AuditHistoryIte
 		return
 	}
 	var list []AuditHistoryItem
-	_, _ = b.KVGet(ctx, kvAuditHistory, &list)
+	if _, err := b.KVGet(ctx, kvAuditHistory, &list); err != nil {
+		// 读取失败时放弃本次追加，避免用单条记录覆盖整个历史列表。
+		return
+	}
 	list = append([]AuditHistoryItem{item}, list...)
 	if len(list) > maxHistoryItems {
 		list = list[:maxHistoryItems]
@@ -240,13 +253,14 @@ func (s *TaskStore) AppendAuditHistory(ctx context.Context, item AuditHistoryIte
 	_ = b.KVSet(ctx, kvAuditHistory, list)
 }
 
-func (s *TaskStore) ClearAuditHistory(ctx context.Context) {
+func (s *TaskStore) ClearAuditHistory(ctx context.Context) error {
 	mu := s.lockFor(kvAuditHistory)
 	mu.Lock()
 	defer mu.Unlock()
 	if b := s.getBackend(); b != nil {
-		_ = b.KVSet(ctx, kvAuditHistory, []AuditHistoryItem{})
+		return b.KVSet(ctx, kvAuditHistory, []AuditHistoryItem{})
 	}
+	return nil
 }
 
 // ClearTasks mirrors TaskDataManager.clear_tasks(sid): fixed lock order across buckets.
@@ -404,21 +418,29 @@ func (s *TaskStore) CleanTorrentTask(ctx context.Context, hash string) {
 }
 
 // ResetAllDomainBuckets wipes all 9 upstream KV buckets cleanly.
-func (s *TaskStore) ResetAllDomainBuckets(ctx context.Context) {
+// It keeps wiping remaining buckets on failure and returns the first error so
+// the caller can report a partially failed reset instead of silent success.
+func (s *TaskStore) ResetAllDomainBuckets(ctx context.Context) error {
 	b := s.getBackend()
 	if b == nil {
-		return
+		return nil
 	}
+	var firstErr error
 	for _, key := range allDomainKVBuckets {
 		mu := s.lockFor(key)
 		mu.Lock()
+		var err error
 		if key == kvSnapshots {
-			_ = b.KVSet(ctx, key, snapshotsEnvelope{List: []CompletionSnapshot{}})
+			err = b.KVSet(ctx, key, snapshotsEnvelope{List: []CompletionSnapshot{}})
 		} else {
-			_ = b.KVSet(ctx, key, map[string]any{})
+			err = b.KVSet(ctx, key, map[string]any{})
 		}
 		mu.Unlock()
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
+	return firstErr
 }
 
 // MemoryKV is an in-memory KVBackend for unit tests.

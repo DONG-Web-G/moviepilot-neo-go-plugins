@@ -333,6 +333,41 @@ func (p *Plugin) startBestVersionOnComplete(ctx context.Context, cfg Config, sub
 	if len(sub.FilterGroups) > 0 {
 		payload["filter_groups"] = sub.FilterGroups
 	}
+	// 洗版订阅与原订阅是同一媒体目标，必须继承原订阅的检索/过滤约束与集数偏移，
+	// 否则原本的 include/exclude/quality/resolution/keyword 等限制会被丢弃，导致洗版匹配到错误资源。
+	if kw := strings.TrimSpace(sub.Keyword); kw != "" {
+		payload["keyword"] = kw
+	}
+	if dl := strings.TrimSpace(sub.Downloader); dl != "" {
+		payload["downloader"] = dl
+	}
+	if inc := strings.TrimSpace(sub.Include); inc != "" {
+		payload["include"] = inc
+	}
+	if exc := strings.TrimSpace(sub.Exclude); exc != "" {
+		payload["exclude"] = exc
+	}
+	if q := strings.TrimSpace(sub.Quality); q != "" {
+		payload["quality"] = q
+	}
+	if r := strings.TrimSpace(sub.Resolution); r != "" {
+		payload["resolution"] = r
+	}
+	if ef := strings.TrimSpace(sub.Effect); ef != "" {
+		payload["effect"] = ef
+	}
+	if cw := strings.TrimSpace(sub.CustomWords); cw != "" {
+		payload["custom_words"] = cw
+	}
+	if sub.SearchIMDBID {
+		payload["search_imdbid"] = true
+	}
+	if mc := strings.TrimSpace(sub.MediaCategory); mc != "" {
+		payload["media_category"] = mc
+	}
+	if eo := strings.TrimSpace(sub.EpisodeOffset); eo != "" {
+		payload["episode_offset"] = eo
+	}
 
 	newID, err := p.api.CreateSubscribe(ctx, payload)
 	if err != nil {

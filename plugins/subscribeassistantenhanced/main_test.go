@@ -44,12 +44,14 @@ type mockHostAPI struct {
 	downloadDirs           []DownloadDirectory
 	downloadDirsErr        error
 	archiveErr             error
+	deleteErr              error
 	listErr                error
 	updateErr              error
 	hostBackfillOK         bool
 	hostMutateOK           bool
 	hostBackfillCalls      []int64
 	hostMutateCalls        []string
+	createdPayloads        []map[string]any
 }
 
 func newMockHostAPI() *mockHostAPI {
@@ -149,6 +151,11 @@ func (m *mockHostAPI) UpdateSubscribe(_ context.Context, id int64, patch map[str
 func (m *mockHostAPI) CreateSubscribe(_ context.Context, payload map[string]any) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	cpPayload := make(map[string]any, len(payload))
+	for k, v := range payload {
+		cpPayload[k] = v
+	}
+	m.createdPayloads = append(m.createdPayloads, cpPayload)
 	m.nextSubID++
 	id := m.nextSubID
 	rec := &SubscribeRecord{
@@ -196,8 +203,11 @@ func (m *mockHostAPI) HostMutateBestVersion(_ context.Context, subID int64, acti
 
 func (m *mockHostAPI) DeleteSubscribe(_ context.Context, id int64) error {
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.deleteErr != nil {
+		return m.deleteErr
+	}
 	delete(m.subs, id)
-	m.mu.Unlock()
 	return nil
 }
 

@@ -894,9 +894,19 @@ func (p *Plugin) runCompletionVerifyAll(ctx context.Context, cfg Config) (checke
 		wantBV, _ := resolveRebuildModeWithDefault(normalizedSnap, defBV, defBVF)
 		reqStart := normalizedSnap.TotalAtCompletion + 1
 		if len(fullBV) > 0 {
+			deleteFailed := false
 			for _, s := range fullBV {
-				_ = p.api.DeleteSubscribe(ctx, s.ID)
+				if derr := p.api.DeleteSubscribe(ctx, s.ID); derr != nil {
+					// 旧洗版订阅删除失败时不能继续重建，否则会留下重复订阅；保留快照下一轮再试。
+					deleteFailed = true
+					p.recordAudit(ctx, "自动纠错", formatSnapshotLabel(normalizedSnap), "移除旧洗版订阅失败",
+						fmt.Sprintf("订阅 #%d：%v", s.ID, derr))
+					continue
+				}
 				removedFullBV = true
+			}
+			if deleteFailed {
+				continue
 			}
 		} else {
 			alreadyCovered := false

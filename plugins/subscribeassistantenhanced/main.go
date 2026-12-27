@@ -28,6 +28,7 @@ type subWatchSnapshot struct {
 type Plugin struct {
 	mu          sync.RWMutex
 	runMu       sync.Mutex
+	disappearMu sync.Mutex
 	watchMu     sync.Mutex
 	watchCancel context.CancelFunc
 	watchDone   chan struct{}
@@ -163,7 +164,9 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 		oneShotChanged = true
 	}
 	if nextCfg.BackfillBestVersionNow {
-		_, _, _, _, _ = p.runBackfillNow(ctx, nextCfg)
+		if _, _, _, _, err := p.runBackfillNow(ctx, nextCfg); err != nil {
+			p.recordAudit(ctx, "订阅洗版", "启动触发存量回填", "失败", err.Error())
+		}
 		nextCfg.BackfillBestVersionNow = false
 		oneShotChanged = true
 	}
@@ -392,6 +395,10 @@ func (p *Plugin) runWatchTick(ctx context.Context, cfg Config) {
 // handleDisappearedSubscribes 处理从活跃订阅列表消失的订阅：优先使用宿主 subscribe.complete /
 // subscribe.deleted 事件标记精确区分完结归档与手动删除，无标记时才回退历史归档记录推断。
 func (p *Plugin) handleDisappearedSubscribes(ctx context.Context, cfg Config, prev map[int64]subWatchSnapshot, curMap map[int64]*SubscribeRecord) {
+	// 秒级监听与元数据巡检都可能消费同一批事件标记；串行化避免同一完结/删除标记被重复处理
+	// （重复创建洗版订阅、重复写入完成快照或互相覆盖清理结果）。
+	p.disappearMu.Lock()
+	defer p.disappearMu.Unlock()
 	markers := p.store.ReadSubscribeEventMarkers(ctx)
 	removeMarkerAt := map[string]int64{}
 	disappearedIDs := make([]int64, 0)
@@ -927,36 +934,43 @@ func subscribeRecordFromEventPayload(payload map[string]any, id int64) *Subscrib
 		return nil
 	}
 	rec := &SubscribeRecord{
-		ID:              id,
-		Name:            payloadText(payload, "name", "title"),
-		Year:            payloadText(payload, "year"),
-		Type:            normalizeMediaType(payloadText(payload, "type", "media_type")),
-		TMDBID:          int(toInt64Any(payload["tmdbid"])),
-		IMDBID:          payloadText(payload, "imdbid"),
-		DoubanID:        payloadText(payload, "doubanid"),
-		BangumiID:       int(toInt64Any(payload["bangumiid"])),
-		MediaSource:     payloadText(payload, "media_source"),
-		MediaID:         payloadText(payload, "media_id"),
-		State:           payloadText(payload, "state"),
-		Username:        payloadText(payload, "username"),
-		SavePath:        payloadText(payload, "save_path"),
-		TargetStorage:   payloadText(payload, "target_storage"),
-		ReleaseGroup:    payloadText(payload, "release_group"),
-		EpisodeOffset:   payloadText(payload, "episode_offset"),
-		Poster:          payloadText(payload, "poster"),
-		TotalEpisode:    int(toInt64Any(payload["total_episode"])),
-		StartEpisode:    int(toInt64Any(payload["start_episode"])),
-		LackEpisode:     int(toInt64Any(payload["lack_episode"])),
-		BestVersion:     boolFromAny(payload["best_version"]),
-		BestVersionFull: boolFromAny(payload["best_version_full"]),
-		UserNote:        payloadText(payload, "user_note"),
-		Date:            payloadText(payload, "date"),
-		LastUpdate:      payloadText(payload, "last_update"),
+		ID:          id,
+		Name:        payloadText(payload, "name", "title"),
+		Year:        payloadText(payload, "year"),
+		Type:        normalizeMediaType(payloadText(payload, "type", "media_type")),
+		TMDBID:      int(toInt64Any(payload["tmdbid"])),
+		IMDBID:      payloadText(payload, "imdbid"),
+		DoubanID:    payloadText(payload, "doubanid"),
+		BangumiID:   int(toInt64Any(payload["bangumiid"])),
+		MediaSource: payloadText(payload, "media_source"),
+		// 宿主 SubscribeLifecycleEventData 使用 mediaid（无下划线），旧/自定义载荷使用 media_id；
+		// 两者都要兼容，否则事件标记在冷启动重建时丢失非 TMDB 来源的媒体身份。
+		MediaID:             payloadText(payload, "media_id", "mediaid"),
+		State:               payloadText(payload, "state"),
+		Username:            payloadText(payload, "username"),
+		SavePath:            payloadText(payload, "save_path"),
+		Downloader:          payloadText(payload, "downloader"),
+		TargetStorage:       payloadText(payload, "target_storage"),
+		ReleaseGroup:        payloadText(payload, "release_group"),
+		EpisodeOffset:       payloadText(payload, "episode_offset"),
+		Poster:              payloadText(payload, "poster"),
+		TotalEpisode:        int(toInt64Any(payload["total_episode"])),
+		StartEpisode:        int(toInt64Any(payload["start_episode"])),
+		LackEpisode:         int(toInt64Any(payload["lack_episode"])),
+		ManualTotalEpisode:  boolFromAny(payload["manual_total_episode"]),
+		BestVersion:         boolFromAny(payload["best_version"]),
+		BestVersionFull:     boolFromAny(payload["best_version_full"]),
+		HoldForBestVersion:  boolFromAny(payload["hold_for_best_version"]),
+		ReplaceOldOnUpgrade: boolFromAny(payload["replace_old_on_upgrade"]),
+		MediaCategory:       payloadText(payload, "media_category"),
+		UserNote:            payloadText(payload, "user_note"),
+		Date:                payloadText(payload, "date"),
+		LastUpdate:          payloadText(payload, "last_update"),
 	}
 	if v, ok := payload["season"]; ok && v != nil {
-		if n := int(toInt64Any(v)); n > 0 {
-			rec.Season = &n
-		}
+		// 季号 0（特别篇 S00）是合法值，不能按 >0 过滤；缺省/null 才保持 nil。
+		n := int(toInt64Any(v))
+		rec.Season = &n
 	}
 	if eg := payloadText(payload, "episode_group"); eg != "" {
 		rec.EpisodeGroup = &eg
@@ -1014,6 +1028,16 @@ func (p *Plugin) handleMessageActionCommand(ctx context.Context, cfg Config, pay
 			Channel: strFromAny(payload["channel"]),
 		})
 	}
+}
+
+func isToggleFailureMessage(msg string) bool {
+	msg = strings.TrimSpace(msg)
+	for _, prefix := range []string{"读取订阅列表失败：", "没有找到符合要求的订阅", "未能获取到订阅信息", "暂停订阅失败：", "恢复订阅失败：", "未能切换订阅状态"} {
+		if strings.HasPrefix(msg, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *Plugin) executeSubscribeToggleCommand(ctx context.Context, cfg Config, keyword string) string {
@@ -1134,9 +1158,16 @@ func (p *Plugin) runMetaCheck(ctx context.Context) (string, error) {
 	}
 	// Prune KV entries for deleted/archived subscriptions
 	activeIDs := map[string]bool{}
+	activeSubs := make(map[int64]*SubscribeRecord, len(subs))
 	for _, s := range subs {
 		activeIDs[strconv.FormatInt(s.ID, 10)] = true
+		if s != nil && s.ID > 0 {
+			activeSubs[s.ID] = s
+		}
 	}
+	// 即使 new_sub_watch_interval=0 关闭了秒级监听，宿主 subscribe.complete/deleted
+	// 事件标记也必须有人消费；在清理任务桶之前处理，确保完成快照仍能拿到完整任务上下文。
+	p.handleDisappearedSubscribes(ctx, cfg, nil, activeSubs)
 	_ = p.store.UpdateSubscribes(ctx, func(m map[string]SubscribeTask) bool {
 		changed := false
 		for k := range m {
@@ -1425,19 +1456,23 @@ func (p *Plugin) runCommonCheck(ctx context.Context) (string, error) {
 	return msg, nil
 }
 
-func (p *Plugin) executeResetTasks(ctx context.Context, cfg Config) string {
+func (p *Plugin) executeResetTasks(ctx context.Context, cfg Config) (string, error) {
 	// 与定时巡检串行，避免重置 9 个 KV 桶时后台巡检仍在校写任务状态。
 	p.runMu.Lock()
 	defer p.runMu.Unlock()
 	p.timers.StopAll()
 	pRestored, sRestored := p.restoreOwnedStatesBeforeReset(ctx, cfg)
-	p.store.ResetAllDomainBuckets(ctx)
+	resetErr := p.store.ResetAllDomainBuckets(ctx)
 	if (pRestored > 0 || sRestored > 0) && cfg.Notify {
 		p.notifyMaintenanceReset(ctx, pRestored, sRestored)
 	}
 	msg := fmt.Sprintf("已重置全部任务数据（恢复待定 %d、恢复自动暂停 %d）", pRestored, sRestored)
+	if resetErr != nil {
+		p.recordAudit(ctx, "维护", "重置任务数据", "部分失败", resetErr.Error())
+		return msg, fmt.Errorf("重置任务数据失败: %w", resetErr)
+	}
 	p.recordAudit(ctx, "维护", "重置任务数据", "已完成", msg)
-	return msg
+	return msg, nil
 }
 
 func (p *Plugin) resetAllPendingAction(ctx context.Context) (string, error) {
@@ -1658,7 +1693,9 @@ func (p *Plugin) saveConfigMap(ctx context.Context, body map[string]any) error {
 		p.executeResetTasks(ctx, nextCfg)
 	}
 	if backfillNow {
-		_, _, _, _, _ = p.runBackfillNow(ctx, nextCfg)
+		if _, _, _, _, err := p.runBackfillNow(ctx, nextCfg); err != nil {
+			p.recordAudit(ctx, "订阅洗版", "保存配置触发存量回填", "失败", err.Error())
+		}
 	}
 	p.triggerWatchWake()
 	if runOnce && nextCfg.Enabled {
@@ -1736,7 +1773,10 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 		}
 		return pluginsdk.OK(map[string]any{"message": msg}, msg)
 	case "/reset-tasks":
-		msg := p.executeResetTasks(ctx, p.currentConfig())
+		msg, err := p.executeResetTasks(ctx, p.currentConfig())
+		if err != nil {
+			return pluginsdk.Fail(err.Error(), map[string]any{"message": msg})
+		}
 		return pluginsdk.OK(map[string]any{"message": msg}, msg)
 	case "/toggle":
 		var body struct {
@@ -1744,9 +1784,17 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 		}
 		_ = req.DecodeJSON(&body)
 		msg := p.executeSubscribeToggleCommand(ctx, p.currentConfig(), body.Keyword)
+		// Toggle failures are returned as an explicit failed action, not a successful
+		// HTTP 200 carrying an error-looking message. This keeps iframe callers and
+		// host action clients consistent and prevents false success toasts.
+		if isToggleFailureMessage(msg) {
+			return pluginsdk.Fail(msg)
+		}
 		return pluginsdk.OK(map[string]any{"message": msg}, msg)
 	case "/clear":
-		p.store.ClearAuditHistory(ctx)
+		if err := p.store.ClearAuditHistory(ctx); err != nil {
+			return pluginsdk.Fail("清空运行记录失败: " + err.Error())
+		}
 		return pluginsdk.OK(nil, "已清空运行记录")
 	case "/config":
 		if req.Method == http.MethodPost || req.Method == http.MethodPut {
