@@ -590,7 +590,7 @@ func resolveSubscribeMissing(ctx context.Context, api HostAPI, sub *SubscribeRec
 	}
 
 	if mt == MediaTypeMovie {
-		if sub.CurrentPriority >= 100 {
+		if movieBestVersionTopTier(sub) {
 			return true, ""
 		}
 		return false, "主程序缺集口径未满足"

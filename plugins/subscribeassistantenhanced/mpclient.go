@@ -1315,7 +1315,9 @@ func (c *MPClient) ListTransferHistory(ctx context.Context, title string, count 
 		count = 100
 	}
 	if h := c.hostClient(); h != nil {
-		if page, herr := h.ListTransferHistory(ctx, pluginsdk.ListTransferHistoryRequest{Title: strings.TrimSpace(title), Limit: count}); herr == nil && page != nil {
+		// 必须同时传 page/count 走宿主过滤分页路径（ORDER BY id DESC，最新优先）；
+		// 仅传 limit 时宿主会按 since_id 游标升序返回最旧的 limit 条，与整理记录页语义相反。
+		if page, herr := h.ListTransferHistory(ctx, pluginsdk.ListTransferHistoryRequest{Title: strings.TrimSpace(title), Page: 1, Count: count}); herr == nil && page != nil {
 			return transferHistoryEntriesFromHost(page.Items), nil
 		}
 	}

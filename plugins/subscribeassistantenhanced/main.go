@@ -961,6 +961,7 @@ func subscribeRecordFromEventPayload(payload map[string]any, id int64) *Subscrib
 		Name:        payloadText(payload, "name", "title"),
 		Year:        payloadText(payload, "year"),
 		Type:        normalizeMediaType(payloadText(payload, "type", "media_type")),
+		Keyword:     payloadText(payload, "keyword"),
 		TMDBID:      int(toInt64Any(payload["tmdbid"])),
 		IMDBID:      payloadText(payload, "imdbid"),
 		DoubanID:    payloadText(payload, "doubanid"),
@@ -974,8 +975,16 @@ func subscribeRecordFromEventPayload(payload map[string]any, id int64) *Subscrib
 		SavePath:            payloadText(payload, "save_path"),
 		Downloader:          payloadText(payload, "downloader"),
 		TargetStorage:       payloadText(payload, "target_storage"),
+		Filter:              payloadText(payload, "filter"),
+		Include:             payloadText(payload, "include"),
+		Exclude:             payloadText(payload, "exclude"),
+		Quality:             payloadText(payload, "quality"),
+		Resolution:          payloadText(payload, "resolution"),
+		Effect:              payloadText(payload, "effect"),
 		ReleaseGroup:        payloadText(payload, "release_group"),
 		EpisodeOffset:       payloadText(payload, "episode_offset"),
+		CustomWords:         payloadText(payload, "custom_words"),
+		SearchIMDBID:        boolFromAny(payload["search_imdbid"]),
 		Poster:              payloadText(payload, "poster"),
 		TotalEpisode:        int(toInt64Any(payload["total_episode"])),
 		StartEpisode:        int(toInt64Any(payload["start_episode"])),
@@ -989,6 +998,12 @@ func subscribeRecordFromEventPayload(payload map[string]any, id int64) *Subscrib
 		UserNote:            payloadText(payload, "user_note"),
 		Date:                payloadText(payload, "date"),
 		LastUpdate:          payloadText(payload, "last_update"),
+	}
+	if sites, ok := anyToInt64Slice(payload["sites"]); ok && len(sites) > 0 {
+		rec.Sites = sites
+	}
+	if fg, ok := anyToStringSlice(payload["filter_groups"]); ok && len(fg) > 0 {
+		rec.FilterGroups = fg
 	}
 	if v, ok := payload["season"]; ok && v != nil {
 		// 季号 0（特别篇 S00）是合法值，不能按 >0 过滤；缺省/null 才保持 nil。

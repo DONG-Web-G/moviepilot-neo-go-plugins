@@ -183,6 +183,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
   <div class="foot">
     <div class="foot-left">
       <button id="btn-run" class="btn ghost accent" type="button">立即执行</button>
+      <button id="btn-recheck" class="btn ghost" type="button">校验检查</button>
       <button id="btn-clear" class="btn ghost" type="button">清空记录</button>
     </div>
     <button id="btn-cancel" class="btn ghost" type="button">取消</button>
@@ -686,6 +687,24 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
     }).finally(function () {
       btn.disabled = false;
       btn.textContent = oldText || '立即执行';
+    });
+  });
+
+  document.getElementById('btn-recheck').addEventListener('click', function () {
+    var btn = this;
+    if (btn.disabled) return;
+    btn.disabled = true;
+    var oldText = btn.textContent;
+    btn.textContent = '检查中…';
+    api('/recheck', 'POST', {}, 120000).then(function (r) {
+      var msg = (r && (r.message || (r.data && r.data.message))) || '已检查待跟踪任务';
+      showToast(msg);
+      return load();
+    }).catch(function (e) {
+      showToast('检查失败: ' + e.message, true);
+    }).finally(function () {
+      btn.disabled = false;
+      btn.textContent = oldText;
     });
   });
 

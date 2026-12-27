@@ -261,8 +261,8 @@ func (p *Plugin) startBestVersionOnComplete(ctx context.Context, cfg Config, sub
 		return
 	}
 	// Movie top-priority skip & priority inheritance
-	if mt == MediaTypeMovie && sub.CurrentPriority >= 100 {
-		p.recordAudit(ctx, "订阅洗版", formatSubscribeDesc(sub), "已达顶档跳过洗版", "current_priority >= 100")
+	if mt == MediaTypeMovie && movieBestVersionTopTier(sub) {
+		p.recordAudit(ctx, "订阅洗版", formatSubscribeDesc(sub), "已达顶档跳过洗版", "current_priority >= 100 或 best_version_satisfied")
 		if cfg.Notify {
 			p.notifyBestVersion(ctx, sub, mi, fmt.Sprintf("%s 已达顶档，跳过洗版订阅", formatSubscribeDesc(sub)), "跳过洗版", "", false, 0)
 		}

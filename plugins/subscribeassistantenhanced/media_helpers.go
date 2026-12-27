@@ -387,20 +387,49 @@ func episodePriorityValueMap(sub *SubscribeRecord, totalEpisode int) map[int]int
 	if len(out) > 0 {
 		return out
 	}
+	start := sub.StartEpisode
+	if start <= 0 {
+		start = 1
+	}
+	total := totalEpisode
+	if total <= 0 {
+		total = sub.TotalEpisode
+	}
+	// Neo v1.0.15 受控 SubscribeItem 不再下发 episode_priority / current_priority 运行态字段，
+	// 改由 best_version_satisfied / best_version_satisfied_episodes 只读摘要表达顶档达标结果；
+	// 原始优先级缺失时据此还原“已达顶档（100）”的集，避免完成守卫、缺集口径与洗版判定误判为未达标。
+	if len(sub.BestVersionSatisfiedEpisodes) > 0 {
+		for _, ep := range sub.BestVersionSatisfiedEpisodes {
+			if ep > 0 {
+				out[ep] = 100
+			}
+		}
+		return out
+	}
+	if sub.BestVersionSatisfied && isTVSub(sub) && total >= start {
+		for ep := start; ep <= total; ep++ {
+			out[ep] = 100
+		}
+		return out
+	}
 	if sub.BestVersion && !isFullBestVersionSub(sub) && isTVSub(sub) {
-		start := sub.StartEpisode
-		if start <= 0 {
-			start = 1
-		}
-		total := totalEpisode
-		if total <= 0 {
-			total = sub.TotalEpisode
-		}
 		for ep := start; ep <= total; ep++ {
 			out[ep] = sub.CurrentPriority
 		}
 	}
 	return out
+}
+
+// movieBestVersionTopTier 判断电影订阅是否已达顶档/洗版达标。
+// Neo v1.0.15 受控 SubscribeItem 不再暴露 current_priority，改以 best_version_satisfied 只读摘要表示相同语义。
+func movieBestVersionTopTier(sub *SubscribeRecord) bool {
+	if sub == nil {
+		return false
+	}
+	if sub.CurrentPriority >= 100 {
+		return true
+	}
+	return sub.BestVersionSatisfied
 }
 
 func subscribeDownloadedEpisodes(sub *SubscribeRecord) map[int]bool {

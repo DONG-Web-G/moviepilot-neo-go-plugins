@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	pluginVersion = "1.0.23"
+	pluginVersion = "1.0.24"
 	iyuuBaseURL   = "https://2025.iyuu.cn"
 	iyuuVersion   = "8.2.0"
 	kvHistoryKey  = "history"

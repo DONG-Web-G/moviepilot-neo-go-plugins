@@ -188,6 +188,9 @@ button,input,select,textarea{font-family:inherit}
 .list-row .lr-reason{flex-basis:100%;font-size:10.5px;color:var(--muted);overflow-wrap:anywhere}
 .list-empty{padding:12px;color:var(--muted);font-size:11.5px;border:1px dashed var(--line);border-radius:8px;text-align:center}
 .ops-summary{margin-top:12px;padding-top:10px;border-top:1px solid var(--line-soft);font-size:11.5px;color:var(--text2);line-height:1.6;overflow-wrap:anywhere}
+.ops-toggle{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:12px}
+.ops-toggle .ops-input{flex:1;min-width:180px;max-width:420px;width:auto}
+.ops-toggle .btn{height:36px}
 .tag{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:10px;background:var(--accent-soft);color:var(--accent-text);border:1px solid color-mix(in srgb,var(--accent) 30%,transparent)}
 
 /* Modal */
@@ -542,7 +545,7 @@ button,input,select,textarea{font-family:inherit}
       ]},
       {edit:{k:'recognition_guard_custom_config', l:'自定义识别规则', d:'仅在内置规则无法满足时编辑，留空则继承当前模式', title:'自定义识别规则 (YAML)'}}
     ]},
-    {id:'ops', label:'运行与维护', icon:'shield', title:'运行与维护', subtitle:'手动执行巡检、洗版回填、待定释放与任务重置，查看待定/暂停清单和最近运行记录', sections:[]}
+    {id:'ops', label:'运行与维护', icon:'shield', title:'运行与维护', subtitle:'手动执行巡检、洗版回填、待定释放、任务重置与订阅状态切换，查看待定/暂停清单和最近运行记录', sections:[]}
   ];
 
   var OPS_ACTIONS = [
@@ -816,6 +819,30 @@ button,input,select,textarea{font-family:inherit}
     sum.textContent = '最近巡检：' + (st.last_run || '尚未执行') + (st.last_summary ? ' · ' + st.last_summary : '');
     card.appendChild(sum);
     container.appendChild(card);
+
+    // 手动切换订阅状态（与远程命令 /subscribe_toggle 及宿主动作 /toggle 共用同一后端逻辑）。
+    var tPanel = document.createElement('div'); tPanel.className = 'panel';
+    var tTitle = document.createElement('div'); tTitle.className = 'panel-title'; tTitle.textContent = '切换订阅状态';
+    var tRow = document.createElement('div'); tRow.className = 'ops-toggle';
+    var tInput = document.createElement('input'); tInput.type = 'text'; tInput.id = 'toggle-keyword'; tInput.className = 'txt ops-input';
+    tInput.placeholder = '输入订阅 ID 或完整名称'; tInput.setAttribute('aria-label', '订阅 ID 或完整名称');
+    var tBtn = document.createElement('button'); tBtn.type = 'button'; tBtn.className = 'btn soft'; tBtn.textContent = '暂停 / 恢复';
+    tBtn.addEventListener('click', function(){
+      var kw = String(tInput.value || '').trim();
+      if (!kw) { toast('请输入订阅 ID 或完整名称', true); return; }
+      if (tBtn.disabled) return;
+      tBtn.disabled = true; var old = tBtn.textContent; tBtn.textContent = '处理中…';
+      api('/toggle', 'POST', {keyword: kw}, 60000).then(function(r){
+        var msg = (r && r.message) || (r && r.data && r.data.message) || '已切换订阅状态';
+        toast(msg, false);
+        tInput.value = '';
+        return refreshOpsState();
+      }).catch(function(e){ toast('切换失败：' + e.message, true); })
+        .finally(function(){ tBtn.disabled = false; tBtn.textContent = old; });
+    });
+    tRow.appendChild(tInput); tRow.appendChild(tBtn);
+    tPanel.appendChild(tTitle); tPanel.appendChild(tRow);
+    container.appendChild(tPanel);
 
     var pending = st.pending_subscriptions || [];
     renderOpsList(container, '当前受待定/完成前观察保护的订阅（' + pending.length + '）', pending, function(row, it){

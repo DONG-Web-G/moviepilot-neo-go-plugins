@@ -173,6 +173,7 @@ tbody tr:hover td { background: var(--hover); }
     <span id="p-sub" class="sub" style="margin-right:auto"></span>
     <div class="acts">
       <button id="btn-refresh" type="button">刷新</button>
+      <button id="btn-recheck" type="button">检查待校验</button>
       <button id="btn-run" type="button" class="primary">立即执行</button>
     </div>
   </div>
@@ -653,6 +654,18 @@ tbody tr:hover td { background: var(--hover); }
   });
 
   document.getElementById('btn-refresh').addEventListener('click', function () { load(); });
+
+  document.getElementById('btn-recheck').addEventListener('click', function () {
+    var btn = this;
+    if (btn.disabled) return;
+    btn.disabled = true;
+    api('/recheck', 'POST', {}, 120000).then(function (r) {
+      showToast((r && r.message) || '已检查待校验任务');
+      return load();
+    }).catch(function (e) {
+      showToast('检查失败: ' + e.message, true);
+    }).finally(function () { btn.disabled = false; });
+  });
 
   document.getElementById('btn-reset').addEventListener('click', function () {
     load().then(function () { showToast('已还原为已保存配置'); });
