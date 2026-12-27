@@ -21,7 +21,7 @@ import (
 const (
 	manifestID  = "MeowMsg"
 	pluginTitle = "MeoW消息通知"
-	pluginVer   = "1.0.18"
+	pluginVer   = "1.0.19"
 )
 
 // hostAPI 是本插件实际使用的 HostClient 能力子集；*pluginsdk.HostClient 天然实现该接口。
@@ -669,6 +669,8 @@ func (p *Plugin) panelState() map[string]any {
 		"icon_url": true, "agent_enabled": true, "auto_notify": true, "reply_category": true,
 		"session_id": true, "api_key": true, "manage_server": true,
 	}
+	order := []string{"enabled", "include_directed", "test_on_save", "server", "nickname", "msgtypes", "render_mode", "layout_mode", "image_priority", "card_width", "rich_width", "body_font_size", "html_height", "icon_url", "agent_enabled", "auto_notify", "reply_category", "session_id", "api_key", "manage_server"}
+	byKey := map[string]map[string]any{}
 	fields := make([]map[string]any, 0, len(want))
 	for _, f := range configFieldSpecs() {
 		if !want[f.Key] {
@@ -701,7 +703,12 @@ func (p *Plugin) panelState() map[string]any {
 			}
 			item["options"] = opts
 		}
-		fields = append(fields, item)
+		byKey[f.Key] = item
+	}
+	for _, k := range order {
+		if item := byKey[k]; item != nil {
+			fields = append(fields, item)
+		}
 	}
 	return map[string]any{
 		"plugin_id": manifestID,
