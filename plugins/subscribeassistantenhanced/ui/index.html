@@ -325,6 +325,7 @@ button,input,select,textarea{font-family:inherit}
       if (d.ok) p.resolve(d.data); else p.reject(new Error(d.error || 'Request failed'));
     }
   });
+  var themeApplied = false;
   function applyTheme(d){
     if (!d) return;
     var root = document.documentElement;
@@ -333,6 +334,7 @@ button,input,select,textarea{font-family:inherit}
       Object.keys(d.tokens).forEach(function(k){
         if (k.indexOf('--') === 0) { try { root.style.setProperty(k, String(d.tokens[k])); } catch(e){} }
       });
+      themeApplied = true;
     }
     setTimeout(syncHeight, 0);
   }
@@ -859,6 +861,8 @@ button,input,select,textarea{font-family:inherit}
       addSpan(row, 'lr-main', '#' + (it.sub_id || '-') + ' ' + (it.title || ''));
       if (it.reason) addSpan(row, 'tag', String(it.reason));
       addSpan(row, 'lr-meta', '暂停时间：' + (it.since || '-'));
+      if (it.probe && it.probe !== '-') addSpan(row, 'lr-meta', '低频补搜：' + it.probe);
+      if (it.guard && it.guard !== '-') addSpan(row, 'lr-meta', '恢复保护：' + it.guard);
       if (it.detail && it.detail !== '-') addSpan(row, 'lr-reason', '详情：' + it.detail);
     });
 
@@ -1002,7 +1006,7 @@ button,input,select,textarea{font-family:inherit}
   function handshake(n){
     try { window.parent.postMessage({channel:'mp-plugin-bridge', version:1, type:'ready'}, '*'); } catch(e){}
     callBridge('getTheme', {}, 4000).then(function(r){ if (r) applyTheme(r); }).catch(function(){});
-    if (n < 6) setTimeout(function(){ handshake(n+1); }, 500);
+    if (!themeApplied && n < 6) setTimeout(function(){ handshake(n+1); }, 500);
   }
   handshake(0);
   load();

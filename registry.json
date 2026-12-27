@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "MoviePilot Neo Go 插件",
-  "updated_at": "2026-12-27T09:49:35Z",
+  "updated_at": "2026-12-27T10:16:43Z",
   "plugins": [
     {
       "id": "LibraryScraper",
@@ -61,27 +61,28 @@
     {
       "id": "TorrentTransfer",
       "name": "自动转移做种",
-      "version": "1.0.22",
+      "version": "1.0.23",
       "api_version": 1,
       "runtime": "binary",
-      "description": "下载任务跨下载器转移与路径映射。",
+      "description": "将 qBittorrent 种子转移到宿主已配置的其它下载器（支持 Transmission/rTorrent 等）：读取源种子、路径映射、校验后自动开始、待跟踪队列、删除源种子与历史记录，复用宿主下载器与通知。",
       "author": "DONG-Web-G",
       "author_url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins",
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz",
-          "size": 3459579,
-          "sha256": "c025ca676f150cc6376e63a4e0649cbfaa9f168ea85a4df38e0c51ce8bb6673e"
+          "size": 3461730,
+          "sha256": "87c432e866307076344c15db4c1431d5e24e96b8580ed45d7e8993869859f5b5"
         }
       },
       "permissions": [
-        "config:read",
-        "config:write",
         "kv:read",
         "kv:write",
+        "config:read",
+        "config:write",
+        "notify:send",
         "downloader:read",
         "downloader:write",
-        "notify:send"
+        "ui:esm"
       ]
     },
     {
@@ -112,31 +113,36 @@
     {
       "id": "IYUUAutoSeed",
       "name": "IYUU自动辅种",
-      "version": "1.0.25",
+      "version": "1.0.26",
       "api_version": 1,
       "runtime": "binary",
-      "description": "对接 2025.iyuu.cn API 自动辅种：批量查询可辅站点、支持 qBittorrent/Transmission、校验重检、CookieCloud/Passkey、路径与体积过滤、特殊站点适配。",
+      "description": "对接 2025.iyuu.cn API 自动辅种：批量查询可辅站点、复用宿主下载器与站点 Cookie/API Key（无需填写下载器/站点凭据）、校验重检、路径与体积过滤、M-Team 等特殊站点适配及运行通知。",
       "author": "DONG-Web-G",
       "author_url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins",
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz",
-          "size": 3491157,
-          "sha256": "7124e608ac6eaef32f18ed079931b476b8a681daa1b238d656fc56cd0b1ad7b8"
+          "size": 3493721,
+          "sha256": "85cac71f4908ee50b79baeaa7efec52e5c8fcec6a48181675b15ed226b1bf6c5"
         }
       },
       "permissions": [
-        "config:read",
-        "config:write",
         "kv:read",
         "kv:write",
-        "notify:send"
+        "config:read",
+        "config:write",
+        "notify:send",
+        "downloader:read",
+        "downloader:write",
+        "site:read",
+        "site:fetch",
+        "ui:esm"
       ]
     },
     {
       "id": "SubscribeAssistantEnhanced",
       "name": "订阅助手（增强版）",
-      "version": "0.9.17",
+      "version": "0.9.18",
       "api_version": 1,
       "runtime": "binary",
       "description": "多场景管理订阅，实现订阅全生命周期管理：覆盖订阅待定、自动暂停、暂停低频补搜、无下载处理、下载超时/Tracker/手动删种与补搜、跳过近期删除、自动洗版与分集转全集、整理记录两阶段清理、完结守卫多信号引擎、站点集数探测、完成前观察、完成后增集自动纠错、识别增强及远程切换状态。",
@@ -145,8 +151,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz",
-          "size": 3791699,
-          "sha256": "df39c8fb38657c5f74b155f513bb7c70d49410831e0f1ba355cae92b355168f2"
+          "size": 3809171,
+          "sha256": "d307731611440700883fe14e3a702f2590bef0e84473a2ff1b2641e7044e4711"
         }
       },
       "permissions": [

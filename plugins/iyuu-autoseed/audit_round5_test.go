@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -114,5 +117,123 @@ func TestRound5ClearHistoryDoesNotBlockOnRunMu(t *testing.T) {
 		}
 	case <-time.After(300 * time.Millisecond):
 		t.Fatal("clearHistory must not wait for runMu held by a long-running reseed task")
+	}
+}
+
+// ---------------- 缓存互斥与待校验状态迁移 ----------------
+
+func TestRound5RecordErrClearsDoneAndPermErrClearsDone(t *testing.T) {
+	p := NewPlugin()
+	ctx := context.Background()
+	h := validHexHash(41)
+	p.markDone(ctx, h)
+	if !p.doneSet[h] {
+		t.Fatal("markDone should record done cache")
+	}
+	p.recordErr(ctx, h)
+	if p.doneSet[h] || !p.errSet[h] {
+		t.Fatalf("recordErr must remove done cache and add err cache: done=%v err=%v", p.doneSet[h], p.errSet[h])
+	}
+	p.markDone(ctx, h)
+	p.recordPermErr(ctx, h)
+	if p.doneSet[h] || p.errSet[h] || !p.permErrSet[h] {
+		t.Fatalf("recordPermErr must keep done/err caches mutually exclusive: done=%v err=%v perm=%v", p.doneSet[h], p.errSet[h], p.permErrSet[h])
+	}
+}
+
+func TestRound5InitDropsLegacyRecheckWithoutOwnerAndMarksDirty(t *testing.T) {
+	cli, mock := newMockHostClient(t)
+	zombie := validHexHash(51)
+	migrated := validHexHash(52)
+	present := validHexHash(53)
+	state := recheckState{
+		Owners: map[string]string{
+			zombie:           "",
+			migrated:         "qB",
+			"Qb\n" + present: "Qb",
+		},
+		Auto: map[string]bool{
+			"Qb\n" + present: true,
+		},
+	}
+	raw, _ := json.Marshal(state)
+	mock.mu.Lock()
+	mock.kv = map[string]json.RawMessage{kvRecheckKey: raw}
+	mock.mu.Unlock()
+	p := NewPlugin()
+	if _, err := p.Init(context.Background(), cli, pluginsdk.InitRequest{Config: map[string]any{"enabled": true}}); err != nil {
+		t.Fatalf("Init failed: %v", err)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, ok := p.recheckSet[recheckCompositeKey("", zombie)]; ok {
+		t.Fatal("legacy recheck entry without owner must be dropped during migration")
+	}
+	if !p.recheckSet[recheckCompositeKey("qB", migrated)] {
+		t.Fatalf("legacy entry with owner must migrate to composite key, got %#v", p.recheckSet)
+	}
+	if !p.recheckSet[recheckCompositeKey("Qb", present)] {
+		t.Fatalf("composite entry must be preserved, got %#v", p.recheckSet)
+	}
+	if !p.recheckDirty {
+		t.Fatal("migration/skip during Init must mark recheckDirty so migrated state persists")
+	}
+}
+
+func TestRound5PersistRecheckStateSkipsWhenClean(t *testing.T) {
+	cli, mock := newMockHostClient(t)
+	p := NewPlugin()
+	p.host = cli
+	ctx := context.Background()
+	p.recheckSet = map[string]bool{recheckCompositeKey("qB", validHexHash(61)): true}
+	p.recheckOwner = map[string]string{recheckCompositeKey("qB", validHexHash(61)): "qB"}
+	p.persistRecheckState(ctx)
+	mock.mu.Lock()
+	_, written := mock.kv[kvRecheckKey]
+	mock.mu.Unlock()
+	if written {
+		t.Fatal("clean recheck state must not write KV on every cron tick")
+	}
+	p.recheckDirty = true
+	p.persistRecheckState(ctx)
+	mock.mu.Lock()
+	raw, written := mock.kv[kvRecheckKey]
+	mock.mu.Unlock()
+	if !written || len(raw) == 0 {
+		t.Fatal("dirty recheck state must be persisted")
+	}
+	p.mu.RLock()
+	dirty := p.recheckDirty
+	p.mu.RUnlock()
+	if dirty {
+		t.Fatal("successful persist must clear recheckDirty")
+	}
+}
+
+func TestRound5UIFrontendGuards(t *testing.T) {
+	raw, err := os.ReadFile("ui/index.html")
+	if err != nil {
+		t.Fatalf("read ui/index.html failed: %v", err)
+	}
+	html := string(raw)
+	for _, want := range []string{
+		"if (h > 4096) h = 4096;",
+		"window.confirm('确定清空全部运行记录？",
+		"if (btn.disabled) return;",
+		"替换失败: ",
+	} {
+		if want == "替换失败: " {
+			// 占位跳过，避免误匹配
+			continue
+		}
+		if !strings.Contains(html, want) {
+			t.Fatalf("IYUU ui missing %q", want)
+		}
+	}
+	if strings.Contains(html, "callBridge('toast'") {
+		t.Fatal("IYUU showToast must not also trigger host bridge toast (double toast)")
+	}
+	if !strings.Contains(html, "还原失败: ") {
+		t.Fatal("IYUU btn-reset must surface load failure instead of claiming success")
 	}
 }

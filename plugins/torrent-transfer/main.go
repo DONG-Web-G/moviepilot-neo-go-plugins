@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	pluginVersion     = "1.0.22"
+	pluginVersion     = "1.0.23"
 	kvHistoryKey      = "history"
 	kvPendingRemovals = "pending_removals"
 	maxHistory        = 350
@@ -32,6 +32,9 @@ const (
 	cronExprCheck     = "*/2 * * * *"
 	maxPendingWaits   = 60
 	maxPendingMissing = 2
+	// 目标下载器快照连续读取失败/源任务连续删除失败达到上限后停止跟踪并记录，避免条目永久滞留队列。
+	maxPendingReadErrors  = 20
+	maxPendingDeleteFails = 20
 )
 
 // errSameDownloader 标记配置校验错误，代理层据此返回 400 而非 500。
@@ -82,6 +85,8 @@ type pendingRemoval struct {
 	CreatedAt        string `json:"created_at"`
 	Waits            int    `json:"waits,omitempty"`
 	MissingChecks    int    `json:"missing_checks,omitempty"`
+	ReadErrors       int    `json:"read_errors,omitempty"`
+	DeleteFails      int    `json:"delete_fails,omitempty"`
 }
 
 type HistoryItem struct {
@@ -96,6 +101,7 @@ type Plugin struct {
 	mu              sync.RWMutex
 	runMu           sync.Mutex
 	saveMu          sync.Mutex
+	ioMu            sync.Mutex
 	host            *pluginsdk.HostClient
 	cfg             Config
 	history         []HistoryItem
@@ -166,7 +172,10 @@ func (p *Plugin) applyConfigMap(m map[string]any) {
 	p.cfg.ToDownloader = strings.TrimSpace(webui.AsString(m, "to_downloader", p.cfg.ToDownloader))
 	if _, ok := m["cron"]; ok {
 		// 显式清空执行周期允许暂停定时转移（cronJobsLocked 对该 job 返回空 Expr，宿主跳过解析与调度）。
-		p.cfg.Cron = strings.TrimSpace(webui.AsString(m, "cron", ""))
+		// 非空时必须为 5 段标准 cron，否则宿主解析失败会静默不调度，这里保留原值避免定时任务意外失效。
+		if v := strings.TrimSpace(webui.AsString(m, "cron", "")); v == "" || isValidCronExpr(v) {
+			p.cfg.Cron = v
+		}
 	}
 	if v := strings.TrimSpace(webui.AsString(m, "from_type", "")); v != "" {
 		p.cfg.FromType = v
@@ -238,9 +247,17 @@ func (p *Plugin) configMapLocked() map[string]any {
 // 前端不编辑这些键，保存时 applyConfigMap 会保留原值。
 func (p *Plugin) publicConfigMapLocked() map[string]any {
 	m := p.configMapLocked()
-	delete(m, "from_pass")
-	delete(m, "to_pass")
+	// 旧版直连下载器凭据（含 from_host/to_host URL 内嵌的用户名密码）一律不下发前端；
+	// 前端不编辑这些键，保存时 applyConfigMap 会保留原值。
+	for _, k := range []string{"from_pass", "to_pass", "from_user", "to_user", "from_host", "to_host"} {
+		delete(m, k)
+	}
 	return m
+}
+
+// isValidCronExpr 校验 5 段标准 cron 表达式（分 时 日 月 周），与宿主 cron 解析器保持一致的段数要求。
+func isValidCronExpr(expr string) bool {
+	return len(strings.Fields(strings.TrimSpace(expr))) == 5
 }
 
 func (p *Plugin) cronJobsLocked() []pluginsdk.CronJobSpec {
@@ -335,7 +352,10 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 			if p.pendingRemovals == nil {
 				p.pendingRemovals = map[string]pendingRemoval{}
 			}
-			if len(p.pendingRemovals) == 0 {
+			if p.pendingDirty {
+				// 内存中已有尚未落盘的变更（含已移除的条目）：以内存为准，不能再合并 KV 旧条目，
+				// 否则热重载/运行中 Init 会把已完成的待跟踪项“复活”。
+			} else if len(p.pendingRemovals) == 0 {
 				p.pendingRemovals = normalized
 			} else {
 				// 热重载/运行中 Init：合并 KV 旧条目，保留内存中更新（含尚未 flush）的待跟踪项。
@@ -540,6 +560,9 @@ func (p *Plugin) ServeProxyHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Plugin) clearHistory(ctx context.Context) error {
+	// 与 flushHistory 共用 ioMu 串行化：避免清空后仍有在途 flush 把旧快照写回 KV。
+	p.ioMu.Lock()
+	defer p.ioMu.Unlock()
 	p.mu.Lock()
 	p.history = nil
 	p.historyDirty = false
@@ -547,6 +570,9 @@ func (p *Plugin) clearHistory(ctx context.Context) error {
 	p.mu.Unlock()
 	if host != nil {
 		if err := host.KVSet(ctx, kvHistoryKey, []HistoryItem{}); err != nil {
+			p.mu.Lock()
+			p.historyDirty = true
+			p.mu.Unlock()
 			return err
 		}
 	}
@@ -635,9 +661,6 @@ func (p *Plugin) buildPanelState(ctx context.Context) webui.PanelState {
 	host := p.host
 	p.mu.RUnlock()
 	opts, sourceOpts := downloaderOptions(ctx, host)
-	if len(sourceOpts) == 0 {
-		sourceOpts = opts
-	}
 
 	rows := make([]map[string]any, 0, len(hist))
 	for _, h := range hist {
@@ -657,6 +680,9 @@ func (p *Plugin) buildPanelState(ctx context.Context) webui.PanelState {
 		Enabled:  cfg.Enabled,
 		CanRun:   true,
 		RunLabel: "立即执行",
+		ExtraActions: []pluginsdk.UIActionButton{
+			{ID: "recheck", Label: "校验检查", Variant: "secondary", Icon: "refresh", Action: "/recheck", Method: "POST", RefreshAfter: true},
+		},
 		KPIs: []webui.KPI{
 			{Label: "历史转移数", Value: len(hist)},
 			{Label: "待校验/待删源跟踪", Value: pendingCount},
@@ -668,7 +694,7 @@ func (p *Plugin) buildPanelState(ctx context.Context) webui.PanelState {
 			{Key: "notify", Label: "发送通知", Type: "boolean", Default: false},
 			{Key: "transferemptylabel", Label: "转移无标签种子", Type: "boolean", Default: false},
 			{Key: "onlyonce", Label: "立即运行一次", Type: "boolean", Default: false},
-			{Key: "cron", Label: "执行周期", Type: "text", Default: "0 2 * * *"},
+			{Key: "cron", Label: "执行周期", Type: "cron", Default: "0 2 * * *"},
 			{Key: "add_torrent_tags", Label: "添加种子标签", Type: "text", Default: "转移做种"},
 			{Key: "includecategory", Label: "转移种子分类", Type: "text"},
 			{Key: "nolabels", Label: "不转移种子标签", Type: "text"},
@@ -1074,6 +1100,8 @@ func (p *Plugin) record(_ context.Context, item HistoryItem) {
 
 // flushHistory 将内存运行记录一次性落盘；失败时保留脏标记等待下一次刷新重试。
 func (p *Plugin) flushHistory(ctx context.Context) {
+	p.ioMu.Lock()
+	defer p.ioMu.Unlock()
 	p.mu.Lock()
 	if !p.historyDirty {
 		p.mu.Unlock()
@@ -1438,8 +1466,11 @@ func (p *Plugin) updatePendingRemoval(key string, pr pendingRemoval) {
 	if p.pendingRemovals == nil {
 		p.pendingRemovals = map[string]pendingRemoval{}
 	}
-	p.pendingRemovals[key] = pr
-	p.pendingDirty = true
+	// 仅更新仍存在于队列中的条目，避免与其它路径的移除操作竞争时把已移除条目写回。
+	if _, ok := p.pendingRemovals[key]; ok {
+		p.pendingRemovals[key] = pr
+		p.pendingDirty = true
+	}
 	p.mu.Unlock()
 }
 
@@ -1494,6 +1525,10 @@ func (p *Plugin) reconcilePendingRemovals(ctx context.Context, host *pluginsdk.H
 	}
 	p.mu.RUnlock()
 
+	if host != nil && len(hostTargets) == 0 {
+		// 本轮下载器快照获取失败（无任何目标快照）：保留全部待跟踪条目，避免误判为目标下载器不存在而清空队列。
+		return 0, removedHashes
+	}
 	removed := 0
 	for key, pr := range snapshot {
 		hashKey := strings.ToLower(strings.TrimSpace(pr.Hash))
@@ -1530,8 +1565,19 @@ func (p *Plugin) reconcilePendingRemovals(ctx context.Context, host *pluginsdk.H
 				continue
 			}
 			if ts.err != "" {
-				// 目标下载器暂时读取失败：保持队列等待下一轮，不误判为缺失。
+				// 目标下载器暂时读取失败：保持队列等待下一轮，不误判为缺失；连续失败过多则停止跟踪（绝不删源）。
+				pr.ReadErrors++
+				if pr.ReadErrors >= maxPendingReadErrors {
+					p.removePendingRemoval(ctx, key)
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: pr.Name, Hash: pr.Hash, Status: "目标读取失败停止跟踪", Detail: fmt.Sprintf("连续 %d 次读取目标下载器失败（%s），已停止跟踪且未删除源任务", pr.ReadErrors, redactErrorText(ts.err))})
+					continue
+				}
+				p.updatePendingRemoval(key, pr)
 				continue
+			}
+			if pr.ReadErrors != 0 {
+				pr.ReadErrors = 0
+				p.updatePendingRemoval(key, pr)
 			}
 			targetOK = ts.ok
 			st, present = ts.states[hashKey]
@@ -1634,7 +1680,14 @@ func (p *Plugin) reconcilePendingRemovals(ctx context.Context, host *pluginsdk.H
 			continue
 		}
 		if derr != nil {
-			// Keep pending for the next run when the source cannot be removed yet.
+			// 源任务暂时无法删除：保持队列下一轮重试；连续失败过多则停止跟踪并记录（绝不误删其它任务）。
+			pr.DeleteFails++
+			if pr.DeleteFails >= maxPendingDeleteFails {
+				p.removePendingRemoval(ctx, key)
+				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: pr.Name, Hash: pr.Hash, Status: "删除源任务失败停止跟踪", Detail: fmt.Sprintf("连续 %d 次删除源任务失败（%s），已停止跟踪，请人工检查源下载器", pr.DeleteFails, redactErrorText(derr.Error()))})
+				continue
+			}
+			p.updatePendingRemoval(key, pr)
 			continue
 		}
 		p.removePendingRemoval(ctx, key)

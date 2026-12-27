@@ -253,6 +253,8 @@ tbody tr:hover td { background: var(--hover); }
     if (!wrapEl) return;
     var h = Math.ceil(wrapEl.getBoundingClientRect().height + 30);
     if (h < 320) h = 320;
+    // 宿主对 iframe 高度有 4096 上限 clamp；上报超过上限会导致高度永远对不上而每 2s 无限重试。
+    if (h > 4096) h = 4096;
     var applied = Math.round(window.innerHeight || 0);
     var now = Date.now();
     if (Math.abs(h - applied) < 2) return; // 宿主已按目标高度显示
@@ -269,9 +271,6 @@ tbody tr:hover td { background: var(--hover); }
     t.style.display = 'block';
     clearTimeout(showToast._timer);
     showToast._timer = setTimeout(function () { t.style.display = 'none'; }, 3600);
-    try {
-      callBridge('toast', { level: isErr ? 'error' : 'success', title: String(msg) }, 5000).catch(function () {});
-    } catch (e) {}
   }
 
   function api(path, method, body, timeoutMs) {
@@ -668,7 +667,7 @@ tbody tr:hover td { background: var(--hover); }
   });
 
   document.getElementById('btn-reset').addEventListener('click', function () {
-    load().then(function () { showToast('已还原为已保存配置'); });
+    load().then(function () { showToast('已还原为已保存配置'); }).catch(function (e) { showToast('还原失败: ' + e.message, true); });
   });
 
   document.getElementById('btn-save').addEventListener('click', function () {
@@ -700,10 +699,15 @@ tbody tr:hover td { background: var(--hover); }
   });
 
   document.getElementById('btn-clear').addEventListener('click', function () {
+    if (!window.confirm('确定清空全部运行记录？\n仅清空历史展示记录，不影响辅种缓存、待校验任务与配置。')) return;
+    var btn = this;
+    if (btn.disabled) return;
+    btn.disabled = true;
     api('/clear', 'POST', {}, 60000).then(function () {
       showToast('已清空记录');
       return load();
-    }).catch(function (e) { showToast('清空失败: ' + e.message, true); });
+    }).catch(function (e) { showToast('清空失败: ' + e.message, true); })
+      .finally(function () { btn.disabled = false; });
   });
 
   window.addEventListener('resize', function () { setTimeout(notifyResize, 60); });

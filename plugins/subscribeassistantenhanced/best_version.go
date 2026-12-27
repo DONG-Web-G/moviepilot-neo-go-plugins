@@ -439,10 +439,7 @@ func (p *Plugin) convertEpisodeBestVersionToFullIfReady(ctx context.Context, cfg
 		return false
 	}
 
-	// Step 1: Save completion snapshot (for postcheck episode-growth verifier)
-	saveCompletionSnapshot(ctx, p.store, sub, mi, "", p.now())
-
-	// Step 2: Archive original episode best-version subscription to history
+	// Step 1: Archive original episode best-version subscription to history
 	if err := p.api.ArchiveSubscribeHistory(ctx, sub); err != nil {
 		p.recordAudit(ctx, "订阅洗版", formatSubscribe(sub), "分集转全集归档失败", err.Error())
 		if cfg.Notify {
@@ -472,6 +469,8 @@ func (p *Plugin) convertEpisodeBestVersionToFullIfReady(ctx context.Context, cfg
 	}
 	// 受控 UpdateSubscribe 仅保存白名单配置字段，不重算派生进度；转换后显式刷新宿主进度与缺集口径。
 	_ = p.api.RecomputeSubscribeProgress(ctx, sub.ID)
+	// 仅归档与更新都成功后保存完成快照，避免失败时每轮巡检重复追加 subscribehistory 与不一致快照。
+	saveCompletionSnapshot(ctx, p.store, sub, mi, "", p.now())
 
 	// Step 4: Clean plugin tasks (non-fatal)
 	p.store.ClearTasks(ctx, sub.ID)
@@ -544,6 +543,38 @@ func (p *Plugin) applyHostBestVersionRollback(ctx context.Context, sub *Subscrib
 		_ = p.api.RecomputeSubscribeProgress(ctx, sub.ID)
 	}
 	return true
+}
+
+// clearPriorityBaselineForTask 在宿主受控回退成功后清理本地优先级基线缓存，避免后续回退再使用过期基线。
+func (p *Plugin) clearPriorityBaselineForTask(ctx context.Context, subID int64, enclosure string) {
+	if subID <= 0 {
+		return
+	}
+	sid := strconv.FormatInt(subID, 10)
+	_ = p.store.UpdateSubscribes(ctx, func(m map[string]SubscribeTask) bool {
+		t, ok := m[sid]
+		if !ok {
+			return false
+		}
+		changed := false
+		if enclosure != "" && t.PriorityBaselines != nil {
+			if _, exists := t.PriorityBaselines[enclosure]; exists {
+				delete(t.PriorityBaselines, enclosure)
+				if len(t.PriorityBaselines) == 0 {
+					t.PriorityBaselines = nil
+				}
+				changed = true
+			}
+		}
+		if t.PriorityBaseline != nil {
+			t.PriorityBaseline = nil
+			changed = true
+		}
+		if changed {
+			m[sid] = t
+		}
+		return changed
+	})
 }
 
 func (p *Plugin) rollbackBestVersionPriority(ctx context.Context, sub *SubscribeRecord, enclosure string) {

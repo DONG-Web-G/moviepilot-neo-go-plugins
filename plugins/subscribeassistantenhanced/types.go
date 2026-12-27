@@ -311,16 +311,20 @@ type SubscribeTask struct {
 	ExitReason     string                        `json:"exit_reason,omitempty"`
 
 	// MP-Go pending lock tracking (so releasing pending restores exact original/real episode count)
-	OrigTotalEpisode int    `json:"orig_total_episode,omitempty"`
-	LockedTotal      int    `json:"locked_total,omitempty"`
-	UnindexedPending bool   `json:"unindexed_pending,omitempty"`
-	LastCheckedUnix  int64  `json:"last_checked_unix,omitempty"`
-	RetryAfterUnix   int64  `json:"retry_after_unix,omitempty"`
-	TMDBKnown        bool   `json:"tmdb_known,omitempty"`
-	TMDBEpisodes     int    `json:"tmdb_episodes,omitempty"`
-	AirDate          string `json:"air_date,omitempty"`
-	Name             string `json:"name,omitempty"`
-	Season           int    `json:"season,omitempty"`
+	OrigTotalEpisode int `json:"orig_total_episode,omitempty"`
+	LockedTotal      int `json:"locked_total,omitempty"`
+	// UserManualTotal 记录进入待定时订阅原本就是用户手动设置的总集数；此时不覆盖用户设定，释放时也保留 manual 标记。
+	UserManualTotal bool `json:"user_manual_total,omitempty"`
+	// NoDownloadArchived 标记无下载完成动作已成功归档历史（仅删除订阅失败待重试），避免重复归档产生重复历史。
+	NoDownloadArchived bool   `json:"no_download_archived,omitempty"`
+	UnindexedPending   bool   `json:"unindexed_pending,omitempty"`
+	LastCheckedUnix    int64  `json:"last_checked_unix,omitempty"`
+	RetryAfterUnix     int64  `json:"retry_after_unix,omitempty"`
+	TMDBKnown          bool   `json:"tmdb_known,omitempty"`
+	TMDBEpisodes       int    `json:"tmdb_episodes,omitempty"`
+	AirDate            string `json:"air_date,omitempty"`
+	Name               string `json:"name,omitempty"`
+	Season             int    `json:"season,omitempty"`
 
 	// Download pending & timeout tracking
 	DownloadPending   map[string]DownloadPendingEntry `json:"download_pending,omitempty"`
@@ -363,6 +367,8 @@ type TorrentTask struct {
 	ResourceIdentities []string `json:"resource_identities,omitempty"`
 	MissingCount       int      `json:"missing_count,omitempty"`
 	PostCheckEvaluated bool     `json:"post_check_evaluated,omitempty"`
+	// VersionRuleID 来自宿主下载历史的版本规则 ID（多版本订阅用于受控回退精确定位版本）。
+	VersionRuleID string `json:"version_rule_id,omitempty"`
 }
 
 // DeleteRecord is stored in KV bucket "deletes"[hash].

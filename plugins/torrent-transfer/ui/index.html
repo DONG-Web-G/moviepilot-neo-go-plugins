@@ -223,6 +223,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
     }
   });
 
+  var themeApplied = false;
   function applyTheme(d) {
     if (!d) return;
     var root = document.documentElement;
@@ -234,6 +235,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
       Object.keys(d.tokens).forEach(function (k) {
         if (k.indexOf('--') === 0) { try { root.style.setProperty(k, String(d.tokens[k])); } catch (err) {} }
       });
+      themeApplied = true;
     }
   }
 
@@ -243,6 +245,8 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
     if (!w) return;
     var h = Math.ceil(w.getBoundingClientRect().height + 12);
     if (h < 360) h = 360;
+    // 宿主对 iframe 高度有 4096 上限 clamp，上报超过上限会导致高度永远对不上而每 2s 无限重试。
+    if (h > 4096) h = 4096;
     var applied = Math.round(window.innerHeight || 0);
     var now = Date.now();
     if (Math.abs(h - applied) < 2) return; // 宿主已按目标高度显示
@@ -710,6 +714,8 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
 
   document.getElementById('btn-clear').addEventListener('click', function () {
     var btn = this;
+    if (btn.disabled) return;
+    if (!window.confirm('确定清空全部运行记录？\n仅清空历史展示记录，不影响待跟踪队列与配置。')) return;
     btn.disabled = true;
     api('/clear', 'POST', {}, 60000).then(function () {
       showToast('已清空记录');
@@ -749,7 +755,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
   function handshake(n) {
     try { window.parent.postMessage({ channel: 'mp-plugin-bridge', version: 1, type: 'ready' }, '*'); } catch (e) {}
     callBridge('getTheme', {}, 4000).then(function (r) { if (r) applyTheme(r); }).catch(function () {});
-    if (n < 6) setTimeout(function () { handshake(n + 1); }, 500);
+    if (!themeApplied && n < 6) setTimeout(function () { handshake(n + 1); }, 500);
   }
   handshake(0);
   load();

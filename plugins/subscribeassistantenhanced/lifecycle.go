@@ -89,7 +89,9 @@ func (p *Plugin) applyMPGoPendingProtection(ctx context.Context, cfg Config, sub
 		patch["state"] = "R"
 		dbChanged = true
 	}
-	if isTVSub(sub) && !isFullBestVersionSub(sub) && cfg.PendingLockEpisodes > 0 {
+	pendingTask, _ := p.store.GetSubscribeTask(ctx, sub.ID)
+	preserveUserManual := pendingTask.UserManualTotal
+	if isTVSub(sub) && !isFullBestVersionSub(sub) && cfg.PendingLockEpisodes > 0 && !preserveUserManual {
 		targetTotal := computeLockedTotal(cfg.PendingLockEpisodes, sub.TotalEpisode, tmdbEps, sub.StartEpisode)
 		lockedTotal = targetTotal
 		if targetTotal > 0 && sub.TotalEpisode != targetTotal {
@@ -148,7 +150,8 @@ func (p *Plugin) releaseMPGoPendingProtection(ctx context.Context, cfg Config, s
 		patch["state"] = "R"
 		changed = true
 	}
-	if isTVSub(sub) && !isFullBestVersionSub(sub) {
+	preserveUserManual := task != nil && task.UserManualTotal
+	if isTVSub(sub) && !isFullBestVersionSub(sub) && !preserveUserManual {
 		target := restoreTotal
 		if target <= 0 && task != nil && task.TMDBEpisodes > 0 {
 			target = task.TMDBEpisodes
@@ -165,7 +168,7 @@ func (p *Plugin) releaseMPGoPendingProtection(ctx context.Context, cfg Config, s
 			patch["total_episode"] = target
 			changed = true
 		}
-		if isManualTotalEpisode(sub) && (wasLocked || hasPendingNoteTag(sub.UserNote) || (task != nil && task.LockedTotal > 0)) {
+		if isManualTotalEpisode(sub) && !preserveUserManual && (wasLocked || hasPendingNoteTag(sub.UserNote) || (task != nil && task.LockedTotal > 0)) {
 			patch["manual_total_episode"] = false
 			changed = true
 		}
@@ -239,8 +242,15 @@ func (p *Plugin) markPendingActive(ctx context.Context, cfg Config, sub *Subscri
 			task.AirDate = airDate
 		}
 		task.UnindexedPending = unindexed
+		// 旧版 [待定] 记录同样带 manual_total_episode=true（99 集锁定），不属于用户手动总集数。
+		legacyPendingLock := hasPendingNoteTag(sub.UserNote) && cfg.PendingLockEpisodes > 0 && sub.TotalEpisode == cfg.PendingLockEpisodes
+		userManualNow := isManualTotalEpisode(sub) && !legacyPendingLock && (task.LockedTotal == 0 || sub.TotalEpisode != task.LockedTotal)
+		task.UserManualTotal = userManualNow
 		if task.OrigTotalEpisode <= 0 {
-			if tmdbEps > 0 {
+			if userManualNow && sub.TotalEpisode > 0 {
+				// 用户手动总集数进入待定：保留用户设定原值，不覆盖为 TMDB 集数或锁定值。
+				task.OrigTotalEpisode = sub.TotalEpisode
+			} else if tmdbEps > 0 {
 				task.OrigTotalEpisode = tmdbEps
 			} else if sub.TotalEpisode > 0 && sub.TotalEpisode != cfg.PendingLockEpisodes {
 				task.OrigTotalEpisode = sub.TotalEpisode

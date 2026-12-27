@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	pluginVersion = "1.0.25"
+	pluginVersion = "1.0.26"
 	iyuuBaseURL   = "https://2025.iyuu.cn"
 	iyuuVersion   = "8.2.0"
 	kvHistoryKey  = "history"
@@ -116,6 +116,8 @@ type Plugin struct {
 	recheckOwner map[string]string
 	// autoRechecked 对应 V3 的 _auto_rechecked：键为复合键，已补发过 recheck 的种子避免每个周期重复补发。
 	autoRechecked map[string]bool
+	// recheckDirty 标记待校验队列/补发去重状态相对已落盘 KV 有变更，避免每个 cron 周期无变更也全量写 KV。
+	recheckDirty bool
 	// hostFeatures 记录宿主 InitRequest.HostFeatures 宣告的能力特性，用于对新增宿主桥能力做兼容性门控。
 	hostFeatures map[string]bool
 	lastRun      string
@@ -395,8 +397,10 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 			if p.autoRechecked == nil {
 				p.autoRechecked = map[string]bool{}
 			}
+			recheckLoadedChanged := false
 			for k, owner := range rq.Owners {
 				var hash, dlName, ck string
+				legacyKey := false
 				if idx := strings.Index(k, "\n"); idx >= 0 {
 					// 新版复合键格式："<lower(dl)>\n<lower(hash)>"
 					dlName = strings.TrimSpace(owner)
@@ -407,12 +411,22 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 					ck = recheckCompositeKey(dlName, hash)
 				} else {
 					// 旧版裸 hash 键格式：迁移为按下载器隔离的复合键。
+					legacyKey = true
 					hash = strings.ToLower(strings.TrimSpace(k))
 					dlName = strings.TrimSpace(owner)
 					ck = recheckCompositeKey(dlName, hash)
 				}
 				if hash == "" {
+					recheckLoadedChanged = true
 					continue
+				}
+				if dlName == "" {
+					// 旧格式空 owner 键无法确定归属下载器，checkRecheck 永远无法安全处理会成为僵尸条目，迁移时直接丢弃。
+					recheckLoadedChanged = true
+					continue
+				}
+				if legacyKey || ck != k {
+					recheckLoadedChanged = true
 				}
 				p.recheckSet[ck] = true
 				p.recheckOwner[ck] = dlName
@@ -420,7 +434,11 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 					p.autoRechecked[ck] = v
 				} else if v, ok := rq.Auto[strings.ToLower(strings.TrimSpace(k))]; ok {
 					p.autoRechecked[ck] = v
+					recheckLoadedChanged = true
 				}
+			}
+			if recheckLoadedChanged {
+				p.recheckDirty = true
 			}
 			p.mu.Unlock()
 		}
@@ -549,7 +567,9 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 		}
 	}
 	if clear {
-		p.clearCachesNow(context.WithoutCancel(ctx), host)
+		if cerr := p.clearCachesNow(context.WithoutCancel(ctx), host); cerr != nil {
+			return fmt.Errorf("配置已保存，但清空缓存落盘失败: %w", cerr)
+		}
 	}
 	if clear || once {
 		p.runOnceAsync()
@@ -558,25 +578,33 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 }
 
 // clearCachesNow 清空内存成功/临时失败/永久失败缓存及对应 KV（含限频时间戳），不影响待校验队列与历史。
-func (p *Plugin) clearCachesNow(ctx context.Context, host *pluginsdk.HostClient) {
+// 与 flushCaches 共用 persistMu，避免在途的旧快照写入把刚清空的缓存“复活”。
+func (p *Plugin) clearCachesNow(ctx context.Context, host *pluginsdk.HostClient) error {
+	p.persistMu.Lock()
+	defer p.persistMu.Unlock()
 	p.mu.Lock()
 	p.doneSet = map[string]bool{}
 	p.errSet = map[string]bool{}
 	p.permErrSet = map[string]bool{}
 	p.mu.Unlock()
-	if host != nil {
-		for _, kv := range []struct {
-			key string
-			val any
-		}{
-			{kvCacheKey, map[string]bool{}},
-			{kvErrKey, map[string]bool{}},
-			{kvPermErrKey, map[string]bool{}},
-			{kvRateKey, map[string][]int64{}},
-		} {
-			_ = host.KVSet(ctx, kv.key, kv.val)
+	if host == nil {
+		return nil
+	}
+	var firstErr error
+	for _, kv := range []struct {
+		key string
+		val any
+	}{
+		{kvCacheKey, map[string]bool{}},
+		{kvErrKey, map[string]bool{}},
+		{kvPermErrKey, map[string]bool{}},
+		{kvRateKey, map[string][]int64{}},
+	} {
+		if err := host.KVSet(ctx, kv.key, kv.val); err != nil && firstErr == nil {
+			firstErr = err
 		}
 	}
+	return firstErr
 }
 
 func (p *Plugin) ServeProxyHTTP(w http.ResponseWriter, r *http.Request) {
@@ -724,6 +752,9 @@ func (p *Plugin) buildPanelState(ctx context.Context) webui.PanelState {
 		Enabled:  cfg.Enabled,
 		Notice:   "注意：详细配置说明和注意事项请参考：README",
 		CanRun:   true,
+		ExtraActions: []pluginsdk.UIActionButton{
+			{ID: "recheck", Label: "检查待校验", Variant: "secondary", Icon: "refresh", Action: "/recheck", Method: "POST", RefreshAfter: true},
+		},
 		KPIs: []webui.KPI{
 			{Label: "历史辅种缓存", Value: cacheCnt},
 			{Label: "历史记录", Value: len(hist)},
@@ -1373,12 +1404,12 @@ func (p *Plugin) consumeOneShot(ctx context.Context) bool {
 			return false
 		}
 		if clear {
-			p.clearCachesNow(saveCtx, host)
+			_ = p.clearCachesNow(saveCtx, host)
 		}
 		return clear || once
 	}
 	if clear {
-		p.clearCachesNow(ctx, nil)
+		_ = p.clearCachesNow(ctx, nil)
 	}
 	return clear || once
 }
@@ -1826,6 +1857,13 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 	}
 	// 用户勾选的辅种站点（宿主站点 ID）；为空表示不限制。
 	selectedSiteIDs := parseIDSetCSV(cfg.HostSites)
+	if hostSiteErr != "" && len(selectedSiteIDs) > 0 {
+		// 已显式勾选宿主站点但读取宿主站点列表失败：无法做站点归属判断，直接失败中止，
+		// 避免跳过所有候选却显示“辅种完成 0 条”造成误以为站点无幼苗。
+		msg := "读取宿主站点失败，无法按所选辅种站点过滤: " + truncateForLog(hostSiteErr, 120)
+		p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: "宿主站点", Torrent: "-", InfoHash: "", Status: msg})
+		return "", errors.New(msg)
+	}
 
 	// Query in batches of 200（与 V3 chunk_size 一致）
 	addedCnt := 0
@@ -2124,6 +2162,19 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 				}
 
 				tBytes, lastStatus, derr := p.downloadTorrentForCandidate(ctx, cli, host, hs, dlURL, tid, specialBuilt, ck, pk, nh, specialKind)
+				if (derr != nil || len(tBytes) == 0) && specialKind == "mteam" && hostMTeamCapable && strings.TrimSpace(site.APIKey) != "" {
+					// 宿主 M-Team 换票取种失败时，若插件侧配置了 API Key，回退本地直连 API 换票再取种（校验 info_hash）。
+					if fbURL, fbErr := mteamDirectURL(ctx, cli, site, siteBaseURL(site), tid); fbErr == nil {
+						if fbBytes, code, ferr := fetchTorrentDirect(ctx, cli, applyHTTPSParam(fbURL), ck); ferr == nil && len(fbBytes) > 0 && len(fbBytes) <= maxTorrentBytes {
+							if got, ok := torrentInfoHash(fbBytes); ok && strings.EqualFold(got, nh) {
+								tBytes, derr = fbBytes, nil
+								if code != 0 {
+									lastStatus = code
+								}
+							}
+						}
+					}
+				}
 				if (derr != nil || len(tBytes) == 0) && specialErr != nil {
 					if derr == nil {
 						derr = specialErr
@@ -3354,6 +3405,8 @@ func (p *Plugin) recordErr(ctx context.Context, hash string) {
 		p.errSet = map[string]bool{}
 	}
 	p.errSet[hash] = true
+	// 失败缓存与成功缓存互斥：同一 hash 再次失败时清掉旧的 done 标记，避免两者同时存在导致后续运行被误跳过。
+	delete(p.doneSet, hash)
 	trimBoolSet(p.errSet, maxErrCache)
 	p.mu.Unlock()
 }
@@ -3369,6 +3422,7 @@ func (p *Plugin) recordPermErr(ctx context.Context, hash string) {
 	p.permErrSet[hash] = true
 	// 永久失败优先于临时失败，避免同时出现在两个缓存中。
 	delete(p.errSet, hash)
+	delete(p.doneSet, hash)
 	trimBoolSet(p.permErrSet, maxErrCache)
 	p.mu.Unlock()
 }
@@ -3396,6 +3450,7 @@ func (p *Plugin) addRecheck(ctx context.Context, dlName, hash string) {
 	}
 	p.recheckSet[ck] = true
 	p.recheckOwner[ck] = dlName
+	p.recheckDirty = true
 	p.mu.Unlock()
 }
 
@@ -3467,6 +3522,10 @@ func (p *Plugin) persistRecheckState(ctx context.Context) {
 	p.persistMu.Lock()
 	defer p.persistMu.Unlock()
 	p.mu.RLock()
+	if !p.recheckDirty {
+		p.mu.RUnlock()
+		return
+	}
 	snap := recheckState{Owners: map[string]string{}, Auto: map[string]bool{}}
 	for h, owner := range p.recheckOwner {
 		snap.Owners[h] = owner
@@ -3479,12 +3538,17 @@ func (p *Plugin) persistRecheckState(ctx context.Context) {
 	for h, v := range p.autoRechecked {
 		snap.Auto[h] = v
 	}
+	p.recheckDirty = false
 	host := p.host
 	p.mu.RUnlock()
 	if host != nil {
 		kvCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		_ = host.KVSet(kvCtx, kvRecheckKey, snap)
+		if err := host.KVSet(kvCtx, kvRecheckKey, snap); err != nil {
+			p.mu.Lock()
+			p.recheckDirty = true
+			p.mu.Unlock()
+		}
 	}
 }
 
@@ -3550,6 +3614,9 @@ func (p *Plugin) checkRecheck(ctx context.Context) error {
 
 	removeFromRecheck := func(ck string) {
 		p.mu.Lock()
+		if _, ok := p.recheckSet[ck]; ok {
+			p.recheckDirty = true
+		}
 		delete(p.recheckSet, ck)
 		delete(p.recheckOwner, ck)
 		delete(p.autoRechecked, ck)
@@ -3665,6 +3732,9 @@ func (p *Plugin) checkRecheck(ctx context.Context) error {
 					if ck == "" {
 						continue
 					}
+					if _, ok := p.recheckSet[ck]; ok {
+						p.recheckDirty = true
+					}
 					delete(p.recheckSet, ck)
 					delete(p.recheckOwner, ck)
 					delete(p.autoRechecked, ck)
@@ -3684,6 +3754,7 @@ func (p *Plugin) checkRecheck(ctx context.Context) error {
 					ck := ckByTargetHash[tgt][h]
 					if ck != "" {
 						p.autoRechecked[ck] = true
+						p.recheckDirty = true
 					}
 				}
 				p.mu.Unlock()

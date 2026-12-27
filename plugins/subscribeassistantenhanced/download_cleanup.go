@@ -256,6 +256,14 @@ func (p *Plugin) hasActiveDownloads(ctx context.Context, subID int64) bool {
 	}
 	sid := strconv.FormatInt(subID, 10)
 	nowSec := float64(p.now().Unix())
+	// 带 hash 的 download_pending 也必须有最大存活期：下载器异常/改名/移出名录时对应超时检查可能不再命中，
+	// 否则该条目会永久卡住完结守卫与 completion_check 同步钩子，使订阅永远无法归档。
+	maxPendingAge := 24 * 3600.0
+	if cfg := p.currentConfig(); cfg.DownloadTimeoutMinutes > 0 {
+		if v := float64(cfg.DownloadTimeoutMinutes) * 60 * 2; v > maxPendingAge {
+			maxPendingAge = v
+		}
+	}
 	hasActive := false
 	droppedAll := false
 
@@ -268,6 +276,10 @@ func (p *Plugin) hasActiveDownloads(ctx context.Context, subID int64) bool {
 		dropped := false
 		for k, entry := range t.DownloadPending {
 			if strings.TrimSpace(entry.Hash) != "" {
+				if entry.StartedAt > 0 && nowSec-entry.StartedAt > maxPendingAge {
+					dropped = true
+					continue
+				}
 				kept[k] = entry
 				continue
 			}
@@ -300,10 +312,14 @@ func (p *Plugin) hasActiveDownloads(ctx context.Context, subID int64) bool {
 	return hasActive
 }
 
-func (p *Plugin) registerDownloadAdded(ctx context.Context, cfg Config, sub *SubscribeRecord, hash, downloader, title, desc, enclosure, pageURL, siteName string, episodes []int) {
+func (p *Plugin) registerDownloadAdded(ctx context.Context, cfg Config, sub *SubscribeRecord, hash, downloader, title, desc, enclosure, pageURL, siteName string, episodes []int, versionRuleID ...string) {
 	hash = strings.ToLower(strings.TrimSpace(hash))
 	if hash == "" || sub == nil || sub.ID <= 0 {
 		return
+	}
+	vRule := ""
+	if len(versionRuleID) > 0 {
+		vRule = strings.TrimSpace(versionRuleID[0])
 	}
 	nowSec := float64(p.now().Unix())
 	sid := strconv.FormatInt(sub.ID, 10)
@@ -320,6 +336,9 @@ func (p *Plugin) registerDownloadAdded(ctx context.Context, cfg Config, sub *Sub
 			}
 			if existing.Title == "" {
 				existing.Title = title
+			}
+			if existing.VersionRuleID == "" && vRule != "" {
+				existing.VersionRuleID = vRule
 			}
 			m[hash] = existing
 			return true
@@ -340,6 +359,7 @@ func (p *Plugin) registerDownloadAdded(ctx context.Context, cfg Config, sub *Sub
 			Time:               nowSec,
 			SiteName:           siteName,
 			ResourceIdentities: ids,
+			VersionRuleID:      vRule,
 		}
 		return true
 	})
@@ -872,12 +892,20 @@ func (p *Plugin) runDownloadTimeoutCheck(ctx context.Context, cfg Config) (check
 // ==================== 3. TorrentCleanup Orchestration (download/cleanup.py) ====================
 
 // rollbackDeletedDownloadEpisodes 回退被删除/拦截下载对应的订阅已完成集数，使缺失集重新可被搜索下载。
-// 兼容两类宿主：
+// 兼容三类宿主：
+//   - Neo main+（能力 subscribe.rollback_episodes.v1 / PR #438）：优先调用 HostRollbackSubscribeEpisodes，
+//     由宿主持锁移除 completed_episodes、同步清理洗版优先级/达标标记并重算缺集进度；
 //   - 旧宿主 / MoviePilot：PUT /api/v1/subscribe/{id} 允许写 completed_episodes，直接生效；
-//   - Neo v1.0.15+：completed_episodes 属于受保护运行态字段（REST PUT 与受控 UpdateSubscribe 均返回 422），
-//     自动回退宿主受控洗版优先级回滚（清除受影响集优先级与达标标记）并重算进度，同时记录审计提示；
-//     待宿主提供受控“回退已完成集”能力后再切换为直接移除 completed_episodes。
-func (p *Plugin) rollbackDeletedDownloadEpisodes(ctx context.Context, sub *SubscribeRecord, drop []int) bool {
+//   - Neo v1.0.15（该能力尚未发布）：completed_episodes 属于受保护运行态字段（422），
+//     自动回退宿主受控洗版优先级回滚（清除受影响集优先级与达标标记）并记录审计，等待宿主升级后自动启用受控回退。
+func (p *Plugin) isLikelyMultiVersionSubscribe(sub *SubscribeRecord) bool {
+	if sub == nil {
+		return false
+	}
+	return strings.TrimSpace(sub.VersionMode) != "" || sub.IncludeVariants || len(sub.IncludeVariantTypes) > 0
+}
+
+func (p *Plugin) rollbackDeletedDownloadEpisodes(ctx context.Context, sub *SubscribeRecord, drop []int, versionID ...string) bool {
 	if sub == nil || sub.ID <= 0 {
 		return false
 	}
@@ -895,6 +923,48 @@ func (p *Plugin) rollbackDeletedDownloadEpisodes(ctx context.Context, sub *Subsc
 		patch = map[string]any{"completed_episodes": []int{}}
 	} else {
 		return false
+	}
+	vID := ""
+	if len(versionID) > 0 {
+		vID = strings.TrimSpace(versionID[0])
+	}
+	// 新宿主（Neo main / PR #438）提供受控 rollback-episodes：由宿主持 SubLock 移除已完成集数、
+	// 同步清理受影响集洗版优先级/达标标记并重算缺集，无需也不应再裸写 completed_episodes。
+	if rb, ok := p.api.(hostSubscribeRollbackAPI); ok {
+		eps := normalizePositiveInts(drop)
+		if isMovieSub(sub) {
+			eps = nil
+		}
+		if !isTVSub(sub) || len(eps) > 0 {
+			// 多版本订阅缺少 version_id 时，宿主空 version_id 会回退全部版本的对应集；宁可不回退也不能误清其它版本。
+			if vID == "" && p.isLikelyMultiVersionSubscribe(sub) {
+				p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "回退已完成集数跳过", "多版本订阅缺少版本标识(version_id)，已跳过受控回退以避免误清其它版本已完成集")
+			} else {
+				res, herr := rb.HostRollbackSubscribeEpisodes(ctx, sub.ID, eps, vID)
+				if herr != nil {
+					// 宿主真实错误（如 400 集号/版本非法、500）直接记录失败，不再落入旧逻辑重复回退与误记成功。
+					p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "宿主受控回退集数失败", herr.Error())
+					return false
+				}
+				if res.Applied {
+					if res.Updated != nil {
+						if refreshed := subscribeRecordFromHostItem(*res.Updated); refreshed != nil && refreshed.ID > 0 {
+							*sub = *refreshed
+						}
+					}
+					msg := fmt.Sprintf("宿主受控回退确认集数 %v 无需回退（completed 未包含）", eps)
+					if res.Changed {
+						removed := res.Removed
+						if len(removed) == 0 {
+							removed = eps
+						}
+						msg = fmt.Sprintf("宿主受控 rollback-episodes 已回退集数 %v 并清理洗版态/重算进度", removed)
+					}
+					p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "回退已完成集数(宿主受控回退)", msg)
+					return true
+				}
+			}
+		}
 	}
 	err := p.api.UpdateSubscribe(ctx, sub.ID, patch)
 	if err == nil {
@@ -930,7 +1000,6 @@ func (p *Plugin) rollbackDeletedDownloadEpisodes(ctx context.Context, sub *Subsc
 	p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "回退已完成集数失败", "宿主不支持受控回退 completed_episodes: "+err.Error())
 	return false
 }
-
 func (p *Plugin) handleTorrentDeleted(
 	ctx context.Context,
 	cfg Config,
@@ -960,9 +1029,12 @@ func (p *Plugin) handleTorrentDeleted(
 	rolledBack := false
 	if sub != nil && sub.ID > 0 {
 		if isTVSub(sub) && len(task.Episodes) > 0 {
-			rolledBack = p.rollbackDeletedDownloadEpisodes(ctx, sub, task.Episodes)
+			rolledBack = p.rollbackDeletedDownloadEpisodes(ctx, sub, task.Episodes, task.VersionRuleID)
 		} else if isMovieSub(sub) {
-			rolledBack = p.rollbackDeletedDownloadEpisodes(ctx, sub, nil)
+			rolledBack = p.rollbackDeletedDownloadEpisodes(ctx, sub, nil, task.VersionRuleID)
+		}
+		if rolledBack {
+			p.clearPriorityBaselineForTask(ctx, sub.ID, task.Enclosure)
 		}
 	}
 
@@ -1003,7 +1075,9 @@ func (p *Plugin) postCheckNewDownload(ctx context.Context, cfg Config, sub *Subs
 	if sub == nil || task.Hash == "" {
 		return false
 	}
-	// Mark evaluated so we never check the same hash twice
+	// 原子抢占 evaluated 标记：OnEvent goroutine 与 watcher syncRecentDownloads 可能并发进入，
+	// 只有成功把 false→true 的一路继续执行，避免重复删种/回滚/通知。
+	claimed := false
 	_ = p.store.UpdateTorrents(ctx, func(m map[string]TorrentTask) bool {
 		t, ok := m[task.Hash]
 		if !ok || t.PostCheckEvaluated {
@@ -1011,8 +1085,12 @@ func (p *Plugin) postCheckNewDownload(ctx context.Context, cfg Config, sub *Subs
 		}
 		t.PostCheckEvaluated = true
 		m[task.Hash] = t
+		claimed = true
 		return true
 	})
+	if !claimed {
+		return false
+	}
 
 	// (A) Skip recently deleted resources（独立开关：不依赖下载超时监控同时开启）
 	if cfg.SkipDeletion {
@@ -1179,13 +1257,20 @@ func (p *Plugin) handleDownloadStageHistoryCleanup(ctx context.Context, cfg Conf
 		epKey = strings.Join(parts, ",")
 	}
 	taskKey := strings.Join([]string{src, mediaID, mt, seasonStr, scene, epKey}, "|")
+	// Stage 2 由整理完成事件按 tmdb_id 匹配；若订阅同时具备 TMDBID（即使原始来源是 douban/bangumi），
+	// 快照身份统一写为 canonical themoviedb:tmdbID，避免非 TMDB 来源订阅的 Stage 2 永不消费。
+	snapSource, snapMediaID := src, mediaID
+	if sub.TMDBID > 0 {
+		snapSource = "themoviedb"
+		snapMediaID = strconv.Itoa(sub.TMDBID)
+	}
 	snap := CleanupSnapshot{
 		SubscribeID:    sub.ID,
 		SubscribeDesc:  formatSubscribeDesc(sub),
 		SubscribeImage: getSubscribeImage(sub, nil),
 		Username:       sub.Username,
-		MediaSource:    src,
-		MediaID:        mediaID,
+		MediaSource:    snapSource,
+		MediaID:        snapMediaID,
 		Type:           mt,
 		Season:         seasonStr,
 		Scene:          scene,

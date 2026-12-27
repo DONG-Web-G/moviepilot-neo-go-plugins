@@ -76,6 +76,23 @@ func NewPlugin() *Plugin {
 		nowFunc:             time.Now,
 	}
 	mp := NewMPClient(nil, p.currentConfig)
+	mp.SetTaskIDsProvider(func(ctx context.Context) []int64 {
+		if p.store == nil {
+			return nil
+		}
+		var ids []int64
+		for k, task := range p.store.ReadSubscribes(ctx) {
+			if strings.TrimSpace(task.PauseReason) == "" && len(normalizePendingSources(task)) == 0 &&
+				!strings.EqualFold(task.State, "P") && !strings.EqualFold(task.State, "S") {
+				continue
+			}
+			if id, err := strconv.ParseInt(strings.TrimSpace(k), 10, 64); err == nil && id > 0 {
+				ids = append(ids, id)
+			}
+		}
+		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+		return ids
+	})
 	p.api = mp
 	p.recGuard = NewRecognitionGuard(mp, p.cfg.RecognitionGuardCacheMaxsize)
 	return p
@@ -410,6 +427,23 @@ func (p *Plugin) runWatchTick(ctx context.Context, cfg Config) {
 	for k, v := range p.knownSubs {
 		prev[k] = v
 	}
+	p.mu.Unlock()
+
+	// 宿主列表不包含 S/P 状态；上一轮已知但本轮缺失的订阅先逐条回查，
+	// 仍存在（外部暂停/待定）则并入本轮快照，瞬时读取失败则保留上一轮快照避免误判消失。
+	for id, old := range prev {
+		if _, ok := curMap[id]; ok {
+			continue
+		}
+		if detail, derr := p.api.GetSubscribe(ctx, id); derr == nil && detail != nil && detail.ID > 0 {
+			curMap[id] = detail
+		} else if derr != nil && old.Sub != nil {
+			cp := *old.Sub
+			curMap[id] = &cp
+		}
+	}
+
+	p.mu.Lock()
 	nextKnown := make(map[int64]subWatchSnapshot, len(curMap))
 	for id, s := range curMap {
 		cp := *s
@@ -733,7 +767,7 @@ func (p *Plugin) syncRecentDownloads(ctx context.Context, cfg Config, activeSubs
 					eps = parseTitleEpisodes(firstNonEmpty(histRow.TorrentName, t.Title))
 				}
 				p.registerDownloadAdded(ctx, cfg, matchedSub, t.Hash, dlName,
-					firstNonEmpty(histRow.TorrentName, t.Title), histRow.TorrentDesc, "", "", histRow.TorrentSite, eps)
+					firstNonEmpty(histRow.TorrentName, t.Title), histRow.TorrentDesc, "", "", histRow.TorrentSite, eps, histRow.VersionRuleID)
 				p.handleDownloadAddedResume(ctx, cfg, matchedSub)
 				p.handleDownloadStageHistoryCleanup(ctx, cfg, matchedSub, firstNonEmpty(histRow.TorrentName, t.Title), eps)
 				if refreshed, ok := p.store.ReadTorrents(ctx)[t.Hash]; ok {
@@ -826,11 +860,13 @@ func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 		}
 		subID := toInt64Any(ev.Payload["subscribe_id"])
 		go func() {
+			defer func() { _ = recover() }()
 			bgCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
 			if subID > 0 {
 				if sub, err := p.api.GetSubscribe(bgCtx, subID); err == nil && sub != nil {
 					regTitle, regDesc, regSite := title, desc, siteName
+					versionRuleID := ""
 					eps := evEps
 					// Neo download.added DTO 不含 episodes/description/site（issue #393），
 					// 下载历史已落库时按 hash（无 hash 时按订阅+标题）补齐，避免清理覆盖校验与登记丢集数。
@@ -847,12 +883,13 @@ func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 						if regTitle == "" {
 							regTitle = firstNonEmpty(hist.TorrentName, hist.Title)
 						}
+						versionRuleID = hist.VersionRuleID
 					}
 					if len(eps) == 0 {
 						eps = parseTitleEpisodes(regTitle + " " + regDesc)
 					}
 					if cfg.PendingDownloadEnabled || cfg.DownloadMonitorEnabled {
-						p.registerDownloadAdded(bgCtx, cfg, sub, hash, dlName, regTitle, regDesc, enclosure, pageURL, regSite, eps)
+						p.registerDownloadAdded(bgCtx, cfg, sub, hash, dlName, regTitle, regDesc, enclosure, pageURL, regSite, eps, versionRuleID)
 					}
 					p.handleDownloadAddedResume(bgCtx, cfg, sub)
 					p.handleDownloadStageHistoryCleanup(bgCtx, cfg, sub, regTitle, eps)
@@ -923,6 +960,7 @@ func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 			eventEps = parsePathEpisodeNumbers(destPath)
 		}
 		go func() {
+			defer func() { _ = recover() }()
 			bgCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
 			// Stage 2 cleanup of old library dest files
@@ -1565,10 +1603,21 @@ func (p *Plugin) runCommonCheck(ctx context.Context) (string, error) {
 				}
 				p.store.ClearTasksForPause(ctx, s.ID)
 			case "complete":
-				if err := p.api.ArchiveSubscribeHistory(ctx, s); err != nil {
-					// 归档失败时必须保留订阅，避免既丢历史又删订阅。
-					p.recordAudit(ctx, "无下载处理", formatSubscribe(s), "完成归档失败", err.Error())
-					continue
+				task, hasTask := p.store.GetSubscribeTask(ctx, s.ID)
+				alreadyArchived := hasTask && task.NoDownloadArchived
+				if !alreadyArchived {
+					if err := p.api.ArchiveSubscribeHistory(ctx, s); err != nil {
+						// 归档失败时必须保留订阅，避免既丢历史又删订阅。
+						p.recordAudit(ctx, "无下载处理", formatSubscribe(s), "完成归档失败", err.Error())
+						continue
+					}
+					sid := strconv.FormatInt(s.ID, 10)
+					_ = p.store.UpdateSubscribes(ctx, func(m map[string]SubscribeTask) bool {
+						t := m[sid]
+						t.NoDownloadArchived = true
+						m[sid] = t
+						return true
+					})
 				}
 				if err := p.api.DeleteSubscribe(ctx, s.ID); err != nil {
 					p.recordAudit(ctx, "无下载处理", formatSubscribe(s), "删除失败", err.Error())
@@ -1784,12 +1833,24 @@ func (p *Plugin) panelStateJSON(ctx context.Context) map[string]any {
 			})
 		}
 		if t.PauseReason != "" {
+			probeDesc := "-"
+			if t.PausedProbeScheduledRunAt > 0 {
+				probeDesc = "计划 " + formatUnixTime(t.PausedProbeScheduledRunAt)
+			} else if t.PausedProbeLastScheduledAt > 0 {
+				probeDesc = "上次 " + formatUnixTime(t.PausedProbeLastScheduledAt)
+			}
+			guardDesc := "-"
+			if t.PausedProbeResumeGuardUntil > float64(p.now().Unix()) {
+				guardDesc = fmt.Sprintf("%s至%s", pauseReasonLabel(t.PausedProbeResumeGuardReason), formatUnixTime(t.PausedProbeResumeGuardUntil))
+			}
 			pauseRows = append(pauseRows, map[string]any{
 				"sub_id": sid,
 				"title":  formatTaskTitle(t, sid),
 				"reason": pauseReasonLabel(t.PauseReason),
 				"detail": nonEmptyOr(t.PauseDetail, "-"),
 				"since":  formatUnixTime(t.PauseSince),
+				"probe":  probeDesc,
+				"guard":  guardDesc,
 			})
 		}
 	}

@@ -25,6 +25,7 @@ type mockHostAPI struct {
 	mediaExists      map[int64][]int          // existing episodes per subID
 	recognizeFn      func(title, subtitle, mt string) (*MediaInfo, error)
 	downloaders      map[string][]NormalizedTorrent
+	listOverride     []*SubscribeRecord
 	downloaderErrs   map[string]error
 	deletedTorrents  []string
 	downloadHistory  []DownloadHistoryRow
@@ -49,8 +50,10 @@ type mockHostAPI struct {
 	updateErr              error
 	hostBackfillOK         bool
 	hostMutateOK           bool
+	hostRollbackOK         bool
 	hostBackfillCalls      []int64
 	hostMutateCalls        []string
+	hostRollbackCalls      []string
 	createdPayloads        []map[string]any
 }
 
@@ -72,6 +75,16 @@ func (m *mockHostAPI) ListAllSubscribes(_ context.Context) ([]*SubscribeRecord, 
 	defer m.mu.Unlock()
 	if m.listErr != nil {
 		return nil, m.listErr
+	}
+	if m.listOverride != nil {
+		out := make([]*SubscribeRecord, 0, len(m.listOverride))
+		for _, s := range m.listOverride {
+			if s != nil {
+				cp := *s
+				out = append(out, &cp)
+			}
+		}
+		return out, nil
 	}
 	out := make([]*SubscribeRecord, 0, len(m.subs))
 	for _, s := range m.subs {
@@ -199,6 +212,20 @@ func (m *mockHostAPI) HostMutateBestVersion(_ context.Context, subID int64, acti
 	defer m.mu.Unlock()
 	m.hostMutateCalls = append(m.hostMutateCalls, fmt.Sprintf("%d:%s", subID, action))
 	return m.hostMutateOK, nil
+}
+
+func (m *mockHostAPI) HostRollbackSubscribeEpisodes(_ context.Context, subID int64, episodes []int, versionID string) (hostRollbackEpisodesResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	call := fmt.Sprintf("%d:%v", subID, episodes)
+	if versionID != "" {
+		call += ":" + versionID
+	}
+	m.hostRollbackCalls = append(m.hostRollbackCalls, call)
+	if !m.hostRollbackOK {
+		return hostRollbackEpisodesResult{}, nil
+	}
+	return hostRollbackEpisodesResult{Applied: true, Changed: true, Removed: append([]int(nil), episodes...)}, nil
 }
 
 func (m *mockHostAPI) DeleteSubscribe(_ context.Context, id int64) error {

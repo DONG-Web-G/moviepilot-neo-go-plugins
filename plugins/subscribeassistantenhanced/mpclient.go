@@ -22,25 +22,26 @@ import (
 
 // DownloadHistoryRow mirrors MP-Go /api/v1/history/download records.
 type DownloadHistoryRow struct {
-	ID           int64  `json:"id"`
-	SubscribeID  int64  `json:"subscribe_id,omitempty"`
-	Path         string `json:"path,omitempty"`
-	Type         string `json:"type,omitempty"`
-	Title        string `json:"title,omitempty"`
-	Year         string `json:"year,omitempty"`
-	TMDBID       int    `json:"tmdbid,omitempty"`
-	IMDBID       string `json:"imdbid,omitempty"`
-	DoubanID     string `json:"doubanid,omitempty"`
-	Seasons      string `json:"seasons,omitempty"`
-	Episodes     string `json:"episodes,omitempty"`
-	Date         string `json:"date,omitempty"`
-	Downloader   string `json:"downloader,omitempty"`
-	DownloadHash string `json:"download_hash,omitempty"`
-	TorrentName  string `json:"torrent_name,omitempty"`
-	TorrentDesc  string `json:"torrent_description,omitempty"`
-	TorrentSite  string `json:"torrent_site,omitempty"`
-	EpisodeGroup string `json:"episode_group,omitempty"`
-	Note         any    `json:"note,omitempty"`
+	ID            int64  `json:"id"`
+	SubscribeID   int64  `json:"subscribe_id,omitempty"`
+	Path          string `json:"path,omitempty"`
+	Type          string `json:"type,omitempty"`
+	Title         string `json:"title,omitempty"`
+	Year          string `json:"year,omitempty"`
+	TMDBID        int    `json:"tmdbid,omitempty"`
+	IMDBID        string `json:"imdbid,omitempty"`
+	DoubanID      string `json:"doubanid,omitempty"`
+	Seasons       string `json:"seasons,omitempty"`
+	Episodes      string `json:"episodes,omitempty"`
+	Date          string `json:"date,omitempty"`
+	Downloader    string `json:"downloader,omitempty"`
+	DownloadHash  string `json:"download_hash,omitempty"`
+	TorrentName   string `json:"torrent_name,omitempty"`
+	TorrentDesc   string `json:"torrent_description,omitempty"`
+	TorrentSite   string `json:"torrent_site,omitempty"`
+	EpisodeGroup  string `json:"episode_group,omitempty"`
+	Note          any    `json:"note,omitempty"`
+	VersionRuleID string `json:"version_rule_id,omitempty"`
 }
 
 // HostAPI abstracts all external host / MP REST / TMDB / Downloader calls so tests can inject mocks.
@@ -79,17 +80,40 @@ type hostSubscribeMutationAPI interface {
 	HostMutateBestVersion(ctx context.Context, subID int64, action string, episodes []int, archiveIfComplete bool) (bool, error)
 }
 
+// hostRollbackEpisodesResult 描述受控回退已完成集数的结果：
+// Applied=宿主具备能力且调用成功（Changed=false 表示目标集本不在已完成列表，幂等无需回退）。
+type hostRollbackEpisodesResult struct {
+	Applied bool
+	Changed bool
+	Removed []int
+	Updated *pluginsdk.SubscribeItem
+}
+
+// hostSubscribeRollbackAPI 是 Neo main（PR #438，能力标识 subscribe.rollback_episodes.v1）新增的受控已完成集数回退能力；
+// 旧宿主（v1.0.15 及以前）不走该接口，调用方按 Applied=false,err=nil 回退既有兼容路径。
+type hostSubscribeRollbackAPI interface {
+	HostRollbackSubscribeEpisodes(ctx context.Context, subID int64, episodes []int, versionID string) (hostRollbackEpisodesResult, error)
+}
+
 // MPClient is the production HostAPI implementation combining HostClient UDS + local MP REST + TMDB NetFetch.
 type MPClient struct {
 	host    *pluginsdk.HostClient
 	httpCli *http.Client
 	getCfg  func() Config
+	// taskIDsProvider 返回插件本地任务存在且可能处于暂停(S)/待定(P)的订阅 ID，
+	// 用于补齐宿主 /host/v1/subscribes 仅返回 N/R/H 的缺口（v1.0.15 行为）。
+	taskIDsProvider func(context.Context) []int64
 
 	cacheMu     sync.RWMutex
 	tmdbCache   map[string]cachedEntry
 	epCache     map[string]cachedEntry
 	lastSearchC []DecisionCandidateBrief
 	lastSearchT time.Time
+
+	// hostFeatures 缓存宿主 /host/v1/capabilities 探测结果，避免每次受控回退都重复请求能力端点。
+	featureMu       sync.Mutex
+	hostFeatures    map[string]bool
+	hostFeaturesSet bool
 }
 
 type cachedEntry struct {
@@ -110,6 +134,39 @@ func NewMPClient(host *pluginsdk.HostClient, getCfg func() Config) *MPClient {
 func (c *MPClient) SetHost(host *pluginsdk.HostClient) {
 	c.cacheMu.Lock()
 	c.host = host
+	c.cacheMu.Unlock()
+	c.featureMu.Lock()
+	c.hostFeatures = nil
+	c.hostFeaturesSet = false
+	c.featureMu.Unlock()
+}
+
+// hostFeature 返回宿主是否宣告指定能力特性；成功探测后缓存结果，探测失败不缓存以便下次重试。
+func (c *MPClient) hostFeature(ctx context.Context, feature string) bool {
+	h := c.hostClient()
+	if h == nil {
+		return false
+	}
+	c.featureMu.Lock()
+	defer c.featureMu.Unlock()
+	if !c.hostFeaturesSet {
+		caps, err := h.GetHostCapabilities(ctx)
+		if err != nil || caps == nil {
+			return false
+		}
+		c.hostFeatures = make(map[string]bool, len(caps.Features))
+		for _, f := range caps.Features {
+			c.hostFeatures[f] = true
+		}
+		c.hostFeaturesSet = true
+	}
+	return c.hostFeatures[feature]
+}
+
+// SetTaskIDsProvider 注入本地任务订阅 ID 提供器，供 ListAllSubscribes 补查暂停/待定订阅。
+func (c *MPClient) SetTaskIDsProvider(fn func(context.Context) []int64) {
+	c.cacheMu.Lock()
+	c.taskIDsProvider = fn
 	c.cacheMu.Unlock()
 }
 
@@ -171,8 +228,30 @@ func (c *MPClient) ListAllSubscribes(ctx context.Context) ([]*SubscribeRecord, e
 	if h := c.hostClient(); h != nil {
 		if items, herr := h.ListSubscribes(ctx, ""); herr == nil {
 			out := make([]*SubscribeRecord, 0, len(items))
+			seen := make(map[int64]bool, len(items))
 			for _, it := range items {
-				out = append(out, subscribeRecordFromHostItem(it))
+				if rec := subscribeRecordFromHostItem(it); rec != nil && rec.ID > 0 {
+					out = append(out, rec)
+					seen[rec.ID] = true
+				}
+			}
+			// 宿主 v1.0.15 的 /host/v1/subscribes 只返回活跃态 N/R/H，暂停(S)/待定(P)订阅不会出现；
+			// 对插件本地仍持有任务（暂停记录/待定保护）的订阅逐条回查补齐，避免后续误判“订阅消失”清空任务。
+			c.cacheMu.RLock()
+			provider := c.taskIDsProvider
+			c.cacheMu.RUnlock()
+			if provider != nil {
+				for _, id := range provider(ctx) {
+					if id <= 0 || seen[id] {
+						continue
+					}
+					if it, gerr := h.GetSubscribe(ctx, id); gerr == nil && it != nil && it.ID != 0 {
+						if rec := subscribeRecordFromHostItem(*it); rec != nil {
+							out = append(out, rec)
+							seen[id] = true
+						}
+					}
+				}
 			}
 			return filterNilSubscribes(out), nil
 		}
@@ -677,6 +756,9 @@ func subscribeRecordsFromHistoryItems(items []pluginsdk.SubscribeHistoryItem, mt
 		}
 		if mt == MediaTypeTV {
 			sn := it.Season
+			if sn == 0 {
+				sn = 1 // 同 SubscribeItem：DB 默认 0 = S1（非显式特别篇）
+			}
 			rec.Season = &sn
 		}
 		if eg := strings.TrimSpace(it.EpisodeGroup); eg != "" {
@@ -1503,7 +1585,7 @@ func isHostEndpointUnsupportedError(err error) bool {
 		return false
 	}
 	msg := strings.ToLower(strings.TrimSpace(err.Error()))
-	for _, needle := range []string{"接口路径不存在", "路径不存在", "未知路径", "method not allowed", "not implemented", "未实现"} {
+	for _, needle := range []string{"接口路径不存在", "路径不存在", "未知路径", "method not allowed", "not implemented", "未实现", "page not found"} {
 		if strings.Contains(msg, needle) {
 			return true
 		}
@@ -1540,6 +1622,45 @@ func (c *MPClient) HostBackfillSubscribeEpisodes(ctx context.Context, subID int6
 		return false, fmt.Errorf("宿主回填订阅集数失败: %s", msg)
 	}
 	return true, nil
+}
+
+// HostRollbackSubscribeEpisodes 调用宿主受控已完成集数回退（PR #438 / subscribe.rollback_episodes.v1）：
+// 先探测宿主能力，旧宿主返回 Applied=false,nil 交由旧兼容路径；新宿主真实失败保留错误不再回退旧逻辑。
+func (c *MPClient) HostRollbackSubscribeEpisodes(ctx context.Context, subID int64, episodes []int, versionID string) (hostRollbackEpisodesResult, error) {
+	h := c.hostClient()
+	if h == nil {
+		return hostRollbackEpisodesResult{}, nil
+	}
+	if !c.hostFeature(ctx, pluginsdk.HostFeatureSubscribeRollbackEpisodes) {
+		return hostRollbackEpisodesResult{}, nil
+	}
+	res, err := h.RollbackSubscribeEpisodes(ctx, pluginsdk.RollbackSubscribeEpisodesRequest{
+		SubscribeID: subID,
+		Episodes:    episodes,
+		VersionID:   strings.TrimSpace(versionID),
+	})
+	if err != nil {
+		if isHostEndpointUnsupportedError(err) {
+			return hostRollbackEpisodesResult{}, nil
+		}
+		return hostRollbackEpisodesResult{}, err
+	}
+	if res == nil {
+		return hostRollbackEpisodesResult{}, errors.New("宿主回退订阅集数响应为空")
+	}
+	if !res.Success {
+		msg := strings.TrimSpace(res.Message)
+		if msg == "" {
+			msg = "未知错误"
+		}
+		return hostRollbackEpisodesResult{}, fmt.Errorf("宿主回退订阅集数失败: %s", msg)
+	}
+	return hostRollbackEpisodesResult{
+		Applied: true,
+		Changed: res.Changed,
+		Removed: append([]int(nil), res.RemovedEpisodes...),
+		Updated: res.Subscribe,
+	}, nil
 }
 
 // HostMutateBestVersion 调用宿主受控洗版达标/回滚能力；旧宿主无此端点时返回 (false,nil) 由调用方回退，

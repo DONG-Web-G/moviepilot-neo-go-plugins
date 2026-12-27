@@ -139,6 +139,11 @@ func subscribeRecordFromHostItem(it pluginsdk.SubscribeItem) *SubscribeRecord {
 	}
 	if it.Season != nil {
 		v := *it.Season
+		// Neo v1.0.15 SubscribeItem 未暴露 explicit_season_zero：DB 默认 season=0 实际语义为 S1
+		// （宿主内部 subscribeSeasonKey 对非显式 0 按 1 处理）；按 S1 归一，避免把常规剧集误当 S00 特典处理。
+		if normalizeMediaType(it.Type) == MediaTypeTV && v == 0 {
+			v = 1
+		}
 		rec.Season = &v
 	}
 	if it.TotalEpisode != nil {
@@ -478,19 +483,20 @@ func downloadHistoryRowsFromHost(items []pluginsdk.DownloadHistoryItem) []Downlo
 	out := make([]DownloadHistoryRow, 0, len(items))
 	for _, it := range items {
 		row := DownloadHistoryRow{
-			ID:           it.ID,
-			Type:         it.Type,
-			Title:        it.Title,
-			Year:         it.Year,
-			TMDBID:       it.TMDBID,
-			Seasons:      it.Seasons,
-			Episodes:     it.Episodes,
-			Date:         it.Date,
-			Downloader:   it.Downloader,
-			DownloadHash: it.DownloadHash,
-			TorrentName:  it.TorrentName,
-			TorrentDesc:  it.TorrentDescription,
-			TorrentSite:  it.TorrentSite,
+			ID:            it.ID,
+			Type:          it.Type,
+			Title:         it.Title,
+			Year:          it.Year,
+			TMDBID:        it.TMDBID,
+			Seasons:       it.Seasons,
+			Episodes:      it.Episodes,
+			Date:          it.Date,
+			Downloader:    it.Downloader,
+			DownloadHash:  it.DownloadHash,
+			TorrentName:   it.TorrentName,
+			TorrentDesc:   it.TorrentDescription,
+			TorrentSite:   it.TorrentSite,
+			VersionRuleID: it.VersionRuleID,
 		}
 		if it.SubscribeID != nil {
 			row.SubscribeID = *it.SubscribeID

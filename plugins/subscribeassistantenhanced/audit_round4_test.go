@@ -39,6 +39,10 @@ type saeMockHost struct {
 	transferHistory pluginsdk.TransferHistoryPage
 	lastSearch      pluginsdk.LastSearchResultsResponse
 	defaultTV       pluginsdk.DefaultTVSubscribeConfigResponse
+	features        []string
+	rollbackReqs    []pluginsdk.RollbackSubscribeEpisodesRequest
+	activeItems     []pluginsdk.SubscribeItem
+	useActiveItems  bool
 }
 
 func (m *saeMockHost) requestLog() []string {
@@ -75,7 +79,33 @@ func (m *saeMockHost) handler() http.Handler {
 		}
 
 		switch {
+		case r.Method == http.MethodGet && path == "/host/v1/capabilities":
+			m.mu.Lock()
+			features := append([]string(nil), m.features...)
+			m.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(pluginsdk.HostCapabilitiesResponse{
+				CoreVersion: "v1.0.16-main", APIVersion: 1, Features: features,
+			})
+		case r.Method == http.MethodPost && path == "/host/v1/subscribes/rollback-episodes":
+			var req pluginsdk.RollbackSubscribeEpisodesRequest
+			if err := json.Unmarshal(rawBody, &req); err != nil {
+				writeErr(http.StatusBadRequest, err.Error())
+				return
+			}
+			m.mu.Lock()
+			m.rollbackReqs = append(m.rollbackReqs, req)
+			m.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(pluginsdk.RollbackSubscribeEpisodesResponse{
+				Success: true, Changed: true, RemovedEpisodes: req.Episodes, Message: "已受控回退订阅已完成集数",
+			})
 		case r.Method == http.MethodGet && path == "/host/v1/subscribes":
+			if m.useActiveItems {
+				m.mu.Lock()
+				active := append([]pluginsdk.SubscribeItem(nil), m.activeItems...)
+				m.mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]any{"items": active})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
 		case r.Method == http.MethodGet && path == "/host/v1/subscribes/history":
 			_ = json.NewEncoder(w).Encode(history)
