@@ -1,16 +1,8 @@
 package webui
 
 import (
-	_ "embed"
-
 	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
 )
-
-// StandardCommunityHTML 是社区插件自定义 iframe 面板（沙箱 iframe + mp-plugin-bridge v1）的页面内容。
-// 唯一真源为同目录 ui.html；发布时复制为插件包内 ui/index.html 供宿主 assets 路由加载。
-//
-//go:embed ui.html
-var StandardCommunityHTML string
 
 // FieldSpec defines a UI field rendered by the config panel（自定义 iframe 面板使用 Span 做 12 列栅格布局）。
 type FieldSpec struct {

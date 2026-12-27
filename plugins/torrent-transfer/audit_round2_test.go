@@ -119,8 +119,23 @@ func TestCronCanBeExplicitlyCleared(t *testing.T) {
 	if p.cfg.Cron != "" {
 		t.Fatalf("explicit empty cron should disable schedule, got %q", p.cfg.Cron)
 	}
-	if jobs := p.cronJobsLocked(); len(jobs) != 0 {
-		t.Fatalf("empty cron should produce no cron jobs, got %#v", jobs)
+	jobs := p.cronJobsLocked()
+	if len(jobs) != 2 || jobs[0].ID != "TorrentTransferJob" || jobs[0].Expr != "" {
+		t.Fatalf("empty cron should keep job list non-empty and pause run job via empty Expr, got %#v", jobs)
+	}
+	if jobs[1].ID != "TorrentTransferCheckJob" || jobs[1].Expr == "" {
+		t.Fatalf("check job should stay scheduled while enabled, got %#v", jobs)
+	}
+	// 空切片会被 omitempty 省略导致宿主无法清空旧 cron；确认序列化后 cron_jobs 仍存在且非 nil。
+	raw, err := json.Marshal(pluginsdk.InitResponse{OK: true, CronJobs: jobs})
+	if err != nil {
+		t.Fatalf("marshal init response: %v", err)
+	}
+	var round struct {
+		CronJobs []pluginsdk.CronJobSpec `json:"cron_jobs"`
+	}
+	if err := json.Unmarshal(raw, &round); err != nil || round.CronJobs == nil {
+		t.Fatalf("init response must keep non-nil cron_jobs, got %s (err=%v)", string(raw), err)
 	}
 }
 

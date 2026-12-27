@@ -2,7 +2,10 @@ package webui
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -11,6 +14,7 @@ import (
 // WriteJSON writes a standard JSON response on a plugin proxy ResponseWriter.
 func WriteJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
 }
@@ -32,17 +36,27 @@ func WriteErr(w http.ResponseWriter, status int, msg string) {
 	})
 }
 
-// DecodeBody decodes JSON body into dst.
+// DecodeBody decodes JSON body into dst. 空 body、JSON null 及尾部多余内容均视为错误。
 func DecodeBody(r *http.Request, dst any) error {
 	if r == nil || r.Body == nil {
-		return nil
+		return errors.New("请求体为空")
 	}
 	defer r.Body.Close()
 	dec := json.NewDecoder(r.Body)
-	return dec.Decode(dst)
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return errors.New("请求体包含多余内容")
+	}
+	if m, ok := dst.(*map[string]any); ok && (m == nil || *m == nil) {
+		return errors.New("请求体不能为空")
+	}
+	return nil
 }
 
 // AsString extracts string from arbitrary config map value.
+// 数组按行拼接（同时兼容多行文本与逗号分隔的消费方）；数字采用精确格式，避免科学计数法。
 func AsString(m map[string]any, key, def string) string {
 	if m == nil {
 		return def
@@ -54,12 +68,40 @@ func AsString(m map[string]any, key, def string) string {
 	switch s := v.(type) {
 	case string:
 		return s
+	case []string:
+		return strings.Join(s, "\n")
 	case []any:
 		parts := make([]string, 0, len(s))
 		for _, item := range s {
-			parts = append(parts, fmt.Sprint(item))
+			if item == nil {
+				continue
+			}
+			parts = append(parts, scalarToString(item))
 		}
-		return strings.Join(parts, ",")
+		return strings.Join(parts, "\n")
+	case json.Number:
+		return s.String()
+	case float64:
+		return strconv.FormatFloat(s, 'f', -1, 64)
+	case int:
+		return strconv.Itoa(s)
+	case int64:
+		return strconv.FormatInt(s, 10)
+	default:
+		return fmt.Sprint(v)
+	}
+}
+
+func scalarToString(v any) string {
+	switch t := v.(type) {
+	case string:
+		return t
+	case json.Number:
+		return t.String()
+	case float64:
+		return strconv.FormatFloat(t, 'f', -1, 64)
+	case bool:
+		return strconv.FormatBool(t)
 	default:
 		return fmt.Sprint(v)
 	}
@@ -89,6 +131,10 @@ func AsBool(m map[string]any, key string, def bool) bool {
 		return b != 0
 	case int:
 		return b != 0
+	case json.Number:
+		if n, err := b.Float64(); err == nil {
+			return n != 0
+		}
 	}
 	return def
 }
@@ -108,7 +154,14 @@ func AsInt(m map[string]any, key string, def int) int {
 	case int64:
 		return int(n)
 	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) || n > math.MaxInt32*math.MaxInt32 || n < -math.MaxInt32*math.MaxInt32 {
+			return def
+		}
 		return int(n)
+	case json.Number:
+		if parsed, err := n.Int64(); err == nil {
+			return int(parsed)
+		}
 	case string:
 		if parsed, err := strconv.Atoi(strings.TrimSpace(n)); err == nil {
 			return parsed
@@ -128,13 +181,20 @@ func AsFloat(m map[string]any, key string, def float64) float64 {
 	}
 	switch n := v.(type) {
 	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) {
+			return def
+		}
 		return n
 	case int:
 		return float64(n)
 	case int64:
 		return float64(n)
+	case json.Number:
+		if parsed, err := n.Float64(); err == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) {
+			return parsed
+		}
 	case string:
-		if parsed, err := strconv.ParseFloat(strings.TrimSpace(n), 64); err == nil {
+		if parsed, err := strconv.ParseFloat(strings.TrimSpace(n), 64); err == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) {
 			return parsed
 		}
 	}

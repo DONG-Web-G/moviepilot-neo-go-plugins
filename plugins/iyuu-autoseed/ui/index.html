@@ -563,9 +563,10 @@ tbody tr:hover td { background: var(--hover); }
     form.innerHTML = '';
     fields.forEach(function (f) { form.appendChild(buildField(f)); });
     fields.forEach(function (f) {
-      if (f.type === 'multiselect') {
+      // select 与 multiselect 共用下拉组件（buildMultiselect），二者初始都需刷新回显摘要，否则停留在 placeholder。
+      if (f.type === 'multiselect' || f.type === 'select') {
         var ms = document.getElementById('f_' + f.key);
-        if (ms && ms._refreshSummary) { renderMsSummary(ms, f); }
+        if (ms && ms._refreshSummary) { ms._refreshSummary(); }
       }
     });
     var alertBox = document.getElementById('alert-box');

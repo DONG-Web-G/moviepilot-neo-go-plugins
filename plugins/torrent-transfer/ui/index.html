@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>插件配置</title>
+<title>自动转移做种</title>
 <style>
 :root{
   color-scheme:dark;
@@ -70,6 +70,23 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
 .close{width:30px;height:30px;border:0;background:transparent;color:var(--muted);cursor:pointer;border-radius:6px;font-size:18px;line-height:1;display:flex;align-items:center;justify-content:center;flex:none}
 .close:hover{color:var(--text);background:var(--hover)}
 .body{padding:14px 22px 0}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 0 14px}
+.kpi{border:1px solid var(--line);border-radius:var(--tt-radius);background:var(--panel);padding:10px 12px;min-width:0}
+.kpi-lbl{font-size:11px;line-height:1.35;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kpi-val{font-size:15px;font-weight:600;color:var(--text);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sec{margin-top:18px}
+.sec-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}
+.sec-title{font-size:13px;font-weight:600;color:var(--text2)}
+.sec-count{font-size:11.5px;color:var(--muted)}
+.hist-wrap{border:1px solid var(--line);border-radius:var(--tt-radius);background:var(--panel);overflow:auto;max-height:320px}
+.hist-table{width:100%;border-collapse:collapse;font-size:12px}
+.hist-table th{position:sticky;top:0;z-index:1;background:var(--panel);text-align:left;font-weight:600;color:var(--muted);padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+.hist-table td{padding:8px 10px;border-bottom:1px solid var(--line-soft);color:var(--text);vertical-align:top;word-break:break-word}
+.hist-table tr:last-child td{border-bottom:0}
+.hist-empty{padding:18px;text-align:center;color:var(--muted);font-size:12px}
+.foot-left{display:flex;align-items:center;gap:8px;margin-right:auto}
+.btn.ghost.accent{color:var(--tt-accent-text)}
+.btn.ghost.accent:hover{background:var(--tt-accent-soft)}
 .toggles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 18px;align-items:center;margin:0 0 12px}
 .toggles.row-bottom{margin-top:2px;margin-bottom:10px}
 .toggles.two{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -127,12 +144,14 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
   .head{padding:14px 14px 12px}
   .body{padding:12px 14px 0}
   .foot{padding:12px 14px 14px}
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
   .toggles{grid-template-columns:repeat(2,minmax(0,1fr))}
   .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .f{grid-column:span 2!important}
   .f.c4,.f.c6{grid-column:span 2!important}
 }
 @media(max-width:520px){
+  .kpis{grid-template-columns:1fr}
   .toggles,.toggles.two{grid-template-columns:1fr}
   .grid{grid-template-columns:1fr}
   .f,.f.c4,.f.c6,.f.c12{grid-column:span 1!important}
@@ -145,16 +164,27 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
   <div class="head">
     <svg class="gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6h.08A1.7 1.7 0 0 0 10 3.05V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9v.08a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/></svg>
     <div class="head-main">
-      <div class="head-title">插件配置</div>
-      <div class="head-sub">自动转移做种</div>
+      <div class="head-title" id="head-title">自动转移做种</div>
+      <div class="head-sub" id="head-sub">自动转移做种</div>
     </div>
     <button class="close" id="btn-close" type="button" aria-label="关闭">×</button>
   </div>
   <div class="body">
+    <div id="kpis" class="kpis"></div>
     <div id="form"></div>
+    <div class="sec">
+      <div class="sec-head">
+        <span class="sec-title">运行记录</span>
+        <span class="sec-count" id="hist-count"></span>
+      </div>
+      <div class="hist-wrap" id="history"></div>
+    </div>
   </div>
   <div class="foot">
-    <button id="btn-clear" class="btn ghost" type="button" style="margin-right:auto">清空记录</button>
+    <div class="foot-left">
+      <button id="btn-run" class="btn ghost accent" type="button">立即执行</button>
+      <button id="btn-clear" class="btn ghost" type="button">清空记录</button>
+    </div>
     <button id="btn-cancel" class="btn ghost" type="button">取消</button>
     <button id="btn-save" class="btn primary" type="button">保存</button>
   </div>
@@ -474,12 +504,14 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
     var map = fieldMap();
     var form = document.getElementById('form');
     form.innerHTML = '';
+    var listed = {};
     LAYOUT.forEach(function (row) {
       var rowEl = document.createElement('div');
       rowEl.className = row.cls;
       row.keys.forEach(function (key, i) {
         var f = map[key];
         if (!f) return;
+        listed[key] = true;
         var node = buildField(f);
         if (!row.bool) {
           var wrap = document.createElement('div');
@@ -492,6 +524,19 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
       });
       form.appendChild(rowEl);
     });
+    // 兜底渲染未列入 LAYOUT 的新增字段，避免后端扩展字段后前端不可编辑。
+    var extra = fields.filter(function (f) { return !listed[f.key]; });
+    if (extra.length) {
+      var extraGrid = document.createElement('div');
+      extraGrid.className = 'grid';
+      extra.forEach(function (f) {
+        var wrap = document.createElement('div');
+        wrap.className = 'f c12';
+        wrap.appendChild(buildField(f));
+        extraGrid.appendChild(wrap);
+      });
+      form.appendChild(extraGrid);
+    }
     fields.forEach(function (f) {
       if (f.type === 'select') {
         var ms = document.getElementById('f_' + f.key);
@@ -499,6 +544,78 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
       }
     });
     setTimeout(notifyResize, 20);
+  }
+
+  function renderKpis() {
+    var box = document.getElementById('kpis');
+    box.innerHTML = '';
+    var kpis = (state && state.kpis) || [];
+    if (!kpis.length) {
+      box.style.display = 'none';
+      return;
+    }
+    box.style.display = '';
+    kpis.forEach(function (k) {
+      var card = document.createElement('div');
+      card.className = 'kpi';
+      var lbl = document.createElement('div');
+      lbl.className = 'kpi-lbl';
+      lbl.textContent = k.label || '';
+      var val = document.createElement('div');
+      val.className = 'kpi-val';
+      val.textContent = (k.value === undefined || k.value === null || k.value === '') ? '—' : String(k.value);
+      val.title = val.textContent;
+      card.appendChild(lbl);
+      card.appendChild(val);
+      box.appendChild(card);
+    });
+  }
+
+  function renderHistory() {
+    var box = document.getElementById('history');
+    var countEl = document.getElementById('hist-count');
+    var cols = (state && state.history_columns) || [];
+    var rows = (state && state.history) || [];
+    box.innerHTML = '';
+    if (countEl) countEl.textContent = rows.length ? ('共 ' + rows.length + ' 条') : '';
+    if (!cols.length || !rows.length) {
+      var empty = document.createElement('div');
+      empty.className = 'hist-empty';
+      empty.textContent = '暂无运行记录';
+      box.appendChild(empty);
+      return;
+    }
+    var table = document.createElement('table');
+    table.className = 'hist-table';
+    var thead = document.createElement('thead');
+    var htr = document.createElement('tr');
+    cols.forEach(function (c) {
+      var th = document.createElement('th');
+      th.textContent = c.label || c.key || '';
+      htr.appendChild(th);
+    });
+    thead.appendChild(htr);
+    table.appendChild(thead);
+    var tbody = document.createElement('tbody');
+    var limit = 60;
+    rows.slice(0, limit).forEach(function (row) {
+      var tr = document.createElement('tr');
+      cols.forEach(function (c) {
+        var td = document.createElement('td');
+        var v = row ? row[c.key] : '';
+        td.textContent = (v === undefined || v === null || v === '') ? '—' : String(v);
+        tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    box.appendChild(table);
+    if (rows.length > limit) {
+      var more = document.createElement('div');
+      more.className = 'hist-empty';
+      more.textContent = '仅显示最近 ' + limit + ' 条，共 ' + rows.length + ' 条';
+      box.appendChild(more);
+    }
   }
 
   function collectConfig() {
@@ -520,7 +637,17 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
   function load() {
     return api('/state', 'GET').then(function (res) {
       state = res.data || res;
+      if (state && state.title) {
+        document.getElementById('head-title').textContent = state.title;
+      }
+      var sub = (state && state.subtitle) ? String(state.subtitle) : '';
+      if (state && state.version) {
+        sub = (sub ? sub + ' · ' : '') + 'v' + state.version;
+      }
+      document.getElementById('head-sub').textContent = sub || '自动转移做种';
+      renderKpis();
       renderForm();
+      renderHistory();
     }).catch(function (e) {
       showToast('加载失败: ' + e.message, true);
     });
@@ -542,6 +669,24 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
 
   document.getElementById('btn-cancel').addEventListener('click', function () {
     load().then(function () { showToast('已还原为已保存配置'); });
+  });
+
+  document.getElementById('btn-run').addEventListener('click', function () {
+    var btn = this;
+    if (btn.disabled) return;
+    btn.disabled = true;
+    var oldText = btn.textContent;
+    btn.textContent = '执行中…';
+    api('/run', 'POST', {}, 600000).then(function (r) {
+      var msg = (r && (r.message || (r.data && r.data.message))) || '执行完成';
+      showToast(msg);
+      return load();
+    }).catch(function (e) {
+      showToast('执行失败: ' + e.message, true);
+    }).finally(function () {
+      btn.disabled = false;
+      btn.textContent = oldText || '立即执行';
+    });
   });
 
   document.getElementById('btn-clear').addEventListener('click', function () {
