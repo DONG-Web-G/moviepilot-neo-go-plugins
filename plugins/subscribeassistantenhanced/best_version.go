@@ -246,7 +246,7 @@ func (p *Plugin) resolveBestVersionSavePath(ctx context.Context, rawPath, scene 
 }
 
 func (p *Plugin) startBestVersionOnComplete(ctx context.Context, cfg Config, sub *SubscribeRecord, mi *MediaInfo) {
-	if sub == nil || sub.BestVersion {
+	if sub == nil || mi == nil || sub.BestVersion {
 		return
 	}
 	mt := resolveSubscribeMediaType(sub)
@@ -364,6 +364,9 @@ func (p *Plugin) convertEpisodeBestVersionToFullIfReady(ctx context.Context, cfg
 		fullPriority = 0
 	}
 	mi, _ := p.api.FetchMediaInfo(ctx, sub)
+	if mi == nil {
+		return false
+	}
 
 	// Step 1: Save completion snapshot (for postcheck episode-growth verifier)
 	saveCompletionSnapshot(ctx, p.store, sub, mi, "", p.now())
@@ -626,6 +629,10 @@ func (p *Plugin) runBestVersionCheck(ctx context.Context, cfg Config) (checked, 
 			continue
 		}
 		checked++
+		mi, _ := p.api.FetchMediaInfo(ctx, sub)
+		if mi == nil {
+			continue
+		}
 		if isTVEpisodeBestVersionSub(sub) {
 			if p.convertEpisodeBestVersionToFullIfReady(ctx, cfg, sub, "洗版巡检") {
 				converted++
@@ -643,7 +650,7 @@ func (p *Plugin) runBestVersionCheck(ctx context.Context, cfg Config) (checked, 
 								p.recordAudit(ctx, "订阅洗版", formatSubscribe(sub), "分集洗版超时标记完成",
 									fmt.Sprintf("已达时限 %d 天", cfg.BestVersionEpisodeRemainingDays))
 								if cfg.Notify {
-									p.notifyBestVersion(ctx, sub, nil,
+									p.notifyBestVersion(ctx, sub, mi,
 										fmt.Sprintf("%s 分集洗版超过时限（%d天），已标记洗版优先级为完成", formatSubscribe(sub), cfg.BestVersionEpisodeRemainingDays),
 										"已标记洗版完成", "", false, cfg.BestVersionEpisodeRemainingDays)
 								}
@@ -686,7 +693,7 @@ func (p *Plugin) runBestVersionCheck(ctx context.Context, cfg Config) (checked, 
 					completed++
 					p.recordAudit(ctx, "订阅洗版", formatSubscribe(sub), "洗版超时标记完成", fmt.Sprintf("已达时限 %d 天", days))
 					if cfg.Notify {
-						p.notifyBestVersion(ctx, sub, nil,
+						p.notifyBestVersion(ctx, sub, mi,
 							fmt.Sprintf("%s 洗版超过时限（%d天），已标记洗版优先级为完成", formatSubscribe(sub), days),
 							"已标记洗版完成", "", false, days)
 					}

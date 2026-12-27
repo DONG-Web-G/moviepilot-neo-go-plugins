@@ -679,14 +679,16 @@ func TestBestVersionAndPostcheckVerifier(t *testing.T) {
 
 	// 1. Movie top priority >= 100 skips best version
 	mvTop := &SubscribeRecord{ID: 30, Name: "顶档电影", Type: MediaTypeMovie, TMDBID: 300, CurrentPriority: 100}
-	p.startBestVersionOnComplete(ctx, p.cfg, mvTop, nil)
+	mock.mediaInfos[30] = &MediaInfo{Type: MediaTypeMovie, TMDBID: 300, Title: "顶档电影", TMDBFound: true}
+	p.startBestVersionOnComplete(ctx, p.cfg, mvTop, mock.mediaInfos[30])
 	if len(mock.subs) != 0 {
 		t.Fatal("movie with priority >= 100 must skip best-version creation")
 	}
 
 	// 2. Movie normal priority creates best-version inheriting priority
 	mvLow := &SubscribeRecord{ID: 31, Name: "普通电影", Type: MediaTypeMovie, TMDBID: 301, CurrentPriority: 40, SavePath: "/media/movies"}
-	p.startBestVersionOnComplete(ctx, p.cfg, mvLow, nil)
+	mock.mediaInfos[31] = &MediaInfo{Type: MediaTypeMovie, TMDBID: 301, Title: "普通电影", TMDBFound: true}
+	p.startBestVersionOnComplete(ctx, p.cfg, mvLow, mock.mediaInfos[31])
 	if len(mock.subs) != 1 {
 		t.Fatalf("expected 1 best-version movie created, got %d", len(mock.subs))
 	}
@@ -705,6 +707,7 @@ func TestBestVersionAndPostcheckVerifier(t *testing.T) {
 	}
 	mock.subs[40] = tvEp
 	mock.mediaExists[40] = makeRange(1, 12)
+	mock.mediaInfos[40] = &MediaInfo{Type: MediaTypeTV, TMDBID: 400, Title: "分集洗版剧", TMDBFound: true}
 	mock.downloadHistory = []DownloadHistoryRow{
 		{TMDBID: 400, Type: MediaTypeTV, Seasons: "S01", Date: "2026-11-01 00:00:00", TorrentName: "Show.S01E01.1080p"},
 		{TMDBID: 400, Type: MediaTypeTV, Seasons: "S01", Date: "2026-11-08 00:00:00", TorrentName: "Show.S01E02.1080p"},

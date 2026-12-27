@@ -793,26 +793,27 @@ func classifySiteCandidates(sub *SubscribeRecord, candidates []DecisionCandidate
 		case siteTotal > 0 && siteTotal < targetTotal:
 			item.Kind = "site_conflict"
 			item.Confidence = ConfidenceNone
-			item.Reason = fmt.Sprintf("站点标注全集数(%d)小于目标集数(%d)", siteTotal, targetTotal)
+			item.Reason = fmt.Sprintf("站点候选总集数 %d 小于当前目标 %d", siteTotal, targetTotal)
 			conflictList = append(conflictList, item)
 		case candTotal > targetTotal:
 			item.Kind = "site_total_ahead"
 			item.Confidence = ConfidenceMedium
-			item.Reason = fmt.Sprintf("站点候选发现更高集数(%d > %d)", candTotal, targetTotal)
+			item.Reason = fmt.Sprintf("站点候选最大集数 %d 大于当前目标 %d", candTotal, targetTotal)
 			evidenceList = append(evidenceList, item)
 		case candTotal > 0 && candTotal < targetTotal:
 			item.Kind = "site_conflict"
 			item.Confidence = ConfidenceNone
+			item.Reason = fmt.Sprintf("站点候选总集数 %d 小于当前目标 %d", candTotal, targetTotal)
 			conflictList = append(conflictList, item)
 		case candTotal == targetTotal && siteTotal > 0:
 			item.Kind = "site_complete_total"
 			item.Confidence = ConfidenceMedium
-			item.Reason = fmt.Sprintf("站点候选总集数(%d)与目标一致", siteTotal)
+			item.Reason = fmt.Sprintf("站点候选总集数等于当前目标 %d", targetTotal)
 			evidenceList = append(evidenceList, item)
 		case completeHint:
 			item.Kind = "site_complete_pack"
 			item.Confidence = ConfidenceLow
-			item.Reason = "站点候选包含完结/全集标记"
+			item.Reason = "站点标题包含完结提示但缺少可靠总集数"
 			evidenceList = append(evidenceList, item)
 		}
 	}
@@ -871,6 +872,29 @@ func classifySiteCandidates(sub *SubscribeRecord, candidates []DecisionCandidate
 	return base
 }
 
+// siteConflictSignalFromSnap mirrors engine/pipeline.py::_site_conflict_signal.
+func siteConflictSignalFromSnap(snap *SiteEvidenceSnapshot, scope SeasonScope) *CompletionSignal {
+	kind := "site_conflict"
+	reason := "站点证据与当前订阅目标不一致"
+	if snap != nil {
+		if strings.TrimSpace(snap.Kind) != "" {
+			kind = snap.Kind
+		}
+		if strings.TrimSpace(snap.Reason) != "" {
+			reason = snap.Reason
+		}
+	}
+	return &CompletionSignal{
+		Completed:     false,
+		Confidence:    ConfidenceNone,
+		Stable:        true,
+		Signals:       []string{"S:site_conflict"},
+		Reason:        fmt.Sprintf("%s: %s", kind, reason),
+		ScopeTotal:    scope.Total,
+		ScopeHighRisk: scope.HighRisk,
+	}
+}
+
 func saveSiteEvidenceSnapshot(ctx context.Context, store *TaskStore, sub *SubscribeRecord, snap SiteEvidenceSnapshot) {
 	if store == nil || sub == nil || sub.ID <= 0 {
 		return
@@ -897,9 +921,15 @@ func clearAllSiteLeases(ctx context.Context, store *TaskStore) {
 	_ = store.UpdateSiteEvidence(ctx, func(m map[string]SiteEvidenceRow) bool {
 		changed := false
 		for sid, row := range m {
-			if row.Applied != nil {
+			// 同时移除扩集标记与证据快照，避免关闭探测后重新开启时旧证据复活（对齐 SiteEvidenceStore.clear_all_leases）。
+			if row.Applied != nil || row.Snapshot != nil {
 				row.Applied = nil
-				m[sid] = row
+				row.Snapshot = nil
+				if row.Identity != nil {
+					m[sid] = row
+				} else {
+					delete(m, sid)
+				}
 				changed = true
 			}
 		}
@@ -1178,6 +1208,16 @@ func evaluateCompletionEvidence(
 	// Stage E short-circuit
 	if eSig != nil {
 		ev.HighCompletion = eSig
+		if consumeSiteEvidence && store != nil && sub != nil && sub.ID > 0 {
+			// 事件携带的 TMDB 高置信完结信号成立时，S ahead 只保留诊断，不影响 E 放行。
+			sid := strconv.FormatInt(sub.ID, 10)
+			if row, ok := store.ReadSiteEvidence(ctx)[sid]; ok && row.Snapshot != nil && !isSiteSnapshotExpired(row.Snapshot, now) {
+				liveTotal := max(sub.TotalEpisode, scope.Total)
+				if row.Snapshot.Kind == "site_total_ahead" && row.Snapshot.SiteCandidateTotal > liveTotal {
+					ev.SiteConflict = siteConflictSignalFromSnap(row.Snapshot, scope)
+				}
+			}
+		}
 		if fSig == nil || !hasScopeFutureEpisode(scope, today) {
 			ev.PrimarySignal = *eSig
 			ev.ObservationKind = ObsHighCompletion
@@ -1222,20 +1262,20 @@ func evaluateCompletionEvidence(
 		allSite := store.ReadSiteEvidence(ctx)
 		if row, ok := allSite[sid]; ok && row.Snapshot != nil && !isSiteSnapshotExpired(row.Snapshot, now) && row.Snapshot.Kind != "" && row.Snapshot.Kind != "no_evidence" {
 			task, _ := store.GetSubscribeTask(ctx, sub.ID)
+			snap := row.Snapshot
 			if !eligibleSiteEvidenceSubscribe(sub, &task) {
-				ev.SiteConflict = &CompletionSignal{Signals: []string{"S:site_conflict"}, Stable: true, Reason: "订阅不满足站点证据资格"}
+				ev.SiteConflict = siteConflictSignalFromSnap(snap, scope)
 			} else {
 				liveTotal := max(sub.TotalEpisode, scope.Total)
 				if task.LockedTotal > 0 && sub.TotalEpisode == task.LockedTotal && scope.Total > 0 {
 					liveTotal = scope.Total
 				}
-				snap := row.Snapshot
 				applySiteCompletion := func(sigName, siteReason string) bool {
 					if !cfg.SiteCompletionEvidenceEnable {
 						return false
 					}
 					if ev.LocalSignal == nil || len(ev.LocalSignal.Signals) != 1 || ev.LocalSignal.Signals[0] != "L:target_satisfied" {
-						ev.SiteConflict = &CompletionSignal{Signals: []string{"S:site_conflict"}, Stable: true, Reason: "本地缺集未满足，站点完结信号仅作诊断"}
+						ev.SiteConflict = siteConflictSignalFromSnap(snap, scope)
 						return false
 					}
 					comb := &CompletionSignal{
@@ -1261,17 +1301,17 @@ func evaluateCompletionEvidence(
 						return ev
 					}
 				case snap.Kind == "site_conflict" || snap.SiteCandidateTotal <= 0:
-					ev.SiteConflict = &CompletionSignal{Signals: []string{"S:site_conflict"}, Stable: true, Reason: snap.Reason}
+					ev.SiteConflict = siteConflictSignalFromSnap(snap, scope)
 				case snap.SiteCandidateTotal > liveTotal:
 					if eSig != nil || !cfg.SiteTotalProbeEnabled {
-						ev.SiteConflict = &CompletionSignal{Signals: []string{"S:site_conflict"}, Stable: true, Reason: snap.Reason}
+						ev.SiteConflict = siteConflictSignalFromSnap(snap, scope)
 					} else {
 						ahead := &CompletionSignal{
 							Completed:     false,
 							Confidence:    ConfidenceNone,
 							Stable:        true,
 							Signals:       []string{"S:site_total_ahead"},
-							Reason:        nonEmptyOr(snap.Reason, fmt.Sprintf("站点已发现更高集数(%d > %d)", snap.SiteCandidateTotal, liveTotal)),
+							Reason:        fmt.Sprintf("站点证据显示目标总集数 %d 高于当前目标 %d，等待扩展订阅目标", snap.SiteCandidateTotal, liveTotal),
 							ScopeTotal:    scope.Total,
 							ScopeHighRisk: scope.HighRisk,
 						}
@@ -1282,14 +1322,14 @@ func evaluateCompletionEvidence(
 						return ev
 					}
 				case snap.SiteCandidateTotal < liveTotal:
-					ev.SiteConflict = &CompletionSignal{Signals: []string{"S:site_conflict"}, Stable: true, Reason: snap.Reason}
+					ev.SiteConflict = siteConflictSignalFromSnap(snap, scope)
 				default:
 					if snap.SiteTotal > 0 || snap.CompleteHint {
 						if applySiteCompletion("S:site_complete_total", fmt.Sprintf("站点证据确认目标总集数 %d", liveTotal)) {
 							return ev
 						}
 					} else {
-						ev.SiteConflict = &CompletionSignal{Signals: []string{"S:site_conflict"}, Stable: true, Reason: snap.Reason}
+						ev.SiteConflict = siteConflictSignalFromSnap(snap, scope)
 					}
 				}
 			}
@@ -1305,7 +1345,7 @@ func evaluateCompletionEvidence(
 			Confidence:    ConfidenceMedium,
 			Stable:        true,
 			Signals:       []string{"L:target_satisfied", ev.ILowSignal.Signals[0]},
-			Reason:        fmt.Sprintf("%s，且%s", ev.LocalSignal.Reason, ev.ILowSignal.Reason),
+			Reason:        fmt.Sprintf("%s，%s", ev.LocalSignal.Reason, ev.ILowSignal.Reason),
 			ScopeTotal:    scope.Total,
 			ScopeHighRisk: scope.HighRisk,
 		}

@@ -421,6 +421,46 @@ func (p *Plugin) clearDownloadPendingHash(ctx context.Context, cfg Config, subID
 	}
 }
 
+// clearDownloadPendingByEpisodes 在 transfer.complete 缺少 download_hash 时，按整理集数清理同订阅的下载待定记录。
+func (p *Plugin) clearDownloadPendingByEpisodes(ctx context.Context, cfg Config, subID int64, episodes []int) {
+	if subID <= 0 || len(episodes) == 0 {
+		return
+	}
+	epSet := intSliceToSet(episodes)
+	sid := strconv.FormatInt(subID, 10)
+	removed, remaining := 0, 0
+	_ = p.store.UpdateSubscribes(ctx, func(m map[string]SubscribeTask) bool {
+		t, ok := m[sid]
+		if !ok || len(t.DownloadPending) == 0 {
+			return false
+		}
+		for k, entry := range t.DownloadPending {
+			hit := false
+			for _, ep := range entry.Episodes {
+				if epSet[ep] {
+					hit = true
+					break
+				}
+			}
+			if hit {
+				delete(t.DownloadPending, k)
+				removed++
+			}
+		}
+		remaining = len(t.DownloadPending)
+		if remaining == 0 {
+			t.DownloadPending = nil
+		}
+		m[sid] = t
+		return removed > 0
+	})
+	if removed > 0 && remaining == 0 {
+		if sub, err := p.api.GetSubscribe(ctx, subID); err == nil && sub != nil {
+			_, _ = p.clearPendingActive(ctx, cfg, sub, PendingSourceDownload, "下载待定已清除", 0)
+		}
+	}
+}
+
 func (p *Plugin) cleanLocalTorrentTask(ctx context.Context, cfg Config, subID int64, hash string) {
 	p.store.CleanTorrentTask(ctx, hash)
 	p.clearDownloadPendingHash(ctx, cfg, subID, hash)

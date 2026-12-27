@@ -578,6 +578,13 @@ func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 		if dlHash == "<nil>" {
 			dlHash = ""
 		}
+		eventEps := coerceIntSlice(ev.Payload["episodes"])
+		if len(eventEps) == 0 && epPtr != nil {
+			eventEps = []int{*epPtr}
+		}
+		if len(eventEps) == 0 && destPath != "" {
+			eventEps = parsePathEpisodeNumbers(destPath)
+		}
 		go func() {
 			bgCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
@@ -595,16 +602,24 @@ func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 				}
 			}
 			if subID <= 0 && tmdbID > 0 {
+				// 仅在订阅归属唯一时兜底，避免同 TMDB/季多订阅时误触他人待定与转全集。
 				if subs, err := p.api.ListAllSubscribes(bgCtx); err == nil {
+					var matched []*SubscribeRecord
 					for _, s := range subs {
 						if s.TMDBID == tmdbID && (seasonPtr == nil || subscribeSeasonInt(s) == *seasonPtr) {
-							subID = s.ID
-							break
+							matched = append(matched, s)
 						}
+					}
+					if len(matched) == 1 {
+						subID = matched[0].ID
 					}
 				}
 			}
 			if subID > 0 {
+				if dlHash == "" && len(eventEps) > 0 {
+					// Neo transfer.complete DTO 暂不携带 download_hash，按整理集数清理同订阅下载待定。
+					p.clearDownloadPendingByEpisodes(bgCtx, cfg, subID, eventEps)
+				}
 				p.handleLibraryUpdated(bgCtx, cfg, subID)
 				if sub, err := p.api.GetSubscribe(bgCtx, subID); err == nil && sub != nil {
 					p.convertEpisodeBestVersionToFullIfReady(bgCtx, cfg, sub, "TransferComplete")

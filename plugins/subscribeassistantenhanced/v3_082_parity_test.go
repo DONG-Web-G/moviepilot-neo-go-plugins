@@ -342,7 +342,8 @@ func TestBestVersionOrchestratorSavePathOverride(t *testing.T) {
 	p.cfg.BestVersionMovieSavePath = "电影"
 	sub := &SubscribeRecord{ID: 1, Name: "电影A", Type: MediaTypeMovie, TMDBID: 100, State: "N", CurrentPriority: 10, SavePath: "/old/movies", Year: "2026"}
 	mock.subs[sub.ID] = sub
-	p.startBestVersionOnComplete(ctx, p.cfg, sub, nil)
+	mock.mediaInfos[sub.ID] = &MediaInfo{Type: MediaTypeMovie, TMDBID: 100, Title: "电影A", TMDBFound: true}
+	p.startBestVersionOnComplete(ctx, p.cfg, sub, mock.mediaInfos[sub.ID])
 	createdID := int64(0)
 	for id := range mock.subs {
 		if id != sub.ID {
@@ -363,7 +364,8 @@ func TestBestVersionOrchestratorSavePathOverride(t *testing.T) {
 	p2.cfg.BestVersionMovieSavePath = "/outside/path"
 	sub2 := &SubscribeRecord{ID: 2, Name: "电影B", Type: MediaTypeMovie, TMDBID: 101, State: "N", CurrentPriority: 10, SavePath: "/old/moviesB"}
 	mock2.subs[sub2.ID] = sub2
-	p2.startBestVersionOnComplete(ctx, p2.cfg, sub2, nil)
+	mock2.mediaInfos[sub2.ID] = &MediaInfo{Type: MediaTypeMovie, TMDBID: 101, Title: "电影B", TMDBFound: true}
+	p2.startBestVersionOnComplete(ctx, p2.cfg, sub2, mock2.mediaInfos[sub2.ID])
 	createdID2 := int64(0)
 	for id := range mock2.subs {
 		if id != sub2.ID {
@@ -382,7 +384,8 @@ func TestBestVersionOrchestratorSavePathOverride(t *testing.T) {
 	season := 1
 	sub3 := &SubscribeRecord{ID: 3, Name: "剧集A", Type: MediaTypeTV, TMDBID: 102, State: "N", Season: &season, SavePath: "/old/tv"}
 	mock3.subs[sub3.ID] = sub3
-	p3.startBestVersionOnComplete(ctx, p3.cfg, sub3, nil)
+	mock3.mediaInfos[sub3.ID] = &MediaInfo{Type: MediaTypeTV, TMDBID: 102, Title: "剧集A", TMDBFound: true}
+	p3.startBestVersionOnComplete(ctx, p3.cfg, sub3, mock3.mediaInfos[sub3.ID])
 	createdID3 := int64(0)
 	for id := range mock3.subs {
 		if id != sub3.ID {
@@ -409,6 +412,7 @@ func TestBestVersionConverterPatchesSavePath(t *testing.T) {
 	}
 	mock.subs[sub.ID] = sub
 	mock.mediaExists[sub.ID] = []int{1, 2, 3}
+	mock.mediaInfos[sub.ID] = &MediaInfo{Type: MediaTypeTV, TMDBID: 300, Title: "分集洗版剧", TMDBFound: true}
 	p.cfg.BestVersionEpisodeToFull = true
 	p.cfg.BestVersionTVSavePath = "/media/download/tv/4K"
 	ok := p.convertEpisodeBestVersionToFullIfReady(ctx, p.cfg, sub, "test")

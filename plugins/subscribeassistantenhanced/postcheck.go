@@ -203,6 +203,62 @@ func sameObservationFamily(a, b ObservationRecord) bool {
 		(a.TotalEpisode == 0 || b.TotalEpisode == 0 || a.TotalEpisode == b.TotalEpisode)
 }
 
+// observationKindFromObservationRecord mirrors PendingTimeoutManager._observation_kind_from_observation_record:
+// 从旧格式观察记录的 signals/confidence 恢复观察类别，避免旧记录被误判为无法解析而重置计时。
+func observationKindFromObservationRecord(rec ObservationRecord) string {
+	signals := rec.Signals
+	conf := rec.Confidence
+	if len(signals) == 0 && conf == "" && rec.TotalEpisode == 0 {
+		return ""
+	}
+	if conf == ConfidenceLow && equalStringSlice(signals, []string{"L:target_satisfied"}) {
+		return ObsLowL
+	}
+	if conf == ConfidenceLow && (equalStringSlice(signals, []string{"I:all_aired"}) || equalStringSlice(signals, []string{"I:cooldown"})) {
+		return ObsLowI
+	}
+	if conf == ConfidenceMedium && containsStrFold(signals, "L:target_satisfied") {
+		return ObsMediumTargetComplete
+	}
+	if conf == ConfidenceMedium {
+		return ObsIMedium
+	}
+	if conf == ConfidenceHigh {
+		return ObsHighCompletion
+	}
+	if containsStrFold(signals, "M:mid_season") {
+		return ObsHardVeto
+	}
+	if containsStrFold(signals, "F:unstable") {
+		return ObsUnstable
+	}
+	if equalStringSlice(signals, []string{"none"}) {
+		return ObsNone
+	}
+	return ""
+}
+
+// sameLowIdentity mirrors PendingTimeoutManager._same_low_identity.
+func sameLowIdentity(left, right ObservationRecord) bool {
+	return left.ObservationKind == right.ObservationKind &&
+		equalStringSlice(left.Signals, right.Signals) &&
+		left.Confidence == right.Confidence &&
+		(left.TotalEpisode == 0 || right.TotalEpisode == 0 || left.TotalEpisode == right.TotalEpisode)
+}
+
+// sameIFamily mirrors PendingTimeoutManager._same_i_family:
+// I:all_aired 与 I:cooldown 属于同源 I 族，切换不重置计时。
+func sameIFamily(left, right ObservationRecord) bool {
+	isISignal := func(signals []string) bool {
+		return equalStringSlice(signals, []string{"I:all_aired"}) || equalStringSlice(signals, []string{"I:cooldown"})
+	}
+	return left.ObservationKind == ObsLowI &&
+		right.ObservationKind == ObsLowI &&
+		isISignal(left.Signals) &&
+		isISignal(right.Signals) &&
+		(left.TotalEpisode == 0 || right.TotalEpisode == 0 || left.TotalEpisode == right.TotalEpisode)
+}
+
 func isAllowedCompletionInTimeout(ev CompletionEvidence, sig CompletionSignal, mode string) bool {
 	if sig.Completed && sig.Confidence == ConfidenceHigh {
 		return true
@@ -246,6 +302,10 @@ func checkObservation(ctx context.Context, store *TaskStore, sub *SubscribeRecor
 		clearReleaseToken(ctx, store, sub.ID)
 		hasRec = false
 		rec = ObservationRecord{}
+	}
+	// 旧格式观察记录可能没有 observation_kind，仅保存 signals/confidence，需要按上游口径恢复观察类别后再参与状态机。
+	if hasRec && strings.TrimSpace(rec.ObservationKind) == "" {
+		rec.ObservationKind = observationKindFromObservationRecord(rec)
 	}
 
 	sig := signalFromEvidence(ev)
@@ -293,7 +353,7 @@ func checkObservation(ctx context.Context, store *TaskStore, sub *SubscribeRecor
 		return saved
 	}
 
-	recParseable := hasRec && rec.ObservationKind != ""
+	recParseable := hasRec && strings.TrimSpace(rec.ObservationKind) != ""
 
 	// 1. Episode growth immediately releases guard observation
 	if recParseable && rec.TotalEpisode > 0 && curTotal > 0 && curTotal > rec.TotalEpisode {
@@ -331,15 +391,14 @@ func checkObservation(ctx context.Context, store *TaskStore, sub *SubscribeRecor
 	}
 
 	// 5. Low-confidence observation (low_l or low_i)
-	if snap.ObservationKind == ObsLowL || snap.ObservationKind == ObsLowI {
+	if (snap.ObservationKind == ObsLowL || snap.ObservationKind == ObsLowI) && sig.Completed && sig.Confidence == ConfidenceLow {
 		reset := false
 		if !hasRec || !recParseable {
 			reset = true
-		} else if sameObservationFamily(rec, snap) {
+		} else if sameLowIdentity(rec, snap) {
 			reset = false
-		} else if rec.ObservationKind == ObsLowI && snap.ObservationKind == ObsLowI &&
-			(rec.TotalEpisode == 0 || snap.TotalEpisode == 0 || rec.TotalEpisode == snap.TotalEpisode) {
-			// I-family switching inherits observation timer when the target total is unchanged
+		} else if sameIFamily(rec, snap) {
+			// I:all_aired / I:cooldown 同源切换沿用观察计时
 			reset = false
 		} else {
 			reset = true
@@ -767,31 +826,33 @@ func (p *Plugin) runCompletionVerifyAll(ctx context.Context, cfg Config) (checke
 	removeKeys := map[string]bool{}
 
 	for _, snap := range snaps {
-		tmdbID, ok := snapshotTMDBID(snap)
+		// 先迁移旧快照身份，确保匹配既有订阅、生成重建 payload 与移除键都使用同一规范媒体身份。
+		normalizedSnap, _ := migrateSnapshotRecord(snap)
+		tmdbID, ok := snapshotTMDBID(normalizedSnap)
 		if !ok {
 			p.recordAudit(ctx, "自动纠错", formatSnapshotLabel(snap), "缺少有效 TMDB 媒体身份，已跳过本轮校验", "")
 			continue
 		}
-		if snap.Season == nil {
+		if normalizedSnap.Season == nil {
 			continue
 		}
 		checked++
-		eps, err := p.api.FetchTMDBEpisodes(ctx, tmdbID, *snap.Season, snap.EpisodeGroupID)
+		eps, err := p.api.FetchTMDBEpisodes(ctx, tmdbID, *normalizedSnap.Season, normalizedSnap.EpisodeGroupID)
 		if err != nil || len(eps) == 0 {
 			continue
 		}
 		curTotal := len(eps)
-		if curTotal <= snap.TotalAtCompletion {
+		if curTotal <= normalizedSnap.TotalAtCompletion {
 			continue
 		}
 		// Match existing subscriptions for same (source, id, season, episode_group)
-		snapSrc, snapID := snapshotIdentity(snap)
+		snapSrc, snapID := snapshotIdentity(normalizedSnap)
 		var matched []*SubscribeRecord
 		for _, s := range existingSubs {
 			src, id := subscribeMediaIdentity(s)
 			if src == snapSrc && id == snapID &&
-				subscribeEpisodeGroup(s) == snap.EpisodeGroupID &&
-				((s.Season == nil && snap.Season == nil) || (s.Season != nil && snap.Season != nil && *s.Season == *snap.Season)) {
+				subscribeEpisodeGroup(s) == normalizedSnap.EpisodeGroupID &&
+				((s.Season == nil && normalizedSnap.Season == nil) || (s.Season != nil && normalizedSnap.Season != nil && *s.Season == *normalizedSnap.Season)) {
 				matched = append(matched, s)
 			}
 		}
@@ -803,8 +864,8 @@ func (p *Plugin) runCompletionVerifyAll(ctx context.Context, cfg Config) (checke
 				fullBV = append(fullBV, s)
 			}
 		}
-		wantBV, _ := resolveRebuildMode(ctx, p.api, snap)
-		reqStart := snap.TotalAtCompletion + 1
+		wantBV, _ := resolveRebuildMode(ctx, p.api, normalizedSnap)
+		reqStart := normalizedSnap.TotalAtCompletion + 1
 		if len(fullBV) > 0 {
 			for _, s := range fullBV {
 				_ = p.api.DeleteSubscribe(ctx, s.ID)
@@ -813,13 +874,14 @@ func (p *Plugin) runCompletionVerifyAll(ctx context.Context, cfg Config) (checke
 		} else {
 			alreadyCovered := false
 			for _, s := range matched {
-				if s.TotalEpisode >= curTotal && isValidRebuiltSubscribe(s, snap, reqStart, curTotal, wantBV) {
+				if s.TotalEpisode >= curTotal && isValidRebuiltSubscribe(s, normalizedSnap, reqStart, curTotal, wantBV) {
 					alreadyCovered = true
 					break
 				}
 			}
 			if alreadyCovered {
 				removeKeys[snapshotKey(snap)] = true
+				removeKeys[snapshotKey(normalizedSnap)] = true
 				continue
 			}
 			if len(matched) > 0 {
@@ -829,7 +891,6 @@ func (p *Plugin) runCompletionVerifyAll(ctx context.Context, cfg Config) (checke
 		}
 
 		// Rebuild subscription for added episodes
-		normalizedSnap, _ := migrateSnapshotRecord(snap)
 		if src, id := snapshotIdentity(normalizedSnap); src == "" || id == "" {
 			p.recordAudit(ctx, "自动纠错", formatSnapshotLabel(normalizedSnap), "重建失败", "完成快照缺少有效媒体身份")
 			continue
@@ -837,7 +898,7 @@ func (p *Plugin) runCompletionVerifyAll(ctx context.Context, cfg Config) (checke
 		payload := map[string]any{}
 		for k, v := range normalizedSnap.SubscribeConfig {
 			switch k {
-			case "id", "media_source", "media_id", "best_version", "best_version_full", "tmdbid":
+			case "id", "type", "media_source", "media_id", "season", "episode_group", "best_version", "best_version_full", "tmdbid":
 				continue
 			default:
 				payload[k] = v
@@ -862,21 +923,32 @@ func (p *Plugin) runCompletionVerifyAll(ctx context.Context, cfg Config) (checke
 		payload["username"] = pluginName
 
 		newID, cerr := p.api.CreateSubscribe(ctx, payload)
-		if cerr != nil {
-			p.recordAudit(ctx, "自动纠错", formatSnapshotLabel(normalizedSnap), "重建失败", cerr.Error())
+		if cerr != nil || newID <= 0 {
+			reason := "宿主未返回新订阅 ID"
+			if cerr != nil {
+				reason = cerr.Error()
+			}
+			p.recordAudit(ctx, "自动纠错", formatSnapshotLabel(normalizedSnap), "重建失败", reason)
 			continue
 		}
-		if newID > 0 {
-			if created, gerr := p.api.GetSubscribe(ctx, newID); gerr == nil && created != nil {
-				if !isValidRebuiltSubscribe(created, normalizedSnap, reqStart, curTotal, wantBV) {
-					// Never leave an invalid duplicate subscription behind for the next verify round.
-					_ = p.api.DeleteSubscribe(ctx, newID)
-					p.recordAudit(ctx, "自动纠错", formatSnapshotLabel(normalizedSnap), "重建校验失败已回滚", "新建订阅参数校验未通过")
-					continue
-				}
-			}
+		created, gerr := p.api.GetSubscribe(ctx, newID)
+		if gerr != nil {
+			// 回读失败时保留快照等待下一轮复核，避免重复重建也避免误删刚创建的订阅。
+			p.recordAudit(ctx, "自动纠错", formatSnapshotLabel(normalizedSnap), "重建结果待复核", "读取新订阅失败："+gerr.Error())
+			continue
+		}
+		if created == nil {
+			p.recordAudit(ctx, "自动纠错", formatSnapshotLabel(normalizedSnap), "重建结果待复核", "未查询到新订阅，已保留快照等待重试")
+			continue
+		}
+		if !isValidRebuiltSubscribe(created, normalizedSnap, reqStart, curTotal, wantBV) {
+			// Never leave an invalid duplicate subscription behind for the next verify round.
+			_ = p.api.DeleteSubscribe(ctx, newID)
+			p.recordAudit(ctx, "自动纠错", formatSnapshotLabel(normalizedSnap), "重建校验失败已回滚", "新建订阅参数校验未通过")
+			continue
 		}
 		rebuilt++
+		removeKeys[snapshotKey(snap)] = true
 		removeKeys[snapshotKey(normalizedSnap)] = true
 		actionText := "已自动重建订阅"
 		if removedFullBV {
