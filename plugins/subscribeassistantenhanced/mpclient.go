@@ -260,6 +260,9 @@ func (c *MPClient) UpdateSubscribe(ctx context.Context, id int64, patch map[stri
 	if code < 200 || code >= 300 {
 		return fmt.Errorf("PUT /api/v1/subscribe/%d 返回 HTTP %d: %s", id, code, strings.TrimSpace(string(raw)))
 	}
+	if aerr := mpAPIResponseError(raw); aerr != nil {
+		return fmt.Errorf("PUT /api/v1/subscribe/%d 失败: %w", id, aerr)
+	}
 	return nil
 }
 
@@ -286,11 +289,19 @@ func (c *MPClient) CreateSubscribe(ctx context.Context, payload map[string]any) 
 		if resp.ID > 0 {
 			return resp.ID, nil
 		}
-		if !resp.Success && resp.Message != "" {
-			return 0, fmt.Errorf("%s", resp.Message)
+		if !resp.Success {
+			msg := strings.TrimSpace(resp.Message)
+			if msg == "" {
+				msg = "添加订阅失败"
+			}
+			return 0, fmt.Errorf("%s", msg)
 		}
+		return 0, fmt.Errorf("添加订阅响应缺少订阅 ID")
 	}
-	return 0, nil
+	if aerr := mpAPIResponseError(raw); aerr != nil {
+		return 0, aerr
+	}
+	return 0, fmt.Errorf("解析添加订阅响应失败")
 }
 
 func (c *MPClient) DeleteSubscribe(ctx context.Context, id int64) error {
@@ -303,6 +314,9 @@ func (c *MPClient) DeleteSubscribe(ctx context.Context, id int64) error {
 	}
 	if code < 200 || code >= 300 {
 		return fmt.Errorf("DELETE /api/v1/subscribe/%d 返回 HTTP %d: %s", id, code, strings.TrimSpace(string(raw)))
+	}
+	if aerr := mpAPIResponseError(raw); aerr != nil {
+		return fmt.Errorf("DELETE /api/v1/subscribe/%d 失败: %w", id, aerr)
 	}
 	return nil
 }
@@ -384,6 +398,23 @@ func (c *MPClient) ArchiveSubscribeHistory(ctx context.Context, sub *SubscribeRe
 	return h.AddSubscribeHistory(ctx, buildArchiveSubscribeRequest(sub))
 }
 
+// mpAPIResponseError 识别主程序 HTTP 200 但 {"success":false} 的业务失败响应，
+// 避免把订阅不存在、站点鉴权阻断等失败误判为操作成功。
+func mpAPIResponseError(raw []byte) error {
+	var env struct {
+		Success *bool  `json:"success"`
+		Message string `json:"message"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &env) != nil || env.Success == nil || *env.Success {
+		return nil
+	}
+	msg := strings.TrimSpace(env.Message)
+	if msg == "" {
+		msg = "主程序返回操作失败"
+	}
+	return fmt.Errorf("%s", msg)
+}
+
 func (c *MPClient) ForceSearchSubscribe(ctx context.Context, id int64) error {
 	raw, code, err := c.doMP(ctx, http.MethodPost, fmt.Sprintf("/api/v1/subscribe/%d/force-search", id), map[string]any{})
 	if err != nil {
@@ -391,6 +422,9 @@ func (c *MPClient) ForceSearchSubscribe(ctx context.Context, id int64) error {
 	}
 	if code < 200 || code >= 300 {
 		return fmt.Errorf("POST /api/v1/subscribe/%d/force-search 返回 HTTP %d: %s", id, code, strings.TrimSpace(string(raw)))
+	}
+	if aerr := mpAPIResponseError(raw); aerr != nil {
+		return fmt.Errorf("POST /api/v1/subscribe/%d/force-search 失败: %w", id, aerr)
 	}
 	return nil
 }
@@ -402,6 +436,9 @@ func (c *MPClient) RecomputeSubscribeProgress(ctx context.Context, id int64) err
 	}
 	if code < 200 || code >= 300 {
 		return fmt.Errorf("POST /api/v1/subscribe/%d/recompute-progress 返回 HTTP %d: %s", id, code, strings.TrimSpace(string(raw)))
+	}
+	if aerr := mpAPIResponseError(raw); aerr != nil {
+		return fmt.Errorf("POST /api/v1/subscribe/%d/recompute-progress 失败: %w", id, aerr)
 	}
 	return nil
 }
@@ -1123,6 +1160,9 @@ func (c *MPClient) DeleteTransferHistory(ctx context.Context, id int64, deleteSr
 	}
 	if code < 200 || code >= 300 {
 		return fmt.Errorf("DELETE /api/v1/history/transfer HTTP %d: %s", code, strings.TrimSpace(string(raw)))
+	}
+	if aerr := mpAPIResponseError(raw); aerr != nil {
+		return fmt.Errorf("DELETE /api/v1/history/transfer 失败: %w", aerr)
 	}
 	return nil
 }

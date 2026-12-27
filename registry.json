@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "MoviePilot Neo Go 插件",
-  "updated_at": "2026-12-26T14:31:37Z",
+  "updated_at": "2026-12-27T02:38:44Z",
   "plugins": [
     {
       "id": "LibraryScraper",
@@ -136,7 +136,7 @@
     {
       "id": "SubscribeAssistantEnhanced",
       "name": "订阅助手（增强版）",
-      "version": "0.9.11",
+      "version": "0.9.12",
       "api_version": 1,
       "runtime": "binary",
       "description": "多场景管理订阅，实现订阅全生命周期管理：覆盖订阅待定、自动暂停、暂停低频补搜、无下载处理、下载超时/Tracker/手动删种与补搜、跳过近期删除、自动洗版与分集转全集、整理记录两阶段清理、完结守卫多信号引擎、站点集数探测、完成前观察、完成后增集自动纠错、识别增强及远程切换状态。",
@@ -145,8 +145,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz",
-          "size": 3714823,
-          "sha256": "609c48e7cfb7e4a4308d7dae9351f569bc80249d17aea56846df761d2fc5c282"
+          "size": 3726050,
+          "sha256": "d2cf8288a38b1b9bf8125b74b62693e3ee2ff6a1a9e540df5d46a55f3e026275"
         }
       },
       "permissions": [

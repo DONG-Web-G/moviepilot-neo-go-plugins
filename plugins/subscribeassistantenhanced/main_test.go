@@ -42,6 +42,7 @@ type mockHostAPI struct {
 	defaultTVBVF           bool
 	downloadDirs           []DownloadDirectory
 	downloadDirsErr        error
+	archiveErr             error
 }
 
 func newMockHostAPI() *mockHostAPI {
@@ -173,11 +174,14 @@ func (m *mockHostAPI) DeleteSubscribe(_ context.Context, id int64) error {
 
 func (m *mockHostAPI) ArchiveSubscribeHistory(_ context.Context, sub *SubscribeRecord) error {
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.archiveErr != nil {
+		return m.archiveErr
+	}
 	if sub != nil {
 		cp := *sub
 		m.subHistory = append(m.subHistory, &cp)
 	}
-	m.mu.Unlock()
 	return nil
 }
 

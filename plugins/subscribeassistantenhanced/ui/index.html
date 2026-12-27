@@ -170,6 +170,23 @@ button,input,select,textarea{font-family:inherit}
 .rv{font-size:11.5px;font-weight:650;color:var(--text);white-space:nowrap;font-variant-numeric:tabular-nums}
 .rpanel-sub{margin-top:6px;padding-top:8px;border-top:1px solid var(--line-soft)}
 
+/* Ops & maintenance */
+.btn.danger{border-color:rgba(248,113,113,.45);color:#f87171}
+.btn.danger:hover{background:rgba(248,113,113,.12);border-color:rgba(248,113,113,.65)}
+.ops-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;padding-top:12px}
+.op-card{display:flex;flex-direction:column;gap:6px;padding:12px 14px;border:1px solid var(--line-soft);border-radius:10px;background:var(--field)}
+.op-card .op-title{font-size:12.5px;font-weight:650;color:var(--text)}
+.op-card .op-desc{font-size:10.5px;color:var(--muted);line-height:1.5;flex:1;min-height:30px}
+.op-card .btn{height:32px;font-size:12px;justify-content:center;margin-top:2px}
+.list-wrap{display:flex;flex-direction:column;gap:6px;padding:10px 0 8px}
+.list-row{display:flex;flex-wrap:wrap;align-items:center;gap:5px 10px;padding:9px 11px;border:1px solid var(--line-soft);border-radius:8px;background:var(--field);font-size:11.5px;color:var(--text2)}
+.list-row .lr-main{font-weight:600;color:var(--text);min-width:0;overflow-wrap:anywhere}
+.list-row .lr-meta{font-size:10.5px;color:var(--muted);white-space:nowrap}
+.list-row .lr-reason{flex-basis:100%;font-size:10.5px;color:var(--muted);overflow-wrap:anywhere}
+.list-empty{padding:12px;color:var(--muted);font-size:11.5px;border:1px dashed var(--line);border-radius:8px;text-align:center}
+.ops-summary{margin-top:12px;padding-top:10px;border-top:1px solid var(--line-soft);font-size:11.5px;color:var(--text2);line-height:1.6;overflow-wrap:anywhere}
+.tag{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:10px;background:var(--accent-soft);color:var(--accent-text);border:1px solid color-mix(in srgb,var(--accent) 30%,transparent)}
+
 /* Modal */
 .overlay{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;align-items:center;justify-content:center;z-index:200;padding:20px}
 .overlay.open{display:flex}
@@ -265,13 +282,23 @@ button,input,select,textarea{font-family:inherit}
     </div>
   </div>
 </div>
+<div class="overlay" id="confirm-overlay">
+  <div class="modal" role="alertdialog" aria-modal="true" style="width:min(430px,100%)">
+    <h3 id="confirm-title"></h3>
+    <p id="confirm-desc"></p>
+    <div class="modal-foot">
+      <button class="btn" id="confirm-cancel" type="button">取消</button>
+      <button class="btn soft" id="confirm-ok" type="button">确认</button>
+    </div>
+  </div>
+</div>
 <div class="toast" id="toast"></div>
 <script>
 (function(){
   'use strict';
   var pending = new Map(), seq = 1;
   var state = null, cfg = {}, activeTab = 'global';
-  var editKey = null;
+  var editKey = null, confirmCb = null;
 
   function callBridge(method, payload, timeoutMs){
     var limit = typeof timeoutMs === 'number' ? timeoutMs : 60000;
@@ -392,6 +419,17 @@ button,input,select,textarea{font-family:inherit}
       {title:'3. 一次性动作', rows:[
         {t:'sw', k:'onlyonce', l:'立即运行一次', d:'保存后立即运行一次全量巡检，执行后自动复位'},
         {t:'sw', k:'reset_task', l:'重置数据', d:'保存后将重置所有待定/暂停/监控等任务数据，执行后自动复位'}
+      ]},
+      {title:'4. MP-Go 适配', rows:[
+        {t:'step', k:'new_sub_watch_interval', l:'新订阅与下载极速监听', d:'秒级监听新订阅与下载变化，0 表示关闭；建议保持 5~60 秒', unit:'秒', min:0, max:60, step:1},
+        {t:'step', k:'pending_lock_episodes', l:'待定保护锁定集数', d:'MP-Go 下以保活运行态 + 锁高总集数防提前完结，默认 99，不缩减长篇', unit:'集', min:0, max:9999, step:1},
+        {t:'sw', k:'mark_user_note', l:'备注添加 [待定] 标识', d:'待定保护期间在订阅备注前加 [待定]，解除时自动剥离'}
+      ]},
+      {title:'5. 连接设置', rows:[
+        {t:'text', k:'mp_api_url', l:'本机 MP API 地址', d:'留空默认 http://127.0.0.1:13000；填错会影响订阅读写与清理', placeholder:'http://127.0.0.1:13000'},
+        {t:'text', k:'mp_api_token', l:'MP API Token', d:'留空自动读取容器 /config/app.env 的 API_TOKEN', placeholder:'留空自动读取', secret:true},
+        {t:'text', k:'tmdb_api_domain', l:'TMDB API 域名', d:'留空自动读取 TMDB_API_DOMAIN', placeholder:'api.themoviedb.org'},
+        {t:'text', k:'tmdb_api_key', l:'TMDB API Key', d:'留空自动读取 TMDB_API_KEY 或使用系统内置 Key', placeholder:'留空自动读取', secret:true}
       ]}
     ]},
     {id:'cleanup', label:'订阅清理', icon:'trash', title:'订阅清理', subtitle:'下载监控、删种、Tracker 与整理记录清理', sections:[
@@ -500,7 +538,19 @@ button,input,select,textarea{font-family:inherit}
         {t:'step', k:'recognition_guard_cache_maxsize', l:'识别增强缓存大小', d:'缓存二次识别结果，避免重复识别', unit:'条', min:100, max:999999, step:100}
       ]},
       {edit:{k:'recognition_guard_custom_config', l:'自定义识别规则', d:'仅在内置规则无法满足时编辑，留空则继承当前模式', title:'自定义识别规则 (YAML)'}}
-    ]}
+    ]},
+    {id:'ops', label:'运行与维护', icon:'shield', title:'运行与维护', subtitle:'手动执行巡检、洗版回填、待定释放与任务重置，查看待定/暂停清单和最近运行记录', sections:[]}
+  ];
+
+  var OPS_ACTIONS = [
+    {label:'立即全量巡检', path:'/run', timeout:600000, desc:'依次执行元数据、下载、洗版、自动纠错与通用巡检。'},
+    {label:'存量洗版回填', path:'/backfill', timeout:300000, desc:'扫描全部活跃分集洗版订阅，将媒体库已有集回填为顶档（100）。'},
+    {label:'释放全部待定', path:'/reset-pending', timeout:180000, desc:'恢复插件持有待定剧集的真实总集数，并移除备注 [待定] 标记。',
+      confirm:['确认释放全部待定保护？','将恢复所有插件持有待定剧集的真实总集数并清除 [待定] 标记。']},
+    {label:'重置任务数据', path:'/reset-tasks', timeout:180000, danger:true, desc:'先恢复插件持有的待定与自动暂停，再清空全部内部任务数据桶（保留配置）。',
+      confirm:['确认重置全部任务数据？','将先恢复插件持有的待定与自动暂停状态，再清空全部任务数据桶（保留配置）。']},
+    {label:'清空运行记录', path:'/clear', timeout:30000, danger:true, desc:'仅清空历史展示记录，不影响插件配置与任务状态。',
+      confirm:['确认清空运行记录？','仅清空历史展示记录，不影响插件配置和任务状态。']}
   ];
 
   function ensureDefaults(){
@@ -662,10 +712,10 @@ button,input,select,textarea{font-family:inherit}
     return wrap;
   }
   function buildText(r){
-    var input=document.createElement('input'); input.type='text'; input.className='txt' + (r.align==='right' ? ' right' : '');
+    var input=document.createElement('input'); input.type = r.secret ? 'password' : 'text'; input.className='txt' + (r.align==='right' ? ' right' : '');
     input.value = cfg[r.k] === undefined || cfg[r.k] === null ? '' : String(cfg[r.k]);
     if (r.placeholder) input.placeholder=r.placeholder;
-    input.autocomplete='off'; input.spellcheck=false;
+    input.autocomplete = r.secret ? 'new-password' : 'off'; input.spellcheck=false;
     input.addEventListener('input', function(){ cfg[r.k]=input.value; });
     return input;
   }
@@ -690,6 +740,94 @@ button,input,select,textarea{font-family:inherit}
     row.appendChild(info); row.appendChild(ctrl);
     return row;
   }
+  function openConfirm(title, desc, cb){
+    confirmCb = cb || null;
+    document.getElementById('confirm-title').textContent = title || '确认操作';
+    document.getElementById('confirm-desc').textContent = desc || '';
+    document.getElementById('confirm-overlay').classList.add('open');
+  }
+  function closeConfirm(){
+    confirmCb = null;
+    document.getElementById('confirm-overlay').classList.remove('open');
+  }
+  function refreshOpsState(){
+    return api('/state','GET').then(function(res){
+      state = res.data || res;
+      if (activeTab === 'ops') renderMain();
+      renderSide();
+    }).catch(function(e){ toast('刷新状态失败：' + e.message, true); });
+  }
+  function runOpsAction(act, btn){
+    var old = btn.textContent;
+    btn.disabled = true; btn.textContent = '执行中…';
+    api(act.path, 'POST', {}, act.timeout || 120000).then(function(r){
+      var msg = (r && r.message) || (r && r.data && r.data.message) || (act.label + '完成');
+      toast(msg, false);
+      return refreshOpsState();
+    }).catch(function(e){ toast(act.label + '失败：' + e.message, true); })
+      .finally(function(){ btn.disabled = false; btn.textContent = old; });
+  }
+  function addSpan(row, cls, text){
+    var s = document.createElement('span'); s.className = cls; s.textContent = text; row.appendChild(s); return s;
+  }
+  function renderOpsList(container, titleText, items, buildRow){
+    var panel = document.createElement('div'); panel.className = 'panel';
+    var title = document.createElement('div'); title.className = 'panel-title'; title.textContent = titleText; panel.appendChild(title);
+    var wrap = document.createElement('div'); wrap.className = 'list-wrap';
+    if (!items || !items.length) {
+      var em = document.createElement('div'); em.className = 'list-empty'; em.textContent = '暂无数据'; wrap.appendChild(em);
+    } else {
+      items.forEach(function(it){ var row = document.createElement('div'); row.className = 'list-row'; buildRow(row, it); wrap.appendChild(row); });
+    }
+    panel.appendChild(wrap); container.appendChild(panel);
+  }
+  function renderOps(container){
+    var st = state || {};
+    var card = document.createElement('div'); card.className = 'panel';
+    var title = document.createElement('div'); title.className = 'panel-title'; title.textContent = '手动运维动作'; card.appendChild(title);
+    var grid = document.createElement('div'); grid.className = 'ops-actions';
+    OPS_ACTIONS.forEach(function(act){
+      var box = document.createElement('div'); box.className = 'op-card';
+      var t = document.createElement('div'); t.className = 'op-title'; t.textContent = act.label;
+      var d = document.createElement('div'); d.className = 'op-desc'; d.textContent = act.desc;
+      var b = document.createElement('button'); b.type = 'button'; b.className = 'btn ' + (act.danger ? 'danger' : 'soft'); b.textContent = act.label;
+      b.addEventListener('click', function(){
+        if (act.confirm) openConfirm(act.confirm[0], act.confirm[1], function(){ runOpsAction(act, b); });
+        else runOpsAction(act, b);
+      });
+      box.appendChild(t); box.appendChild(d); box.appendChild(b); grid.appendChild(box);
+    });
+    card.appendChild(grid);
+    var sum = document.createElement('div'); sum.className = 'ops-summary';
+    sum.textContent = '最近巡检：' + (st.last_run || '尚未执行') + (st.last_summary ? ' · ' + st.last_summary : '');
+    card.appendChild(sum);
+    container.appendChild(card);
+
+    var pending = st.pending_subscriptions || [];
+    renderOpsList(container, '当前受待定/完成前观察保护的订阅（' + pending.length + '）', pending, function(row, it){
+      addSpan(row, 'lr-main', '#' + (it.sub_id || '-') + ' ' + (it.title || ''));
+      if (it.sources) addSpan(row, 'tag', String(it.sources));
+      addSpan(row, 'lr-meta', '集数保护：' + (it.episodes || '-'));
+      addSpan(row, 'lr-meta', '观察：' + (it.obs || '-'));
+      addSpan(row, 'lr-meta', '开始：' + (it.since || '-'));
+      if (it.reason && it.reason !== '-') addSpan(row, 'lr-reason', '原因：' + it.reason);
+    });
+
+    var pauses = st.paused_subscriptions || [];
+    renderOpsList(container, '当前受暂停管理的订阅（' + pauses.length + '）', pauses, function(row, it){
+      addSpan(row, 'lr-main', '#' + (it.sub_id || '-') + ' ' + (it.title || ''));
+      if (it.reason) addSpan(row, 'tag', String(it.reason));
+      addSpan(row, 'lr-meta', '暂停时间：' + (it.since || '-'));
+      if (it.detail && it.detail !== '-') addSpan(row, 'lr-reason', '详情：' + it.detail);
+    });
+
+    var history = st.history || [];
+    renderOpsList(container, '最近运行与生命周期审计记录（' + history.length + '）', history, function(row, it){
+      addSpan(row, 'lr-main', (it.domain ? '[' + it.domain + '] ' : '') + (it.title || '') + (it.action ? ' · ' + it.action : ''));
+      addSpan(row, 'lr-meta', it.time || '-');
+      if (it.reason) addSpan(row, 'lr-reason', it.reason);
+    });
+  }
   function renderTabs(){
     var nav=document.getElementById('nav'); nav.innerHTML='';
     TABS.forEach(function(t){
@@ -704,6 +842,12 @@ button,input,select,textarea{font-family:inherit}
     var head=document.getElementById('sec-head');
     head.innerHTML = '<span class="ico">'+iconSvg(tab.icon)+'</span><div><h2>'+esc(tab.title)+'</h2><p>'+esc(tab.subtitle)+'</p></div>';
     var content=document.getElementById('content'); content.innerHTML='';
+    if (tab.id === 'ops') {
+      renderOps(content);
+      var opsMain=document.getElementById('main'); opsMain.scrollTop=0;
+      setTimeout(syncHeight, 20);
+      return;
+    }
     tab.sections.forEach(function(sec){
       if (sec.edit){
         var e=sec.edit;
@@ -766,7 +910,7 @@ button,input,select,textarea{font-family:inherit}
   }
   document.getElementById('btn-save').addEventListener('click', function(){
     var btn=this; btn.disabled=true; var sp=btn.querySelector('span'); var old=sp.textContent; sp.textContent='保存中…';
-    api('/config','POST', cfg, 60000).then(function(){
+    api('/config','POST', cfg, 300000).then(function(){
       toast('配置已保存');
       return load();
     }).catch(function(e){ toast('保存失败：' + e.message, true); }).finally(function(){ btn.disabled=false; sp.textContent=old; });
@@ -774,8 +918,8 @@ button,input,select,textarea{font-family:inherit}
   document.getElementById('btn-run').addEventListener('click', function(){
     var btn=this; btn.disabled=true; var sp=btn.querySelector('span'); var old=sp.textContent; sp.textContent='运行中…';
     // 对齐上游 runOnce：先保存当前草稿配置（一次性动作交由本次运行完成，不同时触发重置），再立即执行巡检。
-    cfg.onlyonce=false; cfg.reset_task=false;
-    api('/config','POST', cfg, 60000).then(function(){
+    cfg.onlyonce=false; cfg.reset_task=false; cfg.backfill_best_version_now=false;
+    api('/config','POST', cfg, 300000).then(function(){
       return api('/run','POST', {}, 600000);
     }).then(function(r){
       toast((r && r.message) || (r && r.data && r.data.message) || '执行完成', false);
@@ -791,8 +935,13 @@ button,input,select,textarea{font-family:inherit}
     closeModal();
   });
   document.getElementById('overlay').addEventListener('click', function(ev){ if (ev.target === this) closeModal(); });
+  document.getElementById('confirm-cancel').addEventListener('click', closeConfirm);
+  document.getElementById('confirm-ok').addEventListener('click', function(){
+    var cb = confirmCb; closeConfirm(); if (cb) cb();
+  });
+  document.getElementById('confirm-overlay').addEventListener('click', function(ev){ if (ev.target === this) closeConfirm(); });
   document.addEventListener('click', function(){ document.querySelectorAll('.ms.open').forEach(function(o){ o.classList.remove('open'); }); });
-  document.addEventListener('keydown', function(ev){ if (ev.key === 'Escape'){ closeModal(); document.querySelectorAll('.ms.open').forEach(function(o){ o.classList.remove('open'); }); } });
+  document.addEventListener('keydown', function(ev){ if (ev.key === 'Escape'){ closeModal(); closeConfirm(); document.querySelectorAll('.ms.open').forEach(function(o){ o.classList.remove('open'); }); } });
   window.addEventListener('resize', function(){ setTimeout(syncHeight, 60); });
   window.addEventListener('orientationchange', function(){ setTimeout(syncHeight, 120); });
   window.addEventListener('pageshow', function(){ setTimeout(syncHeight, 30); });

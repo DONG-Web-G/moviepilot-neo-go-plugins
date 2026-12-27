@@ -1148,12 +1148,14 @@ func (p *Plugin) handleSubscribeAdded(ctx context.Context, cfg Config, sub *Subs
 	if sub == nil || sub.ID <= 0 {
 		return LifecycleResult{}
 	}
-	// 1. Auto-pause by username
-	userSet := cfg.AutoPauseUserSet()
-	if _, hit := userSet[strings.TrimSpace(sub.Username)]; hit && sub.Username != "" {
-		rec := PauseRecord{Reason: PauseReasonAutoUser, Detail: fmt.Sprintf("用户 %s 命中自动暂停规则", sub.Username)}
-		changed, _ := p.pauseSubscribe(ctx, cfg, sub, mi, rec, true)
-		return LifecycleResult{Changed: changed, Stopped: true, State: "S", Reason: PauseReasonAutoUser}
+	// 1. Auto-pause by username（受“自动暂停订阅”总开关控制）
+	if cfg.PauseEnhancedEnabled {
+		userSet := cfg.AutoPauseUserSet()
+		if _, hit := userSet[strings.TrimSpace(sub.Username)]; hit && sub.Username != "" {
+			rec := PauseRecord{Reason: PauseReasonAutoUser, Detail: fmt.Sprintf("用户 %s 命中自动暂停规则", sub.Username)}
+			changed, _ := p.pauseSubscribe(ctx, cfg, sub, mi, rec, true)
+			return LifecycleResult{Changed: changed, Stopped: true, State: "S", Reason: PauseReasonAutoUser}
+		}
 	}
 
 	// Fetch episodes if TV
@@ -1419,6 +1421,10 @@ func (p *Plugin) handleMetaCheckSubscription(ctx context.Context, cfg Config, su
 
 // handleDownloadAddedResume resumes a paused (S) subscription when a download hits and installs a 48h resume guard.
 func (p *Plugin) handleDownloadAddedResume(ctx context.Context, cfg Config, sub *SubscribeRecord) LifecycleResult {
+	// 自动暂停总开关关闭时不得因下载命中自动恢复订阅，避免覆盖用户手动暂停。
+	if !cfg.PauseEnhancedEnabled {
+		return LifecycleResult{}
+	}
 	if sub == nil || sub.ID <= 0 || !strings.EqualFold(sub.State, "S") {
 		return LifecycleResult{}
 	}

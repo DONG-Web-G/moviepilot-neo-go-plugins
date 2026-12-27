@@ -399,7 +399,6 @@ func (p *Plugin) convertEpisodeBestVersionToFullIfReady(ctx context.Context, cfg
 		"manual_total_episode": false,
 		"current_priority":     fullPriority,
 		"state":                "N",
-		"username":             pluginName,
 	}
 	if overrideSavePath != "" {
 		patch["save_path"] = overrideSavePath
@@ -571,6 +570,9 @@ func (p *Plugin) backfillExistingEpisodes(ctx context.Context, sub *SubscribeRec
 }
 
 func (p *Plugin) runBackfillNow(ctx context.Context, cfg Config) (scanned, updated, skipped, filled int) {
+	// 与定时巡检串行，避免回填同时后台洗版/通用巡检并发写同一订阅优先级。
+	p.runMu.Lock()
+	defer p.runMu.Unlock()
 	subs, err := p.api.ListAllSubscribes(ctx)
 	if err != nil {
 		return 0, 0, 0, 0

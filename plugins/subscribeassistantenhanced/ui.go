@@ -158,7 +158,7 @@ func (p *Plugin) UISchema(ctx context.Context) (*pluginsdk.UISchema, error) {
 	if cfg.Enabled {
 		statusVal, statusTone = "已启用", "success"
 	}
-	noticeText := "原版 InfinityPacer《订阅助手（增强版）v0.8.0》全功能 Go 移植版。MP-Go 适配说明：① 待定状态采用「内部多来源待定状态机 + 保活 R/N + 锁高总集数 + 备注 [待定]」，避免被 MP-Go 核心跳过追更；②「跳过近期删除」与「识别增强」通过事件 + 10 秒轮询实现事后秒级核验补救拦截。"
+	noticeText := "原版 InfinityPacer《订阅助手（增强版）V3 0.8.2》全功能 Go 移植版。MP-Go 适配说明：① 待定状态采用「内部多来源待定状态机 + 保活 R/N + 锁高总集数 + 备注 [待定]」，避免被 MP-Go 核心跳过追更；②「跳过近期删除」与「识别增强」通过事件 + 10 秒轮询实现事后秒级核验补救拦截。"
 	if lastSummary != "" {
 		noticeText += "\n最近巡检：" + lastSummary
 	}
@@ -197,6 +197,8 @@ func (p *Plugin) UISchema(ctx context.Context) (*pluginsdk.UISchema, error) {
 					Fields: []pluginsdk.UIFormField{
 						{Key: "enabled", Label: "启用插件", Type: "boolean", Help: "开启后插件全生命周期管理与定时巡检生效", Default: false},
 						{Key: "notify", Label: "发送通知", Type: "boolean", Help: "是否在关键状态变更/删种/洗版/纠错时发送结构化通知", Default: true},
+						{Key: "onlyonce", Label: "立即运行一次", Type: "boolean", Help: "保存后立即运行一次全量巡检，执行后自动复位", Default: false},
+						{Key: "reset_task", Label: "重置数据", Type: "boolean", Help: "保存后重置所有待定/暂停/监控等任务数据，执行后自动复位", Default: false},
 						{Key: "auto_check_interval_minutes", Label: "通用巡检周期（分钟）", Type: "select", Help: "站点采样、待定释放、无下载处理和过期清理周期", Default: "30", Options: optList("10", "10分钟", "20", "20分钟", "30", "30分钟", "60", "60分钟", "120", "120分钟", "240", "240分钟")},
 						{Key: "download_check_interval_minutes", Label: "下载检查周期（分钟）", Type: "select", Help: "定时检查下载进度、超时、Tracker 与手动删种", Default: "10", Options: optList("5", "5分钟", "10", "10分钟", "15", "15分钟", "30", "30分钟", "60", "60分钟", "120", "120分钟")},
 						{Key: "meta_check_interval_hours", Label: "元数据检查周期（小时）", Type: "select", Help: "定时复核 TMDB 元数据、待定与暂停状态", Default: "3", Options: optList("1", "1小时", "3", "3小时", "6", "6小时", "12", "12小时", "24", "24小时")},
@@ -317,6 +319,7 @@ func (p *Plugin) UISchema(ctx context.Context) (*pluginsdk.UISchema, error) {
 						{Key: "best_version_tv_save_path", Label: "全集洗版保存路径", Type: "text", Help: "剧集转为全集洗版或普通剧集完成后自动新增全集洗版时使用的下载保存路径，留空沿用原订阅设置", Default: ""},
 						{Key: "best_version_episode_to_full", Label: "分集转全集", Type: "boolean", Help: "分集目标满足且无进行中下载时优先切换为全集洗版，转换成功后使用全集洗版时限（天）", Default: false},
 						{Key: "best_version_backfill_enabled", Label: "回填已存在集", Type: "boolean", Help: "新建或转分集洗版时自动把媒体库已有集标为顶档（100）", Default: false},
+						{Key: "backfill_best_version_now", Label: "立即扫描存量并回填", Type: "boolean", Help: "保存后对存量分集洗版订阅执行一次回填，执行后自动复位", Default: false},
 					},
 				},
 				{
@@ -498,7 +501,7 @@ func (p *Plugin) UISchema(ctx context.Context) (*pluginsdk.UISchema, error) {
 		SchemaVersion: pluginsdk.UISchemaVersion,
 		PluginID:      pluginID,
 		Title:         pluginName,
-		Subtitle:      "多场景订阅全生命周期管理（完整 Go 移植自 InfinityPacer v0.8.0）",
+		Subtitle:      "多场景订阅全生命周期管理（完整 Go 移植自 InfinityPacer V3 0.8.2）",
 		RenderMode:    pluginsdk.RenderModeHybrid,
 		KPIs:          kpis,
 		HeaderActions: headerActions,

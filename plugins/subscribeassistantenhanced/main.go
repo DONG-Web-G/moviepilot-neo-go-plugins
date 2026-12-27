@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -82,6 +84,12 @@ func (p *Plugin) currentConfig() Config {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.cfg
+}
+
+func (p *Plugin) currentRecGuard() *RecognitionGuard {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.recGuard
 }
 
 func (p *Plugin) recordAudit(ctx context.Context, domain, title, action, reason string) {
@@ -401,9 +409,15 @@ func (p *Plugin) runWatchTick(ctx context.Context, cfg Config) {
 	}
 
 	// 3. Seconds-level post-download check for any newly added active downloads not yet evaluated
-	if cfg.SkipDeletion || cfg.RecognitionGuardMode != "off" || cfg.PendingDownloadEnabled {
+	if shouldSyncRecentDownloads(cfg) {
 		p.syncRecentDownloads(ctx, cfg, curMap)
 	}
+}
+
+// shouldSyncRecentDownloads 判断是否需要轮询补齐 download.added 事件可能遗漏的下载登记。
+// 下载监控（超时/Tracker/删种）本身也依赖 torrents 任务表，不能只在删除过滤/识别/下载待定开启时同步。
+func shouldSyncRecentDownloads(cfg Config) bool {
+	return cfg.SkipDeletion || cfg.RecognitionGuardMode != "off" || cfg.PendingDownloadEnabled || cfg.DownloadMonitorEnabled
 }
 
 func subIdentitySimilar(a, b *SubscribeRecord) bool {
@@ -779,9 +793,11 @@ func (p *Plugin) handleMessageActionCommand(ctx context.Context, cfg Config, pay
 		strFromAny(payload["action"]),
 	))
 	argStr := strings.TrimSpace(strFromAny(payload["arg_str"]))
-	if strings.HasPrefix(strings.ToLower(rawCmd), "/subscribe_toggle") {
+	lowerCmd := strings.ToLower(rawCmd)
+	if strings.HasPrefix(lowerCmd, "/subscribe_toggle") {
 		if argStr == "" {
-			argStr = strings.TrimSpace(strings.TrimPrefix(rawCmd, "/subscribe_toggle"))
+			// 使用长度切片而非大小写敏感的 TrimPrefix，兼容 /Subscribe_Toggle 等写法。
+			argStr = strings.TrimSpace(rawCmd[len("/subscribe_toggle"):])
 		}
 	} else if !strings.EqualFold(rawCmd, "subscribe_toggle") {
 		return
@@ -868,24 +884,37 @@ func (p *Plugin) OnCron(ctx context.Context, jobID string) error {
 
 func (p *Plugin) runAllChecks(ctx context.Context) (string, error) {
 	cfg := p.currentConfig()
-	m1, _ := p.runMetaCheck(ctx)
-	m2, _ := p.runDownloadCheck(ctx)
-	m3, _ := p.runBestVersionJob(ctx)
+	var failures []string
+	run := func(name string, fn func() (string, error)) string {
+		msg, err := fn()
+		if err != nil {
+			failures = append(failures, name+"："+err.Error())
+			return ""
+		}
+		return msg
+	}
+	m1 := run("元数据检查", func() (string, error) { return p.runMetaCheck(ctx) })
+	m2 := run("下载检查", func() (string, error) { return p.runDownloadCheck(ctx) })
+	m3 := run("洗版检查", func() (string, error) { return p.runBestVersionJob(ctx) })
 	m4 := ""
 	if cfg.VerifyEnabled {
-		m4, _ = p.runVerifyJob(ctx)
+		m4 = run("自动纠错", func() (string, error) { return p.runVerifyJob(ctx) })
 	}
-	m5, _ := p.runCommonCheck(ctx)
-	parts := []string{m1, m2}
-	if m3 != "" {
-		parts = append(parts, m3)
+	m5 := run("通用巡检", func() (string, error) { return p.runCommonCheck(ctx) })
+	parts := make([]string, 0, 5)
+	for _, part := range []string{m1, m2, m3, m4, m5} {
+		if strings.TrimSpace(part) != "" {
+			parts = append(parts, part)
+		}
 	}
-	if m4 != "" {
-		parts = append(parts, m4)
-	}
-	parts = append(parts, m5)
 	summary := strings.Join(parts, "；")
 	p.setLastRun(summary)
+	if len(failures) > 0 {
+		if summary == "" {
+			return "", fmt.Errorf("巡检失败：%s", strings.Join(failures, "；"))
+		}
+		return summary, fmt.Errorf("巡检部分失败：%s", strings.Join(failures, "；"))
+	}
 	return summary, nil
 }
 
@@ -1113,7 +1142,11 @@ func (p *Plugin) runCommonCheck(ctx context.Context) (string, error) {
 				}
 				p.store.ClearTasksForPause(ctx, s.ID)
 			case "complete":
-				_ = p.api.ArchiveSubscribeHistory(ctx, s)
+				if err := p.api.ArchiveSubscribeHistory(ctx, s); err != nil {
+					// 归档失败时必须保留订阅，避免既丢历史又删订阅。
+					p.recordAudit(ctx, "无下载处理", formatSubscribe(s), "完成归档失败", err.Error())
+					continue
+				}
 				if err := p.api.DeleteSubscribe(ctx, s.ID); err != nil {
 					p.recordAudit(ctx, "无下载处理", formatSubscribe(s), "删除失败", err.Error())
 					continue
@@ -1181,6 +1214,9 @@ func (p *Plugin) runCommonCheck(ctx context.Context) (string, error) {
 }
 
 func (p *Plugin) executeResetTasks(ctx context.Context, cfg Config) string {
+	// 与定时巡检串行，避免重置 9 个 KV 桶时后台巡检仍在校写任务状态。
+	p.runMu.Lock()
+	defer p.runMu.Unlock()
 	p.timers.StopAll()
 	pRestored, sRestored := p.restoreOwnedStatesBeforeReset(ctx, cfg)
 	p.store.ResetAllDomainBuckets(ctx)
@@ -1193,6 +1229,8 @@ func (p *Plugin) executeResetTasks(ctx context.Context, cfg Config) string {
 }
 
 func (p *Plugin) resetAllPendingAction(ctx context.Context) (string, error) {
+	p.runMu.Lock()
+	defer p.runMu.Unlock()
 	cfg := p.currentConfig()
 	subs, err := p.api.ListAllSubscribes(ctx)
 	if err != nil {
@@ -1263,18 +1301,112 @@ func (p *Plugin) panelStateJSON(ctx context.Context) map[string]any {
 	if dirs, err := p.api.DownloadDirectories(ctx); err == nil && len(dirs) > 0 {
 		downloadDirs = dirs
 	}
+	p.mu.RLock()
+	lastRun := p.lastRun
+	lastSummary := p.lastSummary
+	p.mu.RUnlock()
+
+	// hybrid 模式下自定义 iframe 是唯一可见面板，需与 UISchema 对齐暴露待定/暂停清单与最近运行记录，
+	// 否则声明式页面里的运维可见信息在自定义前端中不可达。
+	subTasks := p.store.ReadSubscribes(ctx)
+	blocks := p.store.ReadBlocks(ctx)
+	pendingRows := make([]map[string]any, 0)
+	pauseRows := make([]map[string]any, 0)
+	for sid, t := range subTasks {
+		sources := normalizePendingSources(t)
+		if t.State == "P" || len(sources) > 0 {
+			labels := make([]string, 0, len(sources))
+			for k := range sources {
+				switch k {
+				case PendingSourceJudge:
+					labels = append(labels, "剧集待定")
+				case PendingSourceGuard:
+					labels = append(labels, "完成前观察")
+				case PendingSourceDownload:
+					labels = append(labels, "下载待定")
+				default:
+					labels = append(labels, k)
+				}
+			}
+			sort.Strings(labels)
+			epDesc := "-"
+			if t.LockedTotal > 0 {
+				tmdbStr := "未知"
+				if t.TMDBEpisodes > 0 {
+					tmdbStr = strconv.Itoa(t.TMDBEpisodes)
+				} else if t.UnindexedPending {
+					tmdbStr = "未收录"
+				}
+				epDesc = fmt.Sprintf("TMDB %s → 锁 %d", tmdbStr, t.LockedTotal)
+			}
+			obsInfo := "-"
+			if b, ok := blocks[sid]; ok {
+				obsInfo = fmt.Sprintf("%s (%s)", b.ObservationKind, formatUnixTime(b.BlockedAt))
+			}
+			pendingRows = append(pendingRows, map[string]any{
+				"sub_id":   sid,
+				"title":    formatTaskTitle(t, sid),
+				"sources":  strings.Join(labels, " + "),
+				"episodes": epDesc,
+				"obs":      obsInfo,
+				"reason":   nonEmptyOr(t.Reason, "-"),
+				"since":    formatUnixTime(t.Since),
+			})
+		}
+		if t.PauseReason != "" {
+			pauseRows = append(pauseRows, map[string]any{
+				"sub_id": sid,
+				"title":  formatTaskTitle(t, sid),
+				"reason": pauseReasonLabel(t.PauseReason),
+				"detail": nonEmptyOr(t.PauseDetail, "-"),
+				"since":  formatUnixTime(t.PauseSince),
+			})
+		}
+	}
+	sort.Slice(pendingRows, func(i, j int) bool {
+		return fmt.Sprint(pendingRows[i]["sub_id"]) > fmt.Sprint(pendingRows[j]["sub_id"])
+	})
+	sort.Slice(pauseRows, func(i, j int) bool {
+		return fmt.Sprint(pauseRows[i]["sub_id"]) > fmt.Sprint(pauseRows[j]["sub_id"])
+	})
+
+	historyRows := make([]map[string]any, 0)
+	hist := p.store.ReadAuditHistory(ctx)
+	for i, item := range hist {
+		if i >= 40 {
+			break
+		}
+		historyRows = append(historyRows, map[string]any{
+			"time":   item.Time,
+			"domain": item.Domain,
+			"title":  item.Title,
+			"action": item.Action,
+			"reason": item.Reason,
+		})
+	}
 	return map[string]any{
-		"plugin_id":            pluginID,
-		"name":                 pluginName,
-		"version":              pluginVersion,
-		"config":               cfg.ToMap(),
-		"download_directories": downloadDirs,
+		"plugin_id":             pluginID,
+		"name":                  pluginName,
+		"version":               pluginVersion,
+		"config":                cfg.ToMap(),
+		"download_directories":  downloadDirs,
+		"last_run":              lastRun,
+		"last_summary":          lastSummary,
+		"pending_subscriptions": pendingRows,
+		"paused_subscriptions":  pauseRows,
+		"history":               historyRows,
 		"overview": map[string]any{
 			"pending_count":        summary["pending_count"],
 			"monitored_torrents":   summary["monitored_torrents"],
 			"enabled_capabilities": fmt.Sprintf("%d/9", enabledCaps),
 		},
 	}
+}
+
+// recognitionGuardNeedsRebuild 仅在影响守卫内部缓存的配置变化时重建实例，
+// 避免保存无关配置（如通知/周期）时清空二次识别 LRU 缓存与通知限频状态。
+func recognitionGuardNeedsRebuild(oldCfg, nextCfg Config) bool {
+	return oldCfg.RecognitionGuardCacheMaxsize != nextCfg.RecognitionGuardCacheMaxsize
 }
 
 func (p *Plugin) saveConfigMap(ctx context.Context, body map[string]any) error {
@@ -1301,7 +1433,9 @@ func (p *Plugin) saveConfigMap(ctx context.Context, body map[string]any) error {
 
 	p.mu.Lock()
 	p.cfg = nextCfg
-	p.recGuard = NewRecognitionGuard(p.api, nextCfg.RecognitionGuardCacheMaxsize)
+	if p.recGuard == nil || recognitionGuardNeedsRebuild(oldCfg, nextCfg) {
+		p.recGuard = NewRecognitionGuard(p.api, nextCfg.RecognitionGuardCacheMaxsize)
+	}
 	p.mu.Unlock()
 
 	if !nextCfg.SiteTotalProbeEnabled {
@@ -1411,7 +1545,7 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 		}
 		return pluginsdk.OK(p.currentConfig().ToMap())
 	default:
-		return pluginsdk.OK(map[string]any{"ok": true})
+		return pluginsdk.Fail("未知操作: " + req.Action)
 	}
 }
 
@@ -1421,39 +1555,63 @@ func (p *Plugin) ServeProxyHTTP(w http.ResponseWriter, r *http.Request) {
 	case clean == "/ping":
 		webui.WriteOK(w, map[string]any{"pong": true, "version": pluginVersion}, "ok")
 	case clean == "/summary" && r.Method == http.MethodGet:
-		webui.WriteOK(w, p.buildSummaryPayload(r.Context()), "ok")
+		p.writeProxyAction(w, r, "/summary")
 	case clean == "/state" && r.Method == http.MethodGet:
-		webui.WriteOK(w, p.panelStateJSON(r.Context()), "ok")
+		p.writeProxyAction(w, r, "/state")
 	case clean == "/config" && r.Method == http.MethodGet:
-		webui.WriteOK(w, p.currentConfig().ToMap(), "ok")
+		p.writeProxyAction(w, r, "/config")
 	case clean == "/config" && (r.Method == http.MethodPost || r.Method == http.MethodPut):
-		var body map[string]any
-		if err := webui.DecodeBody(r, &body); err != nil {
-			webui.WriteErr(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		if err := p.saveConfigMap(r.Context(), body); err != nil {
-			webui.WriteErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		webui.WriteOK(w, p.currentConfig().ToMap(), "配置已保存")
-	case clean == "/run" && r.Method == http.MethodPost:
-		msg, err := p.runAllChecks(r.Context())
-		if err != nil {
-			webui.WriteErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		webui.WriteOK(w, map[string]any{"message": msg}, msg)
-	case clean == "/toggle" && r.Method == http.MethodPost:
-		var body struct {
-			Keyword string `json:"keyword"`
-		}
-		_ = webui.DecodeBody(r, &body)
-		msg := p.executeSubscribeToggleCommand(r.Context(), p.currentConfig(), body.Keyword)
-		webui.WriteOK(w, map[string]any{"message": msg}, msg)
+		p.writeProxyAction(w, r, "/config")
+	case r.Method == http.MethodPost && isProxyPostAction(clean):
+		p.writeProxyAction(w, r, clean)
 	default:
 		webui.WriteErr(w, http.StatusNotFound, "未知路径")
 	}
+}
+
+// isProxyPostAction 列出供 iframe 自定义前端经代理调用的写操作，确保与 HandleAction 能力一致。
+func isProxyPostAction(path string) bool {
+	switch path {
+	case "/run", "/meta-check", "/download-check", "/common-check",
+		"/best-version-check", "/verify-check", "/backfill",
+		"/reset-pending", "/reset-tasks", "/toggle", "/clear":
+		return true
+	default:
+		return false
+	}
+}
+
+// writeProxyAction 将代理请求转发到统一动作分发，避免代理路由与宿主动作路由的行为/响应格式分叉。
+func (p *Plugin) writeProxyAction(w http.ResponseWriter, r *http.Request, action string) {
+	var body []byte
+	if r.Body != nil {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+		if err != nil {
+			webui.WriteErr(w, http.StatusBadRequest, "读取请求体失败")
+			return
+		}
+		body = raw
+	}
+	resp := p.HandleAction(r.Context(), &pluginsdk.ActionRequest{
+		Method: r.Method,
+		Action: action,
+		Body:   body,
+	})
+	if resp == nil {
+		webui.WriteErr(w, http.StatusInternalServerError, "空响应")
+		return
+	}
+	ct := resp.ContentType
+	if ct == "" {
+		ct = "application/json; charset=utf-8"
+	}
+	status := resp.StatusCode
+	if status == 0 {
+		status = http.StatusOK
+	}
+	w.Header().Set("Content-Type", ct)
+	w.WriteHeader(status)
+	_, _ = w.Write(resp.Body)
 }
 
 func toInt64Any(v any) int64 {

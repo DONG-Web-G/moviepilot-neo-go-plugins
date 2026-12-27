@@ -13,7 +13,7 @@ import (
 const (
 	pluginID            = "SubscribeAssistantEnhanced"
 	pluginName          = "订阅助手（增强版）"
-	pluginVersion       = "0.9.11"
+	pluginVersion       = "0.9.12"
 	defaultMPAPIURL     = "http://127.0.0.1:13000"
 	defaultTMDBDomain   = "api.themoviedb.org"
 	defaultTMDBAPIKey   = "db55323b8d3e4154498498a75642b381"
@@ -456,6 +456,18 @@ func nonNilStrSlice(in []string) []string {
 	return in
 }
 
+// cleanStrValue trims a config scalar and normalizes nil-like fmt output to empty string.
+func cleanStrValue(v any) string {
+	if v == nil {
+		return ""
+	}
+	s := strings.TrimSpace(fmt.Sprint(v))
+	if s == "<nil>" {
+		return ""
+	}
+	return s
+}
+
 func parseFlexBool(m map[string]any, key string, def bool) bool {
 	if m == nil {
 		return def
@@ -744,18 +756,40 @@ func ParseConfig(base Config, raw map[string]any) (Config, bool) {
 			changed = true
 		}
 	}
-	cfg.RecognitionGuardMode = parseEnumWarn(raw, "recognition_guard_mode", "off",
+	// 部分表单保存（例如声明式 UISchema 单分组提交）未携带识别配置时必须保留基值，
+	// 否则任何其他分组的保存都会把识别增强重置为默认值。
+	recognitionModeDefault := "off"
+	if _, ok := raw["recognition_guard_mode"]; !ok {
+		recognitionModeDefault = cfg.RecognitionGuardMode
+	}
+	cfg.RecognitionGuardMode = parseEnumWarn(raw, "recognition_guard_mode", recognitionModeDefault,
 		map[string]struct{}{"off": {}, "audit": {}, "loose": {}, "balanced": {}, "strict": {}},
 		"invalid_mode", &cfg.RecognitionConfigWarnings)
-	cfg.RecognitionGuardNotify = parseEnumWarn(raw, "recognition_guard_notify", "off",
+	recognitionNotifyDefault := "off"
+	if _, ok := raw["recognition_guard_notify"]; !ok {
+		recognitionNotifyDefault = cfg.RecognitionGuardNotify
+	}
+	cfg.RecognitionGuardNotify = parseEnumWarn(raw, "recognition_guard_notify", recognitionNotifyDefault,
 		map[string]struct{}{"off": {}, "summary": {}, "detail": {}, "all": {}},
 		"invalid_recognition_notify", &cfg.RecognitionConfigWarnings)
-	cfg.RecognitionGuardNotifyInterval = parseStrictMinInt(raw, "recognition_guard_notify_interval", 3600, 60,
+	recognitionIntervalDefault := 3600
+	if _, ok := raw["recognition_guard_notify_interval"]; !ok {
+		recognitionIntervalDefault = cfg.RecognitionGuardNotifyInterval
+	}
+	cfg.RecognitionGuardNotifyInterval = parseStrictMinInt(raw, "recognition_guard_notify_interval", recognitionIntervalDefault, 60,
 		"invalid_notify_interval", &cfg.RecognitionConfigWarnings)
-	cfg.RecognitionGuardTMDBRecheckMode = parseEnumWarn(raw, "recognition_guard_tmdb_recheck_mode", "balanced_strict",
+	recognitionRecheckDefault := "balanced_strict"
+	if _, ok := raw["recognition_guard_tmdb_recheck_mode"]; !ok {
+		recognitionRecheckDefault = cfg.RecognitionGuardTMDBRecheckMode
+	}
+	cfg.RecognitionGuardTMDBRecheckMode = parseEnumWarn(raw, "recognition_guard_tmdb_recheck_mode", recognitionRecheckDefault,
 		map[string]struct{}{"off": {}, "all": {}, "strict": {}, "balanced_strict": {}},
 		"invalid_tmdb_recheck_mode", &cfg.RecognitionConfigWarnings)
-	cfg.RecognitionGuardCacheMaxsize = parseStrictMinInt(raw, "recognition_guard_cache_maxsize", 100000, 100,
+	recognitionCacheDefault := 100000
+	if _, ok := raw["recognition_guard_cache_maxsize"]; !ok {
+		recognitionCacheDefault = cfg.RecognitionGuardCacheMaxsize
+	}
+	cfg.RecognitionGuardCacheMaxsize = parseStrictMinInt(raw, "recognition_guard_cache_maxsize", recognitionCacheDefault, 100,
 		"invalid_cache_maxsize", &cfg.RecognitionConfigWarnings)
 	if v, ok := raw["recognition_guard_custom_config"]; ok {
 		if v == nil {
@@ -812,11 +846,19 @@ func ParseConfig(base Config, raw map[string]any) (Config, bool) {
 	cfg.BestVersionMovieRemainingDays = max(0, parseFlexInt(raw, "best_version_movie_remaining_days", cfg.BestVersionMovieRemainingDays))
 	cfg.BestVersionTVRemainingDays = max(0, parseFlexInt(raw, "best_version_tv_remaining_days", cfg.BestVersionTVRemainingDays))
 	cfg.BestVersionEpisodeRemainingDays = max(0, parseFlexInt(raw, "best_version_episode_remaining_days", cfg.BestVersionEpisodeRemainingDays))
-	if v, ok := raw["best_version_movie_save_path"]; ok && v != nil {
-		cfg.BestVersionMovieSavePath = strings.TrimSpace(fmt.Sprint(v))
+	if v, ok := raw["best_version_movie_save_path"]; ok {
+		if v == nil {
+			cfg.BestVersionMovieSavePath = ""
+		} else {
+			cfg.BestVersionMovieSavePath = cleanStrValue(v)
+		}
 	}
-	if v, ok := raw["best_version_tv_save_path"]; ok && v != nil {
-		cfg.BestVersionTVSavePath = strings.TrimSpace(fmt.Sprint(v))
+	if v, ok := raw["best_version_tv_save_path"]; ok {
+		if v == nil {
+			cfg.BestVersionTVSavePath = ""
+		} else {
+			cfg.BestVersionTVSavePath = cleanStrValue(v)
+		}
 	}
 	cfg.BestVersionEpisodeToFull = parseFlexBool(raw, "best_version_episode_to_full", cfg.BestVersionEpisodeToFull)
 	cfg.BestVersionBackfillEnabled = parseFlexBool(raw, "best_version_backfill_enabled", cfg.BestVersionBackfillEnabled)
@@ -862,9 +904,11 @@ func ParseConfig(base Config, raw map[string]any) (Config, bool) {
 	}
 	cfg.NewSubWatchInterval = watchSec
 
-	if v, ok := raw["mp_api_url"]; ok && v != nil {
-		if u := strings.TrimRight(strings.TrimSpace(fmt.Sprint(v)), "/"); u != "" && u != "<nil>" {
-			cfg.MPAPIURL = u
+	if v, ok := raw["mp_api_url"]; ok {
+		if v == nil {
+			cfg.MPAPIURL = ""
+		} else {
+			cfg.MPAPIURL = strings.TrimRight(cleanStrValue(v), "/")
 		}
 	}
 	if cfg.MPAPIURL == "" {
