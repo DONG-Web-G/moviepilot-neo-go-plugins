@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "MoviePilot Neo Go 插件",
-  "updated_at": "2026-12-27T11:33:00Z",
+  "updated_at": "2026-12-27T11:35:00Z",
   "plugins": [
     {
       "id": "LibraryScraper",
@@ -61,7 +61,7 @@
     {
       "id": "TorrentTransfer",
       "name": "自动转移做种",
-      "version": "1.0.25",
+      "version": "1.0.26",
       "api_version": 1,
       "runtime": "binary",
       "description": "将 qBittorrent 种子转移到宿主已配置的其它下载器（支持 Transmission/rTorrent 等）：读取源种子、路径映射、校验后自动开始、待跟踪队列、删除源种子与历史记录，复用宿主下载器与通知。",
@@ -70,8 +70,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz",
-          "size": 3462310,
-          "sha256": "51205e97aa9d6bdc6c18998a3f9b00353dcffadb10958f26ca94988189495006"
+          "size": 3462235,
+          "sha256": "f2bda873701a4453209d41876a7ff76f8a88e3b18dab463607ec5fc5b66535fc"
         }
       },
       "permissions": [
