@@ -21,7 +21,7 @@ import (
 const (
 	manifestID  = "MeowMsg"
 	pluginTitle = "MeoW消息通知"
-	pluginVer   = "1.0.17"
+	pluginVer   = "1.0.18"
 )
 
 // hostAPI 是本插件实际使用的 HostClient 能力子集；*pluginsdk.HostClient 天然实现该接口。
@@ -662,11 +662,37 @@ func firstAny(m map[string]any, keys ...string) any {
 func (p *Plugin) panelState() map[string]any {
 	cfg := p.config()
 	ov := p.overview()
-	fields := make([]map[string]any, 0, len(configFieldSpecs()))
+	want := map[string]bool{
+		"enabled": true, "include_directed": true, "test_on_save": true, "server": true, "nickname": true,
+		"msgtypes": true, "render_mode": true, "layout_mode": true, "image_priority": true,
+		"body_font_size": true, "card_width": true, "rich_width": true, "html_height": true,
+		"icon_url": true, "agent_enabled": true, "auto_notify": true, "reply_category": true,
+		"session_id": true, "api_key": true, "manage_server": true,
+	}
+	fields := make([]map[string]any, 0, len(want))
 	for _, f := range configFieldSpecs() {
+		if !want[f.Key] {
+			continue
+		}
 		item := map[string]any{
 			"key": f.Key, "label": f.Label, "type": f.Type, "default": f.Default,
 			"placeholder": f.Placeholder, "hint": f.Help,
+		}
+		if f.Key == "enabled" || f.Key == "include_directed" || f.Key == "test_on_save" || f.Key == "agent_enabled" || f.Key == "auto_notify" {
+			item["hint"] = map[string]string{
+				"include_directed": "转发指定其他渠道/用户的普通通知，私聊消息仍留原渠道",
+				"test_on_save":     "保存后立即推送测试卡片并自动复位",
+			}[f.Key]
+		}
+		if f.Key == "render_mode" {
+			item["default"] = "rich"
+		}
+		if f.Key == "body_font_size" || f.Key == "card_width" || f.Key == "rich_width" || f.Key == "html_height" || f.Key == "enabled" || f.Key == "include_directed" || f.Key == "test_on_save" || f.Key == "agent_enabled" || f.Key == "auto_notify" {
+			item["span"] = 6
+		} else if f.Key == "msgtypes" || f.Key == "icon_url" || f.Key == "api_key" || f.Key == "manage_server" {
+			item["span"] = 12
+		} else {
+			item["span"] = 6
 		}
 		if len(f.Options) > 0 {
 			opts := make([]map[string]any, 0, len(f.Options))
