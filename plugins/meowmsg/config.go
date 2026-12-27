@@ -56,7 +56,6 @@ type Config struct {
 	RichWidth      int
 	BodyFontSize   int
 	HTMLHeight     int
-	UseProxy       bool
 	RequestTimeout int
 
 	TestOnSave bool
@@ -91,7 +90,6 @@ func defaultConfig() Config {
 		RichWidth:       89,
 		BodyFontSize:    11,
 		HTMLHeight:      0,
-		UseProxy:        true,
 		RequestTimeout:  10,
 		TestOnSave:      false,
 		AgentEnabled:    true,
@@ -129,7 +127,6 @@ func (c Config) ToMap() map[string]any {
 		"rich_width":       c.RichWidth,
 		"body_font_size":   c.BodyFontSize,
 		"html_height":      c.HTMLHeight,
-		"use_proxy":        c.UseProxy,
 		"request_timeout":  c.RequestTimeout,
 		"test_on_save":     c.TestOnSave,
 		"agent_enabled":    c.AgentEnabled,
@@ -167,7 +164,6 @@ func configFromMap(m map[string]any) (Config, error) {
 	cfg.RichWidth = pickInt(m, "rich_width", cfg.RichWidth)
 	cfg.BodyFontSize = pickInt(m, "body_font_size", cfg.BodyFontSize)
 	cfg.HTMLHeight = pickInt(m, "html_height", cfg.HTMLHeight)
-	cfg.UseProxy = pickBool(m, "use_proxy", cfg.UseProxy)
 	cfg.RequestTimeout = pickInt(m, "request_timeout", cfg.RequestTimeout)
 	cfg.TestOnSave = pickBool(m, "test_on_save", cfg.TestOnSave)
 	cfg.AgentEnabled = pickBool(m, "agent_enabled", cfg.AgentEnabled)

@@ -17,7 +17,7 @@ func TestMeoWProxyStateAndConfig(t *testing.T) {
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/state", nil)
 	p.ServeProxyHTTP(rr, req)
-	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "panel_id") && !strings.Contains(rr.Body.String(), "MeowMsg") {
+	if rr.Code != http.StatusOK || (!strings.Contains(rr.Body.String(), "panel_id") && !strings.Contains(rr.Body.String(), "MeowMsg")) {
 		t.Fatalf("state response invalid: code=%d body=%s", rr.Code, rr.Body.String())
 	}
 	var env map[string]any
@@ -30,6 +30,24 @@ func TestMeoWProxyStateAndConfig(t *testing.T) {
 	}
 	if _, ok := data["fields"]; !ok {
 		t.Fatal("state must include fields")
+	}
+	fields, _ := data["fields"].([]any)
+	if len(fields) != 20 {
+		t.Fatalf("state fields len = %d, want 20", len(fields))
+	}
+	var gotKeys []string
+	for _, rawField := range fields {
+		field, _ := rawField.(map[string]any)
+		if key, _ := field["key"].(string); key != "" {
+			gotKeys = append(gotKeys, key)
+			if key == "use_proxy" {
+				t.Fatal("removed system proxy field must not be exposed")
+			}
+		}
+	}
+	wantKeys := []string{"enabled", "include_directed", "test_on_save", "server", "nickname", "msgtypes", "render_mode", "layout_mode", "image_priority", "card_width", "rich_width", "body_font_size", "html_height", "icon_url", "agent_enabled", "auto_notify", "reply_category", "session_id", "api_key", "manage_server"}
+	if strings.Join(gotKeys, ",") != strings.Join(wantKeys, ",") {
+		t.Fatalf("state field order = %v, want %v", gotKeys, wantKeys)
 	}
 	// save config through proxy
 	body := map[string]any{"enabled": true, "server": "https://api.chuckfang.com", "nickname": "tester", "render_mode": "rich", "image_priority": "image", "agent_enabled": true, "auto_notify": true, "reply_category": "CC通知", "session_id": "meow-agent", "manage_server": "https://api.chuckfang.com:12500"}

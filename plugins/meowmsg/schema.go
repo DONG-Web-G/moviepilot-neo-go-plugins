@@ -29,13 +29,11 @@ func configFieldSpecs() []pluginsdk.UIFormField {
 		// ---- 基础连接 ----
 		{Key: "enabled", Label: "启用插件", Type: "boolean", Default: d.Enabled, Help: "开启后处理宿主通知、业务事件、手动发送与测试；关闭时插件保持空闲"},
 		{Key: "server", Label: "MeoW 服务器地址", Type: "text", Required: true, Default: d.Server, Placeholder: DefaultServer, ColSpan: 2,
-			Help: "推送经宿主 net/fetch 代发（SSRF 校验，可复用宿主全局代理）；仅支持公网地址，局域网自建服务会被宿主策略拦截"},
+			Help: "推送经宿主 net/fetch 代发（SSRF 校验）；仅支持公网地址，局域网自建服务会被宿主策略拦截"},
 		{Key: "nickname", Label: "MeoW 昵称", Type: "text", Default: d.Nickname, Placeholder: "MeoW App 中绑定的昵称",
 			Help: "不支持包含斜杠或不可见字符；留空时插件保持未就绪"},
 		{Key: "icon_url", Label: "通知图标 URL（可选）", Type: "text", Default: d.IconURL, Placeholder: MPIcon, ColSpan: 2,
 			Help: "留空使用 MoviePilot Neo 图标；仅支持 http/https 地址"},
-		{Key: "use_proxy", Label: "经宿主全局代理访问", Type: "boolean", Default: d.UseProxy,
-			Help: "开启且宿主配置了全局代理时经代理访问 MeoW；宿主未配置代理时仍直连"},
 		{Key: "request_timeout", Label: "请求超时（秒）", Type: "number", Default: d.RequestTimeout, Min: numPtr(3), Max: numPtr(30), Step: numPtr(1),
 			Help: "range 3–30，宿主 net/fetch 上限 30 秒；超时按「未确认」计入失败"},
 
@@ -115,7 +113,7 @@ var configSectionPlan = []struct {
 	{
 		ID: "connection", Title: "基础连接",
 		Description: "MeoW 服务地址与绑定昵称；推送由宿主 net/fetch 能力代发",
-		Keys:        []string{"enabled", "server", "nickname", "icon_url", "use_proxy", "request_timeout"},
+		Keys:        []string{"enabled", "server", "nickname", "icon_url", "request_timeout"},
 	},
 	{
 		ID: "sources", Title: "通知来源",

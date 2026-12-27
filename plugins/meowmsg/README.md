@@ -37,7 +37,7 @@
 | `manifest.yaml` | Plugin API v1 清单：事件、权限、`ui.mode: hybrid` + `iframe_entry: ui/index.html` + `http_proxy` |
 | `main.go` | `pluginsdk.Serve(newPlugin())` 入口 |
 | `plugin.go` | `Plugin` 结构、`Init/Stop/RuntimeStatus`、动作路由、配置保存、手动发送、异步事件 worker、四类业务事件卡片、TMDB 缓存 |
-| `config.go` | 28 项强类型配置、规范化与校验、分类归一化、展示文案 |
+| `config.go` | 27 项强类型配置、规范化与校验、分类归一化、展示文案 |
 | `render.go` | 卡片构建（auto/rich/html/text）、按需精简 CSS、HTML 文档、高度近似估算、UTF-16/JSON 包预算、档位选择与载荷 |
 | `sanitize.go` | 白名单 HTML 清洗器与 URL 安全校验 |
 | `markdown.go` | 基础 Markdown → HTML、`字段：值` 表格识别与渲染 |
@@ -46,7 +46,7 @@
 | `schema.go` | 声明式 JSON UI Schema：KPI、顶部动作、5 个标签页、配置/发送表单字段 |
 | `*_test.go` | 单元测试、假宿主测试、真实 `HostClient` + 模拟宿主 UDS 集成测试、官方一致性套件 |
 
-## 配置项（28 项，`/config` GET/POST）
+## 配置项（27 项，`/config` GET/POST）
 
 | 键 | 类型 | 默认 | 说明 |
 | --- | --- | --- | --- |
@@ -68,7 +68,6 @@
 | `rich_width` | number | `89` | 70–100，富文本宽度（%） |
 | `body_font_size` | number | `11` | 9–20，详情正文字号（px@校准宽度） |
 | `html_height` | number | `0` | 0=自动估算；1–2000 固定 `htmlHeight` |
-| `use_proxy` | boolean | `true` | `NetFetch` 是否复用宿主全局代理（宿主未配置代理时仍直连） |
 | `request_timeout` | number | `10` | 3–30 秒（宿主 net/fetch 上限 30 秒） |
 | `test_on_save` | boolean | `false` | 保存后发送图文测试并自动复位 |
 | `image_priority` | select | `poster` | `poster` 海报优先 / `image` 剧照原图优先 |
@@ -79,7 +78,7 @@
 | `api_key` | password | 空 | MeoW Agent API Key（兼容项；留空仅普通推送） |
 | `manage_server` | text | `https://api.chuckfang.com:12500` | MeoW 管理服务地址 |
 
-> 旧配置中残留的已移除键（如 `fallback_channel`、`daily_report_enabled` 等）在解析时被忽略，不会报错。
+> 旧配置中残留的已移除键（如 `use_proxy`、`fallback_channel`、`daily_report_enabled` 等）在解析时被忽略，不会报错。
 
 ## 动作 / API
 
@@ -102,7 +101,7 @@
 - **顶部 KPI（每次加载实时计算）**：今日推送（含累计与图文占比）、受理率（成功/失败数）、失败/未确认、最近推送（含当前版式策略）。
 - **顶部动作**：`发送测试`（`/test`，刷新）。
 - **概览**：运行状态告警（已就绪 / 未就绪原因）、分档降级与统计口径说明。
-- **配置**：4 个表单分组（基础连接 / 通知来源 / 排版与卡片 / 测试），均 `data_action=/config`、`submit_action=/config`，字段级 `help`/`min`/`max`/`step`/`options` 提示完整；字段键集合与 `Config.ToMap()` 完全一致（有测试保证）。
+- **配置**：5 个表单分组（基础连接 / 通知来源 / 排版与卡片 / 手机可回复 / 测试），均 `data_action=/config`、`submit_action=/config`，字段级 `help`/`min`/`max`/`step`/`options` 提示完整；字段键集合与 `Config.ToMap()` 完全一致（有测试保证）。
 - **推送记录**：待确认清空提示（登记后动态出现）、最近推送记录表（`/history` → `history`，列：时间/分类/标题/版式/高度/状态/说明）、操作条（清空记录、确认清空、取消清空，均带确认弹窗）。
 - **手动发送**：表单（标题、正文、富文本内容、富文本格式、HTTPS 图片、跳转链接、分类、排版/布局覆盖）提交到 `/send`。
 - **运行日志**：`log_stream`，`log_scope=plugin:MeowMsg`。
@@ -153,7 +152,7 @@ tar -czf meowmsg-linux-amd64.tar.gz manifest.yaml meowmsg
 - `render_test.go`：UTF-16/JSON 预算、四种排版模式、HTTPS 图片与 TMDB 原图地址、高度估算、档位选择与各档载荷、紧凑模式省略长链接；
 - `history_test.go`：统计、跨天、30 条上限与 `N+` 下限、两步清空（取消/过期/新推送拒绝/仅统计）、持久化失败容错；
 - `meow_test.go`：推送成功、请求形状、413 逐档降级（HTTP 与业务码）、413 耗尽、各类 4xx/5xx/429/408/异常响应/网络与策略错误、未配置不记录、能力门禁；
-- `plugin_test.go`：配置规范化（21 项全覆盖、类型容错、非法值拒绝）、manifest 校验（不再声明导出/工作流/MCP/定时任务/notify:send）、Init/Stop/RuntimeStatus、UI Schema 完整性与动作可达性（已移除的 `/stats*` 与 `/send_notice` 系列动作不可达）、配置保存与 `test_on_save`、`/send`/UI 表单/测试、历史与统计动作、通知过滤（定向/类型）、四类业务事件与 TMDB 补全/缓存、文案辅助；
+- `plugin_test.go`：配置规范化（27 项全覆盖、类型容错、非法值拒绝）、manifest 校验（不再声明导出/工作流/MCP/定时任务/notify:send）、Init/Stop/RuntimeStatus、UI Schema 完整性与动作可达性（已移除的 `/stats*` 与 `/send_notice` 系列动作不可达）、配置保存与 `test_on_save`、`/send`/UI 表单/测试、历史与统计动作、通知过滤（定向/类型）、四类业务事件与 TMDB 补全/缓存、文案辅助；
 - `integration_test.go`：真实 `*pluginsdk.HostClient` 经 Unix Socket 对模拟宿主桥完成 Init → `/test` → KV → 异步事件 → `/config` → 重启恢复 → 两步清空全链路；
 - `conformance_test.go`：官方一致性套件（Linux/macOS 运行；Windows 跳过，已用临时清单人工验证通过）。
 

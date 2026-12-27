@@ -175,7 +175,6 @@ func (p *Plugin) deliverCardAtWithAgent(ctx context.Context, cfg Config, card *C
 				URL:            target,
 				Headers:        headers,
 				Body:           string(raw),
-				UseProxy:       cfg.UseProxy,
 				TimeoutSeconds: cfg.RequestTimeout,
 			})
 			if fErr != nil {

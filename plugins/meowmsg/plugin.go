@@ -21,12 +21,12 @@ import (
 const (
 	manifestID  = "MeowMsg"
 	pluginTitle = "MeoW消息通知"
-	pluginVer   = "1.0.23"
+	pluginVer   = "1.0.24"
 )
 
 // hostAPI 是本插件实际使用的 HostClient 能力子集；*pluginsdk.HostClient 天然实现该接口。
 // 说明：Neo 宿主通知网关（/host/v1/notify/send）只支持 telegram|wechat|apppush|webhook，没有 MeoW 渠道，
-// 因此 MeoW 推送经宿主 /host/v1/net/fetch 代发（SSRF 校验 + 可选宿主代理）。
+// 因此 MeoW 推送经宿主 /host/v1/net/fetch 代发（SSRF 校验，始终直连）。
 type hostAPI interface {
 	KVGet(ctx context.Context, key string, dst any) (bool, error)
 	KVSet(ctx context.Context, key string, value any) error
@@ -489,7 +489,7 @@ func (p *Plugin) saveConfig(ctx context.Context, body []byte) *pluginsdk.ActionR
 		raw = map[string]any{}
 	}
 	// iframe 配置页只展示截图中的 20 个字段，避免保存时把隐藏的
-	// 通知来源/代理/超时等字段静默重置为默认值。
+	// 通知来源/超时等字段静默重置为默认值。
 	merged := p.config().ToMap()
 	for k, v := range raw {
 		merged[k] = v
@@ -670,19 +670,20 @@ func firstAny(m map[string]any, keys ...string) any {
 	return nil
 }
 
+// panelFieldOrder 固定 iframe 配置页的 20 个可见字段及截图顺序。
+var panelFieldOrder = []string{"enabled", "include_directed", "test_on_save", "server", "nickname", "msgtypes", "render_mode", "layout_mode", "image_priority", "card_width", "rich_width", "body_font_size", "html_height", "icon_url", "agent_enabled", "auto_notify", "reply_category", "session_id", "api_key", "manage_server"}
+
 // ServeProxyHTTP 为 MeoW iframe 前端提供与动作 API 一致的代理入口。
 // panelState 返回 iframe 面板所需的配置与轻量概览（严格对应配置截图，不新增额外业务面板）。
+
 func (p *Plugin) panelState() map[string]any {
 	cfg := p.config()
 	ov := p.overview()
-	want := map[string]bool{
-		"enabled": true, "include_directed": true, "test_on_save": true, "server": true, "nickname": true,
-		"msgtypes": true, "render_mode": true, "layout_mode": true, "image_priority": true,
-		"body_font_size": true, "card_width": true, "rich_width": true, "html_height": true,
-		"icon_url": true, "agent_enabled": true, "auto_notify": true, "reply_category": true,
-		"session_id": true, "api_key": true, "manage_server": true,
+	want := make(map[string]bool, len(panelFieldOrder))
+	for _, key := range panelFieldOrder {
+		want[key] = true
 	}
-	order := []string{"enabled", "include_directed", "test_on_save", "server", "nickname", "msgtypes", "render_mode", "layout_mode", "image_priority", "card_width", "rich_width", "body_font_size", "html_height", "icon_url", "agent_enabled", "auto_notify", "reply_category", "session_id", "api_key", "manage_server"}
+	order := panelFieldOrder
 	byKey := map[string]map[string]any{}
 	fields := make([]map[string]any, 0, len(want))
 	for _, f := range configFieldSpecs() {
@@ -702,9 +703,7 @@ func (p *Plugin) panelState() map[string]any {
 				item["hint"] = hint
 			}
 		}
-		if f.Key == "body_font_size" || f.Key == "card_width" || f.Key == "rich_width" || f.Key == "html_height" || f.Key == "enabled" || f.Key == "include_directed" || f.Key == "test_on_save" || f.Key == "agent_enabled" || f.Key == "auto_notify" || f.Key == "server" || f.Key == "nickname" || f.Key == "render_mode" || f.Key == "layout_mode" || f.Key == "image_priority" || f.Key == "reply_category" || f.Key == "session_id" {
-			item["span"] = 6
-		} else if f.Key == "msgtypes" || f.Key == "icon_url" || f.Key == "api_key" || f.Key == "manage_server" {
+		if f.Key == "msgtypes" || f.Key == "icon_url" || f.Key == "api_key" || f.Key == "manage_server" {
 			item["span"] = 12
 		} else {
 			item["span"] = 6

@@ -116,6 +116,9 @@ func TestConfigMapMatchesUIFields(t *testing.T) {
 	}
 	// 默认值类型必须与 Config 字段类型兼容
 	for _, f := range configFieldSpecs() {
+		if f.Key == "use_proxy" {
+			t.Fatalf("use_proxy must be removed from config schema")
+		}
 		if f.Key == "msgtypes" {
 			if _, ok := f.Default.([]string); !ok {
 				t.Errorf("msgtypes 默认值应为 []string")
@@ -505,7 +508,7 @@ func TestConfigActions(t *testing.T) {
 
 	t.Run("partial iframe save preserves hidden config", func(t *testing.T) {
 		p, host := newReadyPlugin(t, map[string]any{
-			"notice_enabled": false, "event_transfer": false, "use_proxy": false, "request_timeout": 24, "enrich_metadata": false,
+			"notice_enabled": false, "event_transfer": false, "request_timeout": 24, "enrich_metadata": false, "use_proxy": true,
 		}, now)
 		out := okJSON(t, p.HandleAction(ctx, actionReq("/config", "POST", map[string]any{
 			"enabled": true, "server": "https://api.chuckfang.com", "nickname": "tester", "render_mode": "rich",
@@ -514,14 +517,14 @@ func TestConfigActions(t *testing.T) {
 			t.Fatalf("partial save failed: %v", out)
 		}
 		cfg := p.config()
-		if cfg.NoticeEnabled || cfg.EventTransfer || cfg.UseProxy || cfg.RequestTimeout != 24 || cfg.EnrichMetadata {
+		if cfg.NoticeEnabled || cfg.EventTransfer || cfg.RequestTimeout != 24 || cfg.EnrichMetadata {
 			t.Fatalf("隐藏字段被静默重置: %+v", cfg)
 		}
 		if c, ok := host.savedConfig["notice_enabled"].(bool); !ok || c {
 			t.Fatalf("notice_enabled 持久化被重置: %v", host.savedConfig["notice_enabled"])
 		}
-		if c, ok := host.savedConfig["use_proxy"].(bool); !ok || c {
-			t.Fatalf("use_proxy 持久化被重置: %v", host.savedConfig["use_proxy"])
+		if _, stale := host.savedConfig["use_proxy"]; stale {
+			t.Fatalf("removed use_proxy must not be persisted after partial save")
 		}
 		var gotTimeout int64
 		switch x := host.savedConfig["request_timeout"].(type) {
@@ -638,8 +641,11 @@ func TestConfigActions(t *testing.T) {
 		if out["success"] != true {
 			t.Fatalf("表单回传保存失败: %v", out)
 		}
-		if host.savedConfig["nickname"] != "tester" || host.savedConfig["enabled"] != true || host.savedConfig["use_proxy"] != true {
+		if host.savedConfig["nickname"] != "tester" || host.savedConfig["enabled"] != true {
 			t.Fatalf("表单回传保存内容异常: %v", host.savedConfig)
+		}
+		if _, stale := host.savedConfig["use_proxy"]; stale {
+			t.Fatalf("removed use_proxy must not be persisted")
 		}
 	})
 }

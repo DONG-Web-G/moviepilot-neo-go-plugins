@@ -195,7 +195,7 @@ func TestRealHostClientBridgeFlow(t *testing.T) {
 		t.Fatalf("宿主 net/fetch 收到 %d 次请求, want 1", len(fetches))
 	}
 	fr := fetches[0]
-	if fr.Method != "POST" || !strings.HasPrefix(fr.URL, "https://api.chuckfang.com/neo?") || !strings.Contains(fr.URL, "msgType=html") || !fr.UseProxy || fr.TimeoutSeconds != 10 {
+	if fr.Method != "POST" || !strings.HasPrefix(fr.URL, "https://api.chuckfang.com/neo?") || !strings.Contains(fr.URL, "msgType=html") || fr.UseProxy || fr.TimeoutSeconds != 10 {
 		t.Fatalf("net/fetch 请求异常: %+v", fr)
 	}
 	if fr.Headers["Content-Type"] != "application/json" {

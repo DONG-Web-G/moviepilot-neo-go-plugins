@@ -55,7 +55,7 @@ func TestDeliverAcceptedAndRequestShape(t *testing.T) {
 		t.Fatalf("应只请求一次，得到 %d", host.fetchCount())
 	}
 	req := host.lastFetch()
-	if req.Method != "POST" || req.URL != "https://api.chuckfang.com/tester" || !req.UseProxy || req.TimeoutSeconds != 10 {
+	if req.Method != "POST" || req.URL != "https://api.chuckfang.com/tester" || req.UseProxy || req.TimeoutSeconds != 10 {
 		t.Fatalf("请求形状异常: %+v", req)
 	}
 	if req.Headers["Content-Type"] != "application/json" || req.Headers["Accept"] != "application/json" {
