@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "MoviePilot Neo Go 插件",
-  "updated_at": "2026-12-27T03:06:02Z",
+  "updated_at": "2026-12-27T03:08:58Z",
   "plugins": [
     {
       "id": "LibraryScraper",
@@ -145,8 +145,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz",
-          "size": 3740241,
-          "sha256": "7809271b209f8e8b11fe7072795cd82e99d47217a4b71ea11b2d368353d4b370"
+          "size": 3740225,
+          "sha256": "12baf217fa76c289c6a4d201ed5870d0dca5fde57da37159016c7a218433d098"
         }
       },
       "permissions": [

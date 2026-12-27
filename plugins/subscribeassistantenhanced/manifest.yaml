@@ -30,11 +30,7 @@ permissions:
   - storage:read
   - ui:esm
 events:
-  - subscribe.added
   - subscribe.matched
-  - subscribe.modified
-  - subscribe.complete
-  - subscribe.deleted
   - download.added
   - transfer.complete
   - message.action
