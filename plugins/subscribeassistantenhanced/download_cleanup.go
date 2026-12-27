@@ -871,6 +871,49 @@ func (p *Plugin) runDownloadTimeoutCheck(ctx context.Context, cfg Config) (check
 
 // ==================== 3. TorrentCleanup Orchestration (download/cleanup.py) ====================
 
+// rollbackDeletedDownloadEpisodes 回退被删除/拦截下载对应的订阅已完成集数，使缺失集重新可被搜索下载。
+// 兼容两类宿主：
+//   - 旧宿主 / MoviePilot：PUT /api/v1/subscribe/{id} 允许写 completed_episodes，直接生效；
+//   - Neo v1.0.15+：completed_episodes 属于受保护运行态字段（REST PUT 与受控 UpdateSubscribe 均返回 422），
+//     自动回退宿主受控洗版优先级回滚（清除受影响集优先级与达标标记）并重算进度，同时记录审计提示；
+//     待宿主提供受控“回退已完成集”能力后再切换为直接移除 completed_episodes。
+func (p *Plugin) rollbackDeletedDownloadEpisodes(ctx context.Context, sub *SubscribeRecord, drop []int) {
+	if sub == nil || sub.ID <= 0 {
+		return
+	}
+	var patch map[string]any
+	if isTVSub(sub) && len(drop) > 0 {
+		dropSet := intSliceToSet(drop)
+		kept := make([]int, 0, len(sub.CompletedEpisodes))
+		for _, ep := range sub.CompletedEpisodes {
+			if !dropSet[ep] {
+				kept = append(kept, ep)
+			}
+		}
+		patch = map[string]any{"completed_episodes": kept}
+	} else if isMovieSub(sub) {
+		patch = map[string]any{"completed_episodes": []int{}}
+	} else {
+		return
+	}
+	err := p.api.UpdateSubscribe(ctx, sub.ID, patch)
+	_ = p.api.RecomputeSubscribeProgress(ctx, sub.ID)
+	if err == nil {
+		return
+	}
+	if mut, ok := p.api.(hostSubscribeMutationAPI); ok {
+		eps := drop
+		if isMovieSub(sub) {
+			eps = nil
+		}
+		if applied, herr := mut.HostMutateBestVersion(ctx, sub.ID, "rollback", eps, false); herr == nil && applied {
+			p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "回退已完成集数(宿主受控回滚)", "宿主拒绝运行态字段更新: "+err.Error()+"；已回退受影响集洗版优先级并重算进度")
+			return
+		}
+	}
+	p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "回退已完成集数失败", "宿主不支持受控回退 completed_episodes: "+err.Error())
+}
+
 func (p *Plugin) handleTorrentDeleted(
 	ctx context.Context,
 	cfg Config,
@@ -898,17 +941,9 @@ func (p *Plugin) handleTorrentDeleted(
 	// 2. Rollback subscription progress / completed episodes
 	if sub != nil && sub.ID > 0 {
 		if isTVSub(sub) && len(task.Episodes) > 0 {
-			dropSet := intSliceToSet(task.Episodes)
-			var kept []int
-			for _, ep := range sub.CompletedEpisodes {
-				if !dropSet[ep] {
-					kept = append(kept, ep)
-				}
-			}
-			_ = p.api.UpdateSubscribe(ctx, sub.ID, map[string]any{"completed_episodes": kept})
-			_ = p.api.RecomputeSubscribeProgress(ctx, sub.ID)
+			p.rollbackDeletedDownloadEpisodes(ctx, sub, task.Episodes)
 		} else if isMovieSub(sub) {
-			_ = p.api.UpdateSubscribe(ctx, sub.ID, map[string]any{"completed_episodes": []int{}})
+			p.rollbackDeletedDownloadEpisodes(ctx, sub, nil)
 		}
 	}
 

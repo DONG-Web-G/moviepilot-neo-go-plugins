@@ -1,6 +1,6 @@
 module github.com/DONG-Web-G/moviepilot-neo-go-plugins/plugins/iyuu-autoseed
 
-go 1.21
+go 1.27
 
 require (
 	github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk v0.0.0

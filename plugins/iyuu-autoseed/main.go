@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	pluginVersion = "1.0.22"
+	pluginVersion = "1.0.23"
 	iyuuBaseURL   = "https://2025.iyuu.cn"
 	iyuuVersion   = "8.2.0"
 	kvHistoryKey  = "history"
@@ -115,7 +115,9 @@ type Plugin struct {
 	recheckOwner map[string]string
 	// autoRechecked 对应 V3 的 _auto_rechecked：键为复合键，已补发过 recheck 的种子避免每个周期重复补发。
 	autoRechecked map[string]bool
-	lastRun       string
+	// hostFeatures 记录宿主 InitRequest.HostFeatures 宣告的能力特性，用于对新增宿主桥能力做兼容性门控。
+	hostFeatures map[string]bool
+	lastRun      string
 
 	// 运行期计数（对齐 V3 auto_seed 的 total/realtotal/exist/success/fail/cached）
 	runStats runStats
@@ -159,7 +161,17 @@ func NewPlugin() *Plugin {
 		recheckSet:    map[string]bool{},
 		recheckOwner:  map[string]string{},
 		autoRechecked: map[string]bool{},
+		hostFeatures:  map[string]bool{},
 	}
+}
+
+func (p *Plugin) hostFeature(name string) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if len(p.hostFeatures) == 0 {
+		return false
+	}
+	return p.hostFeatures[strings.ToLower(strings.TrimSpace(name))]
 }
 
 func (p *Plugin) Manifest() pluginsdk.Manifest {
@@ -308,29 +320,33 @@ func (p *Plugin) publicConfigMapLocked() map[string]any {
 }
 
 func (p *Plugin) cronJobsLocked() []pluginsdk.CronJobSpec {
-	// 宿主 InitResponse/HealthResponse 的 CronJobs 字段带 omitempty：返回 nil 或空切片都会被序列化省略，
-	// 宿主仅在 hResp.CronJobs != nil 时替换 mp.cronJobs，因此空切片无法清空已注册的动态 cron。
-	// 规避方案：始终返回非空 job 切片，对暂停的 job 将 Expr 置空（宿主 tickCronOnce 对空 Expr 直接跳过）。
-	mainExpr := ""
+	// Neo v1.0.15 起 CronJobs 为三态语义（字段无 omitempty）：nil=保留宿主现有动态 cron，
+	// 非 nil 空切片=显式清空全部动态 cron，非空切片=完整替换。因此禁用时返回空切片即可清空旧 cron，
+	// 启用时只返回当前真正需要调度的 job（不再返回带空 Expr 的占位 job）。
+	if !p.cfg.Enabled {
+		return []pluginsdk.CronJobSpec{}
+	}
+	jobs := make([]pluginsdk.CronJobSpec, 0, 2)
 	// 对齐 V3 get_state：启用、执行周期与 Token 均配置后才启用主定时任务。
-	if p.cfg.Enabled && strings.TrimSpace(p.cfg.Cron) != "" && strings.TrimSpace(p.cfg.Token) != "" {
-		mainExpr = strings.TrimSpace(p.cfg.Cron)
+	if mainExpr := strings.TrimSpace(p.cfg.Cron); mainExpr != "" && strings.TrimSpace(p.cfg.Token) != "" {
+		jobs = append(jobs, pluginsdk.CronJobSpec{ID: "IYUUAutoSeedJob", Name: "IYUU 定时自动辅种", Expr: mainExpr, Action: "/run"})
 	}
-	recheckExpr := ""
-	if p.cfg.Enabled {
-		// 主 cron 清空或 Token 暂缺时仍保留每 3 分钟一次的校验完成检查（无待校验任务时立即返回），
-		// 避免已经入队的种子永远无法自动开始做种。
-		recheckExpr = "*/3 * * * *"
-	}
-	return []pluginsdk.CronJobSpec{
-		{ID: "IYUUAutoSeedJob", Name: "IYUU 定时自动辅种", Expr: mainExpr, Action: "/run"},
-		{ID: "IYUUAutoSeedRecheckJob", Name: "IYUU 校验完成检查", Expr: recheckExpr, Action: "/recheck"},
-	}
+	// 主 cron 清空或 Token 暂缺时仍保留每 3 分钟一次的校验完成检查（无待校验任务时立即返回），
+	// 避免已经入队的种子永远无法自动开始做种。
+	jobs = append(jobs, pluginsdk.CronJobSpec{ID: "IYUUAutoSeedRecheckJob", Name: "IYUU 校验完成检查", Expr: "*/3 * * * *", Action: "/recheck"})
+	return jobs
 }
 
 func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req pluginsdk.InitRequest) (*pluginsdk.InitResponse, error) {
 	p.mu.Lock()
 	p.host = host
+	feats := make(map[string]bool, len(req.HostFeatures))
+	for _, f := range req.HostFeatures {
+		if s := strings.ToLower(strings.TrimSpace(f)); s != "" {
+			feats[s] = true
+		}
+	}
+	p.hostFeatures = feats
 	p.applyConfigMap(req.Config)
 	en := p.cfg.Enabled
 	crons := p.cronJobsLocked()
@@ -423,7 +439,8 @@ func (p *Plugin) RuntimeStatus(_ context.Context) (bool, []pluginsdk.SidebarNavI
 	m := p.Manifest()
 	// Enabled 仅反映插件总开关 p.cfg.Enabled：宿主 mp.enabled 同时控制 Cron、事件与 GetSidebarNav 侧栏可见性，
 	// 因此仅清空执行周期或未填 Token 时不能把 Enabled 置 false（否则侧栏入口消失且手动配置状态异常）。
-	// 具体暂停某项定时任务通过 cronJobsLocked 中对应 job 的空 Expr 表达；SidebarNav 与 CronJobs 始终非 nil。
+	// SidebarNav 始终返回完整列表（宿主按 enabled 过滤显示）；CronJobs 遵循 v1.0.15 三态语义：
+	// 禁用时返回非 nil 空切片显式清空动态 cron，启用时仅返回当前应调度的 job。
 	return p.cfg.Enabled, m.SidebarNav, p.cronJobsLocked()
 }
 
@@ -1283,7 +1300,7 @@ func (p *Plugin) collectDiag(ctx context.Context) (map[string]any, error) {
 		if sites, serr := host.ListSites(ctx); serr != nil {
 			info["sites_error"] = serr.Error()
 		} else {
-			enabled, cookie, apiKey := 0, 0, 0
+			enabled, cookie, apiKey, rss, supportsAPI := 0, 0, 0, 0, 0
 			for _, s := range sites {
 				if !s.Enabled {
 					continue
@@ -1295,10 +1312,21 @@ func (p *Plugin) collectDiag(ctx context.Context) (map[string]any, error) {
 				if s.HasAPIKey {
 					apiKey++
 				}
+				if s.RSS {
+					rss++
+				}
+				if s.SupportsAPI {
+					supportsAPI++
+				}
 			}
 			info["host_sites"] = map[string]any{
 				"total": len(sites), "enabled": enabled,
 				"with_cookie": cookie, "with_apikey": apiKey,
+				"with_rss": rss, "supports_api": supportsAPI,
+			}
+			info["host_features"] = map[string]any{
+				"site_fetch_torrent": p.hostFeature(pluginsdk.HostFeatureSiteFetchTorrent),
+				"site_fetch_api":     p.hostFeature(pluginsdk.HostFeatureSiteFetchAPI),
 			}
 		}
 	}
@@ -1958,17 +1986,20 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 				specialKind := specialSiteKind(site)
 				hostCookie := hs != nil && hs.HasCookie
 				hostAPIKey := hs != nil && hs.HasAPIKey
+				// Neo v1.0.15：宿主匹配到站点且具备 FetchSiteTorrent 能力时，可由宿主统一完成
+				// RSS rsskey/Passkey/Cookie/API 换票并 base64 无损取种，不再要求插件本地持有凭据。
+				hostTorrentCapable := p.hostTorrentFetchCapable(host, hs)
 				// 通用模板若不依赖 passkey/uid 占位符（公共站点或模板已内置凭据），无凭据也可尝试下载；
-				// 显式依赖占位符时必须有 passkey 或 CookieCloud Cookie。
-				canGeneric := pk != "" || ck != "" || !genericDownloadNeedsAuth(site)
+				// 显式依赖占位符时必须有 passkey、CookieCloud Cookie 或宿主统一取种能力。
+				canGeneric := pk != "" || ck != "" || !genericDownloadNeedsAuth(site) || hostTorrentCapable
 				canSpecial := false
 				switch specialKind {
 				case "mteam":
-					canSpecial = strings.TrimSpace(site.APIKey) != "" || hostAPIKey
+					canSpecial = strings.TrimSpace(site.APIKey) != "" || hostAPIKey || hostTorrentCapable
 				case "monika":
-					canSpecial = strings.TrimSpace(site.RSS) != ""
+					canSpecial = strings.TrimSpace(site.RSS) != "" || hostTorrentCapable || (hs != nil && hs.RSS)
 				case "gpw", "detail":
-					canSpecial = ck != "" || hostCookie
+					canSpecial = ck != "" || hostCookie || hostTorrentCapable
 				}
 				if !canGeneric && !canSpecial {
 					continue
@@ -2038,21 +2069,37 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 						rateTimes[sidKey] = append(rateTimes[sidKey], nowReq.Unix())
 					}
 				}
-				dlURL := buildIYUUDownloadURL(site, tid, pk)
-				// 专用站点下载链接（对齐 V3）：M-Team API、Monika RSS、GPW、特殊站点详情页。
-				if special, serr := p.buildSpecialDownloadURL(ctx, cli, host, hs, site, tid, ck, specialKind); serr != nil {
-					if ctx.Err() != nil {
-						return "", ctx.Err()
+				dlURL := ""
+				specialBuilt := false
+				var specialErr error
+				// M-Team 在具备宿主 FetchSiteTorrent 能力时直接传 torrent_id 交给宿主完成 API 换票+取种，
+				// 避免插件侧重复换取一次性下载链接。
+				if !(specialKind == "mteam" && hostTorrentCapable) {
+					dlURL = buildIYUUDownloadURL(site, tid, pk)
+					// 专用站点下载链接（对齐 V3）：M-Team API、Monika RSS、GPW、特殊站点详情页。
+					if special, serr := p.buildSpecialDownloadURL(ctx, cli, host, hs, site, tid, ck, specialKind); serr != nil {
+						if ctx.Err() != nil {
+							return "", ctx.Err()
+						}
+						if !hostTorrentCapable {
+							failedCnt++
+							cachedCnt++
+							p.recordErr(ctx, nh)
+							p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: "专用下载链接失败: " + truncateForLog(serr.Error(), 120)})
+							continue
+						}
+						// 宿主可统一取种时容忍插件侧专用链接失败：Monika 交由宿主 Unit3D rsskey 模板构造，
+						// 其它站点保留通用下载链接作为宿主取种的 download_url。
+						specialErr = serr
+						if specialKind == "monika" {
+							dlURL = ""
+						}
+					} else if special != "" {
+						dlURL = special
+						specialBuilt = true
 					}
-					failedCnt++
-					cachedCnt++
-					p.recordErr(ctx, nh)
-					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: srcT.Name, InfoHash: nh, Status: "专用下载链接失败: " + truncateForLog(serr.Error(), 120)})
-					continue
-				} else if special != "" {
-					dlURL = special
 				}
-				if dlURL == "" {
+				if dlURL == "" && !hostTorrentCapable {
 					failedCnt++
 					cachedCnt++
 					p.recordErr(ctx, nh)
@@ -2060,9 +2107,18 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 					continue
 				}
 				// 统一追加 https=1（hdsky.me 除外）。
-				dlURL = applyHTTPSParam(dlURL)
+				if dlURL != "" {
+					dlURL = applyHTTPSParam(dlURL)
+				}
 
-				tBytes, lastStatus, derr := downloadTorrentForCandidate(ctx, cli, host, hs, dlURL, ck, pk, nh, specialKind)
+				tBytes, lastStatus, derr := p.downloadTorrentForCandidate(ctx, cli, host, hs, dlURL, tid, specialBuilt, ck, pk, nh, specialKind)
+				if (derr != nil || len(tBytes) == 0) && specialErr != nil {
+					if derr == nil {
+						derr = specialErr
+					} else {
+						derr = fmt.Errorf("%v；专用下载链接失败: %v", derr, specialErr)
+					}
+				}
 				if derr != nil || len(tBytes) == 0 {
 					if ctx.Err() != nil {
 						return "", ctx.Err()
@@ -2326,11 +2382,15 @@ var (
 
 // hostSiteInfo 表示宿主中匹配到的站点（仅脱敏元数据与布尔凭据状态，不含 Cookie/APIKey 明文）。
 type hostSiteInfo struct {
-	ID        int64
-	Name      string
-	Domain    string
-	HasCookie bool
-	HasAPIKey bool
+	ID          int64
+	Name        string
+	Domain      string
+	Schema      string
+	APIURLHost  string
+	RSS         bool
+	SupportsAPI bool
+	HasCookie   bool
+	HasAPIKey   bool
 }
 
 func normalizeSiteDomain(raw string) string {
@@ -2366,7 +2426,11 @@ func matchHostSite(domain string, sites []pluginsdk.SiteSummary) *hostSiteInfo {
 		if hd == "" {
 			continue
 		}
-		info := &hostSiteInfo{ID: s.ID, Name: s.Name, Domain: s.Domain, HasCookie: s.HasCookie, HasAPIKey: s.HasAPIKey}
+		info := &hostSiteInfo{
+			ID: s.ID, Name: s.Name, Domain: s.Domain, Schema: s.Schema,
+			APIURLHost: s.APIURLHost, RSS: s.RSS, SupportsAPI: s.SupportsAPI,
+			HasCookie: s.HasCookie, HasAPIKey: s.HasAPIKey,
+		}
 		switch {
 		case host == hd || strings.HasSuffix(host, "."+hd):
 			if len(hd) > bestLen {
@@ -2410,7 +2474,7 @@ func (p *Plugin) buildSpecialDownloadURL(ctx context.Context, cli *http.Client, 
 	base := siteBaseURL(site)
 	switch kind {
 	case "mteam":
-		return mteamDownloadURL(ctx, cli, host, hs, site, base, tid)
+		return p.mteamDownloadURL(ctx, cli, host, hs, site, base, tid)
 	case "monika":
 		return monikaDownloadURL(site, base, tid)
 	case "gpw":
@@ -2459,10 +2523,12 @@ func parseMTeamToken(body string) (string, error) {
 	return v.Data, nil
 }
 
-func mteamDownloadURL(ctx context.Context, cli *http.Client, host *pluginsdk.HostClient, hs *hostSiteInfo, site iyuuSite, base, tid string) (string, error) {
+func (p *Plugin) mteamDownloadURL(ctx context.Context, cli *http.Client, host *pluginsdk.HostClient, hs *hostSiteInfo, site iyuuSite, base, tid string) (string, error) {
 	var hostErr error
 	// 优先复用宿主站点的 API Key：由宿主代发请求并注入 x-api-key，凭据不离开宿主。
-	if host != nil && hs != nil && hs.HasAPIKey {
+	// 当宿主已宣告 site.fetch.api.v1 且明确告知该站点 Schema 不支持 API 通道时跳过无意义的宿主调用。
+	hostAPISupported := !p.hostFeature(pluginsdk.HostFeatureSiteFetchAPI) || hs == nil || hs.SupportsAPI
+	if host != nil && hs != nil && hs.HasAPIKey && hostAPISupported {
 		res, err := host.SiteFetch(ctx, pluginsdk.SiteFetchRequest{
 			SiteID:         hs.ID,
 			Method:         http.MethodPost,
@@ -2479,7 +2545,12 @@ func mteamDownloadURL(ctx context.Context, cli *http.Client, host *pluginsdk.Hos
 		case res.StatusCode < 200 || res.StatusCode >= 300:
 			hostErr = fmt.Errorf("M-Team API 返回 HTTP %d", res.StatusCode)
 		default:
-			if dl, perr := parseMTeamToken(res.Body); perr == nil {
+			body, rerr := res.RawBody()
+			if rerr != nil {
+				hostErr = fmt.Errorf("解析宿主代发 M-Team API 响应失败: %w", rerr)
+				break
+			}
+			if dl, perr := parseMTeamToken(string(body)); perr == nil {
 				return dl, nil
 			} else {
 				hostErr = perr
@@ -2704,10 +2775,17 @@ func fetchPageHTML(ctx context.Context, cli *http.Client, host *pluginsdk.HostCl
 			hostErr = err
 		case res == nil:
 			hostErr = errors.New("宿主未返回页面响应")
-		case !pageStatusOK(res.StatusCode) || strings.TrimSpace(res.Body) == "":
-			hostErr = fmt.Errorf("宿主代发页面返回 HTTP %d 或空内容", res.StatusCode)
+		case !pageStatusOK(res.StatusCode):
+			hostErr = fmt.Errorf("宿主代发页面返回 HTTP %d", res.StatusCode)
 		default:
-			return []byte(res.Body), nil
+			body, rerr := res.RawBody()
+			if rerr != nil {
+				hostErr = fmt.Errorf("解码宿主代发页面响应失败: %w", rerr)
+			} else if len(bytes.TrimSpace(body)) == 0 {
+				hostErr = fmt.Errorf("宿主代发页面返回 HTTP %d 或空内容", res.StatusCode)
+			} else {
+				return body, nil
+			}
 		}
 	}
 	b, derr := fetchPageBytes(ctx, cli, pageURL, cookie)
@@ -2750,14 +2828,34 @@ func fetchPageBytes(ctx context.Context, cli *http.Client, pageURL, cookie strin
 // statusTorrentTooLarge 内部哨兵状态码：种子体积超过宿主添加接口上限（10 MiB），不可重试。
 const statusTorrentTooLarge = -1001
 
+// hostTorrentFetchCapable 判断宿主是否同时具备站点匹配与 v1.0.15 FetchSiteTorrent 能力。
+func (p *Plugin) hostTorrentFetchCapable(host *pluginsdk.HostClient, hs *hostSiteInfo) bool {
+	return host != nil && hs != nil && hs.ID > 0 && p.hostFeature(pluginsdk.HostFeatureSiteFetchTorrent)
+}
+
+func validSiteTorrentID(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if len(s) == 0 || len(s) > 128 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 // downloadTorrentForCandidate 下载候选种子的 .torrent 字节并严格校验 info_hash 与候选一致。
-// 尝试顺序：
-//  1. CookieCloud cookie 或 URL 自带 passkey / token / Monika rsskey 时优先直连（二进制无损）；
-//  2. 宿主站点配置了 Cookie（hs.HasCookie）时尝试由宿主 SiteFetch 代发（复用宿主 Cookie 与代理）——
-//     注意宿主 SiteFetchResponse.Body 为 string，JSON 序列化可能把非 UTF-8 二进制替换为 U+FFFD，
-//     因此必须经严格 bencode 解析且 SHA1(info) == 候选 info_hash 才接受（密码学上可排除损坏数据）；
-//  3. 若尚未直连且开启了宿主代发，最后回退直连一次。
-func downloadTorrentForCandidate(ctx context.Context, cli *http.Client, host *pluginsdk.HostClient, hs *hostSiteInfo, dlURL, ck, pk, wantHash, specialKind string) ([]byte, int, error) {
+// 尝试顺序（对齐 Neo v1.0.15 宿主能力）：
+//  1. 宿主具备 site.fetch_torrent.v1 且匹配到站点时，优先调用 FetchSiteTorrent（宿主统一处理
+//     Schema/API 换票/RSS rsskey/Passkey/Cookie/代理，并以 base64 无损返回原始字节）；
+//  2. URL 自带 passkey/token/Monika rsskey 或已有 CookieCloud Cookie 时直连（二进制无损）；
+//  3. 宿主站点配置了 Cookie 时通过 SiteFetch TargetWeb（v1.0.15 起二进制响应走 body_base64，RawBody 无损解码）；
+//  4. 尚未直连且 dlURL 非空时最后直连一次。
+func (p *Plugin) downloadTorrentForCandidate(ctx context.Context, cli *http.Client, host *pluginsdk.HostClient, hs *hostSiteInfo, dlURL, tid string, specialBuilt bool, ck, pk, wantHash, specialKind string) ([]byte, int, error) {
 	if strings.TrimSpace(wantHash) == "" {
 		return nil, 0, errors.New("缺少候选 info_hash")
 	}
@@ -2765,12 +2863,39 @@ func downloadTorrentForCandidate(ctx context.Context, cli *http.Client, host *pl
 	lowURL := strings.ToLower(dlURL)
 	hasInlineAuth := pk != "" || ck != "" || specialKind == "monika" || specialKind == "mteam" ||
 		strings.Contains(lowURL, "passkey=") || strings.Contains(lowURL, "token=")
+	canHostTorrent := p.hostTorrentFetchCapable(host, hs)
 	canSiteFetch := host != nil && hs != nil && hs.HasCookie
 
 	var lastErr error
 	lastStatus := 0
 	var okBytes []byte
+	acceptBytes := func(b []byte, status int) bool {
+		if len(b) == 0 {
+			lastErr = errors.New("下载内容为空")
+			return false
+		}
+		if len(b) > maxTorrentBytes {
+			lastStatus = statusTorrentTooLarge
+			lastErr = errors.New("种子文件超过宿主 10MB 上限")
+			return false
+		}
+		got, ok := torrentInfoHash(b)
+		if !ok {
+			lastErr = errors.New("下载内容不是合法 bencode 种子（可能为登录页或响应损坏）")
+			return false
+		}
+		if !strings.EqualFold(got, wantHash) {
+			lastErr = fmt.Errorf("种子 info_hash 不匹配（期望 %s，实际 %s）", truncateForLog(wantHash, 16), truncateForLog(got, 16))
+			return false
+		}
+		lastStatus = status
+		okBytes = b
+		return true
+	}
 	tryDirect := func(cookie string) bool {
+		if strings.TrimSpace(dlURL) == "" {
+			return false
+		}
 		b, code, err := fetchTorrentDirect(ctx, cli, dlURL, cookie)
 		if code != 0 {
 			lastStatus = code
@@ -2779,21 +2904,50 @@ func downloadTorrentForCandidate(ctx context.Context, cli *http.Client, host *pl
 			lastErr = err
 			return false
 		}
-		got, ok := torrentInfoHash(b)
-		if !ok {
-			lastErr = errors.New("下载内容不是合法 bencode 种子（可能为登录页）")
+		return acceptBytes(b, code)
+	}
+	// tryHostTorrent 调用 v1.0.15 FetchSiteTorrent（base64 无损传输，宿主侧完成换票/rsskey/passkey/Cookie 注入）。
+	tryHostTorrent := func() bool {
+		if !canHostTorrent {
 			return false
 		}
-		if !strings.EqualFold(got, wantHash) {
-			lastErr = fmt.Errorf("种子 info_hash 不匹配（期望 %s，实际 %s）", truncateForLog(wantHash, 16), truncateForLog(got, 16))
+		req := pluginsdk.SiteFetchTorrentRequest{SiteID: hs.ID, TimeoutSeconds: 60}
+		if validSiteTorrentID(tid) {
+			req.TorrentID = strings.TrimSpace(tid)
+		}
+		// M-Team 仅传 torrent_id 交给宿主执行 API 换票；其它站点在拥有下载链接时传入，便于宿主同站校验与凭据补全。
+		if specialKind != "mteam" && strings.TrimSpace(dlURL) != "" && (specialBuilt || specialKind == "" || specialKind == "detail" || specialKind == "gpw" || specialKind == "monika") {
+			req.DownloadURL = strings.TrimSpace(dlURL)
+		}
+		if req.TorrentID == "" && req.DownloadURL == "" {
+			lastErr = errors.New("宿主代发取种缺少 torrent_id 与 download_url")
 			return false
 		}
-		lastStatus = code
-		okBytes = b
+		res, err := host.FetchSiteTorrent(ctx, req)
+		if err != nil {
+			lastErr = fmt.Errorf("宿主代发取种失败: %v", err)
+			return false
+		}
+		if res == nil {
+			lastErr = errors.New("宿主未返回种子取种响应")
+			return false
+		}
+		b := res.Data
+		if len(b) == 0 {
+			lastErr = errors.New("宿主代发取种返回空内容")
+			return false
+		}
+		if !acceptBytes(b, res.StatusCode) {
+			return false
+		}
+		if lastStatus == 0 {
+			lastStatus = res.StatusCode
+		}
 		return true
 	}
+	// tryHost 调用 v1.0.15 SiteFetch TargetWeb（二进制响应 base64 编码，RawBody 无损解码）。
 	tryHost := func() bool {
-		if !canSiteFetch {
+		if !canSiteFetch || strings.TrimSpace(dlURL) == "" {
 			return false
 		}
 		res, err := host.SiteFetch(ctx, pluginsdk.SiteFetchRequest{
@@ -2816,24 +2970,12 @@ func downloadTorrentForCandidate(ctx context.Context, cli *http.Client, host *pl
 			lastErr = fmt.Errorf("宿主代发种子下载返回 HTTP %d", res.StatusCode)
 			return false
 		}
-		b := []byte(res.Body)
-		if len(b) == 0 {
-			lastErr = errors.New("宿主代发返回空内容")
+		b, rerr := res.RawBody()
+		if rerr != nil {
+			lastErr = fmt.Errorf("解码宿主代发种子响应失败: %v", rerr)
 			return false
 		}
-		if len(b) > maxTorrentBytes {
-			lastStatus = statusTorrentTooLarge
-			lastErr = errors.New("种子文件超过宿主 10MB 上限")
-			return false
-		}
-		got, ok := torrentInfoHash(b)
-		if !ok || !strings.EqualFold(got, wantHash) {
-			// 二进制经 JSON string 传输发生 U+FFFD 损坏或返回了 HTML：安全拒绝，不添加进下载器。
-			lastErr = errors.New("宿主代发种子内容非原始二进制或校验不一致（宿主 SiteFetch 二进制传输限制），需配置 passkey 或 CookieCloud Cookie")
-			return false
-		}
-		okBytes = b
-		return true
+		return acceptBytes(b, res.StatusCode)
 	}
 
 	directDone := false
@@ -2842,20 +2984,28 @@ func downloadTorrentForCandidate(ctx context.Context, cli *http.Client, host *pl
 		if tryDirect(ck) {
 			return okBytes, lastStatus, nil
 		}
-		if canSiteFetch && tryHost() {
+		if tryHostTorrent() {
 			return okBytes, lastStatus, nil
 		}
-	} else if canSiteFetch {
-		// 不带 Cookie 直连很可能产生一次无鉴权的 download.php 失败请求，优先尝试宿主站点 Cookie 代发。
 		if tryHost() {
 			return okBytes, lastStatus, nil
 		}
-		directDone = true
-		if tryDirect("") {
+	} else {
+		// 无内联凭据时优先走宿主统一取种能力（FetchSiteTorrent / SiteFetch），再回退无 Cookie 直连。
+		if tryHostTorrent() {
 			return okBytes, lastStatus, nil
 		}
+		if tryHost() {
+			return okBytes, lastStatus, nil
+		}
+		if strings.TrimSpace(dlURL) != "" {
+			directDone = true
+			if tryDirect("") {
+				return okBytes, lastStatus, nil
+			}
+		}
 	}
-	if !directDone {
+	if !directDone && strings.TrimSpace(dlURL) != "" {
 		if tryDirect(ck) {
 			return okBytes, lastStatus, nil
 		}
@@ -2864,8 +3014,7 @@ func downloadTorrentForCandidate(ctx context.Context, cli *http.Client, host *pl
 		lastErr = errors.New("下载种子失败")
 	}
 	if !hasInlineAuth {
-		// 无 passkey 且无 CookieCloud Cookie 时明确给出可操作的修复建议，避免只看到“非 bencode”无从下手。
-		return nil, lastStatus, fmt.Errorf("%w（未配置 passkey/CookieCloud Cookie，且宿主 SiteFetch 暂无法无损传输 .torrent 二进制）", lastErr)
+		return nil, lastStatus, fmt.Errorf("%w（未配置 passkey/CookieCloud Cookie，且宿主站点未成功代取种子；请确认宿主站点已配置 Cookie/RSS/Passkey/API Key 或配置 CookieCloud）", lastErr)
 	}
 	return nil, lastStatus, lastErr
 }

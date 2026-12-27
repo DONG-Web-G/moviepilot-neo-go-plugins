@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	pluginVersion     = "1.0.19"
+	pluginVersion     = "1.0.20"
 	kvHistoryKey      = "history"
 	kvPendingRemovals = "pending_removals"
 	maxHistory        = 350
@@ -243,21 +243,18 @@ func (p *Plugin) publicConfigMapLocked() map[string]any {
 }
 
 func (p *Plugin) cronJobsLocked() []pluginsdk.CronJobSpec {
-	// 宿主 InitResponse/HealthResponse 的 CronJobs 带 omitempty：返回 nil 或空切片会被序列化省略，
-	// 宿主仅在非 nil 时替换动态 cron，导致清空周期后旧任务仍在跑。
-	// 规避方案：始终返回全部声明的 job（非空切片），暂停时把对应 job 的 Expr 置空
-	// （宿主 tickCronOnce 在 parseCronExpr 之前直接跳过空 Expr，不会报错或刷日志）。
-	runExpr, checkExpr := "", ""
-	if p.cfg.Enabled {
-		if cronExpr := strings.TrimSpace(p.cfg.Cron); cronExpr != "" {
-			runExpr = cronExpr
-		}
-		checkExpr = cronExprCheck
+	// Neo v1.0.15 起 CronJobs 为三态语义（字段无 omitempty）：nil=保留宿主现有动态 cron，
+	// 非 nil 空切片=显式清空全部动态 cron，非空切片=完整替换。禁用时返回空切片即可清空旧 cron，
+	// 启用时只返回当前真正需要调度的 job（主周期清空时仅保留队列校验 job）。
+	if !p.cfg.Enabled {
+		return []pluginsdk.CronJobSpec{}
 	}
-	return []pluginsdk.CronJobSpec{
-		{ID: "TorrentTransferJob", Name: "定时转移做种任务", Expr: runExpr, Action: "/run"},
-		{ID: "TorrentTransferCheckJob", Name: "转移队列校验检查", Expr: checkExpr, Action: "/recheck"},
+	jobs := make([]pluginsdk.CronJobSpec, 0, 2)
+	if cronExpr := strings.TrimSpace(p.cfg.Cron); cronExpr != "" {
+		jobs = append(jobs, pluginsdk.CronJobSpec{ID: "TorrentTransferJob", Name: "定时转移做种任务", Expr: cronExpr, Action: "/run"})
 	}
+	jobs = append(jobs, pluginsdk.CronJobSpec{ID: "TorrentTransferCheckJob", Name: "转移队列校验检查", Expr: cronExprCheck, Action: "/recheck"})
+	return jobs
 }
 
 func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req pluginsdk.InitRequest) (*pluginsdk.InitResponse, error) {
@@ -337,8 +334,8 @@ func (p *Plugin) RuntimeStatus(_ context.Context) (bool, []pluginsdk.SidebarNavI
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	m := p.Manifest()
-	// 即使 enabled=false 或 Cron 为空，也必须返回完整侧栏与 cron 列表（对应 job 用空 Expr 暂停），
-	// 否则宿主健康上报会用 RuntimeStatus 覆盖并清空侧栏入口/动态 cron。
+	// SidebarNav 始终返回完整列表（宿主按 enabled 过滤显示）；CronJobs 遵循 v1.0.15 三态语义：
+	// 禁用时返回非 nil 空切片显式清空动态 cron，启用时仅返回当前应调度的 job。
 	return p.cfg.Enabled, m.SidebarNav, p.cronJobsLocked()
 }
 

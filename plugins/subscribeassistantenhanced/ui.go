@@ -346,7 +346,7 @@ func (p *Plugin) UISchema(ctx context.Context) (*pluginsdk.UISchema, error) {
 					SubmitAction: "/config",
 					SubmitMethod: "POST",
 					Fields: []pluginsdk.UIFormField{
-						{Key: "mp_api_url", Label: "本机 MP API 地址", Type: "text", Help: "默认 http://127.0.0.1:13000", Default: defaultMPAPIURL},
+						{Key: "mp_api_url", Label: "本机 MP API 地址", Type: "text", Help: "默认 http://127.0.0.1:3000（Neo 默认 PORT；核心能力已优先走宿主 UDS 能力桥）", Default: defaultMPAPIURL},
 						{Key: "mp_api_token", Label: "MP API Token（留空自动读取）", Type: "password", Help: "留空自动读取 /config/app.env 中的 API_TOKEN"},
 						{Key: "tmdb_api_domain", Label: "TMDB API 域名（留空自动读取）", Type: "text", Help: "留空自动读取 /config/app.env 中的 TMDB_API_DOMAIN"},
 						{Key: "tmdb_api_key", Label: "TMDB API Key（留空自动读取）", Type: "password", Help: "留空自动使用系统内置或 /config/app.env 配置"},

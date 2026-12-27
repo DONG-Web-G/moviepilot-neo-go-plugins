@@ -531,6 +531,7 @@ func (p *Plugin) rollbackBestVersionPriority(ctx context.Context, sub *Subscribe
 	}
 
 	patch := map[string]any{}
+	var affectedEps []int
 	if isTVSub(sub) {
 		epPri := map[string]int{}
 		for k, v := range sub.EpisodePriority {
@@ -541,6 +542,9 @@ func (p *Plugin) rollbackBestVersionPriority(ctx context.Context, sub *Subscribe
 			if !byEnclosure || epPri[epKey] == base.ContributedPriority {
 				epPri[epKey] = oldVal
 				changedEp = true
+				if n, err := strconv.Atoi(strings.TrimSpace(epKey)); err == nil && n > 0 {
+					affectedEps = append(affectedEps, n)
+				}
 			}
 		}
 		if changedEp {
@@ -553,7 +557,19 @@ func (p *Plugin) rollbackBestVersionPriority(ctx context.Context, sub *Subscribe
 		patch["current_priority"] = base.CurrentPriorityBaseline
 	}
 	if len(patch) > 0 {
-		_ = p.api.UpdateSubscribe(ctx, sub.ID, patch)
+		if err := p.api.UpdateSubscribe(ctx, sub.ID, patch); err != nil {
+			// Neo v1.0.15 起 PUT/受控 UpdateSubscribe 严格拒绝 episode_priority/current_priority 等运行态字段；
+			// 当旧 REST/受控更新失败时回退宿主受控洗版回滚（清除受影响集优先级并解除顶档状态），避免优先级永久卡住。
+			if mut, ok := p.api.(hostSubscribeMutationAPI); ok {
+				eps := affectedEps
+				if isFullBestVersionSub(sub) || !isTVSub(sub) {
+					eps = nil
+				}
+				if applied, herr := mut.HostMutateBestVersion(ctx, sub.ID, "rollback", eps, false); herr == nil && applied {
+					p.recordAudit(ctx, "订阅洗版", formatSubscribe(sub), "洗版优先级回滚", "宿主受控回滚（原更新失败: "+nonEmptyOr(err.Error(), "未知错误")+"）")
+				}
+			}
+		}
 		if isTVSub(sub) {
 			_ = p.api.RecomputeSubscribeProgress(ctx, sub.ID)
 		}

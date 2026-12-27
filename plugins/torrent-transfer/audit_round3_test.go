@@ -225,23 +225,23 @@ func TestRound3CronJobsAndRuntimeStatusContract(t *testing.T) {
 		t.Fatalf("explicit empty cron should be applied, got %q", p.cfg.Cron)
 	}
 	jobs = p.cronJobsLocked()
-	if len(jobs) != 2 || jobs[0].Expr != "" || jobs[1].Expr == "" {
-		t.Fatalf("empty cron must pause run job via empty Expr while keeping check job: %#v", jobs)
+	if len(jobs) != 1 || jobs[0].ID != "TorrentTransferCheckJob" || jobs[0].Expr == "" {
+		t.Fatalf("empty cron must keep only check job scheduled: %#v", jobs)
 	}
 	raw, err := json.Marshal(pluginsdk.InitResponse{OK: true, CronJobs: jobs})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(raw), `"cron_jobs"`) {
-		t.Fatalf("cron_jobs must survive omitempty serialization: %s", raw)
+		t.Fatalf("cron_jobs must stay present in serialization: %s", raw)
 	}
 	var round pluginsdk.HealthResponse
 	rawH, _ := json.Marshal(pluginsdk.HealthResponse{OK: true, CronJobs: jobs})
-	if err := json.Unmarshal(rawH, &round); err != nil || round.CronJobs == nil || len(round.CronJobs) != 2 {
+	if err := json.Unmarshal(rawH, &round); err != nil || round.CronJobs == nil || len(round.CronJobs) != 1 {
 		t.Fatalf("host deserialization must see non-nil cron_jobs: %+v err=%v", round.CronJobs, err)
 	}
 
-	// enabled=false 时 RuntimeStatus 仍返回完整侧栏与 job 列表（空 Expr 暂停），避免宿主清空侧栏入口。
+	// enabled=false 时 RuntimeStatus 返回完整侧栏 + 非 nil 空 cron 切片（v1.0.15 三态语义显式清空动态 cron）。
 	p.applyConfigMap(map[string]any{"enabled": false})
 	en, nav, crons := p.RuntimeStatus(context.Background())
 	if en {
@@ -250,14 +250,18 @@ func TestRound3CronJobsAndRuntimeStatusContract(t *testing.T) {
 	if len(nav) == 0 {
 		t.Fatal("RuntimeStatus must keep sidebar nav even when disabled")
 	}
-	if len(crons) != 2 || crons[0].Expr != "" || crons[1].Expr != "" {
-		t.Fatalf("disabled plugin must keep job list with empty exprs, got %#v", crons)
+	if crons == nil || len(crons) != 0 {
+		t.Fatalf("disabled plugin must return non-nil empty cron slice, got %#v", crons)
+	}
+	rawDisabled, err := json.Marshal(pluginsdk.InitResponse{OK: true, CronJobs: crons})
+	if err != nil || !strings.Contains(string(rawDisabled), `"cron_jobs":[]`) {
+		t.Fatalf("disabled cron must serialize as explicit empty array: %s err=%v", rawDisabled, err)
 	}
 
-	// enabled=true 且 cron 为空：enabled=true，侧栏与 cron 完整，run job 暂停。
+	// enabled=true 且 cron 为空：enabled=true，侧栏完整，仅保留 check job。
 	p.applyConfigMap(map[string]any{"enabled": true})
 	en, nav, crons = p.RuntimeStatus(context.Background())
-	if !en || len(nav) == 0 || len(crons) != 2 || crons[0].Expr != "" || crons[1].Expr == "" {
+	if !en || len(nav) == 0 || len(crons) != 1 || crons[0].ID != "TorrentTransferCheckJob" || crons[0].Expr == "" {
 		t.Fatalf("unexpected runtime status with empty cron: en=%v nav=%d crons=%#v", en, len(nav), crons)
 	}
 }

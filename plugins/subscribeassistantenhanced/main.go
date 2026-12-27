@@ -51,12 +51,13 @@ type Plugin struct {
 }
 
 var (
-	_ pluginsdk.Plugin              = (*Plugin)(nil)
-	_ pluginsdk.UISchemaPlugin      = (*Plugin)(nil)
-	_ pluginsdk.HTTPProxyPlugin     = (*Plugin)(nil)
-	_ pluginsdk.EventPlugin         = (*Plugin)(nil)
-	_ pluginsdk.CronPlugin          = (*Plugin)(nil)
-	_ pluginsdk.RuntimeStatusPlugin = (*Plugin)(nil)
+	_ pluginsdk.Plugin                = (*Plugin)(nil)
+	_ pluginsdk.UISchemaPlugin        = (*Plugin)(nil)
+	_ pluginsdk.HTTPProxyPlugin       = (*Plugin)(nil)
+	_ pluginsdk.EventPlugin           = (*Plugin)(nil)
+	_ pluginsdk.CronPlugin            = (*Plugin)(nil)
+	_ pluginsdk.RuntimeStatusPlugin   = (*Plugin)(nil)
+	_ pluginsdk.PluginDataResetPlugin = (*Plugin)(nil)
 )
 
 func NewPlugin() *Plugin {
@@ -208,12 +209,32 @@ func (p *Plugin) Stop(_ context.Context) error {
 	return nil
 }
 
+// OnPluginDataReset 实现 Neo v1.0.15 plugin.data.reset 同步前置 Hook：
+// 宿主清空配置与 KV 数据并重启插件前，先恢复本插件托管的剧集待定保护与自动暂停状态，
+// 避免宿主级“重置插件数据”在订阅侧遗留 locked total_episode / [待定] 备注 / 暂停状态。
+func (p *Plugin) OnPluginDataReset(ctx context.Context, req pluginsdk.PluginDataResetRequest) (pluginsdk.PluginDataResetResponse, error) {
+	cfg := p.currentConfig()
+	p.timers.StopAll()
+	pendingRestored, pauseRestored := p.restoreOwnedStatesBeforeReset(ctx, cfg)
+	msg := fmt.Sprintf("已恢复待定保护 %d 个、自动暂停 %d 个", pendingRestored, pauseRestored)
+	if pendingRestored+pauseRestored > 0 {
+		p.recordAudit(ctx, "维护", "宿主清空插件数据前恢复", "已完成", msg)
+	}
+	return pluginsdk.PluginDataResetResponse{
+		OK:            true,
+		Message:       msg,
+		RestoredCount: pendingRestored + pauseRestored,
+	}, nil
+}
+
 func (p *Plugin) RuntimeStatus(_ context.Context) (bool, []pluginsdk.SidebarNavItem, []pluginsdk.CronJobSpec) {
 	cfg := p.currentConfig()
+	m := p.Manifest()
 	if !cfg.Enabled {
-		return false, nil, nil
+		// Neo v1.0.15 三态语义：非 nil 空切片显式清空动态 cron；侧栏仍返回完整列表（宿主按 enabled 过滤显示）。
+		return false, m.SidebarNav, []pluginsdk.CronJobSpec{}
 	}
-	return true, p.Manifest().SidebarNav, cfg.BuildCronJobs()
+	return true, m.SidebarNav, cfg.BuildCronJobs()
 }
 
 // ==================== Seconds-Level Watcher (MP-Go Event Parity) ====================
@@ -881,7 +902,9 @@ func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 	case pluginsdk.EventSubscribeDeleted:
 		p.handleSubscribeLifecycleEvent(ctx, "deleted", ev.Payload)
 
-	case pluginsdk.EventMessageAction:
+	case pluginsdk.EventPluginAction, pluginsdk.EventMessageAction:
+		// Neo v1.0.15：manifest 声明 commands 后远程命令以 plugin.action 事件精准投递（PluginActionEventData），
+		// 同时保留旧 message.action 事件兼容。
 		p.handleMessageActionCommand(ctx, cfg, ev.Payload)
 	}
 	return nil
@@ -1004,12 +1027,28 @@ func (p *Plugin) handleMessageActionCommand(ctx context.Context, cfg Config, pay
 	if payload == nil {
 		return
 	}
+	// 兼容两种载荷：
+	// 1) Neo v1.0.15 plugin.action（PluginActionEventData）：command="/subscribe_toggle", action="subscribe_toggle", args, raw_text, userid, chat_id, channel；
+	// 2) 旧 message.action：text="/subscribe_toggle <arg>", action, arg_str, user, channel。
 	rawCmd := strings.TrimSpace(firstNonEmpty(
-		strFromAny(payload["text"]),
 		strFromAny(payload["command"]),
-		strFromAny(payload["action"]),
+		strFromAny(payload["text"]),
 	))
-	argStr := strings.TrimSpace(strFromAny(payload["arg_str"]))
+	argStr := strings.TrimSpace(firstNonEmpty(
+		strFromAny(payload["args"]),
+		strFromAny(payload["arg_str"]),
+	))
+	actionStr := strings.TrimSpace(strFromAny(payload["action"]))
+	rawText := strings.TrimSpace(strFromAny(payload["raw_text"]))
+	if rawCmd == "" && strings.EqualFold(actionStr, "subscribe_toggle") {
+		rawCmd = "/subscribe_toggle"
+	}
+	if argStr == "" && rawText != "" {
+		fields := strings.Fields(rawText)
+		if len(fields) >= 2 && strings.EqualFold(strings.TrimPrefix(fields[0], "/"), "subscribe_toggle") {
+			argStr = strings.Join(fields[1:], " ")
+		}
+	}
 	lowerCmd := strings.ToLower(rawCmd)
 	if strings.HasPrefix(lowerCmd, "/subscribe_toggle") {
 		if argStr == "" {
@@ -1021,11 +1060,15 @@ func (p *Plugin) handleMessageActionCommand(ctx context.Context, cfg Config, pay
 	}
 	reply := p.executeSubscribeToggleCommand(ctx, cfg, argStr)
 	if reply != "" {
+		userID := payloadText(payload, "userid", "user")
+		chatID := payloadText(payload, "chat_id")
+		replyTarget := firstNonEmpty(chatID, userID)
 		_ = p.api.SendNotify(ctx, pluginsdk.NotifyMessageRequest{
 			MType:   "订阅",
 			Title:   reply,
-			UserID:  strFromAny(payload["user"]),
-			Channel: strFromAny(payload["channel"]),
+			UserID:  replyTarget,
+			ChatID:  chatID,
+			Channel: payloadText(payload, "channel"),
 		})
 	}
 }
@@ -1673,7 +1716,8 @@ func (p *Plugin) saveConfigMap(ctx context.Context, body map[string]any) error {
 	nextCfg.OnlyOnce = false
 
 	if host != nil {
-		if err := host.ConfigSave(ctx, nextCfg.ToMap()); err != nil {
+		// 使用不随请求取消的上下文，避免配置已提交但请求断开导致落盘中断。
+		if err := host.ConfigSave(context.WithoutCancel(ctx), nextCfg.ToMap()); err != nil {
 			// Persistence failed: keep memory state consistent with the host snapshot.
 			return err
 		}
@@ -1799,7 +1843,10 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 	case "/config":
 		if req.Method == http.MethodPost || req.Method == http.MethodPut {
 			var body map[string]any
-			if err := json.Unmarshal(req.Body, &body); err != nil {
+			if len(req.Body) == 0 {
+				return pluginsdk.Fail("请求体为空")
+			}
+			if err := json.Unmarshal(req.Body, &body); err != nil || body == nil {
 				return pluginsdk.Fail("无效 JSON")
 			}
 			if err := p.saveConfigMap(ctx, body); err != nil {
@@ -1878,6 +1925,7 @@ func (p *Plugin) writeProxyAction(w http.ResponseWriter, r *http.Request, action
 		status = http.StatusOK
 	}
 	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_, _ = w.Write(resp.Body)
 }

@@ -34,9 +34,11 @@ type mockHostBridge struct {
 	controlReqs  []pluginsdk.ControlTorrentsRequest
 	deleteReqs   []pluginsdk.DeleteTorrentRequest
 	siteFetchReq []pluginsdk.SiteFetchRequest
+	torrentReqs  []pluginsdk.SiteFetchTorrentRequest
 
-	onControl   func(req pluginsdk.ControlTorrentsRequest) (int, any)
-	onSiteFetch func(req pluginsdk.SiteFetchRequest) (int, any)
+	onControl      func(req pluginsdk.ControlTorrentsRequest) (int, any)
+	onSiteFetch    func(req pluginsdk.SiteFetchRequest) (int, any)
+	onFetchTorrent func(req pluginsdk.SiteFetchTorrentRequest) (int, any)
 }
 
 func (m *mockHostBridge) handler() http.Handler {
@@ -121,6 +123,17 @@ func (m *mockHostBridge) handler() http.Handler {
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			m.deleteReqs = append(m.deleteReqs, req)
 			writeJSON(w, 200, pluginsdk.DeleteTorrentResponse{Deleted: true, Message: "ok"})
+			return
+		case r.URL.Path == "/host/v1/sites/fetch-torrent" && r.Method == http.MethodPost:
+			var req pluginsdk.SiteFetchTorrentRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			m.torrentReqs = append(m.torrentReqs, req)
+			if m.onFetchTorrent != nil {
+				code, payload := m.onFetchTorrent(req)
+				writeJSON(w, code, payload)
+				return
+			}
+			writeJSON(w, 404, map[string]any{"success": false, "message": "fetch-torrent not mocked"})
 			return
 		case r.URL.Path == "/host/v1/sites/fetch" && r.Method == http.MethodPost:
 			var req pluginsdk.SiteFetchRequest
@@ -222,12 +235,12 @@ func TestRound3CronJobsNonEmptyAndOmitemptySafe(t *testing.T) {
 			t.Fatalf("explicit empty cron should clear, got %q", p.cfg.Cron)
 		}
 		jobs := marshalJobs(t, p.cronJobsLocked())
-		if jobs[0].Expr != "" || jobs[1].Expr == "" {
-			t.Fatalf("unexpected job exprs: %+v", jobs)
+		if len(jobs) != 1 || jobs[0].ID != "IYUUAutoSeedRecheckJob" || jobs[0].Expr == "" {
+			t.Fatalf("empty cron should keep only recheck job scheduled: %+v", jobs)
 		}
 		en, nav, rjobs := p.RuntimeStatus(context.Background())
-		if !en || len(nav) == 0 || len(rjobs) != 2 {
-			t.Fatalf("RuntimeStatus should stay enabled with sidebar when cron cleared: en=%v nav=%d jobs=%d", en, len(nav), len(rjobs))
+		if !en || len(nav) == 0 || len(rjobs) != 1 || rjobs[0].ID != "IYUUAutoSeedRecheckJob" {
+			t.Fatalf("RuntimeStatus should stay enabled with sidebar and only recheck job when cron cleared: en=%v nav=%d jobs=%d", en, len(nav), len(rjobs))
 		}
 		// 主 cron 已清空：即使宿主旧配置残留触发 OnCron 主任务，也不得执行辅种。
 		p.mu.Lock()
@@ -249,12 +262,12 @@ func TestRound3CronJobsNonEmptyAndOmitemptySafe(t *testing.T) {
 		if !en {
 			t.Fatal("missing token must not disable whole plugin (would hide sidebar)")
 		}
-		if rjobs[0].Expr != "" || rjobs[1].Expr == "" {
-			t.Fatalf("unexpected exprs for missing token: %+v", rjobs)
+		if len(rjobs) != 1 || rjobs[0].ID != "IYUUAutoSeedRecheckJob" || rjobs[0].Expr == "" {
+			t.Fatalf("missing token should only keep recheck job: %+v", rjobs)
 		}
 	})
 
-	t.Run("disabled plugin pauses exprs and returns non-empty slice", func(t *testing.T) {
+	t.Run("disabled plugin clears dynamic cron via non-nil empty slice", func(t *testing.T) {
 		p := NewPlugin()
 		p.cfg.Enabled = false
 		p.cfg.Token = "tk"
@@ -263,8 +276,8 @@ func TestRound3CronJobsNonEmptyAndOmitemptySafe(t *testing.T) {
 			t.Fatal("expected enabled=false")
 		}
 		_ = marshalJobs(t, rjobs)
-		if len(rjobs) != 2 || rjobs[0].Expr != "" || rjobs[1].Expr != "" {
-			t.Fatalf("disabled plugin jobs must keep IDs with empty expr: %+v", rjobs)
+		if rjobs == nil || len(rjobs) != 0 {
+			t.Fatalf("disabled plugin must return non-nil empty cron slice to clear host cron: %#v", rjobs)
 		}
 	})
 }
@@ -575,7 +588,8 @@ func TestRound3MteamHostFetchFallbackDirect(t *testing.T) {
 		}, nil
 	})}
 
-	dl, err := mteamDownloadURL(context.Background(), httpCli, cliHost, hs, site, site.BaseURL, "12345")
+	p := NewPlugin()
+	dl, err := p.mteamDownloadURL(context.Background(), httpCli, cliHost, hs, site, site.BaseURL, "12345")
 	if err != nil {
 		t.Fatalf("expected direct fallback success, got %v", err)
 	}
@@ -593,7 +607,7 @@ func TestRound3MteamHostFetchFallbackDirect(t *testing.T) {
 		return 200, pluginsdk.SiteFetchResponse{StatusCode: 200, Body: `{"data":"https://api.m-team.cc/host-token"}`}
 	}
 	m.mu.Unlock()
-	dl2, err := mteamDownloadURL(context.Background(), httpCli, cliHost, hs, site, site.BaseURL, "12345")
+	dl2, err := p.mteamDownloadURL(context.Background(), httpCli, cliHost, hs, site, site.BaseURL, "12345")
 	if err != nil || dl2 != "https://api.m-team.cc/host-token" {
 		t.Fatalf("host SiteFetch token failed: %q %v", dl2, err)
 	}
@@ -688,8 +702,9 @@ func TestRound3CorruptedSiteFetchTorrentNeverAccepted(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	p := NewPlugin()
 	// 1) 无 passkey / 无 CookieCloud Cookie：SiteFetch 损坏 + 直连登录页 → 必须失败返回，绝不输出损坏字节。
-	b, _, err := downloadTorrentForCandidate(context.Background(), srv.Client(), cliHost, hs, srv.URL+"/download.php?id=9", "", "", wantHash, "")
+	b, _, err := p.downloadTorrentForCandidate(context.Background(), srv.Client(), cliHost, hs, srv.URL+"/download.php?id=9", "9", false, "", "", wantHash, "")
 	if err == nil || len(b) != 0 {
 		t.Fatalf("corrupted torrent must never be accepted: len(b)=%d err=%v", len(b), err)
 	}
@@ -702,7 +717,7 @@ func TestRound3CorruptedSiteFetchTorrentNeverAccepted(t *testing.T) {
 	m.mu.Lock()
 	m.siteFetchReq = nil
 	m.mu.Unlock()
-	b2, _, err := downloadTorrentForCandidate(context.Background(), srvGood.Client(), cliHost, hs, srvGood.URL+"/download.php?id=9&passkey=pk", "", "pk", wantHash, "")
+	b2, _, err := p.downloadTorrentForCandidate(context.Background(), srvGood.Client(), cliHost, hs, srvGood.URL+"/download.php?id=9&passkey=pk", "9", false, "", "pk", wantHash, "")
 	if err != nil || string(b2) != string(raw) {
 		t.Fatalf("valid passkey direct download failed: err=%v len=%d", err, len(b2))
 	}

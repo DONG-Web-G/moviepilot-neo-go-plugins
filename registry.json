@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "MoviePilot Neo Go 插件",
-  "updated_at": "2026-12-27T05:51:39Z",
+  "updated_at": "2026-12-27T08:56:34Z",
   "plugins": [
     {
       "id": "LibraryScraper",
@@ -61,7 +61,7 @@
     {
       "id": "TorrentTransfer",
       "name": "自动转移做种",
-      "version": "1.0.19",
+      "version": "1.0.20",
       "api_version": 1,
       "runtime": "binary",
       "description": "下载任务跨下载器转移与路径映射。",
@@ -70,8 +70,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz",
-          "size": 3442560,
-          "sha256": "4759883290e13bdd15e6f649e90675d83ecfe8fa259969133c07697611be73c3"
+          "size": 3458079,
+          "sha256": "ea55f9a3b93a25c9a5fc0dbffc99c14082bafd436c91f7d8ce2718df088e5d80"
         }
       },
       "permissions": [
@@ -112,7 +112,7 @@
     {
       "id": "IYUUAutoSeed",
       "name": "IYUU自动辅种",
-      "version": "1.0.22",
+      "version": "1.0.23",
       "api_version": 1,
       "runtime": "binary",
       "description": "对接 2025.iyuu.cn API 自动辅种：批量查询可辅站点、支持 qBittorrent/Transmission、校验重检、CookieCloud/Passkey、路径与体积过滤、特殊站点适配。",
@@ -121,8 +121,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz",
-          "size": 3470353,
-          "sha256": "e037ee3a25fb86bfd80e9993983eff501cba9310cfb19ce496ae195b892fc15b"
+          "size": 3489593,
+          "sha256": "afae69be8dd9eb96c0b89787d262f4e3251159c8e248467c3b96eb0b472b1012"
         }
       },
       "permissions": [
@@ -136,7 +136,7 @@
     {
       "id": "SubscribeAssistantEnhanced",
       "name": "订阅助手（增强版）",
-      "version": "0.9.14",
+      "version": "0.9.15",
       "api_version": 1,
       "runtime": "binary",
       "description": "多场景管理订阅，实现订阅全生命周期管理：覆盖订阅待定、自动暂停、暂停低频补搜、无下载处理、下载超时/Tracker/手动删种与补搜、跳过近期删除、自动洗版与分集转全集、整理记录两阶段清理、完结守卫多信号引擎、站点集数探测、完成前观察、完成后增集自动纠错、识别增强及远程切换状态。",
@@ -145,8 +145,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz",
-          "size": 3743039,
-          "sha256": "2f8e338cea58eead0b475134aad5d45f752d3dcdf0c10e4a93cd36aec42a95dc"
+          "size": 3782555,
+          "sha256": "10042623119dacaaddaf6a702d2ae0ae6a18eec5bec51e0d7bb80a1d74176f27"
         }
       },
       "permissions": [
@@ -159,12 +159,14 @@
         "downloader:write",
         "mediaserver:read",
         "transfer:read",
+        "transfer:write",
         "subscribe:read",
         "subscribe:write",
         "media:recognize",
         "site:read",
         "notify:send",
         "storage:read",
+        "storage:delete",
         "ui:esm"
       ]
     }

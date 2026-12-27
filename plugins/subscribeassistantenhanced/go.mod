@@ -1,6 +1,6 @@
 module github.com/DONG-Web-G/moviepilot-neo-go-plugins/subscribeassistantenhanced
 
-go 1.22
+go 1.27
 
 require (
 	github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk v1.0.14

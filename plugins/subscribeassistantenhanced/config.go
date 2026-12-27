@@ -13,8 +13,8 @@ import (
 const (
 	pluginID            = "SubscribeAssistantEnhanced"
 	pluginName          = "订阅助手（增强版）"
-	pluginVersion       = "0.9.14"
-	defaultMPAPIURL     = "http://127.0.0.1:13000"
+	pluginVersion       = "0.9.15"
+	defaultMPAPIURL     = "http://127.0.0.1:3000"
 	defaultTMDBDomain   = "api.themoviedb.org"
 	defaultTMDBAPIKey   = "db55323b8d3e4154498498a75642b381"
 	pendingTagPrefix    = "[待定]"
@@ -914,6 +914,12 @@ func ParseConfig(base Config, raw map[string]any) (Config, bool) {
 	if cfg.MPAPIURL == "" {
 		cfg.MPAPIURL = defaultMPAPIURL
 	}
+	// 历史默认值 http://127.0.0.1:13000 并非 Neo 实际监听端口（Neo 默认 PORT=3000），
+	// 自动迁移旧默认值避免本机 REST 回退路径长期连接失败；用户自定义其它地址保持不变。
+	if isLegacyDefaultMPAPIURL(cfg.MPAPIURL) {
+		cfg.MPAPIURL = defaultMPAPIURL
+		changed = true
+	}
 	if v, ok := raw["mp_api_token"]; ok {
 		if v == nil {
 			cfg.MPAPIToken = ""
@@ -939,10 +945,16 @@ func ParseConfig(base Config, raw map[string]any) (Config, bool) {
 	return cfg, changed
 }
 
+func isLegacyDefaultMPAPIURL(raw string) bool {
+	u := strings.ToLower(strings.TrimRight(strings.TrimSpace(raw), "/"))
+	return u == "http://127.0.0.1:13000" || u == "http://localhost:13000"
+}
+
 // BuildCronJobs returns the active dynamic CronJobSpec list according to upstream get_service() rules.
+// Neo v1.0.15 起 CronJobs 三态语义：nil=保留宿主现有动态 cron；非 nil 空切片=显式清空。
 func (c Config) BuildCronJobs() []pluginsdk.CronJobSpec {
 	if !c.Enabled {
-		return nil
+		return []pluginsdk.CronJobSpec{}
 	}
 	jobs := make([]pluginsdk.CronJobSpec, 0, 5)
 	jobs = append(jobs, pluginsdk.CronJobSpec{
