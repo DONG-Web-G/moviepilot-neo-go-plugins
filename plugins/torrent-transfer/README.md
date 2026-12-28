@@ -1,6 +1,6 @@
 # 自动转移做种（TorrentTransfer）
 
-MoviePilot Neo binary 插件，版本 `1.0.29`。
+MoviePilot Neo binary 插件，版本 `1.0.34`。
 
 将源下载器（qBittorrent）中已完成做种的种子，转移到宿主已配置的其他下载器（支持 Transmission / rTorrent 等），并复用宿主下载器与通知能力。
 
@@ -8,7 +8,7 @@ MoviePilot Neo binary 插件，版本 `1.0.29`。
 
 - 基于宿主 `HostClient` 的 `ListDownloaders` / `TransferTorrent` 读取源种子并创建目标任务
 - 支持源 / 目标下载器选择与路径映射
-- 标签过滤、体积过滤、重复检测可配置是否删除重复项
+- 标签与分类过滤、重复检测可配置是否删除重复项
 - 目标校验通过后自动开始；维护待跟踪队列，避免不可逆操作
 - 支持删除源种子、转移运行记录
 - 定时任务：

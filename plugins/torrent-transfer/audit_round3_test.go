@@ -31,6 +31,7 @@ type ttMockHost struct {
 	snaps   []pluginsdk.DownloaderSnapshot
 	listCnt int
 
+	addReqs      []pluginsdk.AddTorrentRequest
 	controlReqs  []pluginsdk.ControlTorrentsRequest
 	deleteReqs   []pluginsdk.DeleteTorrentRequest
 	transferReqs []pluginsdk.TransferTorrentRequest
@@ -39,6 +40,7 @@ type ttMockHost struct {
 	notifyFail   bool
 
 	onControl  func(req pluginsdk.ControlTorrentsRequest) (int, any)
+	onAdd      func(req pluginsdk.AddTorrentRequest) (int, any)
 	onDelete   func(req pluginsdk.DeleteTorrentRequest) (int, any)
 	onTransfer func(m *ttMockHost, req pluginsdk.TransferTorrentRequest) (int, any)
 }
@@ -103,6 +105,17 @@ func (m *ttMockHost) handler() http.Handler {
 				snaps = []pluginsdk.DownloaderSnapshot{}
 			}
 			writeJSON(w, 200, map[string]any{"downloaders": snaps})
+			return
+		case r.URL.Path == "/host/v1/downloaders/add" && r.Method == http.MethodPost:
+			var req pluginsdk.AddTorrentRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			m.addReqs = append(m.addReqs, req)
+			if m.onAdd != nil {
+				code, payload := m.onAdd(req)
+				writeJSON(w, code, payload)
+				return
+			}
+			writeJSON(w, 200, pluginsdk.AddTorrentResponse{Success: true, Downloader: req.Downloader})
 			return
 		case r.URL.Path == "/host/v1/downloaders/control" && r.Method == http.MethodPost:
 			var req pluginsdk.ControlTorrentsRequest
@@ -600,7 +613,7 @@ func TestRound3TransferViaHostOrClientErrors(t *testing.T) {
 	mock.onTransfer = func(m *ttMockHost, req pluginsdk.TransferTorrentRequest) (int, any) {
 		return 200, pluginsdk.TransferTorrentResponse{Success: false, Message: "boom"}
 	}
-	if _, err := p.transferViaHostOrClient(context.Background(), h, host, cfg, nil, downloader.AddOptions{FileName: h + ".torrent"}); err == nil || !strings.Contains(err.Error(), "boom") {
+	if _, _, err := p.transferViaHostOrClient(context.Background(), h, host, cfg, nil, downloader.AddOptions{FileName: h + ".torrent"}); err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("expected transfer failure message, got %v", err)
 	}
 	if len(mock.transferReqs) != 1 || mock.transferReqs[0].Hash != h || !mock.transferReqs[0].Recheck {
@@ -610,7 +623,7 @@ func TestRound3TransferViaHostOrClientErrors(t *testing.T) {
 	mock.onTransfer = func(m *ttMockHost, req pluginsdk.TransferTorrentRequest) (int, any) {
 		return 200, pluginsdk.TransferTorrentResponse{Success: true, AlreadyExists: true}
 	}
-	exists, err := p.transferViaHostOrClient(context.Background(), h, host, cfg, nil, downloader.AddOptions{FileName: h + ".torrent"})
+	exists, _, err := p.transferViaHostOrClient(context.Background(), h, host, cfg, nil, downloader.AddOptions{FileName: h + ".torrent"})
 	if err != nil || !exists {
 		t.Fatalf("already exists should return (true,nil), got (%v,%v)", exists, err)
 	}
@@ -621,14 +634,14 @@ func TestRound3TransferViaHostOrClientErrors(t *testing.T) {
 	mock.onTransfer = func(m *ttMockHost, req pluginsdk.TransferTorrentRequest) (int, any) {
 		return 200, pluginsdk.TransferTorrentResponse{Success: true}
 	}
-	if _, err := p.transferViaHostOrClient(context.Background(), h, host, cfgTR, nil, downloader.AddOptions{FileName: h + ".torrent"}); err != nil {
+	if _, _, err := p.transferViaHostOrClient(context.Background(), h, host, cfgTR, nil, downloader.AddOptions{FileName: h + ".torrent"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(mock.transferReqs) != 1 || mock.transferReqs[0].Recheck {
 		t.Fatalf("TR target must not request recheck: %#v", mock.transferReqs)
 	}
 
-	if _, err := p.transferViaHostOrClient(context.Background(), h, nil, Config{}, nil, downloader.AddOptions{}); err == nil {
+	if _, _, err := p.transferViaHostOrClient(context.Background(), h, nil, Config{}, nil, downloader.AddOptions{}); err == nil {
 		t.Fatal("nil host and nil fallback must fail")
 	}
 }

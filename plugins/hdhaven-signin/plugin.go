@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -22,19 +23,29 @@ import (
 const (
 	pluginID   = "HDHavenSignIn"
 	pluginName = "栖影自动签到"
-	pluginVer  = "1.2.1"
+	pluginVer  = "1.2.3"
+	// cookieMask is returned to the community iframe instead of the real session
+	// cookie.  The backend still accepts an omitted cookie field for partial saves.
+	cookieMask = "••••••••"
 
 	kvHistoryKey = "history"
 	kvRunsKey    = "runs"
 	kvAccountKey = "account"
 	kvRetryKey   = "retry"
+	// kvCookieFPKey 保存当前会话 Cookie 的 SHA-256 指纹，用于在 iframe 保存、
+	// 宿主 API 热更新与重启恢复时识别账号切换并清理旧账号状态（不落盘明文 Cookie）。
+	kvCookieFPKey = "cookie_fp"
 
-	maxHistory   = 200
-	maxRuns      = 100
-	jobDailyID   = "HDHavenSignInJob"
-	jobRetryID   = "HDHavenSignInRetryJob"
-	retryCronExp = "*/10 * * * *"
+	maxHistory      = 200
+	maxRuns         = 100
+	jobDailyID      = "HDHavenSignInJob"
+	jobRetryID      = "HDHavenSignInRetryJob"
+	retryCronExp    = "*/10 * * * *"
+	retryMaxOverdue = 24 * time.Hour
 )
+
+// errConfigChanged 表示签到/刷新请求在途期间 Cookie 或站点已被更换，旧账号响应不得写回新配置。
+var errConfigChanged = errors.New("账号配置已变更（Cookie 或站点已更换），本次结果已丢弃")
 
 // hostAPI 是本插件实际使用的宿主能力子集；*pluginsdk.HostClient 天然实现该接口。
 type hostAPI interface {
@@ -108,7 +119,12 @@ type Plugin struct {
 	runs    []RunItem
 	account AccountInfo
 	retry   RetryState
-	now     func() time.Time
+	// cookieFP/cookieFPKnown 记录已绑定账号状态的 Cookie 指纹；accountGen 在
+	// Cookie 或站点切换时递增，在途请求返回后若代际不一致则丢弃结果。
+	cookieFP      string
+	cookieFPKnown bool
+	accountGen    uint64
+	now           func() time.Time
 
 	runMu sync.Mutex
 	// ioMu 串行化插件状态持久化（flush / clearHistory），避免旧快照覆盖新记录。
@@ -223,7 +239,10 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 	p.features = features
 	p.mu.Unlock()
 
-	p.loadKV(ctx)
+	loaded := p.loadKV(ctx)
+	// 宿主管理 API 热更新配置会再次调用 Init 而不经过 iframe saveConfig；
+	// 这里按 Cookie 指纹识别账号切换，确保旧账号缓存/历史/重试不会迁移到新配置。
+	p.bindCookieFingerprint(ctx, cfg.Cookie, loaded)
 	p.dropStaleRetry(ctx)
 
 	onlyOnce := cfg.OnlyOnce
@@ -396,7 +415,9 @@ func (p *Plugin) buildUISchema() *pluginsdk.UISchema {
 				Sections: []pluginsdk.UISection{
 					{
 						ID: "settings", Kind: pluginsdk.SectionKindForm, Title: "栖影签到设置",
-						SubmitAction: "/config", SubmitMethod: "POST", Fields: uiFormFields(),
+						// DataAction 供宿主声明式回退界面在 ui:esm 未授权时回填当前配置；
+						// 缺少它时回退表单仅显示默认值，保存会把 Cookie 等隐藏字段重置。
+						DataAction: "/config", SubmitAction: "/config", SubmitMethod: "POST", Fields: uiFormFields(),
 					},
 					{ID: "logs", Kind: pluginsdk.SectionKindLogStream, Title: "栖影签到运行日志", LogScope: "plugin:" + pluginID},
 				},
@@ -487,9 +508,15 @@ func decodeProxyBody(r *http.Request, dst any) error {
 		return errors.New("请求体为空")
 	}
 	defer r.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	// Keep this limit aligned with manifest.http_proxy.max_body_mb (4 MB), while
+	// reading one extra byte so an oversized request is rejected explicitly.
+	const maxProxyBody = 4 << 20
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxProxyBody+1))
 	if err != nil {
 		return errors.New("读取请求体失败")
+	}
+	if len(raw) > maxProxyBody {
+		return errors.New("请求体过大")
 	}
 	if len(strings.TrimSpace(string(raw))) == 0 {
 		return errors.New("请求体为空")
@@ -511,13 +538,70 @@ func (p *Plugin) currentConfig() Config {
 	return p.cfg
 }
 
-// publicConfigMap 返回展示/编辑用配置（含 Cookie，供 iframe 密码框回显）。
+// publicConfigMap 返回展示/编辑用配置。真实 Cookie 不回显到自定义 iframe；
+// 仅返回固定掩码，前端在未修改时省略该字段，避免覆盖宿主中已保存的密钥。
 func (p *Plugin) publicConfigMap() map[string]any {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	m := p.cfg.ToMap()
+	return publicConfigMapFor(p.cfg)
+}
+
+func publicConfigMapFor(cfg Config) map[string]any {
+	m := cfg.ToMap()
 	m["onlyonce"] = false
+	if strings.TrimSpace(cfg.Cookie) != "" {
+		m["cookie"] = cookieMask
+	} else {
+		m["cookie"] = ""
+	}
 	return m
+}
+
+// cookieFingerprint 计算规范化会话 Cookie 的 SHA-256 指纹；空 Cookie 返回空串。
+func cookieFingerprint(raw string) string {
+	normalized := normalizeCookie(raw)
+	if normalized == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(normalized))
+	return hex.EncodeToString(sum[:])
+}
+
+// configSnapshot 原子读取配置与账号代际，供请求在完成时判断结果是否仍属于当前账号配置。
+func (p *Plugin) configSnapshot() (Config, uint64) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.cfg, p.accountGen
+}
+
+// accountGenMatches 判断请求发起后账号配置代际是否保持不变。
+func (p *Plugin) accountGenMatches(gen uint64) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.accountGen == gen
+}
+
+// clearAccountScopedStateLocked 清理与当前会话 Cookie 绑定的全部状态；调用方必须持有 p.mu 写锁。
+// 历史/运行记录、账号缓存与待重试任务均只属于单一账号，切换账号后继续沿用会导致
+// 新账号被错误判定为「今日已签到」、继承旧失败次数或把旧账号记录展示给新账号。
+func (p *Plugin) clearAccountScopedStateLocked() {
+	p.history = []HistoryItem{}
+	p.runs = []RunItem{}
+	p.account = AccountInfo{}
+	p.retry = RetryState{}
+	p.accountGen++
+}
+
+// retryOverdue 判断待重试任务是否已过期：跨午夜但仍在 24 小时宽限内应保留，
+// 以便 23:30 失败后按配置的 1~24 小时间隔在次日继续重试。
+func retryOverdue(now time.Time, retry RetryState) bool {
+	if !retry.Pending {
+		return false
+	}
+	if retry.NextRetryAt <= 0 {
+		return true
+	}
+	return now.Unix()-retry.NextRetryAt > int64(retryMaxOverdue/time.Second)
 }
 
 // saveConfig 合并保存配置：只覆盖请求体中出现的字段，避免 iframe 部分提交清空隐藏字段。
@@ -530,6 +614,12 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	merged := old.ToMap()
 	merged["onlyonce"] = false
 	for k, v := range body {
+		// publicConfigMap exposes a fixed mask for an existing Cookie. Treat an
+		// unchanged mask as an omitted field so legacy iframe clients cannot
+		// overwrite the real session with the placeholder.
+		if k == "cookie" && strings.TrimSpace(mapString(body, "cookie", "")) == cookieMask {
+			continue
+		}
 		merged[k] = v
 	}
 
@@ -551,7 +641,7 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	if _, ok := body["cron"]; ok {
 		c := strings.TrimSpace(mapString(body, "cron", ""))
 		if c != "" && !isValidCronExpr(c) {
-			return errors.New("签到时间需要 5 段 Cron 表达式（例如 30 8 * * *），留空可关闭定时签到")
+			return errors.New("签到时间需要合法的 5 段 Cron 表达式（分 时 日 月 周，支持 *、列表、范围与步长，例如 30 8 * * *），留空可关闭定时签到")
 		}
 		merged["cron"] = c
 	}
@@ -587,20 +677,34 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 		return errors.New("「立即签到一次」前请先填写会话 Cookie")
 	}
 
-	if p.host != nil {
-		if err := p.host.ConfigSave(ctx, cfg.ToMap()); err != nil {
+	p.mu.RLock()
+	host := p.host
+	p.mu.RUnlock()
+	if host != nil {
+		if err := host.ConfigSave(ctx, cfg.ToMap()); err != nil {
 			return err
 		}
 	}
-	cookieChanged := old.Cookie != cfg.Cookie
+	cookieChanged := normalizeCookie(old.Cookie) != normalizeCookie(cfg.Cookie)
+	accountChanged := cookieChanged || old.Server != cfg.Server
+	disabledNow := old.Enabled && !cfg.Enabled
+	stateChanged := accountChanged
 	p.mu.Lock()
 	p.cfg = cfg
-	if cookieChanged {
-		// 会话 Cookie 变化后旧账号缓存不再可信，清空后由用户刷新或下次签到重新获取。
-		p.account = AccountInfo{}
+	if accountChanged {
+		// 会话 Cookie 或站点变化后旧账号状态不再可信：账号缓存、历史/运行记录与
+		// 待重试任务全部清空并递增账号代际，在途旧请求返回后会被丢弃。
+		p.cookieFP = cookieFingerprint(cfg.Cookie)
+		p.cookieFPKnown = true
+		p.clearAccountScopedStateLocked()
+	}
+	if disabledNow && p.retry.Pending {
+		// 禁用后宿主会清空动态 cron，不再存在重试任务，避免界面继续承诺“待重试”。
+		p.retry = RetryState{}
+		stateChanged = true
 	}
 	p.mu.Unlock()
-	if cookieChanged {
+	if stateChanged {
 		p.flush(ctx)
 	}
 
@@ -628,23 +732,25 @@ func (p *Plugin) runOnceAsync(trigger string) {
 func (p *Plugin) runSignIn(ctx context.Context, trigger string) (string, error) {
 	p.runMu.Lock()
 	defer p.runMu.Unlock()
-	return p.signInLocked(ctx, p.currentConfig(), trigger)
+	return p.signInLocked(ctx, trigger)
 }
 
 // checkRetry 检查失败重试队列；manual=true 时总是返回说明文案。
 func (p *Plugin) checkRetry(ctx context.Context, manual bool) (string, error) {
 	p.runMu.Lock()
 	defer p.runMu.Unlock()
-	cfg := p.currentConfig()
+	cfg, gen := p.configSnapshot()
 	now := p.now()
-	today := now.Format("2006-01-02")
 	p.mu.RLock()
 	retry := p.retry
 	p.mu.RUnlock()
-	if retry.Pending && retry.Day != today {
-		// 跨天后旧的重试任务自动失效，清理持久化状态。
+	if retry.Pending && retryOverdue(now, retry) {
+		// 仅清理真正过期的任务（超过计划时间 24 小时）；跨午夜但在宽限期内的
+		// 重试任务必须保留，否则 23:30 失败、间隔 2 小时的任务会在 00:00 被丢弃。
 		p.mu.Lock()
-		p.retry = RetryState{}
+		if p.retry.Pending && retryOverdue(now, p.retry) {
+			p.retry = RetryState{}
+		}
 		p.mu.Unlock()
 		p.flush(ctx)
 		retry = RetryState{}
@@ -673,18 +779,27 @@ func (p *Plugin) checkRetry(ctx context.Context, manual bool) (string, error) {
 		return "", nil
 	}
 	pluginsdk.LogInfo("HDHavenSignIn 开始执行失败重试", map[string]any{"attempt": retry.Attempts + 1, "max": cfg.RetryCount})
-	return p.signInLocked(ctx, cfg, "retry")
+	return p.signInLockedWith(ctx, cfg, gen, "retry")
 }
 
 // signInLocked 在 runMu 已持有的前提下执行一次签到。
-func (p *Plugin) signInLocked(ctx context.Context, cfg Config, trigger string) (string, error) {
+func (p *Plugin) signInLocked(ctx context.Context, trigger string) (string, error) {
+	cfg, gen := p.configSnapshot()
+	return p.signInLockedWith(ctx, cfg, gen, trigger)
+}
+
+// signInLockedWith 使用调用时捕获的配置与账号代际执行签到；若请求在途期间
+// Cookie/站点被更换（代际变化），旧账号响应一律丢弃，不写入历史、重试或账号缓存。
+func (p *Plugin) signInLockedWith(ctx context.Context, cfg Config, gen uint64, trigger string) (string, error) {
 	now := p.now()
 	today := now.Format("2006-01-02")
 	stamp := now.Format("2006-01-02 15:04:05")
 
 	if strings.TrimSpace(cfg.Cookie) == "" {
 		msg := "未配置栖影会话 Cookie：请在浏览器登录栖影后复制请求头 Cookie 粘贴到插件配置"
-		p.appendRun(RunItem{Action: "signin", Trigger: trigger, Status: "error", Time: stamp, Summary: "未配置会话 Cookie"})
+		if !p.appendRunIfGen(gen, RunItem{Action: "signin", Trigger: trigger, Status: "error", Time: stamp, Summary: "未配置会话 Cookie"}) {
+			return "", errConfigChanged
+		}
 		p.flush(ctx)
 		return "", errors.New(msg)
 	}
@@ -692,14 +807,33 @@ func (p *Plugin) signInLocked(ctx context.Context, cfg Config, trigger string) (
 	// 当日已经签到成功/已签到 → 跳过，不重复请求签到接口。
 	if status, ok := p.signedToday(today); ok {
 		msg := "今日已签到（" + status + "），无需重复签到"
+		// 记录一条跳过运行记录，使「立即签到一次」后台轮询能检测到状态变化并给出完成反馈。
+		p.mu.Lock()
+		if p.accountGen != gen {
+			p.mu.Unlock()
+			return "", errConfigChanged
+		}
+		p.runs = append([]RunItem{{
+			ID: newRunID(now), Action: "signin", Trigger: trigger, Status: "ok", Time: stamp,
+			Summary: "今日已签到，跳过重复签到", Detail: msg,
+		}}, p.runs...)
+		if len(p.runs) > maxRuns {
+			p.runs = p.runs[:maxRuns]
+		}
+		p.mu.Unlock()
+		p.flush(ctx)
 		pluginsdk.LogInfo("HDHavenSignIn 今日已签到，跳过重复请求", map[string]any{"trigger": trigger})
 		return msg, nil
 	}
 
 	mode := normalizeMode(cfg.Mode)
 	res, aerr := p.checkin(ctx, cfg, mode)
+	if !p.accountGenMatches(gen) {
+		pluginsdk.LogWarn("HDHavenSignIn 丢弃旧账号的签到响应：配置已变更", map[string]any{"trigger": trigger})
+		return "", errConfigChanged
+	}
 	if aerr != nil {
-		return p.handleSignInFailure(ctx, cfg, trigger, mode, today, now, aerr)
+		return p.handleSignInFailure(ctx, cfg, gen, trigger, mode, today, now, aerr)
 	}
 
 	// 成功（含「今日已签到」）
@@ -714,6 +848,10 @@ func (p *Plugin) signInLocked(ctx context.Context, cfg Config, trigger string) (
 		runSummary = "今日已签到，无需重复签到"
 	}
 	p.mu.Lock()
+	if p.accountGen != gen {
+		p.mu.Unlock()
+		return "", errConfigChanged
+	}
 	p.history = append([]HistoryItem{hist}, p.history...)
 	p.trimHistoryLocked(now)
 	p.runs = append([]RunItem{{
@@ -737,9 +875,17 @@ func (p *Plugin) signInLocked(ctx context.Context, cfg Config, trigger string) (
 	// 刷新账号信息（失败不影响签到结果）。
 	if acc, rerr := p.getAccount(ctx, cfg); rerr == nil {
 		p.mu.Lock()
-		p.account = acc
-		p.mu.Unlock()
-		p.flush(ctx)
+		if p.accountGen == gen {
+			p.account = acc
+			p.mu.Unlock()
+			p.flush(ctx)
+		} else {
+			p.mu.Unlock()
+		}
+	}
+	if !p.accountGenMatches(gen) {
+		pluginsdk.LogWarn("HDHavenSignIn 丢弃旧账号的签到后刷新结果：配置已变更", map[string]any{"trigger": trigger})
+		return "", errConfigChanged
 	}
 
 	if cfg.Notify && !res.Already {
@@ -756,18 +902,31 @@ func (p *Plugin) signInLocked(ctx context.Context, cfg Config, trigger string) (
 }
 
 // handleSignInFailure 记录失败、安排重试并发送通知。
-func (p *Plugin) handleSignInFailure(ctx context.Context, cfg Config, trigger, mode, today string, now time.Time, aerr *apiError) (string, error) {
+func (p *Plugin) handleSignInFailure(ctx context.Context, cfg Config, gen uint64, trigger, mode, today string, now time.Time, aerr *apiError) (string, error) {
 	stamp := now.Format("2006-01-02 15:04:05")
 
 	p.mu.Lock()
+	if p.accountGen != gen {
+		p.mu.Unlock()
+		return "", errConfigChanged
+	}
+	// priorAttempts 保留跨午夜重试链的累计次数：若旧失败记录在昨天，仍按连续尝试计数。
+	priorAttempts := 0
+	if p.retry.Pending {
+		priorAttempts = p.retry.Attempts
+	}
 	failCount := 1
 	for _, h := range p.history {
 		if h.Day == today && !h.Already && strings.Contains(h.Status, "失败") {
 			failCount++
 		}
 	}
+	if priorAttempts+1 > failCount {
+		failCount = priorAttempts + 1
+	}
 	retryScheduled := false
-	if aerr.isRetryable() && cfg.RetryCount > 0 && failCount <= cfg.RetryCount {
+	// 禁用态不会上报重试 cron 且 OnCron 直接返回，因此绝不能在禁用时承诺自动重试。
+	if aerr.isRetryable() && cfg.Enabled && cfg.RetryCount > 0 && failCount <= cfg.RetryCount {
 		interval := time.Duration(cfg.RetryIntervalHrs) * time.Hour
 		if interval <= 0 {
 			interval = 2 * time.Hour
@@ -800,7 +959,7 @@ func (p *Plugin) handleSignInFailure(ctx context.Context, cfg Config, trigger, m
 		"trigger": trigger, "kind": string(aerr.Kind), "status": aerr.Status,
 		"retry_scheduled": retryScheduled, "fail_count": failCount, "error": aerr.Error(),
 	})
-	if cfg.Notify {
+	if cfg.Notify && p.accountGenMatches(gen) {
 		p.sendResultNotify(ctx, cfg, false, mode, 0, message)
 	}
 	return "", errors.New(message)
@@ -837,25 +996,36 @@ func (p *Plugin) trimHistoryLocked(now time.Time) {
 
 // refreshAccount 拉取账号信息并写入缓存（/refresh）。
 func (p *Plugin) refreshAccount(ctx context.Context) (AccountInfo, error) {
-	cfg := p.currentConfig()
+	cfg, gen := p.configSnapshot()
 	if strings.TrimSpace(cfg.Cookie) == "" {
 		return AccountInfo{}, errors.New("未配置栖影会话 Cookie")
 	}
 	acc, aerr := p.getAccount(ctx, cfg)
+	if !p.accountGenMatches(gen) {
+		pluginsdk.LogWarn("HDHavenSignIn 丢弃旧账号的刷新响应：配置已变更", nil)
+		return AccountInfo{}, errConfigChanged
+	}
 	if aerr != nil {
-		p.appendRun(RunItem{
+		if !p.appendRunIfGen(gen, RunItem{
 			Action: "refresh", Trigger: "manual", Status: "error",
 			Time: p.now().Format("2006-01-02 15:04:05"), Summary: "刷新账号信息失败", Detail: aerr.Error(),
-		})
+		}) {
+			return AccountInfo{}, errConfigChanged
+		}
 		p.flush(ctx)
 		pluginsdk.LogWarn("HDHavenSignIn 刷新账号信息失败", map[string]any{"kind": string(aerr.Kind), "error": aerr.Error()})
 		return AccountInfo{}, errors.New(aerr.Error())
 	}
+	now := p.now()
 	p.mu.Lock()
+	if p.accountGen != gen {
+		p.mu.Unlock()
+		return AccountInfo{}, errConfigChanged
+	}
 	p.account = acc
 	p.runs = append([]RunItem{{
-		ID: newRunID(p.now()), Action: "refresh", Trigger: "manual", Status: "ok",
-		Time:    p.now().Format("2006-01-02 15:04:05"),
+		ID: newRunID(now), Action: "refresh", Trigger: "manual", Status: "ok",
+		Time:    now.Format("2006-01-02 15:04:05"),
 		Summary: fmt.Sprintf("刷新账号信息：%s · %d 积分", firstNonEmpty(acc.Name, "未知用户"), acc.Points),
 	}}, p.runs...)
 	if len(p.runs) > maxRuns {
@@ -882,44 +1052,51 @@ func (p *Plugin) clearHistory(ctx context.Context) error {
 	return nil
 }
 
-// dropStaleRetry 清理非当日遗留的重试状态（重启/跨天后自动失效）。
+// dropStaleRetry 清理过期或禁用态遗留的重试状态（重启后）。
 func (p *Plugin) dropStaleRetry(ctx context.Context) {
-	today := p.now().Format("2006-01-02")
+	now := p.now()
 	p.mu.Lock()
-	stale := p.retry.Pending && p.retry.Day != today
+	enabled := p.cfg.Enabled
+	stale := p.retry.Pending && (!enabled || retryOverdue(now, p.retry))
 	if stale {
 		p.retry = RetryState{}
 	}
 	p.mu.Unlock()
 	if stale {
-		pluginsdk.LogInfo("HDHavenSignIn 清理过期重试状态", map[string]any{"day": today})
+		pluginsdk.LogInfo("HDHavenSignIn 清理过期或禁用态重试状态", map[string]any{"enabled": enabled})
 		p.flush(ctx)
 	}
 }
 
-func (p *Plugin) appendRun(item RunItem) {
+// appendRunIfGen 仅在账号代际仍一致时追加运行记录，避免旧账号响应写入新账号状态。
+func (p *Plugin) appendRunIfGen(gen uint64, item RunItem) bool {
 	if item.ID == "" {
 		item.ID = newRunID(p.now())
 	}
 	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.accountGen != gen {
+		return false
+	}
 	p.runs = append([]RunItem{item}, p.runs...)
 	if len(p.runs) > maxRuns {
 		p.runs = p.runs[:maxRuns]
 	}
-	p.mu.Unlock()
+	return true
 }
 
 // ==================== 持久化 ====================
 
-func (p *Plugin) loadKV(ctx context.Context) {
+func (p *Plugin) loadKV(ctx context.Context) bool {
 	p.mu.RLock()
 	host := p.host
 	p.mu.RUnlock()
 	if host == nil {
-		return
+		return false
 	}
 	lctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	ok := true
 
 	var hist []HistoryItem
 	if found, err := host.KVGet(lctx, kvHistoryKey, &hist); err == nil && found {
@@ -930,6 +1107,7 @@ func (p *Plugin) loadKV(ctx context.Context) {
 		p.history = hist
 		p.mu.Unlock()
 	} else if err != nil {
+		ok = false
 		pluginsdk.LogWarn("HDHavenSignIn 读取签到记录失败", map[string]any{"error": err.Error()})
 	}
 
@@ -942,6 +1120,7 @@ func (p *Plugin) loadKV(ctx context.Context) {
 		p.runs = runs
 		p.mu.Unlock()
 	} else if err != nil {
+		ok = false
 		pluginsdk.LogWarn("HDHavenSignIn 读取运行记录失败", map[string]any{"error": err.Error()})
 	}
 
@@ -950,6 +1129,8 @@ func (p *Plugin) loadKV(ctx context.Context) {
 		p.mu.Lock()
 		p.account = acc
 		p.mu.Unlock()
+	} else if err != nil {
+		ok = false
 	}
 
 	var retry RetryState
@@ -957,7 +1138,44 @@ func (p *Plugin) loadKV(ctx context.Context) {
 		p.mu.Lock()
 		p.retry = retry
 		p.mu.Unlock()
+	} else if err != nil {
+		ok = false
 	}
+
+	var fp string
+	if found, err := host.KVGet(lctx, kvCookieFPKey, &fp); err == nil && found {
+		p.mu.Lock()
+		p.cookieFP = fp
+		p.cookieFPKnown = true
+		p.mu.Unlock()
+	} else if err != nil {
+		ok = false
+		pluginsdk.LogWarn("HDHavenSignIn 读取账号绑定指纹失败", map[string]any{"error": err.Error()})
+	}
+	return ok
+}
+
+// bindCookieFingerprint 将当前 Cookie 与账号状态绑定：指纹变化时清空旧账号状态，
+// 首次升级（尚无指纹）时仅记录当前指纹、保留历史。仅在全部 KV 读取成功时落盘，
+// 避免读取失败后把空状态写回覆盖旧数据。
+func (p *Plugin) bindCookieFingerprint(ctx context.Context, cookie string, stateLoaded bool) bool {
+	fp := cookieFingerprint(cookie)
+	p.mu.Lock()
+	wasKnown := p.cookieFPKnown
+	changed := wasKnown && p.cookieFP != fp
+	p.cookieFP = fp
+	p.cookieFPKnown = true
+	if changed {
+		p.clearAccountScopedStateLocked()
+	}
+	p.mu.Unlock()
+	if changed {
+		pluginsdk.LogInfo("HDHavenSignIn 检测到会话 Cookie 变更，已清理旧账号缓存、记录与待重试任务", nil)
+	}
+	if stateLoaded && (changed || !wasKnown) {
+		p.flush(ctx)
+	}
+	return changed
 }
 
 func (p *Plugin) flush(ctx context.Context) {
@@ -988,11 +1206,18 @@ func (p *Plugin) flushLocked(ctx context.Context) {
 		{kvRunsKey, runs},
 		{kvAccountKey, acc},
 		{kvRetryKey, retry},
+		{kvCookieFPKey, p.cookieFingerprintValue()},
 	} {
 		if err := host.KVSet(wctx, kv.key, kv.val); err != nil {
 			pluginsdk.LogWarn("HDHavenSignIn 写入插件数据失败", map[string]any{"key": kv.key, "error": err.Error()})
 		}
 	}
+}
+
+func (p *Plugin) cookieFingerprintValue() string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.cookieFP
 }
 
 // ==================== 通知与辅助 ====================

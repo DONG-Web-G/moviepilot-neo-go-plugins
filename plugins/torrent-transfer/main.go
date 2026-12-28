@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,15 +20,18 @@ import (
 	"unicode/utf8"
 
 	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
+	"github.com/DONG-Web-G/moviepilot-neo-go-plugins/torrent-transfer/internal/bencode"
 	"github.com/DONG-Web-G/moviepilot-neo-go-plugins/torrent-transfer/internal/downloader"
 	"github.com/DONG-Web-G/moviepilot-neo-go-plugins/torrent-transfer/internal/webui"
 )
 
 const (
-	pluginVersion     = "1.0.29"
+	pluginVersion     = "1.0.34"
 	kvHistoryKey      = "history"
 	kvPendingRemovals = "pending_removals"
+	kvHashAliases     = "hash_aliases"
 	maxHistory        = 350
+	maxHashAliases    = 4096
 	maxTorrentBytes   = 10 << 20
 	cronExprCheck     = "*/2 * * * *"
 	maxPendingWaits   = 60
@@ -76,7 +80,8 @@ type pendingRemoval struct {
 	// Schema=1 为旧版仅删源记录（无 DeleteSource 字段）；Schema=2 起显式记录 AutoStart/DeleteSource，
 	// 并跟踪等待次数与目标连续缺失次数，以对齐 V3 check_queue 的 waiting/missing/attention 语义。
 	Schema           int    `json:"schema,omitempty"`
-	Hash             string `json:"hash"`
+	Hash             string `json:"hash"`                  // 源下载器 hash（用于删除源任务与 source 去重）
+	TargetHash       string `json:"target_hash,omitempty"` // 宿主回执的目标下载器实际索引 hash；空时回退 Hash
 	Name             string `json:"name"`
 	SourceDownloader string `json:"source_downloader"`
 	TargetDownloader string `json:"target_downloader"`
@@ -97,6 +102,13 @@ type HistoryItem struct {
 	Detail string `json:"detail"`
 }
 
+// hashAlias 记录同一内容在不同下载器中的 hash 映射（如 qB 5.x Hybrid 主 hash 为 v2 truncated，
+// Transmission/rTorrent 为 v1）。键为 "<sourceHash>|<lower(目标下载器名)>"。
+type hashAlias struct {
+	TargetHash string `json:"target_hash"`
+	UpdatedAt  int64  `json:"updated_at,omitempty"`
+}
+
 type Plugin struct {
 	mu              sync.RWMutex
 	runMu           sync.Mutex
@@ -109,6 +121,8 @@ type Plugin struct {
 	lastRun         string
 	pendingRemovals map[string]pendingRemoval
 	pendingDirty    bool
+	hashAliases     map[string]hashAlias
+	aliasesDirty    bool
 }
 
 var (
@@ -122,6 +136,7 @@ var (
 func NewPlugin() *Plugin {
 	return &Plugin{
 		pendingRemovals: map[string]pendingRemoval{},
+		hashAliases:     map[string]hashAlias{},
 		cfg: Config{
 			Enabled:            false,
 			Notify:             false,
@@ -255,9 +270,56 @@ func (p *Plugin) publicConfigMapLocked() map[string]any {
 	return m
 }
 
-// isValidCronExpr 校验 5 段标准 cron 表达式（分 时 日 月 周），与宿主 cron 解析器保持一致的段数要求。
+// isValidCronExpr 校验 5 段标准 cron（分 时 日 月 周），范围/步长语义与宿主 internal/pluginhost/cron.go
+// 的 parseCronExpr 保持一致，避免保存宿主无法解析的表达式后调度被静默跳过。
 func isValidCronExpr(expr string) bool {
-	return len(strings.Fields(strings.TrimSpace(expr))) == 5
+	fields := strings.Fields(strings.TrimSpace(expr))
+	if len(fields) != 5 {
+		return false
+	}
+	limits := [5][2]int{{0, 59}, {0, 23}, {1, 31}, {1, 12}, {0, 7}}
+	for i, raw := range fields {
+		if !validCronField(raw, limits[i][0], limits[i][1]) {
+			return false
+		}
+	}
+	return true
+}
+
+func validCronField(raw string, minVal, maxVal int) bool {
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			return false
+		}
+		rangePart := part
+		if idx := strings.IndexByte(part, '/'); idx >= 0 {
+			if idx == 0 || idx == len(part)-1 {
+				return false
+			}
+			rangePart = part[:idx]
+			st, err := strconv.Atoi(part[idx+1:])
+			if err != nil || st <= 0 {
+				return false
+			}
+		}
+		if rangePart == "*" {
+			continue
+		}
+		if idx := strings.IndexByte(rangePart, '-'); idx >= 0 {
+			a, err1 := strconv.Atoi(rangePart[:idx])
+			b, err2 := strconv.Atoi(rangePart[idx+1:])
+			if err1 != nil || err2 != nil || a < minVal || b > maxVal || a > b {
+				return false
+			}
+			continue
+		}
+		v, err := strconv.Atoi(rangePart)
+		if err != nil || v < minVal || v > maxVal {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *Plugin) cronJobsLocked() []pluginsdk.CronJobSpec {
@@ -292,6 +354,18 @@ func kvGetWithRetry(ctx context.Context, host *pluginsdk.HostClient, key string,
 		}
 	}
 	return false, false
+}
+
+// hostCallDeadline 仅在调用方 ctx 未设置 Deadline 时补充兜底超时，避免 SDK 常规 RPC 默认 35s
+// 上限截断多下载器串行快照等较长操作；cron（10min）等显式上下文预算保持不变。
+func hostCallDeadline(ctx context.Context, fallback time.Duration) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, fallback)
 }
 
 func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req pluginsdk.InitRequest) (*pluginsdk.InitResponse, error) {
@@ -330,6 +404,10 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 			migrated := false
 			for k, pr := range pending {
 				pr.Hash = strings.ToLower(strings.TrimSpace(pr.Hash))
+				pr.TargetHash = strings.ToLower(strings.TrimSpace(pr.TargetHash))
+				if pr.TargetHash != "" && !validTorrentHash(pr.TargetHash) {
+					pr.TargetHash = ""
+				}
 				pr.SourceDownloader = strings.TrimSpace(pr.SourceDownloader)
 				pr.TargetDownloader = strings.TrimSpace(pr.TargetDownloader)
 				if pr.Hash == "" {
@@ -381,6 +459,27 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 					p.mu.Unlock()
 				}
 			}
+		}
+		var aliases map[string]hashAlias
+		if found, loaded := kvGetWithRetry(ctx, host, kvHashAliases, &aliases); loaded && found && aliases != nil {
+			p.mu.Lock()
+			if p.hashAliases == nil {
+				p.hashAliases = map[string]hashAlias{}
+			}
+			for k, v := range aliases {
+				srcHash, targetName, ok := parseHashAliasKey(k)
+				targetHash := strings.ToLower(strings.TrimSpace(v.TargetHash))
+				if !ok || srcHash == targetHash || !validTorrentHash(srcHash) || !validTorrentHash(targetHash) {
+					continue
+				}
+				nk := hashAliasKey(srcHash, targetName)
+				if existing, exists := p.hashAliases[nk]; exists && existing.UpdatedAt >= v.UpdatedAt {
+					continue
+				}
+				p.hashAliases[nk] = hashAlias{TargetHash: targetHash, UpdatedAt: v.UpdatedAt}
+			}
+			p.pruneHashAliasesLocked()
+			p.mu.Unlock()
 		}
 	}
 	if onlyOnce {
@@ -492,6 +591,11 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	// 串行化完整 apply→ConfigSave→回滚 流程，避免并发保存（iframe/宿主配置页/动作）顺序倒置或回滚覆盖。
 	p.saveMu.Lock()
 	defer p.saveMu.Unlock()
+	if _, ok := body["cron"]; ok {
+		if s := strings.TrimSpace(webui.AsString(body, "cron", "")); s != "" && !isValidCronExpr(s) {
+			return fmt.Errorf("执行周期格式无效：%q（需要 5 段标准 cron，分 0-59、时 0-23、日 1-31、月 1-12、周 0-7）", s)
+		}
+	}
 	p.mu.Lock()
 	oldCfg := p.cfg
 	p.applyConfigMap(body)
@@ -759,6 +863,7 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 		flushCtx := context.WithoutCancel(ctx)
 		p.flushHistory(flushCtx)
 		p.flushPendingRemovals(flushCtx)
+		p.flushHashAliases(flushCtx)
 	}()
 
 	p.mu.RLock()
@@ -787,7 +892,9 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 		if strings.EqualFold(fromName, toName) {
 			return "", fmt.Errorf("源下载器与目标下载器不能是同一实例")
 		}
-		snaps, serr := host.ListDownloaders(ctx)
+		listCtx, listCancel := hostCallDeadline(ctx, 2*time.Minute)
+		snaps, serr := host.ListDownloaders(listCtx)
+		listCancel()
 		if serr != nil {
 			return "", fmt.Errorf("获取宿主下载器失败: %w", serr)
 		}
@@ -864,6 +971,25 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 
 	// V3 check_queue parity: only remove source after the target task is verified complete.
 	removedPending, removedHashes := p.reconcilePendingRemovals(ctx, host, cfg, hostTargets, dstSeedStates, fromDL)
+	pendingHashes := p.pendingSourceHashSet()
+	// 复用历史回执记录的源→目标 hash 别名（Hybrid 等），使下一轮预检直接识别目标已存在，
+	// 避免默认不删源配置下每个周期重复调用宿主转种或强制重校验。
+	if aliases := p.hashAliasSnapshot(); len(aliases) > 0 {
+		for _, t := range srcList {
+			h := strings.ToLower(strings.TrimSpace(t.Hash))
+			if h == "" {
+				continue
+			}
+			alias, ok := aliases[hashAliasKey(h, cfg.ToDownloader)]
+			if !ok {
+				continue
+			}
+			if st, exists := dstSeedStates[alias.TargetHash]; exists {
+				dstHashes[h] = true
+				dstSeedStates[h] = st
+			}
+		}
+	}
 
 	incSet := toLowerSet(webui.SplitCSV(cfg.IncludeLabels))
 	incCats := toLowerSet(webui.SplitCSV(cfg.IncludeCategory))
@@ -900,7 +1026,10 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 			continue
 		}
 		if len(t.Tags) == 0 {
-			if !cfg.TransferEmptyLabel || len(incSet) > 0 {
+			// V3 applies include/exclude label matching only to torrents that
+			// already have labels.  When transferemptylabel is enabled, an empty
+			// label set is intentionally transferred even if includelabels is set.
+			if !cfg.TransferEmptyLabel {
 				continue
 			}
 		} else if len(incSet) > 0 && !hasAllTags(t.Tags, incSet) {
@@ -916,6 +1045,11 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 		}
 		if removedHashes[hashKey] {
 			// Source was just removed by pending-verification reconciliation; the source snapshot is stale.
+			continue
+		}
+		if pendingHashes[hashKey] {
+			// 已在待跟踪队列中（目标 hash 可能与源 hash 不同，如 BEP-52 Hybrid）：由队列完成校验/开始/删源，
+			// 避免重复转种；即使目标下载器已切换，旧队列仍负责收尾。
 			continue
 		}
 		if dstHashes[hashKey] {
@@ -976,11 +1110,11 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "失败", Detail: "种子文件不存在或超过大小限制"})
 				continue
 			}
-			rb, rerr := os.ReadFile(tPath)
+			rb, rerr := loadTorrentBytes(cfg.FromTorrentPath, hash, isQBitType(cfg.FromType))
 			if rerr != nil {
 				failed++
-				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "失败", Detail: "未找到种子文件: " + tPath})
-				detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "❌ 失败", "未找到 .torrent 文件"})
+				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "失败", Detail: rerr.Error()})
+				detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "❌ 失败", webui.MDCell(rerr.Error(), 24)})
 				continue
 			}
 			tBytes = rb
@@ -994,36 +1128,84 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 		if cfg.RemainOldCat {
 			category = t.Category
 		}
-		alreadyExists, aerr := p.transferViaHostOrClient(ctx, hash, host, cfg, toDL, downloader.AddOptions{
+		alreadyExists, respTargetHash, aerr := p.transferViaHostOrClient(ctx, hash, host, cfg, toDL, downloader.AddOptions{
 			TorrentBytes: tBytes,
 			FileName:     hash + ".torrent",
 			SavePath:     savePath,
 			Category:     category,
 			Tags:         tags,
-			Paused:       !cfg.AutoStart,
-			SkipChecking: cfg.SkipVerify,
+			// V3 always adds the target paused.  AutoStart means "start after
+			// verification", not "start before verification"; the queue finalizer
+			// issues the start action once the target is complete.
+			Paused: true,
+			// skip_checking is a qBittorrent-only option in the V3 plugin.  Do not
+			// leak it into Transmission/rTorrent transfer requests.
+			SkipChecking: cfg.SkipVerify && isQBitType(cfg.ToType),
 		})
 		transferWarning := ""
 		if aerr != nil {
+			origErrText := aerr.Error()
 			// 宿主 TransferTorrent 在“种子已成功写入目标下载器但后续触发 recheck 失败”时会返回错误
 			// （如目标驱动不支持 recheck）。此处仅在转移前目标不存在的前提下回查目标快照：
 			// 若该 hash 已出现，说明种子确已加入，继续走校验/自动开始/删源队列跟踪，避免误报失败丢队列。
 			// 仅对疑似“入种后失败/超时”的错误回查，避免批量确定性失败（导出/校验参数/权限等）触发 N 次全量快照。
-			if useHostTransfer && shouldVerifyTransferError(aerr.Error()) && p.targetHasHashAfterTransferError(ctx, host, cfg.ToDownloader, hash) {
+			if useHostTransfer && shouldVerifyTransferError(origErrText) && p.targetHasHashAfterTransferError(ctx, host, cfg.ToDownloader, hash) {
 				alreadyExists = false
-				transferWarning = redactErrorText(aerr.Error())
+				transferWarning = "触发校验失败: " + redactErrorText(origErrText)
+			} else if useHostTransfer && strings.TrimSpace(cfg.FromTorrentPath) != "" && isHostExportFailure(origErrText) {
+				// 旧版 qBittorrent（<4.5）没有 /torrents/export 或宿主导出失败时，回退读取源种子备份
+				// （缺少 announce 时按 .fastresume 恢复 tracker）并通过宿主受控加种写入目标。
+				fbAlready, fbHash, fbErr := p.transferViaLocalTorrent(ctx, host, cfg, hash, downloader.AddOptions{
+					FileName:     hash + ".torrent",
+					SavePath:     savePath,
+					Category:     category,
+					Tags:         tags,
+					Paused:       true,
+					SkipChecking: cfg.SkipVerify && isQBitType(cfg.ToType),
+				})
+				if fbErr == nil {
+					alreadyExists, respTargetHash = fbAlready, fbHash
+					transferWarning = "宿主导出失败，已回退本地种子: " + redactErrorText(origErrText)
+				} else {
+					failed++
+					detailErr := redactErrorText(origErrText) + "；本地种子回退失败: " + redactErrorText(fbErr.Error())
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "转移失败", Detail: detailErr})
+					detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "❌ 转移失败", webui.MDCell(detailErr, 24)})
+					continue
+				}
 			} else {
 				failed++
-				detailErr := redactErrorText(aerr.Error())
+				detailErr := redactErrorText(origErrText)
 				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "转移失败", Detail: detailErr})
 				detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "❌ 转移失败", webui.MDCell(detailErr, 24)})
 				continue
 			}
 		}
+		p.rememberHashAlias(hashKey, cfg.ToDownloader, respTargetHash)
 		if alreadyExists {
 			// 宿主 TransferTorrent 在目标已存在时返回 AlreadyExists：若配置了删除重复种子，
 			// 应遵循 deleteduplicate 执行去重删源；删除失败时保留现有行为并明确记录失败，不伪造成功。
 			if cfg.DeleteDuplicate {
+				// 目标 hash 可能与源 hash 不同（Hybrid）；先按源 hash 查，再用宿主回执的目标 hash 覆盖。
+				// 无法确认目标已校验/做种就绪时绝不删源（fail-closed），避免误删仍在下载/校验的源任务。
+				targetState, targetKnown := dstSeedStates[hashKey]
+				if respTargetHash != "" {
+					if st, known := dstSeedStates[respTargetHash]; known {
+						targetState, targetKnown = st, true
+					}
+				}
+				if !targetKnown || !targetState.readyToSeed() {
+					skippedExists++
+					status := "目标未就绪"
+					detail := "目标下载器已存在但尚未校验/做种就绪，暂不删除源任务"
+					if !targetKnown {
+						status = "目标状态未知"
+						detail = "目标下载器已存在但无法确认校验/做种状态，暂不删除源任务"
+					}
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: status, Detail: detail})
+					detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "♻️ 已存在未就绪", "暂不删除源任务"})
+					continue
+				}
 				if derr := p.deleteSourceOrHost(ctx, host, cfg, fromDL, t.Hash); derr == nil {
 					dupRemoved++
 					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "已去重删除源", Detail: "宿主回执目标已存在且启用删除重复种子"})
@@ -1042,22 +1224,32 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 			continue
 		}
 
+		// 宿主 TransferTorrent 会回传目标下载器实际索引 hash：qB 5.x BEP-52 Hybrid 源（v2 truncated）
+		// 转入 Transmission 等目标（v1）时两者不同，目标对账/开始/校验必须使用目标 hash；
+		// 源 hash 仍用于删除源任务与 runTransfer 的 removedHashes 去重。
+		targetHash := strings.ToLower(strings.TrimSpace(respTargetHash))
+		if targetHash == "" || !validTorrentHash(targetHash) {
+			targetHash = hashKey
+		}
 		dstHashes[hashKey] = true
+		dstHashes[targetHash] = true
 		if cfg.SkipVerify {
 			dstSeedStates[hashKey] = torrentState{progress: 1, state: "seeding"}
 		} else {
 			dstSeedStates[hashKey] = torrentState{progress: 0, state: "checking"}
 		}
+		dstSeedStates[targetHash] = dstSeedStates[hashKey]
 		transferred++
 		detail := "已转移至目标下载器"
 		if transferWarning != "" {
-			detail = "已转移（触发校验失败: " + transferWarning + "）"
+			detail = "已转移（" + transferWarning + "）"
 		}
 		// V3 queue(): auto_start 与 remove_source 相互独立，任一需要后续处理都必须纳入跟踪队列。
 		if cfg.DeleteSource || cfg.AutoStart {
 			p.addPendingRemoval(ctx, pendingRemoval{
 				Schema:           2,
 				Hash:             hash,
+				TargetHash:       targetHash,
 				Name:             t.Name,
 				SourceDownloader: cfg.FromDownloader,
 				TargetDownloader: cfg.ToDownloader,
@@ -1074,7 +1266,7 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 				detail = "已转移，等待目标校验完成后自动开始"
 			}
 			if transferWarning != "" {
-				detail = "已转移（触发校验失败: " + transferWarning + "），等待校验完成后处理"
+				detail = "已转移（" + transferWarning + "），等待校验完成后处理"
 			}
 		}
 		p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "转移成功", Detail: detail})
@@ -1489,6 +1681,12 @@ func compilePathMappings(oldRaw, newRaw string) ([]pathMapping, error) {
 	if len(olds) == 0 && len(news) == 0 {
 		return nil, nil
 	}
+	// V3 __convert_save_path returns the original save path when either root
+	// is unset.  Treat a one-sided configuration as "no conversion" rather
+	// than rejecting the whole transfer; only two populated roots are paired.
+	if len(olds) == 0 || len(news) == 0 {
+		return nil, nil
+	}
 	if len(olds) != len(news) {
 		return nil, fmt.Errorf("源目录和目标目录映射行数不一致")
 	}
@@ -1521,6 +1719,10 @@ func pendingRemovalKey(pr pendingRemoval) string {
 func (p *Plugin) addPendingRemoval(_ context.Context, pr pendingRemoval) {
 	pr.Schema = 2
 	pr.Hash = strings.ToLower(strings.TrimSpace(pr.Hash))
+	pr.TargetHash = strings.ToLower(strings.TrimSpace(pr.TargetHash))
+	if pr.TargetHash == "" {
+		pr.TargetHash = pr.Hash
+	}
 	pr.SourceDownloader = strings.TrimSpace(pr.SourceDownloader)
 	pr.TargetDownloader = strings.TrimSpace(pr.TargetDownloader)
 	p.mu.Lock()
@@ -1552,6 +1754,109 @@ func (p *Plugin) removePendingRemoval(_ context.Context, key string) {
 		p.pendingDirty = true
 	}
 	p.mu.Unlock()
+}
+
+// pendingSourceHashSet 返回待跟踪队列中的源 hash 集合，供 runTransfer 跳过已托管的源，避免重复转种。
+func (p *Plugin) pendingSourceHashSet() map[string]bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if len(p.pendingRemovals) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(p.pendingRemovals))
+	for _, pr := range p.pendingRemovals {
+		if h := strings.ToLower(strings.TrimSpace(pr.Hash)); h != "" {
+			out[h] = true
+		}
+	}
+	return out
+}
+
+func hashAliasKey(sourceHash, targetName string) string {
+	return strings.ToLower(strings.TrimSpace(sourceHash)) + "|" + strings.ToLower(strings.TrimSpace(targetName))
+}
+
+func parseHashAliasKey(key string) (sourceHash, targetName string, ok bool) {
+	idx := strings.IndexByte(key, '|')
+	if idx <= 0 || idx == len(key)-1 {
+		return "", "", false
+	}
+	return strings.ToLower(strings.TrimSpace(key[:idx])), strings.TrimSpace(key[idx+1:]), true
+}
+
+// pruneHashAliasesLocked 按最近更新时间裁剪别名缓存，避免 KV 无限增长；调用方必须持有 p.mu。
+func (p *Plugin) pruneHashAliasesLocked() {
+	if len(p.hashAliases) <= maxHashAliases {
+		return
+	}
+	type entry struct {
+		key     string
+		updated int64
+	}
+	list := make([]entry, 0, len(p.hashAliases))
+	for k, v := range p.hashAliases {
+		list = append(list, entry{key: k, updated: v.UpdatedAt})
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].updated > list[j].updated })
+	for _, e := range list[maxHashAliases:] {
+		delete(p.hashAliases, e.key)
+	}
+}
+
+// rememberHashAlias 记录源 hash 在指定目标下载器上的实际 hash（仅 Hybrid 等 hash 不同场景）。
+func (p *Plugin) rememberHashAlias(sourceHash, targetName, targetHash string) {
+	src := strings.ToLower(strings.TrimSpace(sourceHash))
+	tgt := strings.ToLower(strings.TrimSpace(targetHash))
+	name := strings.TrimSpace(targetName)
+	if src == "" || tgt == "" || name == "" || src == tgt || !validTorrentHash(src) || !validTorrentHash(tgt) {
+		return
+	}
+	p.mu.Lock()
+	if p.hashAliases == nil {
+		p.hashAliases = map[string]hashAlias{}
+	}
+	p.hashAliases[hashAliasKey(src, name)] = hashAlias{TargetHash: tgt, UpdatedAt: time.Now().Unix()}
+	p.aliasesDirty = true
+	p.pruneHashAliasesLocked()
+	p.mu.Unlock()
+}
+
+// hashAliasSnapshot 返回别名缓存副本，供 runTransfer 预置目标快照状态。
+func (p *Plugin) hashAliasSnapshot() map[string]hashAlias {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if len(p.hashAliases) == 0 {
+		return nil
+	}
+	out := make(map[string]hashAlias, len(p.hashAliases))
+	for k, v := range p.hashAliases {
+		out[k] = v
+	}
+	return out
+}
+
+// flushHashAliases 将别名缓存一次性落盘；失败时保留脏标记等待下一轮重试。
+func (p *Plugin) flushHashAliases(ctx context.Context) {
+	p.mu.Lock()
+	if !p.aliasesDirty {
+		p.mu.Unlock()
+		return
+	}
+	cp := make(map[string]hashAlias, len(p.hashAliases))
+	for k, v := range p.hashAliases {
+		cp[k] = v
+	}
+	p.aliasesDirty = false
+	host := p.host
+	p.mu.Unlock()
+	if host == nil {
+		return
+	}
+	if err := host.KVSet(ctx, kvHashAliases, cp); err != nil {
+		p.mu.Lock()
+		p.aliasesDirty = true
+		p.mu.Unlock()
+	}
 }
 
 // flushPendingRemovals 将待跟踪队列一次性落盘；失败时保留脏标记等待下一次刷新重试。
@@ -1613,6 +1918,11 @@ func (p *Plugin) reconcilePendingRemovals(ctx context.Context, host *pluginsdk.H
 			continue
 		}
 		pr.Hash = hashKey
+		targetHash := strings.ToLower(strings.TrimSpace(pr.TargetHash))
+		if targetHash == "" || !validTorrentHash(targetHash) {
+			targetHash = hashKey
+		}
+		pr.TargetHash = targetHash
 		target := strings.TrimSpace(pr.TargetDownloader)
 		if target == "" {
 			target = strings.TrimSpace(cfg.ToDownloader)
@@ -1651,14 +1961,14 @@ func (p *Plugin) reconcilePendingRemovals(ctx context.Context, host *pluginsdk.H
 				p.updatePendingRemoval(key, pr)
 			}
 			targetOK = ts.ok
-			st, present = ts.states[hashKey]
+			st, present = ts.states[targetHash]
 		} else {
 			if target != "" && strings.TrimSpace(cfg.ToDownloader) != "" && !strings.EqualFold(target, strings.TrimSpace(cfg.ToDownloader)) {
 				// 直连模式只掌握当前配置的目标下载器快照，其它目标条目留待宿主模式或配置切回后处理。
 				continue
 			}
 			targetOK = true
-			st, present = dstStates[hashKey]
+			st, present = dstStates[targetHash]
 		}
 		if !targetOK {
 			continue
@@ -1699,7 +2009,7 @@ func (p *Plugin) reconcilePendingRemovals(ctx context.Context, host *pluginsdk.H
 		// 目标已校验完成：先按需自动开始（V3 _finalize_checked_seed）。
 		if host != nil && pr.AutoStart && target != "" {
 			res, serr := host.ControlTorrents(ctx, pluginsdk.ControlTorrentsRequest{
-				Downloader: target, Hashes: []string{pr.Hash}, Action: "start",
+				Downloader: target, Hashes: []string{targetHash}, Action: "start",
 			})
 			if serr != nil || res == nil || !res.Success {
 				// 自动开始失败必须保留待跟踪状态与源任务；记录失败次数并在超出上限后停止跟踪（绝不删源）。
@@ -1799,7 +2109,7 @@ func (p *Plugin) checkPendingQueue(ctx context.Context) (string, error) {
 	}
 
 	if host != nil {
-		callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		callCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 		snaps, err := host.ListDownloaders(callCtx)
 		cancel()
 		if err != nil {
@@ -1854,12 +2164,12 @@ func (p *Plugin) checkPendingQueue(ctx context.Context) (string, error) {
 
 func (p *Plugin) transferViaHostOrClient(ctx context.Context, hash string, host *pluginsdk.HostClient, cfg Config, fallback interface {
 	AddTorrent(context.Context, downloader.AddOptions) error
-}, opts downloader.AddOptions) (bool, error) {
+}, opts downloader.AddOptions) (alreadyExists bool, targetHash string, err error) {
 	if host == nil || cfg.FromDownloader == "" || cfg.ToDownloader == "" {
 		if fallback == nil {
-			return false, errors.New("缺少可用目标下载器")
+			return false, "", errors.New("缺少可用目标下载器")
 		}
-		return false, fallback.AddTorrent(ctx, opts)
+		return false, "", fallback.AddTorrent(ctx, opts)
 	}
 	hash = strings.ToLower(strings.TrimSpace(hash))
 	if hash == "" {
@@ -1869,7 +2179,7 @@ func (p *Plugin) transferViaHostOrClient(ctx context.Context, hash string, host 
 	// Neo v1.0.15 已为 qBittorrent/Transmission/rTorrent 全部实现 TorrentRechecker；
 	// Transmission 继续依赖入种自动校验，其它驱动（qB/rTorrent）在未跳过校验时显式请求 recheck。
 	recheck := !opts.SkipChecking && !isTransmissionType(cfg.ToType)
-	resp, err := host.TransferTorrent(ctx, pluginsdk.TransferTorrentRequest{
+	req := pluginsdk.TransferTorrentRequest{
 		SourceDownloader: cfg.FromDownloader,
 		TargetDownloader: cfg.ToDownloader,
 		Hash:             hash,
@@ -1879,24 +2189,53 @@ func (p *Plugin) transferViaHostOrClient(ctx context.Context, hash string, host 
 		Recheck:          recheck,
 		Tags:             opts.Tags,
 		Category:         opts.Category,
-	})
+	}
+	resp, err := host.TransferTorrent(ctx, req)
 	if err != nil {
-		return false, err
+		// 首次请求可能在“种子已写入目标下载器，但触发校验/等待响应时失败或超时”处中断。
+		// 此时以 Recheck=false 幂等探测一次：目标已存在则宿主返回 AlreadyExists 与目标实际 hash，
+		// 使 Hybrid 等目标 hash 与源 hash 不同的场景也能建立待跟踪队列并补发校验。
+		if shouldVerifyTransferError(err.Error()) {
+			probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
+			defer cancel()
+			probeReq := req
+			probeReq.Recheck = false
+			if probeResp, probeErr := host.TransferTorrent(probeCtx, probeReq); probeErr == nil && probeResp != nil && probeResp.Success {
+				actualHash := ""
+				if h := strings.ToLower(strings.TrimSpace(probeResp.Hash)); validTorrentHash(h) {
+					actualHash = h
+				}
+				if recheck && actualHash != "" {
+					// 原请求的校验可能尚未完成或失败；按原语义补发一次 recheck（忽略本次错误，交由队列轮询收敛）。
+					_, _ = host.ControlTorrents(probeCtx, pluginsdk.ControlTorrentsRequest{
+						Downloader: cfg.ToDownloader, Hashes: []string{actualHash}, Action: "recheck",
+					})
+				}
+				// 对调用方而言这是“首次转种成功（含幂等探测确认）”，而不是预先已存在的重复种子，
+				// 因此返回 alreadyExists=false，确保按 AutoStart/DeleteSource 建立待跟踪队列。
+				return false, actualHash, nil
+			}
+		}
+		return false, "", err
 	}
 	if resp == nil {
-		return false, errors.New("宿主转种响应为空")
+		return false, "", errors.New("宿主转种响应为空")
+	}
+	actualHash := ""
+	if h := strings.ToLower(strings.TrimSpace(resp.Hash)); validTorrentHash(h) {
+		actualHash = h
 	}
 	if resp.AlreadyExists {
-		return true, nil
+		return true, actualHash, nil
 	}
 	if !resp.Success {
 		msg := resp.Message
 		if msg == "" {
 			msg = "宿主转种失败"
 		}
-		return false, fmt.Errorf("宿主转种失败: %s", msg)
+		return false, "", fmt.Errorf("宿主转种失败: %s", msg)
 	}
-	return false, nil
+	return false, actualHash, nil
 }
 
 // shouldVerifyTransferError 判断 TransferTorrent 错误是否可能发生在“种子已写入目标下载器之后”
@@ -1949,6 +2288,78 @@ func (p *Plugin) targetHasHashAfterTransferError(ctx context.Context, host *plug
 	return false
 }
 
+// isHostExportFailure 判断 TransferTorrent 失败是否源于源种子无法由宿主导出（旧版 qBittorrent 无
+// /torrents/export 端点、导出失败或导出内容无效）；此类错误可回退读取本地种子备份后经宿主加种。
+func isHostExportFailure(errText string) bool {
+	low := strings.ToLower(strings.TrimSpace(errText))
+	if low == "" {
+		return false
+	}
+	for _, needle := range []string{"导出种子", "不支持远端导出", "torrents/export", "export torrent", "exporting torrent"} {
+		if strings.Contains(low, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// transferViaLocalTorrent 在宿主导出不可用时回退读取本地 .torrent（缺少 announce 时按 qB
+// .fastresume 恢复 tracker），再经宿主受控 AddTorrent 写入目标，并按原语义补发 recheck。
+func (p *Plugin) transferViaLocalTorrent(ctx context.Context, host *pluginsdk.HostClient, cfg Config, hash string, opts downloader.AddOptions) (alreadyExists bool, targetHash string, err error) {
+	if host == nil {
+		return false, "", errors.New("宿主桥接不可用")
+	}
+	hash = strings.ToLower(strings.TrimSpace(hash))
+	if hash == "" {
+		return false, "", errors.New("缺少有效的源种子 hash")
+	}
+	if strings.TrimSpace(cfg.FromTorrentPath) == "" {
+		return false, "", errors.New("未配置源种子文件路径")
+	}
+	raw, err := loadTorrentBytes(cfg.FromTorrentPath, hash, isQBitType(cfg.FromType))
+	if err != nil {
+		return false, "", err
+	}
+	resp, err := host.AddTorrent(ctx, pluginsdk.AddTorrentRequest{
+		Downloader:    cfg.ToDownloader,
+		TorrentBase64: base64.StdEncoding.EncodeToString(raw),
+		FileName:      hash + ".torrent",
+		SavePath:      opts.SavePath,
+		Category:      opts.Category,
+		Tags:          opts.Tags,
+		Paused:        opts.Paused,
+		SkipChecking:  opts.SkipChecking,
+	})
+	if err != nil {
+		return false, "", err
+	}
+	if resp == nil {
+		return false, "", errors.New("宿主加种响应为空")
+	}
+	actualHash := ""
+	if h := strings.ToLower(strings.TrimSpace(resp.Hash)); validTorrentHash(h) {
+		actualHash = h
+	}
+	if resp.AlreadyExists {
+		return true, actualHash, nil
+	}
+	if !resp.Success {
+		msg := strings.TrimSpace(resp.Message)
+		if msg == "" {
+			msg = "宿主加种失败"
+		}
+		return false, "", errors.New(msg)
+	}
+	// 与 TransferTorrent 一致：非 Transmission 目标且未跳过校验时补发 recheck；
+	// Transmission 入种后自动校验。
+	if !opts.SkipChecking && !isTransmissionType(cfg.ToType) && actualHash != "" {
+		_, _ = host.ControlTorrents(ctx, pluginsdk.ControlTorrentsRequest{
+			Downloader: cfg.ToDownloader, Hashes: []string{actualHash}, Action: "recheck",
+		})
+	}
+	return false, actualHash, nil
+}
+
 // V3 error_text(): URLs may contain tracker passkeys; never persist them in history.
 func redactErrorText(msg string) string {
 	re := regexp.MustCompile(`https?://\S+`)
@@ -1996,6 +2407,81 @@ func validTorrentHash(s string) bool {
 		}
 	}
 	return true
+}
+
+// loadTorrentBytes mirrors the upstream QB path: decode the torrent first and,
+// when its announce field is empty, restore tracker metadata from the matching
+// qBittorrent .fastresume file before uploading it.  The standalone bencode
+// package is the Go equivalent of upstream fast-bencode/torrentool fallback.
+func loadTorrentBytes(root, hash string, qbSource bool) ([]byte, error) {
+	root = strings.TrimSpace(root)
+	hash = strings.TrimSpace(hash)
+	if root == "" || hash == "" {
+		return nil, errors.New("未配置源种子文件路径或 torrent hash")
+	}
+	torrentPath := filepath.Join(root, hash+".torrent")
+	raw, err := os.ReadFile(torrentPath)
+	if err != nil {
+		return nil, fmt.Errorf("未找到种子文件: %s", torrentPath)
+	}
+	if len(raw) == 0 {
+		return nil, fmt.Errorf("读取种子文件失败: %s", torrentPath)
+	}
+	if len(raw) > maxTorrentBytes {
+		return nil, fmt.Errorf("种子文件超过大小限制: %s", torrentPath)
+	}
+	if !qbSource {
+		return raw, nil
+	}
+	decoded, err := bencode.Decode(raw)
+	if err != nil {
+		return nil, fmt.Errorf("解析种子文件 %s 失败: %w", torrentPath, err)
+	}
+	torrentMain, ok := decoded.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("解析种子文件 %s 失败: 顶层不是字典", torrentPath)
+	}
+	if announce, _ := torrentMain["announce"].(string); strings.TrimSpace(announce) != "" {
+		return raw, nil
+	}
+
+	resumePath := filepath.Join(root, hash+".fastresume")
+	resumeRaw, err := os.ReadFile(resumePath)
+	if err != nil {
+		return nil, fmt.Errorf("种子未发现 tracker 且 fastresume 文件不存在: %s", resumePath)
+	}
+	if len(resumeRaw) == 0 || len(resumeRaw) > maxTorrentBytes {
+		return nil, fmt.Errorf("读取 fastresume 文件失败: %s", resumePath)
+	}
+	resumeDecoded, err := bencode.Decode(resumeRaw)
+	if err != nil {
+		return nil, fmt.Errorf("解析 fastresume 文件 %s 失败: %w", resumePath, err)
+	}
+	resume, ok := resumeDecoded.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("解析 fastresume 文件 %s 失败: 顶层不是字典", resumePath)
+	}
+	trackers, ok := resume["trackers"].([]any)
+	if !ok || len(trackers) == 0 {
+		return nil, fmt.Errorf("fastresume 文件缺少 tracker 信息: %s", resumePath)
+	}
+	first, ok := trackers[0].([]any)
+	if !ok || len(first) == 0 {
+		return nil, fmt.Errorf("fastresume 文件缺少 tracker 信息: %s", resumePath)
+	}
+	announce, ok := first[0].(string)
+	if !ok || strings.TrimSpace(announce) == "" {
+		return nil, fmt.Errorf("fastresume 文件缺少 tracker 信息: %s", resumePath)
+	}
+	torrentMain["announce"] = announce
+	if len(trackers) > 1 || len(first) > 1 {
+		torrentMain["announce-list"] = trackers
+	}
+	out, err := bencode.Encode(torrentMain)
+	if err != nil {
+		return nil, fmt.Errorf("补充 tracker 后编码种子失败: %w", err)
+	}
+	return out, nil
 }
 
 func sameDownloader(c Config) bool {

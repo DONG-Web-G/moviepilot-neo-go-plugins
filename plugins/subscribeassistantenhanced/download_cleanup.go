@@ -973,7 +973,7 @@ func (p *Plugin) rollbackDeletedDownloadEpisodes(ctx context.Context, sub *Subsc
 		return false
 	}
 	if sub.BestVersion {
-		if mut, ok := p.api.(hostSubscribeMutationAPI); ok {
+		if _, ok := p.api.(hostSubscribeMutationAPI); ok {
 			eps := normalizePositiveInts(drop)
 			if isMovieSub(sub) {
 				eps = nil
@@ -985,7 +985,13 @@ func (p *Plugin) rollbackDeletedDownloadEpisodes(ctx context.Context, sub *Subsc
 				p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "回退已完成集数失败", "宿主拒绝运行态字段更新且缺少受影响集号，已跳过受控回滚: "+err.Error())
 				return false
 			}
-			applied, herr := mut.HostMutateBestVersion(ctx, sub.ID, "rollback", eps, false)
+			// v1.0.15 回退路径（HostRollbackSubscribeEpisodes 未提供）同样必须限定版本：
+			// 多版本订阅缺少 version_id 时空版本 rollback 会清空全部版本的优先级与达标标记。
+			if vID == "" && p.isLikelyMultiVersionSubscribe(sub) {
+				p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "回退已完成集数跳过", "多版本订阅缺少版本标识(version_id)，已跳过宿主受控回滚以避免误清其它版本: "+err.Error())
+				return false
+			}
+			applied, herr := p.hostMutateBestVersionWithVersion(ctx, sub, "rollback", eps, false, vID)
 			if herr == nil && applied {
 				_ = p.api.RecomputeSubscribeProgress(ctx, sub.ID)
 				p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "回退已完成集数(宿主受控回滚)", "宿主拒绝运行态字段更新: "+err.Error()+"；已回退受影响集洗版优先级并重算进度")
@@ -1045,7 +1051,7 @@ func (p *Plugin) handleTorrentDeleted(
 
 	// 4. Rollback best-version priority if applicable (已由步骤 2 受控回滚则跳过，且仅回滚本次删除涉及集)
 	if sub != nil && sub.BestVersion && !rolledBack {
-		p.rollbackBestVersionPriorityWithEpisodes(ctx, sub, task.Enclosure, task.Episodes)
+		p.rollbackBestVersionPriorityWithEpisodes(ctx, sub, task.Enclosure, task.Episodes, task.VersionRuleID)
 	}
 
 	// 5. Clean local task & release download_pending

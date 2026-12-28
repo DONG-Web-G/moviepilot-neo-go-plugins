@@ -73,9 +73,9 @@ func configFieldSpecs() []pluginsdk.UIFormField {
 			Help: "自动将竖图放左侧、横图放上方，也可指定统一布局"},
 		{Key: "image_priority", Label: "多图优先展示", Type: "select", Default: d.ImagePriority,
 			Options: []pluginsdk.UIOption{
-				{Label: "海报优先（副图支持原位切换）", Value: "poster"}, {Label: "剧照/原图优先（副图支持原位切换）", Value: "image"},
+				{Label: "海报优先（保留项）", Value: "poster"}, {Label: "剧照/原图优先（保留项）", Value: "image"},
 			},
-			Help: "海报优先 / 剧照或原图优先；主副图可在卡片内一键互换"},
+			Help: "保留配置项：当前卡片仅使用单张主图，image_priority 不影响取图与排版"},
 		{Key: "card_width", Label: "卡片宽度校准（vp）", Type: "number", Default: d.CardWidth, Min: numPtr(180), Max: numPtr(500), Step: numPtr(10),
 			Help: "用于估算正文字号与自动高度（默认 260）"},
 		{Key: "rich_width", Label: "富文本宽度（%）", Type: "number", Default: d.RichWidth, Min: numPtr(70), Max: numPtr(100), Step: numPtr(1),

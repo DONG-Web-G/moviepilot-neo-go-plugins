@@ -256,8 +256,8 @@ func TestPanelFieldsAndState(t *testing.T) {
 		}
 	}
 	cfgRows, _ := state["config"].(map[string]any)
-	if cfgRows["cookie"] != "hdh_session=abc" {
-		t.Errorf("state.config 应回显 Cookie: %v", cfgRows["cookie"])
+	if cfgRows["cookie"] != cookieMask {
+		t.Errorf("state.config 应仅返回 Cookie 掩码: %v", cfgRows["cookie"])
 	}
 	if _, ok := cfgRows["onlyonce"]; !ok {
 		t.Errorf("state.config 应包含 onlyonce 键")

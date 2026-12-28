@@ -5,13 +5,62 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
 )
+
+func TestIYUURequestRefreshesExpiredTimestamp(t *testing.T) {
+	var mu sync.Mutex
+	var timestamps []int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+		v, ok := body["timestamp"].(float64)
+		if !ok {
+			t.Fatalf("timestamp missing from request: %#v", body)
+		}
+		mu.Lock()
+		timestamps = append(timestamps, int64(v))
+		count := len(timestamps)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if count == 1 {
+			_, _ = w.Write([]byte(`{"code":400,"msg":"时间戳已过期"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"code":0,"data":{"ok":true}}`))
+	}))
+	defer srv.Close()
+
+	oldBase := iyuuBaseURL
+	iyuuBaseURL = srv.URL
+	defer func() { iyuuBaseURL = oldBase }()
+
+	var out map[string]any
+	err := iyuuReq(context.Background(), &http.Client{Timeout: 2 * time.Second}, "token", http.MethodPost, "/reseed/index/index", map[string]any{
+		"timestamp": int64(1),
+	}, &out)
+	if err != nil {
+		t.Fatalf("timestamp refresh retry failed: %v", err)
+	}
+	mu.Lock()
+	got := append([]int64(nil), timestamps...)
+	mu.Unlock()
+	if len(got) != 2 {
+		t.Fatalf("expected exactly two attempts, got %v", got)
+	}
+	if got[0] != 1 || got[1] <= got[0] {
+		t.Fatalf("timestamp was not refreshed: %v", got)
+	}
+}
 
 // ---------------- FetchSiteTorrent 相对路径与 M-Team 宿主能力门控 ----------------
 
@@ -218,7 +267,8 @@ func TestRound5UIFrontendGuards(t *testing.T) {
 	html := string(raw)
 	for _, want := range []string{
 		"if (h > 4096) h = 4096;",
-		"window.confirm('确定清空全部运行记录？",
+		"askConfirm('清空运行记录'",
+		`id="confirm-overlay"`,
 		"if (btn.disabled) return;",
 		"替换失败: ",
 	} {
@@ -229,6 +279,9 @@ func TestRound5UIFrontendGuards(t *testing.T) {
 		if !strings.Contains(html, want) {
 			t.Fatalf("IYUU ui missing %q", want)
 		}
+	}
+	if strings.Contains(html, "window.confirm(") {
+		t.Fatal("host iframe sandbox has no allow-modals; window.confirm() would silently return false")
 	}
 	if strings.Contains(html, "callBridge('toast'") {
 		t.Fatal("IYUU showToast must not also trigger host bridge toast (double toast)")

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -10,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -80,6 +78,14 @@ type hostSubscribeMutationAPI interface {
 	HostMutateBestVersion(ctx context.Context, subID int64, action string, episodes []int, archiveIfComplete bool) (bool, error)
 }
 
+// hostSubscribeVersionedMutationAPI 是带版本维度的宿主受控订阅变更能力（v1.0.15 SDK 已包含 version_id 字段）。
+// 多版本订阅执行 rollback 时必须透传 version_id，否则宿主空版本语义会作用于全部启用版本，
+// 误清其它版本的优先级与显式达标标记。
+type hostSubscribeVersionedMutationAPI interface {
+	HostBackfillSubscribeEpisodesVersioned(ctx context.Context, subID int64, episodes []int, versionID string, markBestSatisfied bool) (bool, error)
+	HostMutateBestVersionVersioned(ctx context.Context, subID int64, action string, episodes []int, versionID string, archiveIfComplete bool) (bool, error)
+}
+
 // hostRollbackEpisodesResult 描述受控回退已完成集数的结果：
 // Applied=宿主具备能力且调用成功（Changed=false 表示目标集本不在已完成列表，幂等无需回退）。
 type hostRollbackEpisodesResult struct {
@@ -100,6 +106,10 @@ type MPClient struct {
 	host    *pluginsdk.HostClient
 	httpCli *http.Client
 	getCfg  func() Config
+	// allowLegacyREST is deliberately false in production.  It is only enabled
+	// by isolated unit-test fixtures that exercise the pre-UDS compatibility
+	// parser; a running plugin must never fall back to the host's local REST API.
+	allowLegacyREST bool
 	// taskIDsProvider 返回插件本地任务存在且可能处于暂停(S)/待定(P)的订阅 ID，
 	// 用于补齐宿主 /host/v1/subscribes 仅返回 N/R/H 的缺口（v1.0.15 行为）。
 	taskIDsProvider func(context.Context) []int64
@@ -181,19 +191,19 @@ func (c *MPClient) apiBaseAndToken() (string, string) {
 	cfg := c.getCfg()
 	base := strings.TrimRight(nonEmptyOr(cfg.MPAPIURL, defaultMPAPIURL), "/")
 	token := strings.TrimSpace(cfg.MPAPIToken)
-	if token == "" {
-		token = strings.TrimSpace(os.Getenv("API_TOKEN"))
-	}
-	if token == "" {
-		token = readEnvFileKey("/config/app.env", "API_TOKEN")
-	}
 	return base, token
 }
 
 func (c *MPClient) doMP(ctx context.Context, method, path string, body any) ([]byte, int, error) {
+	// Production plugins must use the scoped UDS HostClient.  The local REST
+	// path is available only to explicit host-less unit-test fixtures and can
+	// never be reached by a normal NewPlugin/Init runtime.
+	if c.hostClient() != nil || !c.allowLegacyREST {
+		return nil, 0, fmt.Errorf("宿主能力桥请求失败：禁止插件直连本机 REST API (%s)", path)
+	}
 	base, token := c.apiBaseAndToken()
 	if token == "" {
-		return nil, 0, fmt.Errorf("未配置 MP API Token（请检查配置或 /config/app.env）")
+		return nil, 0, fmt.Errorf("未配置显式 MP API Token；请改用宿主能力桥")
 	}
 	var rdr io.Reader
 	if body != nil {
@@ -841,29 +851,13 @@ func (c *MPClient) tmdbGetJSON(ctx context.Context, path string, out any) (int, 
 			}
 			return resp.StatusCode, fmt.Errorf("TMDB HTTP %d", resp.StatusCode)
 		}
+		if err != nil {
+			return 0, fmt.Errorf("宿主 TMDB 代发失败: %w", err)
+		}
+		return 0, errors.New("宿主 TMDB 代发返回空响应")
 	}
 
-	// Fallback direct HTTP (for local unit tests / direct environments)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
-	if err != nil {
-		return 0, err
-	}
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-	resp, err := c.httpCli.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-	body, rerr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if rerr != nil {
-		return resp.StatusCode, rerr
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return resp.StatusCode, fmt.Errorf("TMDB HTTP %d", resp.StatusCode)
-	}
-	return resp.StatusCode, json.Unmarshal(body, out)
+	return 0, errors.New("宿主能力桥未初始化：禁止插件直连 TMDB HTTP")
 }
 
 func (c *MPClient) FetchMediaInfo(ctx context.Context, sub *SubscribeRecord) (*MediaInfo, error) {
@@ -1596,6 +1590,11 @@ func isHostEndpointUnsupportedError(err error) bool {
 // HostBackfillSubscribeEpisodes 调用宿主受控回填能力；旧宿主无此端点时返回 (false,nil) 由调用方回退，
 // 新宿主真实失败时返回错误，交由调用方记录审计/提示，不再静默丢弃。
 func (c *MPClient) HostBackfillSubscribeEpisodes(ctx context.Context, subID int64, episodes []int, markBestSatisfied bool) (bool, error) {
+	return c.HostBackfillSubscribeEpisodesVersioned(ctx, subID, episodes, "", markBestSatisfied)
+}
+
+// HostBackfillSubscribeEpisodesVersioned 同 HostBackfillSubscribeEpisodes，并透传多版本订阅目标版本 ID。
+func (c *MPClient) HostBackfillSubscribeEpisodesVersioned(ctx context.Context, subID int64, episodes []int, versionID string, markBestSatisfied bool) (bool, error) {
 	h := c.hostClient()
 	if h == nil {
 		return false, nil
@@ -1603,6 +1602,7 @@ func (c *MPClient) HostBackfillSubscribeEpisodes(ctx context.Context, subID int6
 	res, err := h.BackfillSubscribeEpisodes(ctx, pluginsdk.BackfillSubscribeEpisodesRequest{
 		SubscribeID:       subID,
 		Episodes:          episodes,
+		VersionID:         strings.TrimSpace(versionID),
 		MarkBestSatisfied: markBestSatisfied,
 	})
 	if err != nil {
@@ -1627,45 +1627,25 @@ func (c *MPClient) HostBackfillSubscribeEpisodes(ctx context.Context, subID int6
 // HostRollbackSubscribeEpisodes 调用宿主受控已完成集数回退（PR #438 / subscribe.rollback_episodes.v1）：
 // 先探测宿主能力，旧宿主返回 Applied=false,nil 交由旧兼容路径；新宿主真实失败保留错误不再回退旧逻辑。
 func (c *MPClient) HostRollbackSubscribeEpisodes(ctx context.Context, subID int64, episodes []int, versionID string) (hostRollbackEpisodesResult, error) {
-	h := c.hostClient()
-	if h == nil {
-		return hostRollbackEpisodesResult{}, nil
-	}
-	if !c.hostFeature(ctx, pluginsdk.HostFeatureSubscribeRollbackEpisodes) {
-		return hostRollbackEpisodesResult{}, nil
-	}
-	res, err := h.RollbackSubscribeEpisodes(ctx, pluginsdk.RollbackSubscribeEpisodesRequest{
-		SubscribeID: subID,
-		Episodes:    episodes,
-		VersionID:   strings.TrimSpace(versionID),
-	})
-	if err != nil {
-		if isHostEndpointUnsupportedError(err) {
-			return hostRollbackEpisodesResult{}, nil
-		}
-		return hostRollbackEpisodesResult{}, err
-	}
-	if res == nil {
-		return hostRollbackEpisodesResult{}, errors.New("宿主回退订阅集数响应为空")
-	}
-	if !res.Success {
-		msg := strings.TrimSpace(res.Message)
-		if msg == "" {
-			msg = "未知错误"
-		}
-		return hostRollbackEpisodesResult{}, fmt.Errorf("宿主回退订阅集数失败: %s", msg)
-	}
-	return hostRollbackEpisodesResult{
-		Applied: true,
-		Changed: res.Changed,
-		Removed: append([]int(nil), res.RemovedEpisodes...),
-		Updated: res.Subscribe,
-	}, nil
+	// The v1.0.15 SDK does not expose rollback-episodes DTOs or an endpoint.
+	// Returning Applied=false lets the caller use the documented compatibility
+	// path (completed_episodes PUT or best-version mutation) without guessing a
+	// host API that this SDK cannot authorize.
+	_ = ctx
+	_ = subID
+	_ = episodes
+	_ = versionID
+	return hostRollbackEpisodesResult{}, nil
 }
 
 // HostMutateBestVersion 调用宿主受控洗版达标/回滚能力；旧宿主无此端点时返回 (false,nil) 由调用方回退，
 // 新宿主真实失败时保留错误，便于调用方记录审计并感知优先级状态未变更。
 func (c *MPClient) HostMutateBestVersion(ctx context.Context, subID int64, action string, episodes []int, archiveIfComplete bool) (bool, error) {
+	return c.HostMutateBestVersionVersioned(ctx, subID, action, episodes, "", archiveIfComplete)
+}
+
+// HostMutateBestVersionVersioned 同 HostMutateBestVersion，并透传多版本订阅目标版本 ID。
+func (c *MPClient) HostMutateBestVersionVersioned(ctx context.Context, subID int64, action string, episodes []int, versionID string, archiveIfComplete bool) (bool, error) {
 	h := c.hostClient()
 	if h == nil {
 		return false, nil
@@ -1674,6 +1654,7 @@ func (c *MPClient) HostMutateBestVersion(ctx context.Context, subID int64, actio
 		SubscribeID:       subID,
 		Action:            action,
 		Episodes:          episodes,
+		VersionID:         strings.TrimSpace(versionID),
 		ArchiveIfComplete: archiveIfComplete,
 	})
 	if err != nil {
@@ -1859,12 +1840,6 @@ func resolveTMDBDomain(cfg Config) string {
 	if d := strings.TrimSpace(cfg.TMDBAPIDomain); d != "" {
 		return d
 	}
-	if d := strings.TrimSpace(os.Getenv("TMDB_API_DOMAIN")); d != "" {
-		return d
-	}
-	if d := readEnvFileKey("/config/app.env", "TMDB_API_DOMAIN"); d != "" {
-		return d
-	}
 	return defaultTMDBDomain
 }
 
@@ -1872,13 +1847,7 @@ func resolveTMDBAPIKey(cfg Config) string {
 	if k := strings.TrimSpace(cfg.TMDBAPIKey); k != "" {
 		return k
 	}
-	if k := strings.TrimSpace(os.Getenv("TMDB_API_KEY")); k != "" {
-		return k
-	}
-	if k := readEnvFileKey("/config/app.env", "TMDB_API_KEY"); k != "" {
-		return k
-	}
-	return defaultTMDBAPIKey
+	return ""
 }
 
 func normalizeTMDBBase(domain string) string {
@@ -1898,26 +1867,4 @@ func normalizeTMDBBase(domain string) string {
 
 func isTMDBBearerToken(k string) bool {
 	return len(strings.TrimSpace(k)) > 40
-}
-
-func readEnvFileKey(path, key string) string {
-	f, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	prefix := key + "="
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if strings.HasPrefix(line, prefix) {
-			v := strings.TrimSpace(strings.TrimPrefix(line, prefix))
-			v = strings.Trim(v, `"'`)
-			return v
-		}
-	}
-	return ""
 }

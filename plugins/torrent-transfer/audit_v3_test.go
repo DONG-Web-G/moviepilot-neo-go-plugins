@@ -51,6 +51,9 @@ func TestPathMappingAndBoundary(t *testing.T) {
 	if _, err := compilePathMappings("/data", "/a\n/b"); err == nil {
 		t.Fatal("mismatched mapping line counts must fail")
 	}
+	if got, err := compilePathMappings("/data", ""); err != nil || got != nil {
+		t.Fatalf("one-sided mapping roots should disable conversion like V3, got mappings=%v err=%v", got, err)
+	}
 }
 
 func TestTorrentsFromSnapshotExtendedFields(t *testing.T) {

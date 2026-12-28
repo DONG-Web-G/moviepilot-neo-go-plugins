@@ -77,6 +77,24 @@ func TestRound6CanonicalMediaIdentityAndManualTotalField(t *testing.T) {
 	}
 }
 
+func TestRound6NonTMDBSubscriptionDoesNotUseLegacyTMDBID(t *testing.T) {
+	for _, source := range []string{"douban", "imdb", "bangumi"} {
+		sub := &SubscribeRecord{
+			ID:          3,
+			Type:        MediaTypeTV,
+			MediaSource: source,
+			MediaID:     "native-id",
+			TMDBID:      123,
+		}
+		if got := subscribeTMDBID(sub); got != 0 {
+			t.Fatalf("non-TMDB source %q must not use legacy TMDBID, got %d", source, got)
+		}
+	}
+	if got := subscribeTMDBID(&SubscribeRecord{MediaSource: "themoviedb", TMDBID: 123}); got != 123 {
+		t.Fatalf("TMDB source should use TMDBID, got %d", got)
+	}
+}
+
 func TestRound6MediaLibraryVerifiedAndCompleteSemantics(t *testing.T) {
 	target := []int{1, 2, 3}
 	exists, existing, missing, err := mediaLibraryTVResult(&pluginsdk.MediaLibraryExistsResponse{

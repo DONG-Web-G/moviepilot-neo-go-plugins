@@ -172,6 +172,12 @@ th { color: var(--muted); font-weight: 500; }
 tbody tr:hover td { background: var(--hover); }
 .empty { text-align: center; color: var(--muted); padding: 18px; }
 .toast { position: fixed; right: 16px; bottom: 16px; padding: 9px 14px; border-radius: var(--radius); background: var(--panel); border: 1px solid var(--accent); color: var(--text); font-size: 12px; display: none; z-index: 99; box-shadow: var(--shadow-toast); max-width: 70vw; }
+.confirm-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; align-items: center; justify-content: center; z-index: 200; padding: 20px; }
+.confirm-overlay.open { display: flex; }
+.confirm-box { width: min(420px, 100%); background: var(--panel); border: 1px solid var(--line-strong); border-radius: 12px; padding: 18px 18px 14px; box-shadow: var(--shadow-pop); color: var(--text); }
+.confirm-box h3 { margin: 0 0 8px; font-size: 15px; }
+.confirm-box p { margin: 0 0 16px; color: var(--muted); font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; }
+.confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
 </style>
 </head>
 <body>
@@ -215,6 +221,16 @@ tbody tr:hover td { background: var(--hover); }
   </div>
 </div>
 <div id="toast" class="toast"></div>
+<div class="confirm-overlay" id="confirm-overlay" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
+  <div class="confirm-box">
+    <h3 id="confirm-title">确认操作</h3>
+    <p id="confirm-desc"></p>
+    <div class="confirm-actions">
+      <button id="confirm-cancel" class="ghost" type="button">取消</button>
+      <button id="confirm-ok" class="danger" type="button">确认</button>
+    </div>
+  </div>
+</div>
 
 <script>
 (function () {
@@ -292,6 +308,20 @@ tbody tr:hover td { background: var(--hover); }
     showToast._timer = setTimeout(function () { t.style.display = 'none'; }, 3600);
   }
 
+  var confirmAction = null;
+  function askConfirm(title, desc, onOk) {
+    document.getElementById('confirm-title').textContent = title || '确认操作';
+    document.getElementById('confirm-desc').textContent = desc || '';
+    confirmAction = typeof onOk === 'function' ? onOk : null;
+    document.getElementById('confirm-overlay').classList.add('open');
+    var ok = document.getElementById('confirm-ok');
+    if (ok && ok.focus) { try { ok.focus(); } catch (e) {} }
+  }
+  function closeConfirm() {
+    confirmAction = null;
+    document.getElementById('confirm-overlay').classList.remove('open');
+  }
+
   function api(path, method, body, timeoutMs) {
     var payload = { path: path, method: method || 'GET', headers: {} };
     if (body !== undefined && body !== null) {
@@ -322,6 +352,8 @@ tbody tr:hover td { background: var(--hover); }
   var fields = [];
   var msState = {};
   var activeTab = 'config';
+  var formDirty = false;
+  var stateLoading = false;
 
   function setActiveTab(tab) {
     activeTab = tab === 'history' ? 'history' : 'config';
@@ -676,14 +708,29 @@ tbody tr:hover td { background: var(--hover); }
     setTimeout(notifyResize, 30);
   }
 
-  function load() {
+  function load(force) {
+    if (stateLoading || (!force && formDirty)) return Promise.resolve(false);
+    stateLoading = true;
     return api('/state', 'GET').then(function (res) {
       state = res.data || res;
       renderAll();
+      formDirty = false;
+      return true;
     }).catch(function (e) {
       showToast('加载状态失败: ' + e.message, true);
-    });
+      return false;
+    }).finally(function () { stateLoading = false; });
   }
+
+  function markFormDirty(ev) {
+    var target = ev && ev.target;
+    if (!target) return;
+    if ((target.closest && target.closest('#form')) ||
+        (target.id && target.id.indexOf('f_') === 0) ||
+        (target.name && target.name.indexOf('msr_') === 0)) formDirty = true;
+  }
+  document.addEventListener('input', markFormDirty);
+  document.addEventListener('change', markFormDirty);
 
   document.addEventListener('click', function () {
     document.querySelectorAll('.ms.open').forEach(function (o) { o.classList.remove('open'); });
@@ -698,11 +745,14 @@ tbody tr:hover td { background: var(--hover); }
   var tabHis = document.getElementById('tab-history');
   if (tabCfg) tabCfg.addEventListener('click', function () { setActiveTab('config'); });
   if (tabHis) tabHis.addEventListener('click', function () { setActiveTab('history'); });
-  if (location.hash === '#history') setActiveTab('history');
+  window.addEventListener('hashchange', function () {
+    setActiveTab(String(location.hash || '').toLowerCase() === '#history' ? 'history' : 'config');
+  });
+  if (String(location.hash || '').toLowerCase() === '#history') setActiveTab('history');
 
-  document.getElementById('btn-refresh').addEventListener('click', function () { load(); });
+  document.getElementById('btn-refresh').addEventListener('click', function () { load(true); });
   var btnRefreshHistory = document.getElementById('btn-refresh-history');
-  if (btnRefreshHistory) btnRefreshHistory.addEventListener('click', function () { load(); });
+  if (btnRefreshHistory) btnRefreshHistory.addEventListener('click', function () { load(true); });
 
   document.getElementById('btn-recheck').addEventListener('click', function () {
     var btn = this;
@@ -710,14 +760,17 @@ tbody tr:hover td { background: var(--hover); }
     btn.disabled = true;
     api('/recheck', 'POST', {}, 120000).then(function (r) {
       showToast((r && r.message) || '已检查待校验任务');
-      return load();
+      return load(true);
     }).catch(function (e) {
       showToast('检查失败: ' + e.message, true);
     }).finally(function () { btn.disabled = false; });
   });
 
   document.getElementById('btn-reset').addEventListener('click', function () {
-    load().then(function () { showToast('已还原为已保存配置'); }).catch(function (e) { showToast('还原失败: ' + e.message, true); });
+    load(true).then(function (ok) {
+      if (ok) showToast('已还原为已保存配置');
+      else showToast('还原失败: 状态加载失败', true);
+    });
   });
 
   document.getElementById('btn-save').addEventListener('click', function () {
@@ -725,7 +778,7 @@ tbody tr:hover td { background: var(--hover); }
     btn.disabled = true; btn.textContent = '保存中…';
     api('/config', 'POST', collectConfig(), 60000).then(function () {
       showToast('配置已保存');
-      return load();
+      return load(true);
     }).catch(function (e) {
       showToast('保存失败: ' + e.message, true);
     }).finally(function () {
@@ -739,31 +792,52 @@ tbody tr:hover td { background: var(--hover); }
     api('/run', 'POST', {}, 600000).then(function (r) {
       var msg = (r && r.message) || (r && r.data && r.data.message) || '执行完成';
       showToast(msg);
-      return load();
+      return load(true);
     }).catch(function (e) {
       showToast('执行失败: ' + e.message, true);
-      return load();
+      return load(true);
     }).finally(function () {
       btn.disabled = false; btn.textContent = '立即执行';
     });
   });
 
   document.getElementById('btn-clear').addEventListener('click', function () {
-    if (!window.confirm('确定清空全部运行记录？\n仅清空历史展示记录，不影响辅种缓存、待校验任务与配置。')) return;
     var btn = this;
     if (btn.disabled) return;
-    btn.disabled = true;
-    api('/clear', 'POST', {}, 60000).then(function () {
-      showToast('已清空记录');
-      return load();
-    }).catch(function (e) { showToast('清空失败: ' + e.message, true); })
-      .finally(function () { btn.disabled = false; });
+    askConfirm('清空运行记录', '确定清空全部运行记录？\n仅清空历史展示记录，不影响辅种缓存、待校验任务与配置。', function () {
+      btn.disabled = true;
+      api('/clear', 'POST', {}, 60000).then(function () {
+        showToast('已清空记录');
+        return load(true);
+      }).catch(function (e) { showToast('清空失败: ' + e.message, true); })
+        .finally(function () { btn.disabled = false; });
+    });
+  });
+
+  document.getElementById('confirm-cancel').addEventListener('click', closeConfirm);
+  document.getElementById('confirm-ok').addEventListener('click', function () {
+    var cb = confirmAction;
+    closeConfirm();
+    if (cb) cb();
+  });
+  document.getElementById('confirm-overlay').addEventListener('click', function (ev) {
+    if (ev.target === this) closeConfirm();
+  });
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Escape') closeConfirm();
   });
 
   window.addEventListener('resize', function () { setTimeout(notifyResize, 60); });
   window.addEventListener('pageshow', function () { setTimeout(notifyResize, 30); });
   window.addEventListener('focus', function () { setTimeout(notifyResize, 30); });
   document.addEventListener('visibilitychange', function () { if (!document.hidden) setTimeout(notifyResize, 30); });
+  // 低频刷新状态/历史；未保存草稿期间暂停，避免轮询覆盖用户输入。
+  setInterval(function () {
+    if (document.hidden || formDirty || stateLoading) return;
+    if (document.querySelector('#btn-run:disabled,#btn-recheck:disabled,#btn-clear:disabled,#btn-save:disabled')) return;
+    if (document.querySelector('.ms.open')) return;
+    load(false);
+  }, 30000);
   // 兜底对账：宿主漏收 resize 消息或 SPA 重挂载把 iframe 高度打回初始值时自动纠正。
   setInterval(function () { if (!document.hidden) notifyResize(); }, 1000);
   if (typeof ResizeObserver === 'function') {
@@ -781,7 +855,7 @@ tbody tr:hover td { background: var(--hover); }
     }
   }
   handshake(0);
-  load();
+  load(true);
 })();
 </script>
 </body>

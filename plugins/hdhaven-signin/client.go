@@ -128,7 +128,10 @@ func buildFetchHeaders(server, cookie string) map[string]string {
 
 // netRequest 通过宿主 net/fetch 代发栖影接口请求（可选走宿主全局代理）。
 func (p *Plugin) netRequest(ctx context.Context, cfg Config, method, path, body string) (int, string, *apiError) {
-	if p.host == nil {
+	p.mu.RLock()
+	host := p.host
+	p.mu.RUnlock()
+	if host == nil {
 		return 0, "", newAPIError(errKindNetwork, 0, "宿主能力不可用：无法发起网络请求")
 	}
 	server, err := normalizeServer(cfg.Server)
@@ -147,7 +150,7 @@ func (p *Plugin) netRequest(ctx context.Context, cfg Config, method, path, body 
 		UseProxy:       cfg.UseProxy,
 		TimeoutSeconds: fetchTimeoutSecond,
 	}
-	resp, ferr := p.host.NetFetch(ctx, req)
+	resp, ferr := host.NetFetch(ctx, req)
 	if ferr != nil {
 		msg := "请求栖影失败: " + ferr.Error()
 		if !cfg.UseProxy {
@@ -171,10 +174,11 @@ func classifyHTTPError(status int, body, action string) *apiError {
 		return newAPIError(errKindRateLimited, status, "栖影请求过于频繁（429 限流），请稍后再试")
 	}
 	if status == 403 {
+		upperBody := strings.ToUpper(body)
 		switch {
-		case strings.Contains(body, "BROWSER_REQUIRED"):
+		case strings.Contains(upperBody, "BROWSER_REQUIRED"):
 			return newAPIError(errKindBrowserRequired, status, "栖影接口要求浏览器环境（BROWSER_REQUIRED）：请确认插件已通过宿主访问，或到站点个人中心 OPENAPI 授权页面查看接入方式")
-		case strings.Contains(body, "SESSION_VERIFY_REQUIRED"):
+		case strings.Contains(upperBody, "SESSION_VERIFY_REQUIRED"):
 			return newAPIError(errKindSessionVerify, status, "栖影要求重新验证当前网络环境（SESSION_VERIFY_REQUIRED）：请在与宿主相同出口下用浏览器打开 https://hdhaven.com/verify-session 完成验证后，重新复制 Cookie 到配置")
 		case isHTMLBody(body):
 			return newAPIError(errKindCloudflare, status, "请求被 Cloudflare 安全校验拦截：请检查宿主全局代理设置，或在插件配置中开启「使用宿主系统代理」")
@@ -211,6 +215,18 @@ func jsonMessage(body string) string {
 	for _, k := range []string{"message", "msg", "error"} {
 		if v, ok := obj[k].(string); ok && strings.TrimSpace(v) != "" {
 			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func mapMessage(m map[string]any) string {
+	if m == nil {
+		return ""
+	}
+	for _, k := range []string{"message", "msg", "error"} {
+		if v := anyToString(m[k]); v != "" {
+			return v
 		}
 	}
 	return ""
@@ -300,6 +316,10 @@ func (p *Plugin) getAccount(ctx context.Context, cfg Config) (AccountInfo, *apiE
 	}
 	payload := root
 	if inner, ok := root["data"].(map[string]any); ok {
+		if sv, exists := inner["success"]; exists && !anyToBool(sv) {
+			msg := firstNonEmpty(mapMessage(inner), jsonMessage(body), "获取账号信息失败")
+			return AccountInfo{}, newAPIError(errKindAccountFailed, status, "获取账号信息失败："+msg)
+		}
 		payload = inner
 	}
 	acc := AccountInfo{
@@ -409,6 +429,18 @@ func (p *Plugin) checkin(ctx context.Context, cfg Config, mode string) (checkinR
 	inner := root
 	if d, ok := root["data"].(map[string]any); ok {
 		inner = d
+	}
+	// Some deployments wrap the business envelope inside data. Handle its
+	// explicit failure before interpreting absent result fields as success.
+	if successVal, ok := inner["success"]; ok && !anyToBool(successVal) {
+		msg := firstNonEmpty(mapMessage(inner), jsonMessage(body), label+"失败")
+		if looksAlreadyCheckedIn(msg) {
+			return checkinResult{
+				Success: true, Already: true, Status: "今日已签到",
+				Message: "今日已" + label + "，无需重复签到", Mode: mode,
+			}, nil
+		}
+		return checkinResult{}, newAPIError(errKindCheckinFailed, status, msg)
 	}
 
 	gain, hasGain := pickInt(inner, "earned", "reward", "points_change", "gain")

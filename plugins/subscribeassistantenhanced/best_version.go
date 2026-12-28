@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"regexp"
@@ -520,22 +521,59 @@ func (p *Plugin) capturePriorityBaseline(ctx context.Context, sub *SubscribeReco
 	})
 }
 
+var (
+	errMultiVersionRollbackMissingVersionID = errors.New("多版本订阅缺少版本标识(version_id)，已跳过宿主受控洗版回滚以避免误清其它版本优先级/达标标记")
+	errVersionedMutationUnsupported         = errors.New("当前宿主桥接不支持 version_id 透传，已跳过多版本订阅的宿主受控洗版动作")
+)
+
+// hostMutateBestVersionWithVersion 调用宿主受控洗版动作，并在多版本订阅上透传目标版本 ID。
+// 宿主对空 version_id 的 rollback 会清除全部启用版本的优先级与显式达标标记，因此多版本订阅
+// 缺少 version_id 时保守跳过（绝不落入无版本语义）；单版本订阅不透传历史版本标识，避免宿主以
+// “该订阅未配置多版本规则”拒绝请求。
+func (p *Plugin) hostMutateBestVersionWithVersion(ctx context.Context, sub *SubscribeRecord, action string, episodes []int, archiveIfComplete bool, versionID string) (bool, error) {
+	mut, ok := p.api.(hostSubscribeMutationAPI)
+	if !ok {
+		return false, nil
+	}
+	vid := ""
+	if p.isLikelyMultiVersionSubscribe(sub) {
+		vid = strings.TrimSpace(versionID)
+		if vid == "" && action == "rollback" {
+			return false, errMultiVersionRollbackMissingVersionID
+		}
+	}
+	if vm, ok := p.api.(hostSubscribeVersionedMutationAPI); ok {
+		return vm.HostMutateBestVersionVersioned(ctx, sub.ID, action, episodes, vid, archiveIfComplete)
+	}
+	if vid != "" {
+		// 旧桥接无法透传 version_id，多版本受控动作不能安全降级为无版本调用。
+		return false, errVersionedMutationUnsupported
+	}
+	return mut.HostMutateBestVersion(ctx, sub.ID, action, episodes, archiveIfComplete)
+}
+
 // applyHostBestVersionRollback 调用宿主受控洗版回滚（清除指定集优先级并解除顶档状态）。
 // Neo v1.0.15 起 episode_priority/current_priority 属于受保护运行态字段，插件无法直接写回，
 // 删种/基线缺失时必须通过该受控动作释放优先级，避免订阅永久卡在顶档无法重新洗版。
-func (p *Plugin) applyHostBestVersionRollback(ctx context.Context, sub *SubscribeRecord, episodes []int, reason string) bool {
+// versionID 仅在多版本订阅上透传，用于把回滚精确限定到该版本。
+func (p *Plugin) applyHostBestVersionRollback(ctx context.Context, sub *SubscribeRecord, episodes []int, reason string, versionID ...string) bool {
 	if sub == nil || sub.ID <= 0 {
 		return false
 	}
-	mut, ok := p.api.(hostSubscribeMutationAPI)
-	if !ok {
+	vid := ""
+	if len(versionID) > 0 {
+		vid = strings.TrimSpace(versionID[0])
+	}
+	applied, err := p.hostMutateBestVersionWithVersion(ctx, sub, "rollback", episodes, false, vid)
+	if err != nil {
+		action := "洗版优先级回滚失败"
+		if errors.Is(err, errMultiVersionRollbackMissingVersionID) || errors.Is(err, errVersionedMutationUnsupported) {
+			action = "洗版优先级回滚跳过"
+		}
+		p.recordAudit(ctx, "订阅洗版", formatSubscribe(sub), action, err.Error())
 		return false
 	}
-	applied, err := mut.HostMutateBestVersion(ctx, sub.ID, "rollback", episodes, false)
-	if err != nil || !applied {
-		if err != nil {
-			p.recordAudit(ctx, "订阅洗版", formatSubscribe(sub), "洗版优先级回滚失败", err.Error())
-		}
+	if !applied {
 		return false
 	}
 	p.recordAudit(ctx, "订阅洗版", formatSubscribe(sub), "洗版优先级回滚", "宿主受控回滚（"+nonEmptyOr(reason, "运行态字段受限")+"）")
@@ -577,13 +615,14 @@ func (p *Plugin) clearPriorityBaselineForTask(ctx context.Context, subID int64, 
 	})
 }
 
-func (p *Plugin) rollbackBestVersionPriority(ctx context.Context, sub *SubscribeRecord, enclosure string) {
-	p.rollbackBestVersionPriorityWithEpisodes(ctx, sub, enclosure, nil)
+func (p *Plugin) rollbackBestVersionPriority(ctx context.Context, sub *SubscribeRecord, enclosure string, versionID ...string) {
+	p.rollbackBestVersionPriorityWithEpisodes(ctx, sub, enclosure, nil, versionID...)
 }
 
 // rollbackBestVersionPriorityWithEpisodes 同 rollbackBestVersionPriority，但允许调用方传入本次受影响集号；
 // 分集洗版在无优先级基线/VIP 字段受限时仅回滚已知集，绝不把空集传给宿主（宿主空集语义=清空整部优先级）。
-func (p *Plugin) rollbackBestVersionPriorityWithEpisodes(ctx context.Context, sub *SubscribeRecord, enclosure string, knownEpisodes []int) {
+// versionID 可选：多版本订阅用于把宿主受控回滚限定到目标版本；缺失时保守跳过。
+func (p *Plugin) rollbackBestVersionPriorityWithEpisodes(ctx context.Context, sub *SubscribeRecord, enclosure string, knownEpisodes []int, versionID ...string) {
 	if sub == nil || sub.ID <= 0 || !sub.BestVersion {
 		return
 	}
@@ -612,7 +651,7 @@ func (p *Plugin) rollbackBestVersionPriorityWithEpisodes(ctx context.Context, su
 		} else {
 			eps = nil
 		}
-		return p.applyHostBestVersionRollback(ctx, sub, eps, reason)
+		return p.applyHostBestVersionRollback(ctx, sub, eps, reason, versionID...)
 	}
 	if base == nil {
 		// v1.0.15 受控 SubscribeItem 不再下发优先级数值，基线通常缺失；直接走宿主受控回滚释放目标集优先级。

@@ -9,6 +9,8 @@ func TestNormalizeType(t *testing.T) {
 		" qbittorrent": "qbittorrent",
 		"tr":           "transmission",
 		"Transmission": "transmission",
+		"rt":           "rtorrent",
+		"rTorrent":     "rtorrent",
 		"":             "",
 		"deluge":       "",
 	}
@@ -22,6 +24,9 @@ func TestNormalizeType(t *testing.T) {
 	}
 	if !IsTransmission("TR") || IsTransmission("qbittorrent") {
 		t.Error("IsTransmission mismatch")
+	}
+	if !IsRTorrent("RT") || IsRTorrent("transmission") {
+		t.Error("IsRTorrent mismatch")
 	}
 }
 

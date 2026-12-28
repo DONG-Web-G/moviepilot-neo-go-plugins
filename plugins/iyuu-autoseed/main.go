@@ -31,8 +31,7 @@ import (
 )
 
 const (
-	pluginVersion = "1.0.30"
-	iyuuBaseURL   = "https://2025.iyuu.cn"
+	pluginVersion = "1.0.34"
 	iyuuVersion   = "8.2.0"
 	kvHistoryKey  = "history"
 	kvLastRunKey  = "last_run_stats"
@@ -51,6 +50,8 @@ const (
 	// maxTorrentBytes 单个 .torrent 允许的最大体积（与宿主 /downloaders/add 的 10 MiB 上限一致）。
 	maxTorrentBytes = 10 << 20
 )
+
+var iyuuBaseURL = "https://2025.iyuu.cn"
 
 type Config struct {
 	Enabled         bool   `json:"enabled"`
@@ -185,6 +186,71 @@ func (p *Plugin) hostFeature(name string) bool {
 	return p.hostFeatures[strings.ToLower(strings.TrimSpace(name))]
 }
 
+// hostCallDeadline 仅在调用方 ctx 未设置 Deadline 时补充兜底超时：SDK 常规 RPC 默认 35s，
+// 会截断宿主允许 60s 的 FetchSiteTorrent，也可能短于多下载器串行快照耗时；cron 的 10min
+// 等显式上下文预算保持不变。
+func hostCallDeadline(ctx context.Context, fallback time.Duration) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, fallback)
+}
+
+// isValidCronExpr 校验 5 段标准 cron（分 时 日 月 周），范围/步长语义与宿主 internal/pluginhost/cron.go
+// 的 parseCronExpr 保持一致，避免保存宿主无法解析的表达式后调度被静默跳过。
+func isValidCronExpr(expr string) bool {
+	fields := strings.Fields(strings.TrimSpace(expr))
+	if len(fields) != 5 {
+		return false
+	}
+	limits := [5][2]int{{0, 59}, {0, 23}, {1, 31}, {1, 12}, {0, 7}}
+	for i, raw := range fields {
+		if !validCronField(raw, limits[i][0], limits[i][1]) {
+			return false
+		}
+	}
+	return true
+}
+
+func validCronField(raw string, minVal, maxVal int) bool {
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			return false
+		}
+		rangePart := part
+		if idx := strings.IndexByte(part, '/'); idx >= 0 {
+			if idx == 0 || idx == len(part)-1 {
+				return false
+			}
+			rangePart = part[:idx]
+			st, err := strconv.Atoi(part[idx+1:])
+			if err != nil || st <= 0 {
+				return false
+			}
+		}
+		if rangePart == "*" {
+			continue
+		}
+		if idx := strings.IndexByte(rangePart, '-'); idx >= 0 {
+			a, err1 := strconv.Atoi(rangePart[:idx])
+			b, err2 := strconv.Atoi(rangePart[idx+1:])
+			if err1 != nil || err2 != nil || a < minVal || b > maxVal || a > b {
+				return false
+			}
+			continue
+		}
+		v, err := strconv.Atoi(rangePart)
+		if err != nil || v < minVal || v > maxVal {
+			return false
+		}
+	}
+	return true
+}
+
 func (p *Plugin) Manifest() pluginsdk.Manifest {
 	if exeDir := strings.TrimSpace(os.Getenv(pluginsdk.EnvPluginDir)); exeDir != "" {
 		if m, err := pluginsdk.LoadManifestFile(filepath.Join(exeDir, "manifest.yaml")); err == nil && m != nil {
@@ -253,7 +319,9 @@ func (p *Plugin) applyConfigMap(m map[string]any) {
 	def := NewPlugin().cfg
 	p.cfg.Enabled = webui.AsBool(m, "enabled", p.cfg.Enabled)
 	p.cfg.Notify = webui.AsBool(m, "notify", p.cfg.Notify)
-	p.cfg.Cron = configTextIfPresent(m, "cron", p.cfg.Cron)
+	if v := configTextIfPresent(m, "cron", p.cfg.Cron); v == "" || isValidCronExpr(v) {
+		p.cfg.Cron = v
+	}
 	p.cfg.Token = configTextIfPresent(m, "token", p.cfg.Token)
 	p.cfg.SkipVerify = webui.AsBool(m, "skipverify", p.cfg.SkipVerify)
 	p.cfg.AutoStart = webui.AsBool(m, "auto_start", p.cfg.AutoStart)
@@ -573,6 +641,11 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	p.cfgMu.Lock()
 	defer p.cfgMu.Unlock()
+	if _, ok := body["cron"]; ok {
+		if s := strings.TrimSpace(webui.AsString(body, "cron", "")); s != "" && !isValidCronExpr(s) {
+			return fmt.Errorf("执行周期格式无效：%q（需要 5 段标准 cron，分 0-59、时 0-23、日 1-31、月 1-12、周 0-7）", s)
+		}
+	}
 
 	p.mu.Lock()
 	oldCfg := p.cfg
@@ -746,7 +819,10 @@ func (p *Plugin) buildPanelState(ctx context.Context) webui.PanelState {
 	var dlOptions []webui.SelectOption
 	var siteOptions []webui.SelectOption
 	if host != nil {
-		if snaps, derr := host.ListDownloaders(ctx); derr == nil {
+		dlCtx, dlCancel := hostCallDeadline(ctx, 45*time.Second)
+		snaps, derr := host.ListDownloaders(dlCtx)
+		dlCancel()
+		if derr == nil {
 			for _, s := range snaps {
 				name := strings.TrimSpace(s.Name)
 				if name == "" {
@@ -760,7 +836,10 @@ func (p *Plugin) buildPanelState(ctx context.Context) webui.PanelState {
 			}
 			sort.Slice(dlOptions, func(i, j int) bool { return dlOptions[i].Value < dlOptions[j].Value })
 		}
-		if sites, serr := host.ListSites(ctx); serr == nil {
+		siteCtx, siteCancel := hostCallDeadline(ctx, 30*time.Second)
+		sites, serr := host.ListSites(siteCtx)
+		siteCancel()
+		if serr == nil {
 			for _, s := range sites {
 				if !s.Enabled {
 					continue
@@ -937,6 +1016,26 @@ func (s *iyuuSite) parseHTTPS() (bool, bool) {
 }
 
 func iyuuReq(ctx context.Context, cli *http.Client, token, method, path string, body any, out any) error {
+	// IYUU rejects stale request timestamps with a business error even when the
+	// HTTP status is 200.  V3 refreshes timestamp-bearing requests and retries
+	// once; keep the retry bounded and only mutate a private request copy.
+	var requestBody any = body
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			if m, ok := requestBody.(map[string]any); ok {
+				requestBody = cloneAnyMap(m)
+				requestBody.(map[string]any)["timestamp"] = time.Now().Unix()
+			}
+		}
+		err := iyuuReqOnce(ctx, cli, token, method, path, requestBody, out)
+		if err == nil || !isIYUUExpiredTimestampError(err) || attempt == 1 {
+			return err
+		}
+	}
+	return nil
+}
+
+func iyuuReqOnce(ctx context.Context, cli *http.Client, token, method, path string, body any, out any) error {
 	var rdr io.Reader
 	if body != nil {
 		raw, merr := json.Marshal(body)
@@ -986,6 +1085,22 @@ func iyuuReq(ctx context.Context, cli *http.Client, token, method, path string, 
 		return json.Unmarshal(env.Data, out)
 	}
 	return nil
+}
+
+func cloneAnyMap(in map[string]any) map[string]any {
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func isIYUUExpiredTimestampError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "时间戳") || strings.Contains(s, "timestamp") || strings.Contains(s, "timestamp expired")
 }
 
 var (
@@ -1039,8 +1154,26 @@ func (t *targetDownloader) displayName() string {
 	return "downloader"
 }
 
-// addTorrent 返回 (added, already, err)。
-func (t *targetDownloader) addTorrent(ctx context.Context, opts downloader.AddOptions) (bool, bool, error) {
+// validTorrentHash 校验下载器回执的 info_hash（40 位 SHA-1 或 64 位 SHA-256）。
+func validTorrentHash(raw string) bool {
+	h := strings.ToLower(strings.TrimSpace(raw))
+	if len(h) != 40 && len(h) != 64 {
+		return false
+	}
+	for i := 0; i < len(h); i++ {
+		c := h[i]
+		if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// addTorrent 返回 (added, already, targetHash, err)。
+// targetHash 为宿主 AddTorrent 回执中的目标下载器实际索引 hash；BEP-52 Hybrid/v2 等场景下
+// 可能与候选 info_hash 不同，调用方必须优先用它做目标侧对账、校验与开始操作。
+func (t *targetDownloader) addTorrent(ctx context.Context, opts downloader.AddOptions) (bool, bool, string, error) {
 	resp, err := t.host.AddTorrent(ctx, pluginsdk.AddTorrentRequest{
 		Downloader:    t.Name,
 		TorrentBase64: base64.StdEncoding.EncodeToString(opts.TorrentBytes),
@@ -1052,22 +1185,26 @@ func (t *targetDownloader) addTorrent(ctx context.Context, opts downloader.AddOp
 		SkipChecking:  opts.SkipChecking,
 	})
 	if err != nil {
-		return false, false, err
+		return false, false, "", err
 	}
 	if resp == nil {
-		return false, false, errors.New("宿主未返回添加结果")
+		return false, false, "", errors.New("宿主未返回添加结果")
+	}
+	targetHash := ""
+	if h := strings.ToLower(strings.TrimSpace(resp.Hash)); validTorrentHash(h) {
+		targetHash = h
 	}
 	if resp.AlreadyExists {
-		return false, true, nil
+		return false, true, targetHash, nil
 	}
 	if !resp.Success {
 		msg := strings.TrimSpace(resp.Message)
 		if msg == "" {
 			msg = "宿主返回添加失败"
 		}
-		return false, false, errors.New(msg)
+		return false, false, "", errors.New(msg)
 	}
-	return true, false, nil
+	return true, false, targetHash, nil
 }
 
 // maxControlBatchHashes 与宿主桥 host_bridge.go 的 MaxDownloaderControlHashes=200 保持一致：
@@ -1133,6 +1270,36 @@ func (t *targetDownloader) control(ctx context.Context, action string, hashes []
 		return errors.New(strings.Join(errs, "; "))
 	}
 	return nil
+}
+
+// reseedAddedTarget 记录本次新加入的目标下载器与宿主回执的目标实际索引 hash。
+type reseedAddedTarget struct {
+	target *targetDownloader
+	hash   string
+}
+
+// queueReseedRechecks 在未跳过校验时登记待校验队列；qBittorrent 与 rTorrent 需要立即显式触发
+// recheck（Transmission 入种后自动校验），其余驱动交由 checkRecheck 轮询。
+// 必须使用宿主回执的实际目标 hash，避免 BEP-52 Hybrid/v2 的候选 hash 与目标索引 hash 不一致。
+func (p *Plugin) queueReseedRechecks(ctx context.Context, cfg Config, added []reseedAddedTarget, siteName, nameForLog string) {
+	if cfg.SkipVerify {
+		return
+	}
+	for _, item := range added {
+		if item.target == nil {
+			continue
+		}
+		h := strings.ToLower(strings.TrimSpace(item.hash))
+		if h == "" {
+			continue
+		}
+		p.addRecheck(ctx, item.target.displayName(), h)
+		if downloader.IsQBit(item.target.Type) || downloader.IsRTorrent(item.target.Type) {
+			if rerr := item.target.recheck(ctx, []string{h}); rerr != nil {
+				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: siteName, Torrent: nameForLog, InfoHash: h, Status: "校验请求失败: " + truncateForLog(rerr.Error(), 100)})
+			}
+		}
+	}
 }
 
 // hostDownloaderAllowed 判断宿主下载器是否在用户限定的名称列表中（空=全部允许）。
@@ -1323,7 +1490,9 @@ func (p *Plugin) resolveTargets(ctx context.Context, host *pluginsdk.HostClient)
 	if host == nil {
 		return nil, errors.New("宿主桥接不可用，无法读取宿主下载器")
 	}
-	snaps, err := host.ListDownloaders(ctx)
+	listCtx, listCancel := hostCallDeadline(ctx, 90*time.Second)
+	snaps, err := host.ListDownloaders(listCtx)
+	listCancel()
 	if err != nil {
 		return nil, fmt.Errorf("读取宿主下载器失败（需 downloader:read 权限）: %w", err)
 	}
@@ -1388,7 +1557,10 @@ func (p *Plugin) collectDiag(ctx context.Context) (map[string]any, error) {
 		"selected_sites":       splitCSVList(cfg.HostSites),
 	}
 	if host != nil {
-		if sites, serr := host.ListSites(ctx); serr != nil {
+		siteCtx, siteCancel := hostCallDeadline(ctx, 30*time.Second)
+		sites, serr := host.ListSites(siteCtx)
+		siteCancel()
+		if serr != nil {
 			info["sites_error"] = serr.Error()
 		} else {
 			enabled, cookie, apiKey, rss, supportsAPI := 0, 0, 0, 0, 0
@@ -1908,7 +2080,9 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 	var hostSites []pluginsdk.SiteSummary
 	hostSiteErr := ""
 	if host != nil {
-		listed, lerr := host.ListSites(ctx)
+		listCtx, listCancel := hostCallDeadline(ctx, 45*time.Second)
+		listed, lerr := host.ListSites(listCtx)
+		listCancel()
 		if lerr != nil {
 			hostSiteErr = lerr.Error()
 		} else {
@@ -1924,31 +2098,13 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 		p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: "宿主站点", Torrent: "-", InfoHash: "", Status: msg})
 		return "", errors.New(msg)
 	}
-	// 宿主站点访问频率流控：读取宿主站点配置的 limit_interval/limit_count/limit_seconds
-	// 并在插件侧对每次真正外发到宿主的站点请求前置限流（即使宿主插件桥当前未执行限流）。
-	hostRateRules := map[int64]siteHostRateRule{}
-	for _, hs := range hostSites {
-		if (hs.LimitInterval > 0 && hs.LimitCount > 0) || hs.LimitSeconds > 0 {
-			hostRateRules[hs.ID] = siteHostRateRule{Interval: hs.LimitInterval, Count: hs.LimitCount, Seconds: hs.LimitSeconds}
-		}
-	}
-	var hostRateLimiter *siteHostRateLimiter
-	if host != nil && len(hostRateRules) > 0 {
-		saved := map[int64][]int64{}
-		if found, kerr := host.KVGet(ctx, kvHostRateKey, &saved); kerr == nil && found && saved != nil {
-			// 使用已持久化的窗口记录，避免跨轮/重启突破窗口次数
-		}
-		hostRateLimiter = newSiteHostRateLimiter(hostRateRules, saved, time.Now().Unix())
-		hostRateLimiter.setSaveFn(func(saveCtx context.Context, snap map[int64][]int64) {
-			_ = host.KVSet(saveCtx, kvHostRateKey, snap)
-		})
-		p.mu.Lock()
-		p.hostRate = hostRateLimiter
-		p.mu.Unlock()
-		defer func() { hostRateLimiter.save(context.WithoutCancel(ctx)) }()
-	}
+	// Neo v1.0.15 的 SiteSummary 仅返回站点脱敏能力与凭据状态，不暴露站点访问
+	// 频率配置字段（limit_interval/limit_count/limit_seconds）。因此这里不再从
+	// SiteSummary 读取不存在的字段；插件自有 site_rate_limit 规则仍在下方生效，
+	// 宿主 SiteFetch/SiteFetchTorrent 本身继续负责宿主侧安全策略与请求限制。
 
-	// Query in batches of 200（与 V3 chunk_size 一致）
+	// Query in batches of 50（对齐上游 V3.2.37：降低高峰期 IYUU 读超时风险）。
+	// 宿主下载器 ControlTorrents 仍使用独立的 200 条硬上限；这里是 IYUU API 批次。
 	addedCnt := 0
 	matchedCnt := 0 // V3 realtotal：通过站点/凭证校验后进入下载的候选数
 	totalCnt := 0   // V3 total：进入下载尝试阶段的候选数（过滤掉已存在/已缓存后）
@@ -1996,7 +2152,7 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 			_ = host.KVSet(context.WithoutCancel(ctx), kvRateKey, rateTimes)
 		}()
 	}
-	const batchSize = 200
+	const batchSize = 50
 
 	// 对齐 V3：sid_sha1 过期（站点哈希值 require）时重新上报站点并重试一次。
 	refreshSidSHA1 := func() error {
@@ -2102,6 +2258,11 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 				ck := ""
 				if ccPayload != nil {
 					ck = cookiecloud.ExtractDomainCookieString(ccPayload, dom)
+				}
+				// CookieCloud cookie 只允许发送到 IYUU 站点域名及其子域，禁止
+				// IYUU 返回的绝对 CDN/镜像下载链接意外携带站点 Cookie。
+				if !urlHostMatchesDomain(siteBaseURL(site), dom) {
+					ck = ""
 				}
 				var hs *hostSiteInfo
 				if len(hostSites) > 0 {
@@ -2245,13 +2406,17 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 				if dlURL != "" {
 					dlURL = applyHTTPSParam(dlURL)
 				}
+				candidateCookie := ck
+				if candidateCookie != "" && !urlHostMatchesDomain(dlURL, dom) {
+					candidateCookie = ""
+				}
 
-				tBytes, lastStatus, derr := p.downloadTorrentForCandidate(ctx, cli, host, hs, dlURL, tid, specialBuilt, ck, pk, nh, specialKind)
+				tBytes, lastStatus, derr := p.downloadTorrentForCandidate(ctx, cli, host, hs, dlURL, tid, specialBuilt, candidateCookie, pk, nh, specialKind)
 				if (derr != nil || len(tBytes) == 0) && specialKind == "mteam" && hostMTeamCapable && strings.TrimSpace(site.APIKey) != "" {
 					// 宿主 M-Team 换票取种失败时，若插件侧配置了 API Key，回退本地直连 API 换票再取种（校验 info_hash）。
 					if werr := p.waitHostSiteRate(ctx, hs); werr == nil {
 						if fbURL, fbErr := mteamDirectURL(ctx, cli, site, siteBaseURL(site), tid); fbErr == nil {
-							if fbBytes, code, ferr := fetchTorrentDirect(ctx, cli, applyHTTPSParam(fbURL), ck); ferr == nil && len(fbBytes) > 0 && len(fbBytes) <= maxTorrentBytes {
+							if fbBytes, code, ferr := fetchTorrentDirect(ctx, cli, applyHTTPSParam(fbURL), candidateCookie); ferr == nil && len(fbBytes) > 0 && len(fbBytes) <= maxTorrentBytes {
 								if got, ok := torrentInfoHash(fbBytes); ok && strings.EqualFold(got, nh) {
 									tBytes, derr = fbBytes, nil
 									if code != 0 {
@@ -2318,7 +2483,7 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 					if len(addTargets) == 0 {
 						addTargets = []*targetDownloader{owner}
 					}
-					addedTargets := make([]*targetDownloader, 0, len(addTargets))
+					addedTargets := make([]reseedAddedTarget, 0, len(addTargets))
 					alreadyAll := true
 					attempted := false
 					ctxCanceled := false
@@ -2332,7 +2497,7 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 						if cfg.CategoryReuse && downloader.IsQBit(tgt.Type) && strings.TrimSpace(srcTRef.Category) != "" {
 							categoryTgt = strings.TrimSpace(srcTRef.Category)
 						}
-						added, already, aerr := tgt.addTorrent(ctx, downloader.AddOptions{
+						added, already, targetHash, aerr := tgt.addTorrent(ctx, downloader.AddOptions{
 							TorrentBytes: tBytes,
 							FileName:     torrentFileName(site.Site, tid),
 							SavePath:     savePath,
@@ -2353,7 +2518,10 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 						attempted = true
 						if added {
 							alreadyAll = false
-							addedTargets = append(addedTargets, tgt)
+							if targetHash == "" {
+								targetHash = nh
+							}
+							addedTargets = append(addedTargets, reseedAddedTarget{target: tgt, hash: targetHash})
 						} else if already {
 							// 目标下载器已存在该 hash
 						} else {
@@ -2402,16 +2570,7 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 					}
 					// V3：_skipverify=true 时故意不自动开始（由用户二次确认）；
 					// _skipverify=false 时追加校验任务，qB 立即 recheck，由 check_recheck 完成后开始做种。
-					if !cfg.SkipVerify {
-						for _, tgt := range addedTargets {
-							p.addRecheck(ctx, tgt.displayName(), nh)
-							if downloader.IsQBit(tgt.Type) {
-								if rerr := tgt.recheck(ctx, []string{nh}); rerr != nil {
-									p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: nameForLog, InfoHash: nh, Status: "校验请求失败: " + truncateForLog(rerr.Error(), 100)})
-								}
-							}
-						}
-					}
+					p.queueReseedRechecks(ctx, cfg, addedTargets, site.Nickname, nameForLog)
 					if lastErr != nil {
 						p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: site.Nickname, Torrent: nameForLog, InfoHash: nh, Status: "部分下载器添加失败: " + truncateForLog(lastErr.Error(), 100)})
 					}
@@ -2560,11 +2719,6 @@ type hostSiteInfo struct {
 	SupportsAPI bool
 	HasCookie   bool
 	HasAPIKey   bool
-	// 宿主站点「访问频率流控」配置（若无则为 0）：limit_interval 秒内最多 limit_count 次，
-	// 且相邻两次请求至少间隔 limit_seconds 秒。插件在宿主管流缺失时按同一窗口做前置限流。
-	LimitInterval int
-	LimitCount    int
-	LimitSeconds  int
 }
 type siteHostRateRule struct {
 	Interval int // 窗口秒数
@@ -2714,6 +2868,18 @@ func normalizeSiteDomain(raw string) string {
 	return strings.Trim(s, ".")
 }
 
+// urlHostMatchesDomain 判断 URL 的主机是否为指定站点域名或其子域。
+// 仅用于决定是否可以附带站点 Cookie；解析失败、相对 URL 或空域名均拒绝，
+// 避免 IYUU 返回的跨域镜像/CDN 链接获得宿主站点凭据。
+func urlHostMatchesDomain(rawURL, domain string) bool {
+	host := normalizeSiteDomain(rawURL)
+	allowed := normalizeSiteDomain(domain)
+	if host == "" || allowed == "" || strings.Contains(host, "/") {
+		return false
+	}
+	return host == allowed || strings.HasSuffix(host, "."+allowed)
+}
+
 // matchHostSite 按域名把 IYUU 站点匹配到宿主站点：
 // 优先精确匹配或“宿主域名是 IYUU 域名子域”（host 以 "."+hd 结尾），取最长匹配；
 // 两者都没有时才回退到“IYUU 域名是宿主域名子域”，避免把父域误配到更具体的子域站点。
@@ -2738,7 +2904,6 @@ func matchHostSite(domain string, sites []pluginsdk.SiteSummary) *hostSiteInfo {
 			ID: s.ID, Name: s.Name, Domain: s.Domain, Schema: s.Schema,
 			APIURLHost: s.APIURLHost, RSS: s.RSS, SupportsAPI: s.SupportsAPI,
 			HasCookie: s.HasCookie, HasAPIKey: s.HasAPIKey,
-			LimitInterval: s.LimitInterval, LimitCount: s.LimitCount, LimitSeconds: s.LimitSeconds,
 		}
 		switch {
 		case host == hd || strings.HasSuffix(host, "."+hd):
@@ -2841,7 +3006,8 @@ func (p *Plugin) mteamDownloadURL(ctx context.Context, cli *http.Client, host *p
 		if werr := p.waitHostSiteRate(ctx, hs); werr != nil {
 			hostErr = fmt.Errorf("等待宿主站点流控失败: %w", werr)
 		} else {
-			res, err := host.SiteFetch(ctx, pluginsdk.SiteFetchRequest{
+			fetchCtx, fetchCancel := hostCallDeadline(ctx, 45*time.Second)
+			res, err := host.SiteFetch(fetchCtx, pluginsdk.SiteFetchRequest{
 				SiteID:         hs.ID,
 				Method:         http.MethodPost,
 				Target:         pluginsdk.SiteFetchTargetAPI,
@@ -2849,6 +3015,7 @@ func (p *Plugin) mteamDownloadURL(ctx context.Context, cli *http.Client, host *p
 				Headers:        map[string]string{"Accept": "application/json, text/plain, */*"},
 				TimeoutSeconds: 30,
 			})
+			fetchCancel()
 			switch {
 			case err != nil:
 				hostErr = fmt.Errorf("宿主代发 M-Team API 失败: %w", err)
@@ -2920,7 +3087,9 @@ func mteamDirectURL(ctx context.Context, cli *http.Client, site iyuuSite, base, 
 	req.Header.Set("Accept", "application/json, text/plain, */*")
 	req.Header.Set("User-Agent", "Mozilla/5.0")
 	req.Header.Set("x-api-key", strings.TrimSpace(site.APIKey))
-	resp, err := cli.Do(req)
+	apiCli := *cli
+	apiCli.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := apiCli.Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -3085,13 +3254,15 @@ func (p *Plugin) fetchPageHTML(ctx context.Context, cli *http.Client, host *plug
 		if werr := p.waitHostSiteRate(ctx, hs); werr != nil {
 			return nil, werr
 		}
-		res, err := host.SiteFetch(ctx, pluginsdk.SiteFetchRequest{
+		fetchCtx, fetchCancel := hostCallDeadline(ctx, 45*time.Second)
+		res, err := host.SiteFetch(fetchCtx, pluginsdk.SiteFetchRequest{
 			SiteID:         hs.ID,
 			Method:         http.MethodGet,
 			Target:         pluginsdk.SiteFetchTargetWeb,
 			URL:            siteFetchRelativeURL(pageURL),
 			TimeoutSeconds: 30,
 		})
+		fetchCancel()
 		switch {
 		case err != nil:
 			hostErr = err
@@ -3138,7 +3309,9 @@ func fetchPageBytes(ctx context.Context, cli *http.Client, pageURL, cookie strin
 		req.Header.Set("Cookie", cookie)
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0")
-	resp, err := cli.Do(req)
+	pageCli := *cli
+	pageCli.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := pageCli.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -3285,7 +3458,9 @@ func (p *Plugin) downloadTorrentForCandidate(ctx context.Context, cli *http.Clie
 			lastErr = werr
 			return false
 		}
-		res, err := host.FetchSiteTorrent(ctx, req)
+		fetchCtx, fetchCancel := hostCallDeadline(ctx, 75*time.Second)
+		res, err := host.FetchSiteTorrent(fetchCtx, req)
+		fetchCancel()
 		if err != nil {
 			lastErr = fmt.Errorf("宿主代发取种失败: %v", err)
 			return false
@@ -3316,13 +3491,15 @@ func (p *Plugin) downloadTorrentForCandidate(ctx context.Context, cli *http.Clie
 			lastErr = werr
 			return false
 		}
-		res, err := host.SiteFetch(ctx, pluginsdk.SiteFetchRequest{
+		fetchCtx, fetchCancel := hostCallDeadline(ctx, 45*time.Second)
+		res, err := host.SiteFetch(fetchCtx, pluginsdk.SiteFetchRequest{
 			SiteID:         hs.ID,
 			Method:         http.MethodGet,
 			Target:         pluginsdk.SiteFetchTargetWeb,
 			URL:            siteFetchRelativeURL(dlURL),
 			TimeoutSeconds: 30,
 		})
+		fetchCancel()
 		if err != nil {
 			lastErr = fmt.Errorf("宿主代发种子下载失败: %v", err)
 			return false
@@ -3397,7 +3574,9 @@ func fetchTorrentDirect(ctx context.Context, cli *http.Client, dlURL, cookie str
 		tReq.Header.Set("Cookie", cookie)
 	}
 	tReq.Header.Set("User-Agent", "Mozilla/5.0")
-	tResp, terr := cli.Do(tReq)
+	dlCli := *cli
+	dlCli.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
+	tResp, terr := dlCli.Do(tReq)
 	if terr != nil {
 		return nil, 0, terr
 	}
@@ -4008,8 +4187,9 @@ func (p *Plugin) checkRecheck(ctx context.Context) error {
 			ckByTargetHash[ownerTgt][hash] = ck
 			continue
 		}
-		// 暂停且进度为 0 → 补发一次 recheck（对齐 V3：仅 qBittorrent 需要）。
-		if paused && tr.Progress <= 0.0001 && downloader.IsQBit(ownerTgt.Type) && !alreadyRechecked[ck] {
+		// 暂停且进度为 0 → 补发一次 recheck（qBittorrent 与 rTorrent 需要显式触发校验；
+		// Transmission 入种后自动校验，不在此列）。
+		if paused && tr.Progress <= 0.0001 && (downloader.IsQBit(ownerTgt.Type) || downloader.IsRTorrent(ownerTgt.Type)) && !alreadyRechecked[ck] {
 			recheckByTarget[ownerTgt] = append(recheckByTarget[ownerTgt], hash)
 			if ckByTargetHash[ownerTgt] == nil {
 				ckByTargetHash[ownerTgt] = map[string]string{}

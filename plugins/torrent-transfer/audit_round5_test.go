@@ -186,27 +186,32 @@ func TestRound5UIFrontendGuards(t *testing.T) {
 		"if (h > 4096) h = 4096;",
 		"var themeApplied = false;",
 		"if (!themeApplied && n < 6)",
-		"window.confirm('确定清空全部运行记录？",
+		"askConfirm('清空运行记录'",
+		`id="confirm-overlay"`,
 		"if (btn.disabled) return;",
 	} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("TT ui missing %q", want)
 		}
 	}
+	if strings.Contains(html, "window.confirm(") {
+		t.Fatal("host iframe sandbox has no allow-modals; window.confirm() would silently return false")
+	}
 }
 
 func TestRound5AlreadyExistsHonorsDeleteDuplicate(t *testing.T) {
 	host, mock := newTTMockHost(t)
 	h := ttHash(76)
+	dstHash := ttHash(77)
 	srcTorrent := ttSeedState(h, "seeding", 100, true)
 	srcTorrent["save_path"] = "/data"
 	srcTorrent["tags"] = []any{"电影"}
 	mock.snaps = []pluginsdk.DownloaderSnapshot{
 		{Name: "src", Type: "qbittorrent", Torrents: []map[string]any{srcTorrent}},
-		{Name: "dst", Type: "qbittorrent"},
+		{Name: "dst", Type: "qbittorrent", Torrents: []map[string]any{ttSeedState(dstHash, "seeding", 100, true)}},
 	}
 	mock.onTransfer = func(m *ttMockHost, req pluginsdk.TransferTorrentRequest) (int, any) {
-		return 200, pluginsdk.TransferTorrentResponse{Success: true, AlreadyExists: true}
+		return 200, pluginsdk.TransferTorrentResponse{Success: true, AlreadyExists: true, Hash: dstHash, SourceHash: h}
 	}
 	p := NewPlugin()
 	p.host = host

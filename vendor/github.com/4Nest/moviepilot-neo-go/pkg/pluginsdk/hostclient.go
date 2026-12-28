@@ -3,6 +3,7 @@ package pluginsdk
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,20 +15,102 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
 // ErrForbidden 表示宿主拒绝了未声明或未获用户授权的能力调用。
 var ErrForbidden = errors.New("宿主拒绝访问：插件未声明所需权限、尚未获用户授权或令牌无效")
 
+// ErrPolicyBlocked 表示请求因宿主安全策略（如 SSRF 防护、同域校验或目标地址限制）被拒绝，而非插件权限或令牌问题。
+var ErrPolicyBlocked = errors.New("宿主安全策略拒绝访问")
+
+// hostPolicyBlockedError 在展示清晰安全策略拒绝文案的同时，兼容 errors.Is(..., ErrPolicyBlocked) 与 errors.Is(..., ErrForbidden)。
+type hostPolicyBlockedError struct {
+	detail string
+}
+
+func (e *hostPolicyBlockedError) Error() string {
+	if e.detail != "" {
+		return fmt.Sprintf("%s: %s", ErrPolicyBlocked.Error(), e.detail)
+	}
+	return ErrPolicyBlocked.Error()
+}
+
+func (e *hostPolicyBlockedError) Unwrap() []error {
+	return []error{ErrPolicyBlocked, ErrForbidden}
+}
+
+func formatHostForbiddenError(resp *http.Response, rawResp []byte) error {
+	detail := strings.TrimSpace(string(rawResp))
+	var apiErr APIResponse
+	if json.Unmarshal(rawResp, &apiErr) == nil && strings.TrimSpace(apiErr.Message) != "" {
+		detail = strings.TrimSpace(apiErr.Message)
+	}
+	reason := ""
+	if resp != nil {
+		reason = strings.ToLower(strings.TrimSpace(resp.Header.Get(HeaderHostRejectReason)))
+	}
+	if resp != nil && resp.StatusCode == http.StatusForbidden && (reason == HostRejectReasonPolicy || reason == "ssrf") {
+		return &hostPolicyBlockedError{detail: detail}
+	}
+	if detail != "" {
+		return fmt.Errorf("%w: %s", ErrForbidden, detail)
+	}
+	return ErrForbidden
+}
+
+// DefaultMaxHostResponseBytes 为单次宿主 JSON 响应体的默认读取上限（24 MiB）。
+const DefaultMaxHostResponseBytes int64 = 24 << 20
+
+// DefaultHostClientTimeout 为常规宿主能力桥 RPC 的默认超时（35s），仅在调用方 ctx 未设置 Deadline 时生效。
+const DefaultHostClientTimeout = 35 * time.Second
+
+// DefaultLongOperationTimeout 为下载器转种、加种、批量控制等已知长耗时宿主能力桥 RPC 的默认超时（3m），
+// 仅在调用方 ctx 未设置 Deadline 时生效；调用方传入带 Deadline 的 ctx 时始终以 ctx 为准。
+const DefaultLongOperationTimeout = 3 * time.Minute
+
+const (
+	defaultTransferSafetyPageLimit    = 2000
+	defaultTransferSafetyPageMaxBytes = 4 << 20
+	maxTransferSafetyPages            = 10000
+)
+
+// ErrResponseTooLarge 表示宿主单次 JSON 响应体超过客户端安全读取上限。
+var ErrResponseTooLarge = errors.New("宿主响应体超过单次读取上限")
+
+// ErrUnsupportedCapability 表示较老版本宿主尚未实现对应能力探测或桥接端点（如 HTTP 404/501）。
+var ErrUnsupportedCapability = errors.New("当前宿主版本不支持该能力端点")
+
+type hostStatusError struct {
+	statusCode int
+	message    string
+}
+
+func (e *hostStatusError) Error() string {
+	return fmt.Sprintf("宿主返回错误 (%d): %s", e.statusCode, e.message)
+}
+
 // HostClient 封装插件通过 Unix Domain Socket + Scoped Token 访问宿主 /host/v1/* 受权能力的客户端。
 // 插件进程严禁直接连接 SQLite / PostgreSQL，必须经由本客户端调用受权 API。
+//
+// 超时契约：
+//   - 当调用方传入的 ctx 带有显式 Deadline 时，请求完全由 ctx Deadline 控制（可缩短亦可延长，不再受默认 35s 硬顶截断）；
+//   - 当调用方传入的 ctx 未设置 Deadline 时，常规 RPC 受 DefaultHostClientTimeout（默认 35s，可通过 SetTimeout 调整）保护，
+//     长耗时下载器写操作（TransferTorrent、AddTorrent、ControlTorrents）受 DefaultLongOperationTimeout（默认 3m）保护；
+//   - 客户端超时错误保留底层 error chain，调用方可通过 errors.Is(err, context.DeadlineExceeded) 及 net.Error 的 Timeout()
+//     可靠识别客户端超时，并与宿主返回的结构化业务错误区分；
+//   - 客户端超时仅表示插件侧停止等待响应，不代表宿主侧已发往下载器的操作必然中止或回滚；涉及跨下载器转种或入种等写操作时，
+//     调用方应在超时后回查目标状态或按幂等逻辑收敛。
 type HostClient struct {
-	socketPath   string
-	token        string
-	transport    *http.Transport
-	httpClient   *http.Client
-	streamClient *http.Client // 流式大文件读取专用客户端：不设固定整请求 Timeout，由调用方 ctx 全权控制
+	socketPath       string
+	token            string
+	transport        *http.Transport
+	httpClient       *http.Client
+	streamClient     *http.Client // 无整请求 Timeout 的共享连接池客户端：供流式读取与按 ctx deadline 控制的 RPC 复用
+	maxResponseBytes int64        // 可选单次 JSON 响应上限覆盖（<=0 时使用 DefaultMaxHostResponseBytes）
+	defaultTimeoutNs atomic.Int64 // 可选常规 RPC 默认超时覆盖（<=0 时使用 DefaultHostClientTimeout）
+	longOpTimeoutNs  atomic.Int64 // 包内测试覆盖长耗时默认超时用（<=0 时使用 DefaultLongOperationTimeout）
 }
 
 // NewHostClient 构造基于 Unix Domain Socket 的受权宿主客户端。
@@ -47,7 +130,7 @@ func NewHostClient(socketPath, token string) *HostClient {
 		transport:  transport,
 		httpClient: &http.Client{
 			Transport: transport,
-			Timeout:   35 * time.Second,
+			Timeout:   DefaultHostClientTimeout,
 		},
 		streamClient: &http.Client{
 			Transport: transport,
@@ -56,20 +139,111 @@ func NewHostClient(socketPath, token string) *HostClient {
 	}
 }
 
+// SetTimeout 设置常规宿主 RPC 在调用方 ctx 未指定 Deadline 时的默认超时；传入 <=0 时恢复 DefaultHostClientTimeout（35s）。
+// 当调用方传入的 ctx 已携带 Deadline 时，始终以 ctx 的 Deadline 为准（支持缩短或延长）。
+func (c *HostClient) SetTimeout(timeout time.Duration) {
+	if c == nil {
+		return
+	}
+	if timeout <= 0 {
+		c.defaultTimeoutNs.Store(0)
+		return
+	}
+	c.defaultTimeoutNs.Store(int64(timeout))
+}
+
+func (c *HostClient) effectiveTimeout() time.Duration {
+	if c != nil {
+		if ns := c.defaultTimeoutNs.Load(); ns > 0 {
+			return time.Duration(ns)
+		}
+	}
+	return DefaultHostClientTimeout
+}
+
+func (c *HostClient) effectiveLongOpTimeout() time.Duration {
+	longDefault := DefaultLongOperationTimeout
+	if c != nil {
+		if ns := c.longOpTimeoutNs.Load(); ns > 0 {
+			longDefault = time.Duration(ns)
+		}
+	}
+	if base := c.effectiveTimeout(); base > longDefault {
+		return base
+	}
+	return longDefault
+}
+
+func (c *HostClient) noTimeoutClient() *http.Client {
+	if c == nil {
+		return nil
+	}
+	if c.streamClient != nil {
+		return c.streamClient
+	}
+	if c.transport != nil {
+		return &http.Client{Transport: c.transport, Timeout: 0}
+	}
+	return c.httpClient
+}
+
+func (c *HostClient) requestClientAndContext(ctx context.Context, fallbackTimeout time.Duration) (*http.Client, context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cli := c.noTimeoutClient()
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return cli, ctx, func() {}
+	}
+	if fallbackTimeout <= 0 {
+		fallbackTimeout = c.effectiveTimeout()
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, fallbackTimeout)
+	return cli, reqCtx, cancel
+}
+
+// SetMaxResponseBytes 设置单次 JSON 响应体的读取上限（字节）；传入 <=0 时恢复默认 24 MiB。
+func (c *HostClient) SetMaxResponseBytes(limit int64) {
+	if c == nil {
+		return
+	}
+	c.maxResponseBytes = limit
+}
+
+func (c *HostClient) responseByteLimit() int64 {
+	if c != nil && c.maxResponseBytes > 0 {
+		return c.maxResponseBytes
+	}
+	return DefaultMaxHostResponseBytes
+}
+
 func (c *HostClient) doJSON(ctx context.Context, method, path string, reqBody any, respOut any) error {
 	return c.doJSONWithHeaders(ctx, method, path, nil, reqBody, respOut)
 }
 
+func (c *HostClient) doJSONLong(ctx context.Context, method, path string, reqBody any, respOut any) error {
+	cli, reqCtx, cancel := c.requestClientAndContext(ctx, c.effectiveLongOpTimeout())
+	defer cancel()
+	return c.doJSONWithClient(reqCtx, cli, method, path, nil, reqBody, respOut)
+}
+
 func (c *HostClient) doJSONWithHeaders(ctx context.Context, method, path string, headers map[string]string, reqBody any, respOut any) error {
-	return c.doJSONWithClient(ctx, c.httpClient, method, path, headers, reqBody, respOut)
+	cli, reqCtx, cancel := c.requestClientAndContext(ctx, c.effectiveTimeout())
+	defer cancel()
+	return c.doJSONWithClient(reqCtx, cli, method, path, headers, reqBody, respOut)
 }
 
 func (c *HostClient) doJSONWithClient(ctx context.Context, cli *http.Client, method, path string, headers map[string]string, reqBody any, respOut any) error {
 	if c == nil || c.socketPath == "" {
 		return errors.New("宿主客户端未初始化")
 	}
-	if cli == nil {
-		cli = c.httpClient
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if cli == nil || cli == c.httpClient {
+		var cancel context.CancelFunc
+		cli, ctx, cancel = c.requestClientAndContext(ctx, c.effectiveTimeout())
+		defer cancel()
 	}
 	var bodyReader io.Reader
 	if reqBody != nil {
@@ -99,19 +273,23 @@ func (c *HostClient) doJSONWithClient(ctx context.Context, cli *http.Client, met
 	}
 	defer resp.Body.Close()
 
-	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, 24<<20))
+	limit := c.responseByteLimit()
+	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return fmt.Errorf("读取宿主响应失败: %w", err)
 	}
+	if int64(len(rawResp)) > limit {
+		return fmt.Errorf("%w: %s %s 响应体超过上限 %d 字节", ErrResponseTooLarge, method, path, limit)
+	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return fmt.Errorf("%w: %s", ErrForbidden, strings.TrimSpace(string(rawResp)))
+		return formatHostForbiddenError(resp, rawResp)
 	}
 	if resp.StatusCode >= 400 {
 		var apiErr APIResponse
 		if json.Unmarshal(rawResp, &apiErr) == nil && apiErr.Message != "" {
-			return fmt.Errorf("宿主返回错误 (%d): %s", resp.StatusCode, apiErr.Message)
+			return &hostStatusError{statusCode: resp.StatusCode, message: apiErr.Message}
 		}
-		return fmt.Errorf("宿主返回错误 (%d): %s", resp.StatusCode, strings.TrimSpace(string(rawResp)))
+		return &hostStatusError{statusCode: resp.StatusCode, message: strings.TrimSpace(string(rawResp))}
 	}
 	if respOut == nil || len(rawResp) == 0 {
 		return nil
@@ -195,17 +373,135 @@ func (c *HostClient) DeleteTorrent(ctx context.Context, req DeleteTorrentRequest
 	return out.Deleted, out.Message, nil
 }
 
-// ---------------- 整理与上云安全锁 / 游标历史 ----------------
-
-// ListTransferSafetyItems 通过宿主单次 SQL 查询获取已整理且已上云安全记录列表。
-func (c *HostClient) ListTransferSafetyItems(ctx context.Context) ([]TransferSafetyItem, error) {
-	var out struct {
-		Items []TransferSafetyItem `json:"items"`
-	}
-	if err := c.doJSON(ctx, http.MethodGet, "/host/v1/transfer/safety-index", nil, &out); err != nil {
+// ControlTorrents 请求宿主对指定下载器的种子批量执行 start/stop/recheck/reannounce 操作（需 downloader:write）。
+// 当 ctx 未设置 Deadline 时使用 DefaultLongOperationTimeout（3m）；传入带 Deadline 的 ctx 时以 ctx 为准。
+// 注意：若返回客户端超时（errors.Is(err, context.DeadlineExceeded)），宿主侧下载器操作仍可能在后台继续完成。
+func (c *HostClient) ControlTorrents(ctx context.Context, req ControlTorrentsRequest) (*ControlTorrentsResponse, error) {
+	var out ControlTorrentsResponse
+	if err := c.doJSONLong(ctx, http.MethodPost, "/host/v1/downloaders/control", req, &out); err != nil {
 		return nil, err
 	}
-	return out.Items, nil
+	return &out, nil
+}
+
+// SetTorrentTags 请求宿主批量更新指定种子的标签与/或分类（需 downloader:write）。
+func (c *HostClient) SetTorrentTags(ctx context.Context, req SetTorrentTagsRequest) (*SetTorrentTagsResponse, error) {
+	var out SetTorrentTagsResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/host/v1/downloaders/tags", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// AddTorrent 请求宿主向指定下载器添加种子（torrent_base64 / magnet / url 三选一，需 downloader:write）。
+// 当 ctx 未设置 Deadline 时使用 DefaultLongOperationTimeout（3m）；传入带 Deadline 的 ctx 时以 ctx 为准。
+// 注意：若返回客户端超时（errors.Is(err, context.DeadlineExceeded)），宿主侧加种仍可能在后台成功，调用方应通过下载器状态确认。
+func (c *HostClient) AddTorrent(ctx context.Context, req AddTorrentRequest) (*AddTorrentResponse, error) {
+	var out AddTorrentResponse
+	if err := c.doJSONLong(ctx, http.MethodPost, "/host/v1/downloaders/add", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// TransferTorrent 请求宿主在进程内部将源下载器种子安全转种至目标下载器（原始 .torrent 绝不出宿主，需 downloader:write）。
+// 当 ctx 未设置 Deadline 时使用 DefaultLongOperationTimeout（3m）；传入带 Deadline 的 ctx 时以 ctx 为准。
+// 注意：若返回客户端超时（errors.Is(err, context.DeadlineExceeded)），宿主侧转种仍可能在后台继续完成，调用方应回查目标下载器状态避免重复处理或误判失败。
+func (c *HostClient) TransferTorrent(ctx context.Context, req TransferTorrentRequest) (*TransferTorrentResponse, error) {
+	var out TransferTorrentResponse
+	if err := c.doJSONLong(ctx, http.MethodPost, "/host/v1/downloaders/transfer", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ---------------- 整理与上云安全锁 / 游标历史 ----------------
+
+// ListTransferSafetyItems 通过宿主一致快照分页接口完整拉取已整理且已上云安全记录列表。
+// 任一分页请求失败、响应超限或快照/总数不一致时 fail-closed 返回错误，绝不返回部分残缺列表。
+func (c *HostClient) ListTransferSafetyItems(ctx context.Context) ([]TransferSafetyItem, error) {
+	pageBytes := int64(defaultTransferSafetyPageMaxBytes)
+	if respLimit := c.responseByteLimit(); respLimit/2 < pageBytes {
+		pageBytes = respLimit / 2
+		if pageBytes < 1024 {
+			pageBytes = 1024
+		}
+	}
+
+	var (
+		all           []TransferSafetyItem
+		snapshotID    string
+		cursor        = "0"
+		expectedTotal = -1
+	)
+	for pageNum := 0; pageNum < maxTransferSafetyPages; pageNum++ {
+		page, err := c.ListTransferSafetyPage(ctx, snapshotID, cursor, defaultTransferSafetyPageLimit, pageBytes)
+		if err != nil {
+			return nil, err
+		}
+		if page == nil {
+			return nil, errors.New("宿主返回空安全索引分页响应")
+		}
+		if pageNum == 0 {
+			snapshotID = strings.TrimSpace(page.SnapshotID)
+			if page.Total > 0 {
+				expectedTotal = page.Total
+			}
+		} else if snapshotID != "" && strings.TrimSpace(page.SnapshotID) != "" && strings.TrimSpace(page.SnapshotID) != snapshotID {
+			return nil, fmt.Errorf("安全索引分页快照不一致: 期望 %q, 实际 %q", snapshotID, page.SnapshotID)
+		}
+
+		if len(page.Items) > 0 {
+			if all == nil && expectedTotal > 0 {
+				all = make([]TransferSafetyItem, 0, expectedTotal)
+			}
+			all = append(all, page.Items...)
+		}
+		if expectedTotal > 0 && len(all) > expectedTotal {
+			return nil, fmt.Errorf("安全索引分页条数异常: 已接收 %d 超过声明总数 %d", len(all), expectedTotal)
+		}
+		if !page.HasMore {
+			if expectedTotal > 0 && len(all) != expectedTotal {
+				return nil, fmt.Errorf("安全索引分页结果不完整: 已接收 %d, 期望总数 %d", len(all), expectedTotal)
+			}
+			if all == nil {
+				return []TransferSafetyItem{}, nil
+			}
+			return all, nil
+		}
+		nextCursor := strings.TrimSpace(page.NextCursor)
+		if len(page.Items) == 0 || nextCursor == "" || nextCursor == cursor {
+			return nil, fmt.Errorf("安全索引分页游标未推进: cursor=%q next=%q items=%d", cursor, nextCursor, len(page.Items))
+		}
+		cursor = nextCursor
+	}
+	return nil, fmt.Errorf("安全索引分页超过最大页数限制 (%d)", maxTransferSafetyPages)
+}
+
+// ListTransferSafetyPage 按一致快照游标与条数/字节预算拉取单页安全索引记录。
+func (c *HostClient) ListTransferSafetyPage(ctx context.Context, snapshotID, cursor string, limit int, maxBytes int64) (*TransferSafetyPage, error) {
+	q := url.Values{}
+	if strings.TrimSpace(snapshotID) != "" {
+		q.Set("snapshot_id", strings.TrimSpace(snapshotID))
+	}
+	if strings.TrimSpace(cursor) != "" {
+		q.Set("cursor", strings.TrimSpace(cursor))
+	}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	if maxBytes > 0 {
+		q.Set("max_bytes", strconv.FormatInt(maxBytes, 10))
+	}
+	path := "/host/v1/transfer/safety-index"
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	var out TransferSafetyPage
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // ListTransferHistorySince 按 since_id 游标增量拉取整理历史（用于重启后补拉丢弃的 transfer.complete 事件）。
@@ -362,7 +658,7 @@ func (c *HostClient) UserHasSubscribe(ctx context.Context, req SubscribeExistsRe
 	return out.Exists, nil
 }
 
-// AddSubscribe 请求宿主提交正式订阅（带 skip_intercept 避免二次拦截）。
+// AddSubscribe 请求宿主提交正式订阅（带 skip_intercept 避免二次拦截，带 skip_notify 可跳过核心 subscribeAdded 默认通知）。
 func (c *HostClient) AddSubscribe(ctx context.Context, req AddSubscribeRequest) (*AddSubscribeResponse, error) {
 	var out AddSubscribeResponse
 	if err := c.doJSON(ctx, http.MethodPost, "/host/v1/subscribes/add", req, &out); err != nil {
@@ -501,7 +797,7 @@ func (c *HostClient) ReadStorageStream(ctx context.Context, storage, filePath, p
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
-		return nil, fmt.Errorf("%w: %s", ErrForbidden, strings.TrimSpace(string(raw)))
+		return nil, formatHostForbiddenError(resp, raw)
 	}
 	if resp.StatusCode >= 400 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
@@ -557,7 +853,10 @@ func (c *HostClient) WriteStorageFile(ctx context.Context, target, storage, dest
 		return nil, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://plugin-host/host/v1/storage/write", bytes.NewReader(buf.Bytes()))
+	cli, reqCtx, cancel := c.requestClientAndContext(ctx, c.effectiveTimeout())
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, "http://plugin-host/host/v1/storage/write", bytes.NewReader(buf.Bytes()))
 	if err != nil {
 		return nil, err
 	}
@@ -565,7 +864,7 @@ func (c *HostClient) WriteStorageFile(ctx context.Context, target, storage, dest
 	req.Header.Set(HeaderMPPluginToken, c.token)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := cli.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("调用宿主 POST /host/v1/storage/write 失败: %w", err)
 	}
@@ -576,7 +875,7 @@ func (c *HostClient) WriteStorageFile(ctx context.Context, target, storage, dest
 		return nil, fmt.Errorf("读取宿主响应失败: %w", err)
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("%w: %s", ErrForbidden, strings.TrimSpace(string(rawResp)))
+		return nil, formatHostForbiddenError(resp, rawResp)
 	}
 	if resp.StatusCode >= 400 {
 		var apiErr APIResponse
@@ -614,6 +913,58 @@ func (c *HostClient) GetTMDBMetadata(ctx context.Context, mediaType string, tmdb
 	return &out, nil
 }
 
+// GetTMDBTVEpisodes 查询 TMDB TV 逐集公开元数据（需要 metadata:read 权限）。
+// season 为 nil 时返回全剧各季逐集；非 nil 时仅返回指定季（支持 season=0 特别篇）。
+func (c *HostClient) GetTMDBTVEpisodes(ctx context.Context, tmdbID int, season *int) (*TMDBTVEpisodesResponse, error) {
+	return c.GetTMDBTVEpisodesWithLanguage(ctx, tmdbID, season, "")
+}
+
+// GetTMDBTVEpisodesWithLanguage 查询 TMDB TV 逐集公开元数据并支持可选语言覆盖（需要 metadata:read 权限）。
+func (c *HostClient) GetTMDBTVEpisodesWithLanguage(ctx context.Context, tmdbID int, season *int, language string) (*TMDBTVEpisodesResponse, error) {
+	if tmdbID <= 0 {
+		return nil, errors.New("tmdb_id 必须为正整数")
+	}
+	q := url.Values{}
+	if season != nil {
+		if *season < 0 {
+			return nil, errors.New("season 必须为非负整数")
+		}
+		q.Set("season", strconv.Itoa(*season))
+	}
+	if lang := strings.TrimSpace(language); lang != "" {
+		q.Set("language", lang)
+	}
+	path := fmt.Sprintf("/host/v1/metadata/tmdb/tv/%d/episodes", tmdbID)
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	var out TMDBTVEpisodesResponse
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	if out.Seasons == nil {
+		out.Seasons = []TMDBSeasonEpisodes{}
+	}
+	if out.Episodes == nil {
+		out.Episodes = []TMDBEpisodeItem{}
+	}
+	return &out, nil
+}
+
+// GetDownloadContext 按 download_hash 查询严格脱敏后的只读下载上下文（需要 downloader:read 权限）。
+func (c *HostClient) GetDownloadContext(ctx context.Context, hash string) (*DownloadContextResponse, error) {
+	cleanHash := strings.TrimSpace(hash)
+	if cleanHash == "" {
+		return nil, errors.New("download_hash 不能为空")
+	}
+	path := "/host/v1/download/context?hash=" + url.QueryEscape(cleanHash)
+	var out DownloadContextResponse
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // ListSites 获取宿主脱敏站点列表（不含 Cookie、UA、Token、代理凭据）。
 func (c *HostClient) ListSites(ctx context.Context) ([]SiteSummary, error) {
 	var out struct {
@@ -623,6 +974,33 @@ func (c *HostClient) ListSites(ctx context.Context) ([]SiteSummary, error) {
 		return nil, err
 	}
 	return out.Sites, nil
+}
+
+// SiteFetch 请求宿主代表指定站点发起受控 HTTP GET/POST 请求（按 target=web|api 自动注入站点 Cookie 或 API Key、UA 与代理，严格同源/路径边界与 SSRF 校验，凭据永不出宿主）。
+func (c *HostClient) SiteFetch(ctx context.Context, req SiteFetchRequest) (*SiteFetchResponse, error) {
+	var out SiteFetchResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/host/v1/sites/fetch", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// FetchSiteTorrent 请求宿主代表指定站点安全抓取并校验 .torrent 文件（复用站点 Schema、API 换票、RSS 密钥、Cookie/Passkey 与代理配置，凭据与临时链接永不出宿主）。
+// 返回的 SiteFetchTorrentResponse.Data 已自动完成 Base64 解码，可直接获取完整无损的 .torrent 原始字节。
+func (c *HostClient) FetchSiteTorrent(ctx context.Context, req SiteFetchTorrentRequest) (*SiteFetchTorrentResponse, error) {
+	var out SiteFetchTorrentResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/host/v1/sites/fetch-torrent", req, &out); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(out.DataBase64) == "" {
+		return nil, errors.New("宿主返回的种子响应缺少有效 data_base64 内容")
+	}
+	decoded, err := base64.StdEncoding.DecodeString(out.DataBase64)
+	if err != nil {
+		return nil, fmt.Errorf("解码宿主返回的种子 Base64 内容失败: %w", err)
+	}
+	out.Data = decoded
+	return &out, nil
 }
 
 // CheckMediaExists 查询媒体库（Emby/Jellyfin/本地快照/近期整理）是否已存在指定影片或各季集数。
@@ -709,6 +1087,35 @@ func (c *HostClient) RemoveSubscribes(ctx context.Context, ids []int64) (*Remove
 	return &out, nil
 }
 
+// RefreshSubscribeProgress 请求宿主重算指定订阅的缺集与完成进度（需 subscribe:write 权限）。
+func (c *HostClient) RefreshSubscribeProgress(ctx context.Context, subscribeID int64) (*SubscribeMutationResponse, error) {
+	var out SubscribeMutationResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/host/v1/subscribes/refresh-progress", RefreshSubscribeProgressRequest{
+		SubscribeID: subscribeID,
+	}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// BackfillSubscribeEpisodes 请求宿主受控回填指定订阅的已入库集数并重算缺集进度（需 subscribe:write 权限）。
+func (c *HostClient) BackfillSubscribeEpisodes(ctx context.Context, req BackfillSubscribeEpisodesRequest) (*SubscribeMutationResponse, error) {
+	var out SubscribeMutationResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/host/v1/subscribes/backfill-episodes", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// MutateSubscribeBestVersion 请求宿主执行受控洗版达标（mark_satisfied）或优先级回滚（rollback）动作（需 subscribe:write 权限）。
+func (c *HostClient) MutateSubscribeBestVersion(ctx context.Context, req MutateSubscribeBestVersionRequest) (*SubscribeMutationResponse, error) {
+	var out SubscribeMutationResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/host/v1/subscribes/best-version", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // CheckMediaLibraryExists 查询指定电影或剧集季在媒体库中的存在与完整度。
 func (c *HostClient) CheckMediaLibraryExists(ctx context.Context, req MediaLibraryExistsRequest) (*MediaLibraryExistsResponse, error) {
 	var out MediaLibraryExistsResponse
@@ -744,3 +1151,145 @@ func (c *HostClient) NetFetch(ctx context.Context, req NetFetchRequest) (*NetFet
 	}
 	return &out, nil
 }
+
+// ---------------- 轻量只读媒体库聚合、文件目标与沙箱安全封面 ----------------
+
+// ListLibraryMedia 分页查询基于宿主现有记录聚合的只读媒体库作品列表（不触发扫盘，响应不含任何物理路径；需要 metadata:read 权限）。
+func (c *HostClient) ListLibraryMedia(ctx context.Context, query LibraryMediaQuery) (*LibraryMediaPage, error) {
+	q := url.Values{}
+	if t := strings.TrimSpace(query.Type); t != "" {
+		q.Set("type", t)
+	}
+	if kw := strings.TrimSpace(query.Query); kw != "" {
+		q.Set("query", kw)
+	}
+	if query.Page > 0 {
+		q.Set("page", strconv.Itoa(query.Page))
+	}
+	if query.PageSize > 0 {
+		q.Set("page_size", strconv.Itoa(query.PageSize))
+	}
+	path := "/host/v1/library/media"
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	var out LibraryMediaPage
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	if out.Items == nil {
+		out.Items = []LibraryMediaItem{}
+	}
+	return &out, nil
+}
+
+// ListLibraryTargets 分页查询指定作品位于当前授权目录内的文件目标清单（可直接传给 ReadStorageStream；需要 storage:read 权限）。
+func (c *HostClient) ListLibraryTargets(ctx context.Context, query LibraryTargetQuery) (*LibraryTargetPage, error) {
+	mediaID := strings.TrimSpace(query.MediaID)
+	if mediaID == "" {
+		return nil, errors.New("media_id 不能为空")
+	}
+	q := url.Values{}
+	if query.Season != nil {
+		q.Set("season", strconv.Itoa(*query.Season))
+	}
+	if query.Page > 0 {
+		q.Set("page", strconv.Itoa(query.Page))
+	}
+	if query.PageSize > 0 {
+		q.Set("page_size", strconv.Itoa(query.PageSize))
+	}
+	path := "/host/v1/library/media/" + url.PathEscape(mediaID) + "/targets"
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	var out LibraryTargetPage
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	if out.Items == nil {
+		out.Items = []LibraryTargetItem{}
+	}
+	return &out, nil
+}
+
+// ResolveLibraryArtwork 将受控封面引用解析为可供社区隔离 iframe 直接 <img src> 加载的短时安全只读 URL（需要 metadata:read 权限）。
+func (c *HostClient) ResolveLibraryArtwork(ctx context.Context, req ResolveLibraryArtworkRequest) (*ResolveLibraryArtworkResponse, error) {
+	var out ResolveLibraryArtworkResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/host/v1/library/artwork/resolve", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ---------------- 宿主运行时能力探测（免提高 min_core_version 优雅降级） ----------------
+
+// GetHostCapabilities 查询宿主当前版本、协议版本、已启用的特性清单与当前插件已获授权权限。
+// 对不支持该端点的老版本宿主（HTTP 404/501），返回包装了 ErrUnsupportedCapability 的错误。
+func (c *HostClient) GetHostCapabilities(ctx context.Context) (*HostCapabilitiesResponse, error) {
+	var out HostCapabilitiesResponse
+	if err := c.doJSON(ctx, http.MethodGet, "/host/v1/capabilities", nil, &out); err != nil {
+		var stErr *hostStatusError
+		if errors.As(err, &stErr) && (stErr.statusCode == http.StatusNotFound || stErr.statusCode == http.StatusNotImplemented) {
+			return nil, fmt.Errorf("%w: %v", ErrUnsupportedCapability, err)
+		}
+		return nil, err
+	}
+	if out.Features == nil {
+		out.Features = []string{}
+	}
+	return &out, nil
+}
+
+// HasHostFeature 便捷探测宿主是否支持指定能力特性；若宿主较老不支持探测端点或调用失败则安全降级返回 false。
+func (c *HostClient) HasHostFeature(ctx context.Context, feature string) bool {
+	caps, err := c.GetHostCapabilities(ctx)
+	if err != nil {
+		return false
+	}
+	return caps.HasFeature(feature)
+}
+
+// ---------------- 年度报告三源只读统计客户端（MoviePilot / Emby / Plex） ----------------
+
+// ListAnnualMediaServers 查询宿主已配置的 Emby / Jellyfin / Plex 媒体服概览及脱敏用户列表（需要 mediaserver:read 权限）。
+func (c *HostClient) ListAnnualMediaServers(ctx context.Context) ([]AnnualMediaServerOverview, error) {
+	var out struct {
+		Servers []AnnualMediaServerOverview `json:"servers"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/host/v1/stats/mediaservers", nil, &out); err != nil {
+		return nil, err
+	}
+	if out.Servers == nil {
+		out.Servers = []AnnualMediaServerOverview{}
+	}
+	return out.Servers, nil
+}
+
+// GetMPAnnualStats 请求宿主原地聚合 MoviePilot 年度自动化运维与多云馆藏报告数据。
+func (c *HostClient) GetMPAnnualStats(ctx context.Context, query MPAnnualStatsQuery) (*MPAnnualStatsResponse, error) {
+	var out MPAnnualStatsResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/host/v1/stats/mp-annual", query, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetEmbyAnnualStats 请求宿主采集指定 Emby / Jellyfin 实例的年度观影与馆藏报告数据（需要 mediaserver:read 权限）。
+func (c *HostClient) GetEmbyAnnualStats(ctx context.Context, query EmbyAnnualStatsQuery) (*EmbyAnnualStatsResponse, error) {
+	var out EmbyAnnualStatsResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/host/v1/mediaserver/emby/annual", query, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetPlexAnnualStats 请求宿主采集指定 Plex 实例的年度观影与 12 分区母带策展报告数据（需要 mediaserver:read 权限）。
+func (c *HostClient) GetPlexAnnualStats(ctx context.Context, query PlexAnnualStatsQuery) (*PlexAnnualStatsResponse, error) {
+	var out PlexAnnualStatsResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/host/v1/mediaserver/plex/annual", query, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+

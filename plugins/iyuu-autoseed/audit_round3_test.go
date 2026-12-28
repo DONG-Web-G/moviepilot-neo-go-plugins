@@ -31,6 +31,7 @@ type mockHostBridge struct {
 	configSaves      []map[string]any
 	failConfigN      int // 接下来前 N 次 ConfigSave 返回 500
 	snaps            []pluginsdk.DownloaderSnapshot
+	addReqs          []pluginsdk.AddTorrentRequest
 	controlReqs      []pluginsdk.ControlTorrentsRequest
 	deleteReqs       []pluginsdk.DeleteTorrentRequest
 	siteFetchReq     []pluginsdk.SiteFetchRequest
@@ -38,6 +39,7 @@ type mockHostBridge struct {
 	downloadersCalls int
 
 	onControl      func(req pluginsdk.ControlTorrentsRequest) (int, any)
+	onAdd          func(req pluginsdk.AddTorrentRequest) (int, any)
 	onSiteFetch    func(req pluginsdk.SiteFetchRequest) (int, any)
 	onFetchTorrent func(req pluginsdk.SiteFetchTorrentRequest) (int, any)
 }
@@ -104,6 +106,17 @@ func (m *mockHostBridge) handler() http.Handler {
 				snaps = []pluginsdk.DownloaderSnapshot{}
 			}
 			writeJSON(w, 200, map[string]any{"downloaders": snaps})
+			return
+		case r.URL.Path == "/host/v1/downloaders/add" && r.Method == http.MethodPost:
+			var req pluginsdk.AddTorrentRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			m.addReqs = append(m.addReqs, req)
+			if m.onAdd != nil {
+				code, payload := m.onAdd(req)
+				writeJSON(w, code, payload)
+				return
+			}
+			writeJSON(w, 200, pluginsdk.AddTorrentResponse{Success: true, Downloader: req.Downloader})
 			return
 		case r.URL.Path == "/host/v1/downloaders/control" && r.Method == http.MethodPost:
 			var req pluginsdk.ControlTorrentsRequest

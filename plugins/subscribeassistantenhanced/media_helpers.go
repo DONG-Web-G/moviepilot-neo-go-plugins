@@ -86,6 +86,12 @@ func subscribeTMDBID(sub *SubscribeRecord) int {
 	if sub == nil {
 		return 0
 	}
+	// V3 only sends the canonical TMDB identity to the TMDB episode API.
+	// Non-TMDB subscriptions may still carry a legacy TMDBID field, but that
+	// field is not authoritative and must not cause cross-source lookups.
+	if src := strings.TrimSpace(sub.MediaSource); src != "" && !strings.EqualFold(src, "themoviedb") {
+		return 0
+	}
 	if sub.TMDBID > 0 {
 		return sub.TMDBID
 	}

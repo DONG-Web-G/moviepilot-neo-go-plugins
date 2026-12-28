@@ -84,7 +84,7 @@ func TestRound4RTorrentTargetRequestsRecheck(t *testing.T) {
 	p := NewPlugin()
 	cfg := Config{FromDownloader: "src", ToDownloader: "rt", ToType: "rtorrent"}
 	h := ttHash(63)
-	if _, err := p.transferViaHostOrClient(context.Background(), h, host, cfg, nil, downloader.AddOptions{FileName: h + ".torrent"}); err != nil {
+	if _, _, err := p.transferViaHostOrClient(context.Background(), h, host, cfg, nil, downloader.AddOptions{FileName: h + ".torrent"}); err != nil {
 		t.Fatal(err)
 	}
 	mock.mu.Lock()
@@ -92,6 +92,68 @@ func TestRound4RTorrentTargetRequestsRecheck(t *testing.T) {
 	mock.mu.Unlock()
 	if len(reqs) != 1 || !reqs[0].Recheck {
 		t.Fatalf("rTorrent target without skipverify must request recheck on v1.0.15: %#v", reqs)
+	}
+}
+
+func TestRound4TransferAddsPausedAndQBitOnlySkipChecking(t *testing.T) {
+	h := ttHash(631)
+	src := ttSeedState(h, "stoppedUP", 100, true)
+	src["save_path"] = "/data"
+
+	// V3 always adds the destination paused when autostart is enabled; the
+	// queue finalizer starts it only after verification.  skip_checking must
+	// also stay qBittorrent-specific.
+	host, mock := newTTMockHost(t)
+	mock.snaps = []pluginsdk.DownloaderSnapshot{
+		{Name: "src", Type: "qbittorrent", Torrents: []map[string]any{src}},
+		{Name: "dst", Type: "transmission"},
+	}
+	p := NewPlugin()
+	p.host = host
+	p.cfg = Config{
+		Enabled: true, FromDownloader: "src", ToDownloader: "dst",
+		TransferEmptyLabel: true, AutoStart: true, SkipVerify: true,
+	}
+	if _, err := p.runTransfer(context.Background()); err != nil {
+		t.Fatalf("runTransfer failed: %v", err)
+	}
+	mock.mu.Lock()
+	reqs := append([]pluginsdk.TransferTorrentRequest(nil), mock.transferReqs...)
+	mock.mu.Unlock()
+	if len(reqs) != 1 {
+		t.Fatalf("expected one transfer request, got %#v", reqs)
+	}
+	if !reqs[0].Paused {
+		t.Fatal("autostart transfer must add target paused until verification completes")
+	}
+	if reqs[0].SkipChecking {
+		t.Fatal("skip_checking must not be sent to a Transmission target")
+	}
+}
+
+func TestRound4EmptyLabelTransferIgnoresIncludeLabels(t *testing.T) {
+	h := ttHash(632)
+	src := ttSeedState(h, "stoppedUP", 100, true)
+	src["save_path"] = "/data"
+	host, mock := newTTMockHost(t)
+	mock.snaps = []pluginsdk.DownloaderSnapshot{
+		{Name: "src", Type: "qbittorrent", Torrents: []map[string]any{src}},
+		{Name: "dst", Type: "qbittorrent"},
+	}
+	p := NewPlugin()
+	p.host = host
+	p.cfg = Config{
+		Enabled: true, FromDownloader: "src", ToDownloader: "dst",
+		TransferEmptyLabel: true, IncludeLabels: "电影",
+	}
+	if _, err := p.runTransfer(context.Background()); err != nil {
+		t.Fatalf("runTransfer failed: %v", err)
+	}
+	mock.mu.Lock()
+	transfers := len(mock.transferReqs)
+	mock.mu.Unlock()
+	if transfers != 1 {
+		t.Fatalf("V3 transferemptylabel must admit empty-label torrent even with includelabels configured, transfers=%d", transfers)
 	}
 }
 

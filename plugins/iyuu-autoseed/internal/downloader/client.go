@@ -66,6 +66,8 @@ func NormalizeType(t string) string {
 		return "qbittorrent"
 	case "tr", "transmission":
 		return "transmission"
+	case "rt", "rtorrent":
+		return "rtorrent"
 	default:
 		return ""
 	}
@@ -76,6 +78,9 @@ func IsQBit(t string) bool { return NormalizeType(t) == "qbittorrent" }
 
 // IsTransmission 判断配置的下载器类型是否为 Transmission（兼容 tr/transmission 及大小写）。
 func IsTransmission(t string) bool { return NormalizeType(t) == "transmission" }
+
+// IsRTorrent 判断配置的下载器类型是否为 rTorrent（宿主导入的 rtorrent 下载器）。
+func IsRTorrent(t string) bool { return NormalizeType(t) == "rtorrent" }
 
 // Client is a unified qBittorrent / Transmission downloader client.
 // AddTorrent 返回 (added, already)：added=true 表示本次新加入；

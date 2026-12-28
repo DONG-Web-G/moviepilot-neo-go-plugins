@@ -115,8 +115,57 @@ func normalizeMode(raw string) string {
 	}
 }
 
+// isValidCronExpr 校验 5 段标准 cron（分 时 日 月 周），范围/步长语义与宿主
+// internal/pluginhost/cron.go 的 parseCronExpr 保持一致，避免保存宿主无法解析的
+// 表达式后定时任务被静默跳过。
 func isValidCronExpr(expr string) bool {
-	return len(strings.Fields(strings.TrimSpace(expr))) == 5
+	fields := strings.Fields(strings.TrimSpace(expr))
+	if len(fields) != 5 {
+		return false
+	}
+	limits := [5][2]int{{0, 59}, {0, 23}, {1, 31}, {1, 12}, {0, 7}}
+	for i, raw := range fields {
+		if !validCronField(raw, limits[i][0], limits[i][1]) {
+			return false
+		}
+	}
+	return true
+}
+
+func validCronField(raw string, minVal, maxVal int) bool {
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			return false
+		}
+		rangePart := part
+		if idx := strings.IndexByte(part, '/'); idx >= 0 {
+			if idx == 0 || idx == len(part)-1 {
+				return false
+			}
+			rangePart = part[:idx]
+			st, err := strconv.Atoi(part[idx+1:])
+			if err != nil || st <= 0 {
+				return false
+			}
+		}
+		if rangePart == "*" {
+			continue
+		}
+		if idx := strings.IndexByte(rangePart, '-'); idx >= 0 {
+			a, err1 := strconv.Atoi(rangePart[:idx])
+			b, err2 := strconv.Atoi(rangePart[idx+1:])
+			if err1 != nil || err2 != nil || a < minVal || b > maxVal || a > b {
+				return false
+			}
+			continue
+		}
+		v, err := strconv.Atoi(rangePart)
+		if err != nil || v < minVal || v > maxVal {
+			return false
+		}
+	}
+	return true
 }
 
 // parseConfigMap 宽松解析宿主保存的配置：非法值回退默认值并返回告警文案，保证插件始终可打开配置页。
@@ -143,7 +192,7 @@ func parseConfigMap(m map[string]any) (Config, []string) {
 
 	cfg.Cron = strings.TrimSpace(mapString(m, "cron", cfg.Cron))
 	if cfg.Cron != "" && !isValidCronExpr(cfg.Cron) {
-		warnings = append(warnings, `签到时间不是 5 段 Cron 表达式，已回退默认 "`+DefaultCron+`"`)
+		warnings = append(warnings, `签到时间不是合法的 5 段 Cron 表达式（分 时 日 月 周，支持 *、列表、范围与步长），已回退默认 "`+DefaultCron+`"`)
 		cfg.Cron = DefaultCron
 	}
 
@@ -165,7 +214,7 @@ func validateConfig(cfg Config) error {
 		return errors.New("签到模式无效")
 	}
 	if strings.TrimSpace(cfg.Cron) != "" && !isValidCronExpr(cfg.Cron) {
-		return errors.New("签到时间需要 5 段 Cron 表达式（例如 30 8 * * *），留空可关闭定时签到")
+		return errors.New("签到时间需要合法的 5 段 Cron 表达式（分 时 日 月 周，支持 *、列表、范围与步长，例如 30 8 * * *），留空可关闭定时签到")
 	}
 	if cfg.RetryCount < minRetryCount || cfg.RetryCount > maxRetryCount {
 		return fmt.Errorf("失败重试次数需在 %d~%d 之间", minRetryCount, maxRetryCount)

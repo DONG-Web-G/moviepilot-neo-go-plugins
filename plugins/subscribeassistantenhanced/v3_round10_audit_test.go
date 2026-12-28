@@ -268,6 +268,7 @@ func TestRound10GetSubscribeParsesEnvelopeAndRaw(t *testing.T) {
 	cfg.MPAPIURL = srv.URL
 	cfg.MPAPIToken = "test-token"
 	mp := NewMPClient(nil, func() Config { return cfg })
+	mp.allowLegacyREST = true
 
 	got, err := mp.GetSubscribe(context.Background(), 42)
 	if err != nil || got == nil || got.ID != 42 || got.Name != "Envelope Show" {

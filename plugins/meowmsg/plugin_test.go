@@ -158,7 +158,7 @@ func TestManifestFileAndBuiltin(t *testing.T) {
 			t.Errorf("未知事件: %s", ev)
 		}
 	}
-	wantEvents := []string{pluginsdk.EventNoticeMessage, pluginsdk.EventTransferComplete, pluginsdk.EventSubscribeMatched, "subscribe.added", "subscribe.complete", pluginsdk.EventDownloadAdded, pluginsdk.EventMediaScraped}
+	wantEvents := []string{pluginsdk.EventNoticeMessage, pluginsdk.EventTransferComplete, pluginsdk.EventSubscribeMatched, pluginsdk.EventSubscribeAdded, pluginsdk.EventSubscribeComplete, pluginsdk.EventDownloadAdded, pluginsdk.EventMediaScraped}
 	for _, want := range wantEvents {
 		found := false
 		for _, ev := range m.Events {
@@ -1288,4 +1288,104 @@ func minInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func TestFormatTransferEpisode(t *testing.T) {
+	s0, e0, e2 := 0, 0, 2
+	cases := []struct {
+		name      string
+		mediaType string
+		season    *int
+		episode   *int
+		episodes  []int
+		want      string
+	}{
+		{"movie zero season suppressed", "movie", &s0, &e0, nil, ""},
+		{"tv single", "tv", &e2, &e2, []int{2}, "S02E02"},
+		{"tv contiguous multi", "tv", &e2, nil, []int{1, 2, 3}, "S02E01-E03"},
+		{"tv sparse multi", "tv", &e2, nil, []int{3, 1}, "S02E01、E03"},
+		{"tv season only", "tv", &e2, nil, nil, "S02"},
+		{"tv explicit specials zero", "tv", &s0, nil, nil, "S00"},
+		{"tv episodes without season", "tv", nil, nil, []int{4, 5}, "E04-E05"},
+	}
+	for _, tc := range cases {
+		if got := formatTransferEpisode(tc.mediaType, tc.season, tc.episode, tc.episodes); got != tc.want {
+			t.Errorf("%s: got %q want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestTransferEventMovieAndMultiEpisodeCards(t *testing.T) {
+	now, _ := fixedClock(t)
+	ctx := context.Background()
+	p, host := newReadyPlugin(t, map[string]any{"enrich_metadata": false}, now)
+
+	// 宿主对电影会带 season=0（显式保留的零值），卡片不得显示 S00。
+	if err := p.OnEvent(ctx, pluginsdk.PluginEvent{Type: pluginsdk.EventTransferComplete, Payload: map[string]any{
+		"transfer_id": 1, "title": "电影A", "media_type": "电影", "season": 0, "episode": 0, "success": true,
+	}}); err != nil {
+		t.Fatalf("电影整理事件处理失败: %v", err)
+	}
+	body := decodeLastBody(t, host)
+	msg, _ := body["msg"].(string)
+	if body["title"] != "整理入库完成" || strings.Contains(msg, "S00") || strings.Contains(msg, "E00") {
+		t.Fatalf("电影不应展示 S00：%s", msg)
+	}
+	if strings.Contains(msg, "季集") {
+		t.Fatalf("电影卡片不应出现季集字段：%s", msg)
+	}
+
+	// 多集包应使用宿主下发的 episodes 数组。
+	if err := p.OnEvent(ctx, pluginsdk.PluginEvent{Type: pluginsdk.EventTransferComplete, Payload: map[string]any{
+		"transfer_id": 2, "title": "剧集B", "media_type": "电视剧", "season": 1,
+		"episodes": []any{float64(1), float64(2)}, "success": true,
+	}}); err != nil {
+		t.Fatalf("多集整理事件处理失败: %v", err)
+	}
+	body = decodeLastBody(t, host)
+	msg, _ = body["msg"].(string)
+	if !strings.Contains(msg, "<th>季集</th><td>S01E01-E02</td>") {
+		t.Fatalf("多集包季集展示异常：%s", msg)
+	}
+}
+
+// 宿主 PUT /api/v1/plugin/{id} 热更新配置会再次调用 Init（不先调用 Stop），
+// 旧事件 worker 必须被停止，否则每次更新都会泄漏一个 goroutine 与旧队列。
+func TestInitHotReloadStopsPreviousWorker(t *testing.T) {
+	ctx := context.Background()
+	p := newPlugin()
+	cfg := map[string]any{"enabled": true, "server": "https://api.chuckfang.com", "nickname": "tester"}
+	if _, err := p.Init(ctx, nil, pluginsdk.InitRequest{Config: cfg}); err != nil {
+		t.Fatalf("首次 Init 失败: %v", err)
+	}
+	p.mu.RLock()
+	oldDone, oldStop := p.workerDone, p.stopCh
+	p.mu.RUnlock()
+	if oldDone == nil || oldStop == nil {
+		t.Fatal("Init 应启动事件 worker")
+	}
+
+	if _, err := p.Init(ctx, nil, pluginsdk.InitRequest{Config: cfg}); err != nil {
+		t.Fatalf("热更新 Init 失败: %v", err)
+	}
+	select {
+	case <-oldDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("热更新 Init 未停止旧事件 worker")
+	}
+	p.mu.RLock()
+	newDone, newStop := p.workerDone, p.stopCh
+	p.mu.RUnlock()
+	if newDone == nil || newStop == nil || newDone == oldDone || newStop == oldStop {
+		t.Fatal("热更新后应启动新的 worker 与队列")
+	}
+
+	if err := p.Stop(ctx); err != nil {
+		t.Fatalf("Stop 失败: %v", err)
+	}
+	select {
+	case <-newDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop 未停止事件 worker")
+	}
 }

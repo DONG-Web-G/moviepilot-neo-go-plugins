@@ -40,7 +40,6 @@ type saeMockHost struct {
 	lastSearch      pluginsdk.LastSearchResultsResponse
 	defaultTV       pluginsdk.DefaultTVSubscribeConfigResponse
 	features        []string
-	rollbackReqs    []pluginsdk.RollbackSubscribeEpisodesRequest
 	activeItems     []pluginsdk.SubscribeItem
 	useActiveItems  bool
 }
@@ -85,18 +84,6 @@ func (m *saeMockHost) handler() http.Handler {
 			m.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(pluginsdk.HostCapabilitiesResponse{
 				CoreVersion: "v1.0.16-main", APIVersion: 1, Features: features,
-			})
-		case r.Method == http.MethodPost && path == "/host/v1/subscribes/rollback-episodes":
-			var req pluginsdk.RollbackSubscribeEpisodesRequest
-			if err := json.Unmarshal(rawBody, &req); err != nil {
-				writeErr(http.StatusBadRequest, err.Error())
-				return
-			}
-			m.mu.Lock()
-			m.rollbackReqs = append(m.rollbackReqs, req)
-			m.mu.Unlock()
-			_ = json.NewEncoder(w).Encode(pluginsdk.RollbackSubscribeEpisodesResponse{
-				Success: true, Changed: true, RemovedEpisodes: req.Episodes, Message: "已受控回退订阅已完成集数",
 			})
 		case r.Method == http.MethodGet && path == "/host/v1/subscribes":
 			if m.useActiveItems {
@@ -603,15 +590,16 @@ func TestRound4MPClientHostFirstPaths(t *testing.T) {
 		t.Fatalf("whitelisted update must not hit REST, hits=%d", restHits)
 	}
 
-	// 混合补丁：白名单字段成功 + 受保护字段尝试 REST 失败时保留已成功的配置变更。
+	// 混合补丁：白名单字段成功；受保护字段不得绕过已连接的宿主桥直连 REST，
+	// 但应保留已成功的配置变更并返回成功。
 	if err := mp.UpdateSubscribe(ctx, 11, map[string]any{"name": "混合", "episode_priority": map[string]int{"1": 200}}); err != nil {
-		t.Fatalf("mixed patch should tolerate REST rejection and keep host config change: %v", err)
+		t.Fatalf("mixed patch should keep host config change without REST bypass: %v", err)
 	}
 	if len(mock.updateReqs) != 2 || mock.updateReqs[1].Name == nil || *mock.updateReqs[1].Name != "混合" {
 		t.Fatalf("mixed patch must still send whitelisted name to host: %#v", mock.updateReqs)
 	}
-	if restHits == 0 {
-		t.Fatal("mixed patch with protected keys should attempt REST compatibility fallback")
+	if restHits != 0 {
+		t.Fatalf("mixed patch with protected keys must not bypass HostClient, hits=%d", restHits)
 	}
 
 	// 仅受保护字段：supported==0，不得向宿主发送 UpdateSubscribe（否则 422），直接 REST 回退失败。

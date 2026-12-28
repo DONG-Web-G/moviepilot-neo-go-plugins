@@ -17,11 +17,11 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | 插件 | ID | 版本 | 说明 | 安装包 |
 | --- | --- | --- | --- | --- |
 | 媒体库刮削 | `LibraryScraper` | `3.1.3` | 定时刮削媒体库，补齐元数据与图片 | `library-scraper/LibraryScraper-3.1.3-linux-amd64.tar.gz` |
-| 自动转移做种 | `TorrentTransfer` | `1.0.29` | qBittorrent 做种转移到其他下载器 | `plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz` |
-| MeoW消息通知 | `MeowMsg` | `1.0.25` | MeoW 推送、富文本卡片、事件通知 | `plugins/meowmsg/meowmsg-linux-amd64.tar.gz` |
-| IYUU自动辅种 | `IYUUAutoSeed` | `1.0.30` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
-| 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.20` | 订阅全生命周期自动化管理 | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
-| 栖影自动签到 | `HDHavenSignIn` | `1.2.1` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
+| 自动转移做种 | `TorrentTransfer` | `1.0.34` | qBittorrent 做种转移到其他下载器 | `plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz` |
+| MeoW消息通知 | `MeowMsg` | `1.0.27` | MeoW 推送、富文本卡片、事件通知 | `plugins/meowmsg/meowmsg-linux-amd64.tar.gz` |
+| IYUU自动辅种 | `IYUUAutoSeed` | `1.0.34` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
+| 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.24` | 订阅全生命周期自动化管理 | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
+| 栖影自动签到 | `HDHavenSignIn` | `1.2.3` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
 
 > 旧版 `subscribe-assistant-enhanced`（0.1.0）已废弃并从仓库与索引中移除；请使用 `SubscribeAssistantEnhanced`。
 
@@ -45,22 +45,23 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 自动转移做种（TorrentTransfer）
 
-- 版本：`1.0.29`
+- 版本：`1.0.34`
 - 来源：移植自 `jxxghp/MoviePilot-Plugins` 的 TorrentTransfer（原作者 ShowMak3r19）
 - 作者：`DONG-Web-G`
 
 功能：
 
 - 基于宿主 `HostClient` 的 `ListDownloaders` / `TransferTorrent` 将 qBittorrent 已完成做种转移到宿主已配置的其他下载器（Transmission / rTorrent 等）
-- 支持源/目标下载器、路径映射、标签过滤、体积过滤
+- 支持源/目标下载器、路径映射、标签与分类过滤
 - 校验后自动开始、待跟踪队列、删除源种子、重复检测与历史记录
+- 兼容 qB 5.x BEP-52 Hybrid/v2 跨下载器 hash 别名：使用宿主转种回执的目标实际 hash 跟踪队列，并持久化源→目标 hash 映射避免重复转种
 - 复用宿主下载器与通知能力
 - 自定义 iframe 配置页（`ui.mode: hybrid`），适配宿主亮/暗色与自定义主题令牌
 - 「配置」与「运行记录」拆分为独立页签，支持 `#history` 深链定位
 
 ### MeoW消息通知（MeowMsg）
 
-- 版本：`1.0.25`
+- 版本：`1.0.27`
 - 来源：参考 MeoW 消息通知 2.13.0 的 Neo 重新设计实现
 - 作者：`DONG-Web-G`
 
@@ -72,17 +73,20 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 - 推送经宿主 `net/fetch` 代发（SSRF 校验，仅支持公网地址）
 - 自定义 iframe 配置页（20 个配置字段 + 底部保存/取消），适配宿主主题令牌
 - 已移除「系统代理 / 宿主全局代理」配置项，请求固定直连
+- 整理入库事件按媒体类型展示季集（电影不显示 `S00`），多集包按宿主 `episodes` 展示区间
+- 宿主热更新重发 Init 时停止旧事件 worker 并取消在途事件；命中授权门禁时重查宿主权限，运行期补授立即生效
 
 ### IYUU自动辅种（IYUUAutoSeed）
 
-- 版本：`1.0.30`
+- 版本：`1.0.34`
 - 来源：基于 `jxxghp/MoviePilot-Plugins` V3 `iyuuautoseed` 逻辑移植（原作者 jxxghp / CKun / ShowMak3r19）
 - 作者：`DONG-Web-G`
 
 功能：
 
-- 对接新版 `2025.iyuu.cn` API，批量查询下载器已完成种子的可辅站点并自动辅种
-- 支持 qBittorrent / Transmission，并复用宿主下载器与站点 Cookie / API Key
+- 对接新版 `2025.iyuu.cn` API，按 50 条批量查询下载器已完成种子的可辅站点并自动辅种
+- 支持 qBittorrent / Transmission，并在宿主配置 rTorrent 时同样支持；复用宿主下载器与站点 Cookie / API Key
+- 使用宿主 `AddTorrent` 回执的实际目标 hash 维护校验队列，兼容 qB 5.x BEP-52 Hybrid/v2
 - 支持跳过校验（`skipverify`）、辅种后自动开始、复用保存路径、站点域名标签
 - 支持不辅种标签、不辅种目录（`nopaths`）、最小体积（`size`）
 - 支持 CookieCloud 与站点 Passkey（精确/子域匹配）
@@ -93,7 +97,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 订阅助手（增强版）（SubscribeAssistantEnhanced）
 
-- 版本：`0.9.20`
+- 版本：`0.9.24`
 - 来源：Go 移植自 `InfinityPacer/MoviePilot-Plugins` V3 0.8.2（原作者 InfinityPacer）
 - 作者：`DONG-Web-G`
 
@@ -110,7 +114,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 栖影自动签到（HDHavenSignIn）
 
-- 版本：`1.2.1`
+- 版本：`1.2.3`
 - 类型：Neo binary 插件（hybrid iframe 配置页）
 - 站点：栖影 HDHaven（`https://hdhaven.com`）
 - 作者：`DONG-Web-G`
@@ -120,8 +124,9 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 - 每日定时自动签到（5 段 Cron，默认 `30 8 * * *`）
 - 两种签到模式：`normal` 普通签到 / `gambler` 赌狗签到（`/api/account/checkin/gamble`）
 - 会话 Cookie 鉴权（`hdh_session`）：浏览器登录后复制请求头 Cookie 粘贴到配置
-- 失败自动重试：按「重试次数 + 重试间隔」进入重试队列，`*/10 * * * *` 检查任务到点重试；会话失效/环境校验类错误不盲目重试
-- 防重复签到：当日已有成功/已签到记录时跳过；接口 409 或「已签到」文案按已签到处理
+- 失败自动重试：按「重试次数 + 重试间隔」进入重试队列，`*/10 * * * *` 检查任务到点重试；跨午夜在计划时间 24 小时内保留重试，禁用态不承诺自动重试；会话失效/环境校验类错误不盲目重试
+- 防重复签到：当日已有成功/已签到记录时跳过；接口 409 或「已签到」文案按已签到处理；「立即签到一次」跳过后仍写入运行记录以提供完成反馈
+- 账号切换隔离：Cookie/站点变化时清空账号缓存、历史、运行与重试状态并丢弃在途旧响应；宿主 API 热更新与重启恢复按 Cookie 指纹识别切换
 - 结果通知（宿主 `notify:send`，分类「站点」）、账号信息（昵称/等级/积分/保号期限）与签到记录/运行记录展示
 - 经宿主 `net/fetch` 代发请求并附加类浏览器请求头（`sec-ch-ua` / `sec-fetch-*`），支持复用宿主全局代理通过 Cloudflare 校验
 - 自定义 iframe 配置页，「配置」与「运行记录」拆分为独立页签
@@ -159,11 +164,11 @@ go test -mod=mod -count=1 ./...
 ├── README.md
 ├── library-scraper/                    LibraryScraper 3.1.3
 ├── plugins/
-│   ├── torrent-transfer/               TorrentTransfer 1.0.29
-│   ├── meowmsg/                        MeowMsg 1.0.25
-│   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.30
-│   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.20
-│   └── hdhaven-signin/                 HDHavenSignIn 1.2.1
+│   ├── torrent-transfer/               TorrentTransfer 1.0.34
+│   ├── meowmsg/                        MeowMsg 1.0.27
+│   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.34
+│   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.24
+│   └── hdhaven-signin/                 HDHavenSignIn 1.2.3
 ├── main.go / manifest.yaml             早期 MeowNotify 1.0.0 示例（非当前发布插件）
 └── vendor/                             Plugin SDK 依赖
 ```
@@ -177,6 +182,30 @@ go test -mod=mod -count=1 ./...
 
 ## 版本更新记录
 
+### 2026-12-28（MeowMsg 1.0.27 / HDHavenSignIn 1.2.3：宿主联动深审修复）
+
+- HDHavenSignIn 1.2.3：按 Cookie SHA-256 指纹隔离账号状态——更换 Cookie/站点时清空账号缓存、签到历史、运行记录与待重试任务并递增账号代际；iframe 保存、宿主管理 API 热更新（重发 Init）与重启恢复均生效；在途旧账号签到/刷新响应返回后丢弃，不再覆盖新账号缓存或追加旧历史。
+- HDHavenSignIn 1.2.3：修复「立即签到一次」命中今日已签到时前端无反馈（跳过也写入运行记录）；修复失败重试在禁用态仍承诺重试、以及 23:30 失败后跨午夜 00:00 被清空导致次日重试丢失的问题（计划时间 24 小时内保留并继续执行；禁用时不再安排重试）；声明式回退表单补充 `data_action=/config`，`ui:esm` 撤销时回填当前配置而非用默认值覆盖 Cookie。
+- HDHavenSignIn 1.2.3：iframe「清空记录」改用页内确认弹窗（宿主 iframe sandbox 无 `allow-modals`，`window.confirm` 恒返回 false）；Cron 保存按宿主解析语义校验范围/列表/步长，避免保存宿主解析失败后被静默跳过的表达式。
+- MeowMsg 1.0.27：整理入库事件仅对电视剧展示季集，电影不再显示宿主零值造成的 `S00`；读取宿主 `episodes` 数组展示多集区间/稀疏列表；宿主热更新重发 Init 时先停止旧事件 worker 并取消在途事件；`metadata:read` 授权门禁命中时重查宿主权限，运行期补授立即生效；`image_priority` 文案改为如实标注为保留项。
+- 新增 HDHavenSignIn `audit_test.go` 与 MeowMsg 回归测试；两插件 Windows 原生 `go test -mod=mod -count=3 ./...`、`go vet -mod=mod ./...` 与 Linux amd64 无 CGO 构建通过；`registry.json` 版本/包大小/SHA256 已同步并校验包内 manifest、UI 与二进制一致。
+- 向宿主仓库提交 2 个已核对 live main 的非 AI 问题：#466 `net:fetch` 权限硬切导致现有插件在 main 上 403 且无法与 v1.0.15 双向兼容；#467 标准插件事件缺少 `transfer.failed` 导致 MeowMsg 整理入库异常卡片不可达。MeowMsg 的 AI/Agent 相关发现按要求未提交 Issue。
+
+### 2026-12-28（TorrentTransfer / IYUUAutoSeed 宿主联动深审修复）
+
+- TorrentTransfer 1.0.34：修复 qB 5.x BEP-52 Hybrid/v2 转入 Transmission/rTorrent 时源/目标 hash 不同导致待跟踪队列找不到目标、无法自动开始/删源的问题；使用宿主 `TransferTorrent` 回执的目标实际 hash 对账、开始、校验，删源仍用源 hash；转种失败/超时后以 `Recheck=false` 幂等探测恢复目标 hash；待跟踪中的源不再重复转种；`AlreadyExists` 时目标未就绪或状态未知一律 fail-closed 不删源；新增源→目标 hash 别名 KV 缓存，避免默认不删源配置下每轮重复转种；旧版 qBittorrent/宿主导出失败时回退读取本地 `.torrent`（缺 announce 时按 `.fastresume` 恢复 tracker）并经宿主加种；`ListDownloaders` 手动运行增加兜底超时；cron 保存按宿主解析语义校验范围/步长。
+- IYUUAutoSeed 1.0.34：使用宿主 `AddTorrent` 回执的目标实际 hash 维护待校验队列与 recheck/start，避免 Hybrid hash 不一致导致队列被误删、种子永不自动开始；识别宿主 rTorrent 类型，暂停入种后立即补发 recheck，并在 `checkRecheck` 中为 rTorrent 补发校验；为 `FetchSiteTorrent`（75s）、`SiteFetch`、`ListDownloaders`、`ListSites` 增加无 deadline 时的兜底上下文，避免 SDK 35s 默认值截断宿主 60s 取种预算；cron 保存按宿主解析语义校验范围/步长。
+- TorrentTransfer / IYUUAutoSeed 的 iframe UI「清空记录」改用页内确认弹窗，全部移除 `window.confirm()`：宿主 iframe sandbox（`allow-scripts allow-forms`）禁止模态对话框，旧实现会静默返回 false 导致按钮永不执行。
+- 新增 `audit_round8_test.go` 回归测试（目标 hash 跟踪、错误探测、别名持久化、本地种子回退、rTorrent 校验、cron 校验、UI 约束）；两插件 Windows 原生 `go test`/`go vet` 与 Linux amd64 无 CGO 构建通过。
+- 向宿主仓库提交 3 个已复核 main 仍未修复的问题：#460 插件下载器 `save_path` 被 PathGuard 误拒、#461 SDK `FetchSiteTorrent` 35s 默认超时与宿主 60s 预算不一致、#462 下载器快照未投影 Hybrid `infohash_v1/v2`。
+
+### 2026-12-28（三插件第三轮宿主联动审查：SAE 多版本受控回滚与定时任务防护）
+
+- SubscribeAssistantEnhanced 0.9.24：修复多版本订阅在 Neo v1.0.15 删种/回退已完成集数时，受控洗版 `rollback` 未透传 `version_id` 导致宿主清空全部启用版本优先级与显式达标标记的跨版本数据损坏风险；现从下载任务记录透传 `version_rule_id`，缺失时保守跳过并记录审计（单版本订阅行为不变）。
+- SubscribeAssistantEnhanced 0.9.24：`OnCron` 改为仅接受已知 jobID，未知/过期 jobID 忽略，不再误触发全量巡检（与 TorrentTransfer / IYUUAutoSeed 对齐）。
+- 新增 `audit_round8_test.go` 回归测试；三插件 Windows 原生测试与 vet、Linux amd64 无 CGO 构建均通过。
+- 按宿主 `v1.0.15` 及 main 源码复核多版本受控订阅接口与 v1.0.15 行为；未发现尚未修复且可复现的新宿主缺陷，本轮不提交 GitHub Issue。
+
 ### 2026-12-28（HDHavenSignIn 1.2.1：第二轮宿主联动审计修复）
 
 - 更换会话 Cookie 后自动清空旧账号缓存并持久化，避免展示上一账号的积分/昵称
@@ -186,6 +215,31 @@ go test -mod=mod -count=1 ./...
 - 负收益（赌狗扣分）通知文案改为「积分变化」，成功/失败通知分类与文案回归验证
 - 「立即签到一次」后台结果轮询改用状态签名（记录数+首条时间+今日签到态），记录达到上限后仍能正确刷新并弹出结果提示
 - 新增审计回归测试；`registry.json` 包大小与 SHA256 同步更新
+
+### 2026-12-28（宿主 v1.0.15 联动审查与安全修复）
+
+- 统一将五个插件的 SDK 依赖对齐宿主 `v1.0.15`，修复共享 vendor SDK 旧快照/下划线文件名导致的实际编译失效。
+- TorrentTransfer 1.0.30：对齐 v1.0.15 HostClient 与下载器转种桥。
+- MeowMsg 1.0.26：对齐 v1.0.15 事件、通知与 iframe 桥接协议。
+- IYUUAutoSeed 1.0.31：移除宿主 `SiteSummary` 不存在的限流字段依赖；加强 Cookie 域边界与重定向安全。
+- SubscribeAssistantEnhanced 0.9.21：补齐 v1.0.15 订阅桥兼容层，并禁止运行态通过宿主已连接时的旧本机 REST 回退绕过 UDS 能力边界。
+- HDHavenSignIn 1.2.2：完成 v1.0.15 配置、通知、代理与 hybrid iframe 契约复核。
+- 五个插件均通过 `go test -mod=mod -count=1 ./...` 与 `go vet -mod=mod ./...`；重新构建 Linux amd64 安装包并同步 `registry.json` 校验值。
+
+### 2026-12-28（三插件上游 V3 核心逻辑对齐）
+
+- TorrentTransfer 1.0.32：对齐 V3，目标任务始终先暂停，校验完成后才自动开始；`skipverify` 仅对 qBittorrent 生效；空标签转移不再被 include-label 过滤错误拦截；单侧路径映射为空时保留原保存路径，不再错误中止整轮。
+- IYUUAutoSeed 1.0.32：对齐上游 v2.37，IYUU 查询批次固定为 50；时间戳过期业务响应刷新 timestamp 并限次重试；保留已有模板取种、失败缓存与站点限流逻辑。
+- SubscribeAssistantEnhanced 0.9.22：按实际上游 `SubscribeAssistantEnhanced_v0.8.2` tag 源码（源码版本 0.6.14）复核生命周期、洗版、待定/暂停、完结守卫与保存路径；不把发布页与 tag 不一致的功能臆加。
+- 三个插件 hybrid iframe UI 修复：hash 深链响应、取消失败提示、状态低频刷新。
+- 宿主正式 v1.0.15 去重审查未发现尚未修复且阻断三插件的宿主缺陷，本轮不提交 GitHub Issue。
+
+### 2026-12-28（三插件第二轮深度 V3 对比）
+
+- TorrentTransfer 1.0.33：补齐上游 torrent 文件处理，安全解析 bencode；原种缺 announce 时从同 hash `.fastresume` 恢复 tracker，并生成 announce-list；新增 10 MiB/深度/重复键/尾部数据安全校验与回归测试。
+- IYUUAutoSeed 1.0.33：全面复核上游 v2.45/v2.37 流程，确认批次 50、站点限流、模板取种、失败缓存、校验/死辅种逻辑已对齐；补强 timestamp 过期业务响应的刷新重试回归测试。
+- SubscribeAssistantEnhanced 0.9.23：对照实际 `SubscribeAssistantEnhanced_v0.8.2` tag（源码版本 0.6.14）及 V3 测试，修复非 `themoviedb` 媒体源残留 TMDBID 误触 TMDB 查询；其余生命周期/洗版/完结守卫/下载清理逻辑未发现确定差异。
+- 三插件 Windows 原生测试与 vet、Linux amd64 无 CGO 构建均通过；宿主正式 v1.0.15 仍无符合条件的未修复缺陷，本轮不提交 Issue。
 
 ### 2026-12-28（HDHavenSignIn 1.2.0：宿主联动审计修复 + 统计页铺满可用高度）
 

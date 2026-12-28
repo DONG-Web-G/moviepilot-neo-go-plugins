@@ -1,6 +1,6 @@
 # 栖影自动签到（HDHavenSignIn）
 
-MoviePilot Neo binary 插件，版本 `1.2.1`。
+MoviePilot Neo binary 插件，版本 `1.2.3`。
 
 栖影 HDHaven（<https://hdhaven.com>）每日自动签到插件：使用浏览器会话 Cookie 鉴权，支持普通签到 / 赌狗签到、失败自动重试、结果通知、账号信息与签到记录展示。
 
@@ -11,13 +11,15 @@ MoviePilot Neo binary 插件，版本 `1.2.1`。
   - `normal` 普通签到：稳定获得积分
   - `gambler` 赌狗签到：有几率暴击多倍积分，也有几率扣积分（`POST /api/account/checkin/gamble`）
 - **会话 Cookie 鉴权**：浏览器登录栖影后复制请求头 Cookie（含 `hdh_session=...`）到插件配置；不使用账号密码，不尝试自动登录/过人机验证
-- **失败自动重试**：签到失败（非会话失效/环境校验类）按「重试次数 + 重试间隔」进入重试队列，由 `*/10 * * * *` 检查任务到点重试；每日首次失败重新获得重试次数
-- **防重复签到**：当日已有成功/已签到记录时跳过，不再请求签到接口；接口返回 409 或「已签到」文案也按已签到处理
+- **失败自动重试**：签到失败（非会话失效/环境校验类）按「重试次数 + 重试间隔」进入重试队列，由 `*/10 * * * *` 检查任务到点重试；每日首次失败重新获得重试次数。跨午夜的重试任务在计划时间 24 小时内保留并继续执行；插件禁用态不会承诺/安排无法运行的自动重试
+- **防重复签到**：当日已有成功/已签到记录时跳过，不再请求签到接口；接口返回 409 或「已签到」文案也按已签到处理；「立即签到一次」命中跳过时也会写入运行记录，后台轮询能给出完成反馈
+- **账号切换隔离**：更换会话 Cookie 或站点地址时，自动清空旧账号缓存、签到历史、运行记录与待重试任务并递增账号代际；在途旧账号签到/刷新响应返回后会被丢弃；iframe 保存、宿主管理 API 热更新与重启恢复均按 Cookie SHA-256 指纹识别切换
 - **结果通知**：通过宿主 `notify:send` 推送签到成功/失败结果（分类「站点」）
 - **账号信息与签到记录**：hybrid iframe 配置页提供 KPI、账号卡片（昵称、等级/VIP、积分、保号期限、上次签到）、签到记录表与运行记录表
 - **数据统计页**：独立「数据统计」页签，单屏仪表盘布局（按宿主 `--mp-panel-available-height` 自动铺满可用高度，无需纵向滚动），展示累计签到天数、当前/最长连续签到、成功率、累计积分收益、平均收益、失败重试等指标卡；近 30 天签到日历（签到/失败/漏签）、近 30 天积分收益柱状图、签到模式与触发方式分布、月度统计表
 - **复用宿主代理**：经宿主 `net/fetch` 代发请求（`use_proxy` 默认开启）；宿主直连栖影可能被 Cloudflare 拦截，走宿主全局代理可正常访问
 - **类浏览器请求头**：自动附加 `sec-ch-ua` / `sec-fetch-*` / `Referer` / `Origin` 等站点校验所需请求头，避免 `BROWSER_REQUIRED`
+- **声明式回退界面**：`ui:esm` 未授权时宿主回退到声明式表单，表单区块声明 `data_action=/config` 回填当前配置，避免保存时把 Cookie 等字段重置
 
 ## 配置项
 
@@ -28,9 +30,9 @@ MoviePilot Neo binary 插件，版本 `1.2.1`。
 | `use_proxy` | boolean | `true` | 通过宿主全局代理访问栖影（Cloudflare 场景建议开启） |
 | `onlyonce` | boolean | `false` | 保存后立即签到一次（一次性，自动复位） |
 | `server` | text | `https://hdhaven.com` | 站点地址（仅 http/https，禁止查询参数/锚点） |
-| `cookie` | password | 空 | 会话 Cookie，浏览器登录后从请求头复制（含 `hdh_session=...`） |
+| `cookie` | password | 空 | 会话 Cookie，浏览器登录后从请求头复制（含 `hdh_session=...`）；已保存 Cookie 在 iframe 中仅显示掩码，未修改时保存不会覆盖原值 |
 | `mode` | select | `normal` | `normal` 普通签到 / `gambler` 赌狗签到 |
-| `cron` | text | `30 8 * * *` | 每日签到 Cron（5 段）；留空关闭定时签到 |
+| `cron` | text | `30 8 * * *` | 每日签到 Cron（合法 5 段，支持 `*`、列表、范围与步长）；留空关闭定时签到 |
 | `retry_count` | number | `1` | 失败重试次数（0~5，0 = 不重试） |
 | `retry_interval_hours` | number | `2` | 失败后重试间隔小时数（1~24） |
 | `history_days` | number | `30` | 签到记录保留天数（1~365） |
@@ -62,7 +64,7 @@ MoviePilot Neo binary 插件，版本 `1.2.1`。
 
 `kv:read`、`kv:write`、`config:read`、`config:write`、`notify:send`、`metadata:read`、`ui:esm`
 
-- `metadata:read`：宿主 `/host/v1/net/fetch` 与 `/host/v1/metadata/*` 的统一权限门禁（宿主实现如此）。
+- `metadata:read`：宿主 v1.0.15 的 `/host/v1/net/fetch` 与 `/host/v1/metadata/*` 统一权限门禁（宿主实现如此）。宿主 main 已将 `/host/v1/net/fetch` 硬切为独立权限 `net:fetch`；本版本为兼容 v1.0.15 仍只声明 `metadata:read`，待宿主新版本发布后需配套升级清单（旧宿主 SDK 会拒绝未知的 `net:fetch` 权限，无法同时声明）。
 - `notify:send`：签到结果通知（`/host/v1/notify/send`）。
 - `ui:esm`：hybrid iframe 自定义配置页。
 
@@ -128,4 +130,6 @@ tar -czf hdhaven-signin-linux-amd64.tar.gz manifest.yaml hdhavensignin ui/index.
 
 - 栖影网页接口有 Cloudflare 校验与风控（429 限流），默认通过宿主全局代理访问；若宿主未配置 `PROXY_HOST`，`use_proxy` 会自动回退直连。
 - 登录完全依赖配置里的会话 Cookie：Cookie 失效（401）时插件只提示重新复制，不会走账号密码登录流程。
-- 插件数据（签到记录、运行记录、账号缓存、重试队列）保存在插件 KV 命名空间 `HDHavenSignIn`，重装不丢失。
+- 插件数据（签到记录、运行记录、账号缓存、重试队列与 Cookie 指纹）保存在插件 KV 命名空间 `HDHavenSignIn`，重装不丢失；更换 Cookie/站点会清空这些账号绑定状态，避免旧账号「今日已签到」或失败次数污染新账号。
+- 宿主 `PUT /api/v1/plugin/{id}` 热更新配置会再次执行 `Init`；插件在 `Init` 中同样校验 Cookie 指纹并清理旧账号状态，无需依赖 iframe 保存路径。
+- 签到结果通知使用宿主内置分类「站点」；该分类默认仅通知管理员（宿主通知范围策略），如需让通知转发类插件收到，需在宿主通知设置中调整该分类的投递范围。

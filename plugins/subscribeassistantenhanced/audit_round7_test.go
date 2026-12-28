@@ -82,38 +82,11 @@ func TestAudit7HostRollbackFallsBackWhenUnsupported(t *testing.T) {
 }
 
 func TestAudit7MPClientRollbackFeatureGate(t *testing.T) {
-	hc, mock := newSAEHostClient(t)
-	cfg := DefaultConfig()
-	mp := NewMPClient(hc, func() Config { return cfg })
-	ctx := context.Background()
-
-	// 1) v1.0.15 宿主能力清单无 subscribe.rollback_episodes.v1：不得发 rollback 请求，返回未应用供回退。
-	res, err := mp.HostRollbackSubscribeEpisodes(ctx, 11, []int{2}, "")
+	hc, _ := newSAEHostClient(t)
+	mp := NewMPClient(hc, func() Config { return DefaultConfig() })
+	res, err := mp.HostRollbackSubscribeEpisodes(context.Background(), 11, []int{2}, "")
 	if err != nil || res.Applied {
-		t.Fatalf("host without rollback feature must return Applied=false,nil, got res=%+v err=%v", res, err)
-	}
-	mock.mu.Lock()
-	before := len(mock.rollbackReqs)
-	mock.mu.Unlock()
-	if before != 0 {
-		t.Fatalf("feature-gated call must not POST rollback-episodes on v1.0.15, got %d requests", before)
-	}
-
-	// 2) 具备能力的新宿主：调用 POST rollback-episodes 并解析成功响应。
-	mock.mu.Lock()
-	mock.features = []string{pluginsdk.HostFeatureSubscribeRollbackEpisodes}
-	mock.mu.Unlock()
-	// 能力缓存按宿主实例生效：模拟宿主升级/重连后重置宿主连接，重新探测能力。
-	mp.SetHost(hc)
-	res, err = mp.HostRollbackSubscribeEpisodes(ctx, 11, []int{2, 3}, "")
-	if err != nil || !res.Applied {
-		t.Fatalf("host with rollback feature should apply: res=%+v err=%v", res, err)
-	}
-	mock.mu.Lock()
-	reqs := append([]pluginsdk.RollbackSubscribeEpisodesRequest(nil), mock.rollbackReqs...)
-	mock.mu.Unlock()
-	if len(reqs) != 1 || reqs[0].SubscribeID != 11 || len(reqs[0].Episodes) != 2 || reqs[0].Episodes[0] != 2 || reqs[0].Episodes[1] != 3 {
-		t.Fatalf("unexpected rollback request: %#v", reqs)
+		t.Fatalf("v1.0.15 SDK must report rollback as unsupported for compatibility fallback, got res=%+v err=%v", res, err)
 	}
 }
 

@@ -1324,11 +1324,14 @@ func (p *Plugin) executeSubscribeToggleCommand(ctx context.Context, cfg Config, 
 // ==================== Scheduled Jobs & Orchestration ====================
 
 func (p *Plugin) OnCron(ctx context.Context, jobID string) error {
+	jobID = strings.TrimSpace(jobID)
 	pluginsdk.LogInfo("SubscribeAssistantEnhanced 定时任务触发", map[string]any{"job_id": jobID})
 	cfg := p.currentConfig()
 	if !cfg.Enabled {
 		return nil
 	}
+	// 宿主按 job.ID 精确派发（manager.go 的 /_internal/cron/{jobID}）；只接受已知任务标识，
+	// 未知/过期 jobID 直接忽略，避免拼写变更或历史残留 ID 误触发全量巡检。
 	switch jobID {
 	case "SubscribeAssistantEnhanced_meta_check":
 		_, err := p.runMetaCheck(ctx)
@@ -1346,8 +1349,7 @@ func (p *Plugin) OnCron(ctx context.Context, jobID string) error {
 		_, err := p.runCommonCheck(ctx)
 		return err
 	default:
-		_, err := p.runAllChecks(ctx)
-		return err
+		return nil
 	}
 }
 

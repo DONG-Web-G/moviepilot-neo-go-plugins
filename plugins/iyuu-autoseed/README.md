@@ -1,13 +1,13 @@
 # IYUU自动辅种（IYUUAutoSeed）
 
-MoviePilot Neo binary 插件，版本 `1.0.30`。
+MoviePilot Neo binary 插件，版本 `1.0.34`。
 
 对接 `2025.iyuu.cn` API，自动查询下载器中已完成种子的可辅站点并执行跨站辅种。
 
 ## 功能
 
-- 基于宿主 `HostClient` 复用下载器（qBittorrent / Transmission）与站点 Cookie / API Key，无需在插件内重复填写下载器或站点凭据
-- 对接新版 `2025.iyuu.cn` API，批量（200 条）查询可辅站点并自动辅种
+- 基于宿主 `HostClient` 复用下载器（qBittorrent / Transmission，宿主配置 rTorrent 时一并支持）与站点 Cookie / API Key，无需在插件内重复填写下载器或站点凭据
+- 对接新版 `2025.iyuu.cn` API，批量（50 条）查询可辅站点并自动辅种（对齐上游高峰期超时修复）
 - 支持跳过校验（`skipverify`）、辅种后自动开始、复用保存路径、站点域名标签
 - 支持不辅种标签、不辅种目录（`nopaths`）、最小体积（`size`）
 - 支持 CookieCloud 与站点 Passkey（精确 / 子域匹配）

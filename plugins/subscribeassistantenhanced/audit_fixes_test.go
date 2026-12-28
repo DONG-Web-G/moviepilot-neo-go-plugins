@@ -60,6 +60,7 @@ func TestListAllSubscribesFiltersNilEntries(t *testing.T) {
 	cli := NewMPClient(nil, func() Config {
 		return Config{MPAPIURL: srv.URL, MPAPIToken: "test-token"}
 	})
+	cli.allowLegacyREST = true
 	subs, err := cli.ListAllSubscribes(context.Background())
 	if err != nil {
 		t.Fatal(err)

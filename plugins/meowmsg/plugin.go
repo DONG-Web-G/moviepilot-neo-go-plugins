@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,7 +22,7 @@ import (
 const (
 	manifestID  = "MeowMsg"
 	pluginTitle = "MeoW消息通知"
-	pluginVer   = "1.0.25"
+	pluginVer   = "1.0.27"
 )
 
 // hostAPI 是本插件实际使用的 HostClient 能力子集；*pluginsdk.HostClient 天然实现该接口。
@@ -66,10 +67,11 @@ type Plugin struct {
 	now   func() time.Time
 
 	// 异步事件处理（宿主 /_internal/event 投递硬超时 2s，必须立即返回）
-	queue       chan pluginsdk.PluginEvent
-	stopCh      chan struct{}
-	workerDone  chan struct{}
-	asyncEvents bool
+	queue        chan pluginsdk.PluginEvent
+	stopCh       chan struct{}
+	workerDone   chan struct{}
+	workerCancel context.CancelFunc
+	asyncEvents  bool
 
 	// TMDB 元数据短期缓存
 	metaMu    sync.Mutex
@@ -128,7 +130,8 @@ func builtinManifest() pluginsdk.Manifest {
 		UI: pluginsdk.UISpec{Mode: pluginsdk.RenderModeHybrid, IframeEntry: "ui/index.html", MountProtocol: "iframe"},
 		Events: []string{
 			pluginsdk.EventNoticeMessage, pluginsdk.EventTransferComplete, pluginsdk.EventSubscribeMatched,
-			"subscribe.added", "subscribe.complete", pluginsdk.EventDownloadAdded, pluginsdk.EventMediaScraped,
+			pluginsdk.EventSubscribeAdded, pluginsdk.EventSubscribeComplete,
+			pluginsdk.EventDownloadAdded, pluginsdk.EventMediaScraped,
 		},
 		HTTPProxy: pluginsdk.HTTPProxySpec{Enabled: true, MaxBodyMB: 8, MaxConcurrency: 4},
 	}
@@ -161,6 +164,9 @@ func (p *Plugin) Manifest() pluginsdk.Manifest {
 
 // Init 初始化插件：解析配置、恢复 KV 状态、探测宿主能力，并启动异步事件 worker。
 func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req pluginsdk.InitRequest) (*pluginsdk.InitResponse, error) {
+	// 宿主热更新配置（PUT /api/v1/plugin/{id}）会直接重发 Init 而不调用 Stop；
+	// 必须先停止旧 worker，避免旧队列 goroutine 永久泄漏。
+	p.stopWorker(1500 * time.Millisecond)
 	cfg, err := configFromMap(req.Config)
 	if err != nil {
 		// 已保存的配置校验失败时回退默认配置并记录告警，保证插件仍可打开配置页修复。
@@ -241,26 +247,82 @@ func (p *Plugin) detectCapabilities(ctx context.Context, initFeatures []string) 
 	p.mu.Unlock()
 }
 
+// refreshCapabilities 在运行期重新探测宿主能力与当前已授权权限。
+// 宿主的授权弹窗可即时补授权限而不重启插件；仅在探测成功时更新缓存，
+// 探测失败保留原快照，避免瞬时网络/宿主波动反而清空已知能力。
+func (p *Plugin) refreshCapabilities(ctx context.Context) {
+	p.mu.RLock()
+	host := p.host
+	p.mu.RUnlock()
+	if host == nil {
+		return
+	}
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	caps, err := host.GetHostCapabilities(cctx)
+	cancel()
+	if err != nil || caps == nil {
+		return
+	}
+	features := map[string]bool{}
+	for _, f := range caps.Features {
+		if s := strings.ToLower(strings.TrimSpace(f)); s != "" {
+			features[s] = true
+		}
+	}
+	granted := map[string]bool{}
+	haveGranted := false
+	if len(caps.GrantedPermissions) > 0 {
+		haveGranted = true
+		for _, perm := range caps.GrantedPermissions {
+			if s := strings.TrimSpace(perm); s != "" {
+				granted[s] = true
+			}
+		}
+	}
+	p.mu.Lock()
+	p.capsKnown = true
+	p.features = features
+	if haveGranted {
+		p.granted = granted
+	} else {
+		p.granted = nil
+	}
+	if caps.CoreVersion != "" {
+		p.coreVersion = caps.CoreVersion
+	}
+	p.mu.Unlock()
+}
+
 func (p *Plugin) Stop(context.Context) error {
+	p.stopWorker(1500 * time.Millisecond)
+	return nil
+}
+
+// stopWorker 幂等地停止当前事件 worker；grace>0 时等待其退出（供 Stop 与热更新 Init 共用）。
+func (p *Plugin) stopWorker(grace time.Duration) {
 	p.mu.Lock()
 	stopCh := p.stopCh
 	workerDone := p.workerDone
+	cancel := p.workerCancel
 	p.stopCh = nil
 	p.queue = nil
 	p.workerDone = nil
+	p.workerCancel = nil
 	p.asyncEvents = false
 	p.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	if stopCh != nil {
 		close(stopCh)
 	}
-	if workerDone != nil {
+	if workerDone != nil && grace > 0 {
 		select {
 		case <-workerDone:
-		case <-time.After(1500 * time.Millisecond):
+		case <-time.After(grace):
 			pluginsdk.LogWarn("MeoW 停止时事件 worker 未在 1.5 秒内结束，剩余事件将被丢弃", nil)
 		}
 	}
-	return nil
 }
 
 // RuntimeStatus 让宿主在配置保存后立即感知启用态。
@@ -426,6 +488,11 @@ func (p *Plugin) overview() Overview {
 func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest) *pluginsdk.ActionResponse {
 	if req == nil {
 		return pluginsdk.Fail("无效请求")
+	}
+	// 授权可在宿主运行期被补授/撤销；概览、测试与发送动作前刷新一次权限快照。
+	switch req.Action {
+	case "/overview", "/history", "/test", "/send":
+		p.refreshCapabilities(ctx)
 	}
 	pluginsdk.LogInfo("MeoW 动作请求", map[string]any{"action": req.Action, "method": req.Method})
 	switch req.Action {
@@ -756,6 +823,7 @@ func (p *Plugin) ServeProxyHTTP(w http.ResponseWriter, r *http.Request) {
 	case clean == "/ping" && r.Method == http.MethodGet:
 		writeProxyJSON(w, http.StatusOK, map[string]any{"success": true, "data": map[string]any{"pong": true, "version": pluginVer}, "message": "ok"})
 	case clean == "/state" && r.Method == http.MethodGet:
+		p.refreshCapabilities(r.Context())
 		writeProxyJSON(w, http.StatusOK, map[string]any{"success": true, "data": p.panelState(), "message": "ok"})
 	case clean == "/config" && (r.Method == http.MethodGet || r.Method == http.MethodPost || r.Method == http.MethodPut):
 		p.writeProxyAction(w, r, "/config")
@@ -893,10 +961,12 @@ func (p *Plugin) startWorker() {
 	queue := make(chan pluginsdk.PluginEvent, 64)
 	stopCh := make(chan struct{})
 	done := make(chan struct{})
+	workerCtx, cancel := context.WithCancel(context.Background())
 	p.mu.Lock()
 	p.queue = queue
 	p.stopCh = stopCh
 	p.workerDone = done
+	p.workerCancel = cancel
 	p.asyncEvents = true
 	p.mu.Unlock()
 	go func() {
@@ -909,11 +979,11 @@ func (p *Plugin) startWorker() {
 				}
 				return
 			case ev := <-queue:
-				ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+				ctx, eventCancel := context.WithTimeout(workerCtx, 45*time.Second)
 				if err := p.processEvent(ctx, ev); err != nil {
 					pluginsdk.LogWarn("MeoW 事件处理失败", map[string]any{"type": ev.Type, "error": err.Error()})
 				}
-				cancel()
+				eventCancel()
 			}
 		}
 	}()
@@ -944,7 +1014,8 @@ func (p *Plugin) enqueue(ev pluginsdk.PluginEvent) bool {
 func (p *Plugin) OnEvent(_ context.Context, ev pluginsdk.PluginEvent) error {
 	switch ev.Type {
 	case pluginsdk.EventNoticeMessage, pluginsdk.EventTransferComplete, pluginsdk.EventSubscribeMatched,
-		"subscribe.added", "subscribe.complete", pluginsdk.EventDownloadAdded, pluginsdk.EventMediaScraped:
+		pluginsdk.EventSubscribeAdded, pluginsdk.EventSubscribeComplete,
+		pluginsdk.EventDownloadAdded, pluginsdk.EventMediaScraped:
 	default:
 		return nil
 	}
@@ -1009,7 +1080,7 @@ func (p *Plugin) shouldHandleEvent(cfg Config, ev pluginsdk.PluginEvent) bool {
 		return categoryAllowed(cfg, noticeCategory(d.MType))
 	case pluginsdk.EventTransferComplete:
 		return cfg.EventTransfer && categoryAllowed(cfg, "整理入库")
-	case pluginsdk.EventSubscribeMatched, "subscribe.added", "subscribe.complete":
+	case pluginsdk.EventSubscribeMatched, pluginsdk.EventSubscribeAdded, pluginsdk.EventSubscribeComplete:
 		return cfg.EventSubscribe && categoryAllowed(cfg, "订阅")
 	case pluginsdk.EventDownloadAdded:
 		return cfg.EventDownload && categoryAllowed(cfg, "资源下载")
@@ -1036,7 +1107,7 @@ func (p *Plugin) processEvent(ctx context.Context, ev pluginsdk.PluginEvent) err
 		return err
 	case pluginsdk.EventTransferComplete:
 		return p.handleTransferEvent(ctx, cfg, ev.Payload)
-	case "subscribe.added", "subscribe.complete":
+	case pluginsdk.EventSubscribeAdded, pluginsdk.EventSubscribeComplete:
 		return p.handleSubscribeLifecycleEvent(ctx, cfg, ev.Type, ev.Payload)
 	case pluginsdk.EventSubscribeMatched:
 		return p.handleSubscribeEvent(ctx, cfg, ev.Payload)
@@ -1111,6 +1182,47 @@ func formatEpisode(season, episode *int) string {
 		return fmt.Sprintf("S%02d", *season)
 	}
 	return fmt.Sprintf("E%02d", *episode)
+}
+
+// formatTransferEpisode 仅为电视剧展示季集：宿主 transfer.complete 对电影也会携带
+// season=0 的零值（明确保留的 S00 语义），直接格式化会把电影显示成「S00」；
+// 同时读取宿主提供的 episodes 数组，避免多集包只显示季号。
+func formatTransferEpisode(mediaType string, season, episode *int, episodes []int) string {
+	if mediaType != "tv" {
+		return ""
+	}
+	if len(episodes) == 0 {
+		return formatEpisode(season, episode)
+	}
+	sorted := make([]int, 0, len(episodes))
+	seen := map[int]bool{}
+	for _, ep := range episodes {
+		if ep < 0 || seen[ep] {
+			continue
+		}
+		seen[ep] = true
+		sorted = append(sorted, ep)
+	}
+	if len(sorted) == 0 {
+		return formatEpisode(season, episode)
+	}
+	sort.Ints(sorted)
+	epText := ""
+	if len(sorted) == 1 {
+		epText = fmt.Sprintf("E%02d", sorted[0])
+	} else if sorted[len(sorted)-1]-sorted[0] == len(sorted)-1 {
+		epText = fmt.Sprintf("E%02d-E%02d", sorted[0], sorted[len(sorted)-1])
+	} else {
+		parts := make([]string, 0, len(sorted))
+		for _, ep := range sorted {
+			parts = append(parts, fmt.Sprintf("E%02d", ep))
+		}
+		epText = strings.Join(parts, "、")
+	}
+	if season != nil {
+		return fmt.Sprintf("S%02d%s", *season, epText)
+	}
+	return epText
 }
 
 func normalizeMediaType(raw string) string {
@@ -1246,6 +1358,7 @@ func (p *Plugin) handleTransferEvent(ctx context.Context, cfg Config, payload ma
 		TMDBID:      int(toInt64(payload["tmdb_id"])),
 		Season:      toIntPtr(payload["season"]),
 		Episode:     toIntPtr(payload["episode"]),
+		Episodes:    toIntSlice(payload["episodes"]),
 		Success:     toBoolDefault(payload["success"], true),
 	}
 	if d.Title == "" && d.DestPath == "" && d.SrcPath == "" {
@@ -1253,7 +1366,7 @@ func (p *Plugin) handleTransferEvent(ctx context.Context, cfg Config, payload ma
 	}
 	pairs := [][2]string{}
 	addField(&pairs, "媒体", joinTitleYear(d.Title, d.Year))
-	addField(&pairs, "季集", formatEpisode(d.Season, d.Episode))
+	addField(&pairs, "季集", formatTransferEpisode(d.MediaType, d.Season, d.Episode, d.Episodes))
 	if d.Success {
 		addField(&pairs, "状态", "入库成功")
 	} else {
@@ -1499,6 +1612,41 @@ func toIntPtr(v any) *int {
 		if i, err := strconv.Atoi(s); err == nil {
 			return &i
 		}
+	}
+	return nil
+}
+
+// toIntSlice 解析宿主事件中的 episodes 数组（[]any / []int / JSON 数字）。
+func toIntSlice(v any) []int {
+	if v == nil {
+		return nil
+	}
+	switch x := v.(type) {
+	case []int:
+		return append([]int(nil), x...)
+	case []int64:
+		out := make([]int, 0, len(x))
+		for _, n := range x {
+			out = append(out, int(n))
+		}
+		return out
+	case []float64:
+		out := make([]int, 0, len(x))
+		for _, n := range x {
+			if math.IsNaN(n) || math.IsInf(n, 0) {
+				continue
+			}
+			out = append(out, int(n))
+		}
+		return out
+	case []any:
+		out := make([]int, 0, len(x))
+		for _, item := range x {
+			if p := toIntPtr(item); p != nil {
+				out = append(out, *p)
+			}
+		}
+		return out
 	}
 	return nil
 }

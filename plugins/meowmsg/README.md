@@ -1,6 +1,6 @@
 # MeoW消息通知（MeowMsg）— Neo binary 插件
 
-版本 `1.0.25`。参考 **XIGUA 的 MeoW 消息通知 2.13.0**（MoviePilot V3 插件）的功能清单，在 **MoviePilot Neo Plugin API v1（Go binary 插件）** 上重新设计的 MeoW 推送插件。
+版本 `1.0.27`。参考 **XIGUA 的 MeoW 消息通知 2.13.0**（MoviePilot V3 插件）的功能清单，在 **MoviePilot Neo Plugin API v1（Go binary 插件）** 上重新设计的 MeoW 推送插件。
 
 > 这不是 1:1 移植：原插件是 V3 的 Python 插件 + Vue 联邦前端，本插件是 Neo 的 Go binary 插件 + 声明式 JSON UI Schema，并受 Neo 宿主能力（`HostClient`）边界约束。相同点与降级项见下文「与 MeoW 2.13.0 的差异与降级项」。功能设计参考自 MeoW消息通知（作者 XIGUA，`wangtao6616-gif/MoviePilot-Plugins-XIGUA`），未复用其代码或资源文件。
 >
@@ -10,9 +10,9 @@
 
 | 能力 | 实现方式（Neo 能力） |
 | --- | --- |
-| MeoW 推送 | `HostClient.NetFetch` POST `{server}/{昵称}?msgType=html&htmlHeight=N`（JSON：`title`、`msg`、`imgUrl`、`category`、`url`）。需要宿主 `net.fetch.v1` 特性与 `metadata:read` 授权（宿主 `/host/v1/net/fetch` 的权限门禁即 `metadata:read`） |
+| MeoW 推送 | `HostClient.NetFetch` POST `{server}/{昵称}?msgType=html&htmlHeight=N`（JSON：`title`、`msg`、`imgUrl`、`category`、`url`）。需要宿主 `net.fetch.v1` 特性与 `metadata:read` 授权（宿主 v1.0.15 的 `/host/v1/net/fetch` 权限门禁即 `metadata:read`；宿主 main 已新增独立 `net:fetch` 权限，兼容说明见下文） |
 | 宿主通知转发 | 订阅 `notice.message`（`notify:read`），按 `mtype` 分类过滤、可跳过定向通知、按开关转发 |
-| 业务事件直连卡片 | 订阅 `transfer.complete`、`subscribe.matched`、`subscribe.added`、`subscribe.complete`、`download.added`、`media.scraped`，生成字段表格卡片；带 TMDB ID 时用 `GetTMDBMetadata`（`metadata:read`）补全 HTTPS 海报、评分、类型、简介（10 分钟内存缓存） |
+| 业务事件直连卡片 | 订阅 `transfer.complete`、`subscribe.matched`、`subscribe.added`、`subscribe.complete`、`download.added`、`media.scraped`，生成字段表格卡片；带 TMDB ID 时用 `GetTMDBMetadata`（`metadata:read`）补全 HTTPS 海报、评分、类型、简介（10 分钟内存缓存）。整理入库事件仅电视剧展示季集（电影不显示宿主零值 `S00`），多集包按宿主 `episodes` 展示 `S01E01-E02` / 稀疏列表 |
 | 富文本 / HTTPS 图片 | 白名单 HTML 清洗器 + 基础 Markdown 转换器；`<img>`/主图仅接受 HTTPS，拒绝 `javascript:`、`data:`、`http://`、事件属性、`style`/`class`、`script` 等 |
 | 分档降级 | `full`（完整 HTML 卡片）→ `mini_html`（极简保图，仅在有主图时生成）→ `summary`（纯文本摘要）→ `compact`（560 单元短摘要）。预计超限的档位跳过；仅在 MeoW 明确返回 413（HTTP 状态码或业务码）时切到下一档 |
 | 历史与统计 | KV 持久化：最近 30 条推送记录、累计成功/失败、今日计数（可超过 30，历史被截断时显示 `N+` 下限）、最近推送时间 |
@@ -27,7 +27,7 @@
 
 `config:read`、`config:write`、`kv:read`、`kv:write`、`notify:read`、`metadata:read`、`ui:esm`
 
-- `metadata:read`：宿主 `net/fetch` 与 `metadata/tmdb` 两个桥端点的统一权限门禁（宿主实现如此，不是插件额外要求）。
+- `metadata:read`：宿主 v1.0.15 的 `net/fetch` 与 `metadata/tmdb` 两个桥端点的统一权限门禁（宿主实现如此，不是插件额外要求）。宿主 main 已将 `/host/v1/net/fetch` 硬切为独立权限 `net:fetch`；本版本为兼容 v1.0.15 仍只声明 `metadata:read`，待宿主新版本发布后需配套升级清单（旧宿主 SDK 会拒绝未知的 `net:fetch` 权限，无法同时声明）。
 - `notify:read`：订阅 `notice.message` 必需的权限。
 - 不再申请 `notify:send`：Neo 的通知网关只支持 `telegram | wechat | apppush | webhook`，**没有 MeoW 渠道**，MeoW 推送统一走 `net/fetch`。
 
@@ -71,7 +71,7 @@
 | `html_height` | number | `0` | 0=自动估算；1–2000 固定 `htmlHeight` |
 | `request_timeout` | number | `10` | 3–30 秒（宿主 net/fetch 上限 30 秒） |
 | `test_on_save` | boolean | `false` | 保存后发送图文测试并自动复位 |
-| `image_priority` | select | `poster` | `poster` 海报优先 / `image` 剧照原图优先 |
+| `image_priority` | select | `poster` | 保留配置项：`poster` / `image` 均被保存与校验，但当前卡片仅使用单张主图，不影响取图与排版 |
 | `agent_enabled` | boolean | `true` | 启用手机可回复（MeoW Agent 兼容项；Neo 当前无 AI 会话接口，仅保存配置） |
 | `auto_notify` | boolean | `true` | CC 通知也走可回复通道（兼容项） |
 | `reply_category` | text | `CC通知` | 可回复消息分类 |
@@ -130,8 +130,10 @@
 8. **锁屏与 CSS 不是逐像素复刻**：保留「干净摘要 + 零宽占位换行 + `<style>` + 卡片」结构、按需精简 CSS 与深色模式，但样式规则为本插件自写。
 9. **图片仅 HTTPS**：2.13.0 接受 http/https；本插件按需求收紧为 HTTPS，HTTP 图片被丢弃（通知降级为无图或纯文本）；TMDB 海报直接使用 `https://image.tmdb.org`，不做镜像替换。
 10. **事件处理为异步队列**：宿主 `/_internal/event` 投递硬超时 2 秒，`OnEvent` 只做过滤并入队（容量 64，满则丢弃并告警），由后台 worker 以 45 秒超时调用 `NetFetch` 推送；`Stop` 时最多等待 1.5 秒，未处理事件计入日志。
-11. **依赖宿主实现细节**：`net.fetch.v1` 缺失或未授予 `metadata:read` 时，`Init` 后会被能力门禁拦截并明确告知（不发起请求）；能力探测失败（老宿主无 `/host/v1/capabilities`）时乐观尝试并在失败时给出原因。
+11. **依赖宿主实现细节**：`net.fetch.v1` 缺失或未授予 `metadata:read` 时，`Init` 后会被能力门禁拦截并明确告知（不发起请求）；命中 `metadata:read` 门禁或打开 `/state`、概览、测试与发送时会重查宿主授权，运行期补授立即生效（无需重载插件）；能力探测失败（老宿主无 `/host/v1/capabilities`）时乐观尝试并在失败时给出原因。
 12. **go.mod 的 `replace` 为仓库内 vendor 路径**：与同仓库其他 Go 插件一致，`replace github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk => ../../vendor/github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk`；在仓库内构建可直接复用 `vendor/` 下的 SDK。独立构建时需将该 `replace` 改为对应 SDK 模块版本。
+13. **宿主热更新会重发 Init**：宿主 `PUT /api/v1/plugin/{id}` 会在不调用 `Stop` 的情况下再次执行 `Init`；插件会先停止并取消旧事件 worker/在途事件，避免每次热更新泄漏 goroutine。
+14. **宿主通知与业务事件默认同时开启**：`notice_enabled=true` 且四个 `event_*` 默认 `true`；宿主对整理入库、下载、订阅等动作既发送通知（`notice.message`）也广播业务事件，默认配置下同一动作可能收到两条卡片。如需只保留一条，可通过 `/config` 关闭 `notice_enabled` 或对应 `event_*`；iframe 配置页聚焦 MeoW 截图的 20 个字段，未展示这些开关与 `request_timeout`/`enrich_metadata`。
 
 ## 构建与测试
 
@@ -159,5 +161,5 @@ tar -czf meowmsg-linux-amd64.tar.gz manifest.yaml meowmsg ui/index.html
 
 ## 发布状态
 
-- 当前版本 `1.0.24` 已打包为 `meowmsg-linux-amd64.tar.gz` 并登记在 `registry.json`（id `MeowMsg`，含 size / sha256）。
+- 当前版本 `1.0.27` 已打包为 `meowmsg-linux-amd64.tar.gz` 并登记在 `registry.json`（id `MeowMsg`，含 size / sha256）。
 - 每次发版需同步更新：`manifest.yaml` 版本、`plugin.go` 的 `pluginVer`、`registry.json` 版本与包校验值、仓库二进制与安装包。
