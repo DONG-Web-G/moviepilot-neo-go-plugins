@@ -1,7 +1,7 @@
 # 硬盘守卫（HardDiskGuard）
 
 - 插件 ID：`HardDiskGuard`
-- 版本：`0.2.1`
+- 版本：`0.3.0`
 - 类型：Neo binary 插件，`ui.mode: json_schema`（宿主原生渲染，无 iframe/无额外前端资源）
 - 来源：迁移自 CineCircuit `seed-upload-after-seed` 1.7.3（保种到期移到 115 上传目录）
 - 最低宿主：Neo `2.0.0+`
@@ -32,6 +32,8 @@
    - 默认 `dry_run=true`。预演时若宿主 `storage.move.v1` 就绪，会调用只读 `MoveStorage(dry_run=true)` 校验源存在与目标冲突；否则明确标注“仅本地路径预演，未校验源存在/目标冲突”。
    - 真实移动调用宿主 `POST /host/v1/storage/move`（`HostClient.MoveStorage`）。目标父目录不存在时由宿主安全创建；同名目标默认 `on_conflict=skip`，绝不覆盖；跨盘由宿主执行受控临时复制 + 校验 + 防覆盖落位。
    - 宿主返回 `source_remaining`（目标已落位但源文件删除失败）时，按“已送达”记为 moved 并明确标记源残留，不会误报完整成功，也不会因重复冲突永久卡住。
+   - 源路径不存在或目标冲突按上游语义记录为 `skipped`，不误报为失败。
+   - 移动成功后默认清理空源任务父目录：新移动由宿主 `storage.move.cleanup_empty_parents` + `preserve_dirs` 完成；此前遗留的 moved 状态由受控目录列表 + 非递归删除补齐，绝不删除保种根、任务保存目录或非空目录。宿主未清理、返回清理告警或目录当前非空时不会标记为已检查，后续巡检会在目录变空后重试。
    - 宿主能力不足时按任务记录清晰的失败原因，绝不绕过 UDS 在插件进程直接操作宿主文件。
 5. **移动后删下载器任务（可选，默认关闭）**
    - 仅在宿主宣告 `downloader.delete_guard.v1`、插件声明 `downloader:write`、任务快照 `added_on > 0` 时调用 `DeleteTorrent`（`delete_files=false`，只删任务不删磁盘文件）。
@@ -43,12 +45,12 @@
    - 删除范围映射到宿主 `DeleteTransferHistory`：
      - `history`：只删整理记录；
      - `history_media`（默认）：记录 + 入库媒体目标（`delete_dest=true`）；
-     - `history_source_media`：记录 + 源 + 目标（`delete_src=true, delete_dest=true`）；
-     - `history_source_media_strm`：同源 + 目标，目标为云端/STRM 记录时由宿主联动删除 STRM 及伴生文件。
+     - `history_source_media` / `history_source_media_strm`：配置和匹配逻辑保留，但当前宿主 `delete_src=true` 会隐式删种且无 `added_on` 代际校验（见宿主 Issue #478），在宿主修复前 fail-closed，不调用删除。
    - 预演只统计匹配；真实删除失败保留 pending 重试；只有该任务匹配到的全部历史记录均处理成功才标记 `cleanup=done`；已处理 ID 持久化避免重复删除。
 7. **状态生命周期**
    - 只清理本次成功读取的下载器中已消失的任务状态；读取失败/未选中的下载器状态保留。
    - `moved` 且清理未完成的状态始终保留；已完成清理的 moved 状态按最近更新时间保留上限 200 条。
+   - 同一个 hash 被删除后重新添加时，若 `added_on` 发生变化则重置旧 moved/等待状态，避免把旧代际的完成时间或清理结果套到新任务；缺失 `added_on` 的旧状态保持保守处理。
    - 运行历史保留 100 条；最近一次运行快照可查。
 8. **配置备份与恢复**
    - 每次有效配置保存时备份到插件 KV `config_backup_v1`。
@@ -56,14 +58,20 @@
    - UI/动作 `/restore_config` 可手动恢复，恢复后同样保持未启用。
 9. **原生 UI、状态页与动作**
    - 概览：能力诊断、动态计数（等待/已移动/待清理/源残留/上次巡检/能力状态）、等待列表、已移动列表。
-   - 配置：全部字段与原生校验；运行记录：扫描/等待/移动/跳过/失败/删任务/清理历史/源残留。
+   - 配置：全部字段与原生校验；运行记录：扫描/等待/移动/跳过/失败/删任务/清理历史/源残留/空目录/代际重置。
    - 动作：`/run` 立即检查、`/scan` 预演、`/state`/`/page`/`/status` 状态、`/cleanup_history` 联动清理、`/force_cleanup` 重置待清理标记、`/clear_history` 清空运行记录、`/restore_config` 恢复配置。
-10. **通知**
+10. **主仪表盘组件**
+    - manifest 声明 `ui.dashboard_widget`，联动持久化配置 `dashboard_widget`；开启且宿主宣告 `ui.dashboard_widgets.v1` 时，在主仪表盘显示：
+      - 等待保种 / 已移动到上传目录 / 待联动清理 / 源文件残留指标；
+      - 真实移动能力状态；
+      - 等待保种任务列表（前 5 项）。
+    - 数据来自插件自身 `/state`，每 60 秒刷新；插件禁用/未启动时不暴露、不轮询。
+11. **通知**
     - 真实移动成功后可发通知；只包含数量、任务名和失败/跳过/源残留统计，不携带完整本地路径。
 
 ## 安装与宿主前置条件
 
-1. 宿主需为 **Neo 2.0.0+**，并具备 `storage.move.v1`、`transfer.history_delete.v1`、`storage.delete.v1`、`download.context.v1`、`downloader.delete_guard.v1`（均在 2.0.0 提供；插件仍会逐项探测并降级）。
+1. 宿主需为 **Neo 2.0.0+**，并具备 `storage.move.v1`、`transfer.history_delete.v1`、`storage.delete.v1`、`download.context.v1`、`downloader.delete_guard.v1`、`ui.dashboard_widgets.v1`（主仪表盘组件；插件逐项探测并降级）。
 2. **Neo「目录配置」**中必须能解析出保种目录与上传目录的本地根目录：
    - 白名单根包含已启用下载器的本地下载根，以及 `Directories` 中本地 `DownloadPath` / `LibraryPath` / `StrmPath`；
    - 目录对应左侧（保种根）和右侧（上传根）必须位于这些白名单根内，否则宿主会以安全策略拒绝；
@@ -82,7 +90,8 @@
 | `downloader:write` | 移动后按 `added_on` 代际校验删任务（默认关闭） | 高，仅 `delete_task_after_move=true` 时调用 |
 | `transfer:read` | 读取整理历史以匹配 moved 任务 | 低 |
 | `transfer:write` | 删除已匹配的整理历史记录（默认关闭） | 高 |
-| `storage:read` | 启用时读取宿主目录白名单与移动后父目录是否为空 | 低 |`r`n| `storage:delete` | 历史清理范围连带删除源/目标/STRM，或删除确认为空的源任务目录 | 高 |
+| `storage:read` | 启用时读取宿主目录白名单，以及历史遗留空任务父目录是否为空 | 低 |
+| `storage:delete` | 历史清理范围连带删除目标文件，或受控非递归删除确认为空的历史任务目录 | 高 |
 | `storage:move` | 真实受控移动（默认仅预演，能力未就绪时报错） | 高 |
 
 `storage:move` 与 `downloader:write` 均为独立高危权限，需要用户在宿主中明确授权；插件不会通过 `storage:write`/`storage:delete` 或 hash-only 降级绕过。
@@ -94,8 +103,8 @@
 | `enabled` | 启用定时巡检（手动“立即检查”也要求启用；`/scan` 预演可绕过） | `false` |
 | `dry_run` | 仅预演不实际移动 | `true` |
 | `notification_enabled` | 移动成功后通知 | `false` |
-| `dashboard_widget` | 兼容上游仪表盘开关；当前仅保存，见 Issue #474 | `false` |
-| `cleanup_empty_parents` | 移动后清理确认为空的任务父目录，不删保种根/save_path | `false` |
+| `dashboard_widget` | 是否在宿主主仪表盘显示硬盘守卫声明式组件（需 `ui.dashboard_widgets.v1`） | `false` |
+| `cleanup_empty_parents` | 移动后清理确认为空的任务父目录，不删保种根/save_path；新移动由宿主清理，历史遗留由受控目录列表+非递归删除补齐 | `true` |
 | `downloaders` | 监控下载器名单，留空全部 | `[]` |
 | `dir_pairs` | 目录对应文本，每行一组 | 空 |
 | `min_seed_hours` | 最短保种时长（小时，≥1） | `72` |
@@ -118,24 +127,30 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=mod -trimpath -ldflags "-s -
 tar -czf harddiskguard-linux-amd64.tar.gz manifest.yaml harddiskguard
 ```
 
-- `go.mod` 通过 `replace` 使用本仓库 `vendor/github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk`；vendor 已同步宿主 v2.0.0 SDK（`storage_move.go`、`downloader_torrent.go`、`hostclient_capability.go` 等）。构建时需与本仓库 vendor 一起使用；独立构建插件源码会缺少该替换。
+- `go.mod` 通过 `replace` 使用本仓库 `vendor/github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk`；vendor 已同步宿主 v2.0.0 SDK（`storage_move.go`、`downloader_torrent.go`、`hostclient_capability.go`、`dashboard_widget.go`、`manifest.go` 等）。构建时需与本仓库 vendor 一起使用；独立构建插件源码会缺少该替换。
 - 安装包只包含 `manifest.yaml` 与 `harddiskguard` 二进制，无 iframe 资源。
 - 单元测试均为离线测试，覆盖路径规划/完成与保种回退/媒体类型选行/状态 GC/配置备份恢复/宿主能力降级/移动成功与源残留/删任务代际校验/整理历史清理及游标回退/通知/动作/UI 契约。
 
-## 0.2.1 对比补齐
+## 0.3.0 最终对比补齐
 
-- 仅针对本插件与上游 1.7.3 重新对比：旧配置迁移、原始路径安全校验、启用时宿主根校验、严格历史匹配/分页 fail-closed、错误持久化、空源父目录安全回收、最新 storage.move 契约字段均已补齐。
-- 宿主 PR #476 已落地空目录回收；HardDiskGuard 使用 cleanup_empty_parents=true 和 preserve_dirs=[seed_root, save_path]，由宿主报告 cleaned_empty_dirs / cleanup_warnings。
+- 仅针对本插件与上游 1.7.3 重新对比：接入宿主主仪表盘组件、历史遗留空目录清理、同 hash 新代际状态重置、源缺失分类、运行摘要计数与能力诊断。
+- 宿主 PR #477 已落地插件仪表盘组件：本插件使用 `ui.dashboard_widget` + `enabled_config_key: dashboard_widget` 注册声明式卡片，数据动作限定为 `/state`，刷新间隔 60 秒。
+- 宿主 PR #476 已落地空目录回收：新移动使用 `cleanup_empty_parents=true` 与 `preserve_dirs=[seed_root, save_path]`；历史遗留 moved 状态由受控目录读取与非递归删除补齐，清理失败只记录告警，不改变 moved 结果。只有确认清理完成才标记 `parent_checked`；宿主未清理、带告警或目录仍非空时保持待重试，避免目录之后变空却不再回收。
+- 同 hash 任务被重新添加且 `added_on` 变化时，重置旧代际状态，防止旧完成时间/旧清理结果误用到新任务；缺失 `added_on` 时无法区分，保持保守跳过。
+- 整理历史源文件联动删除继续 fail-closed：宿主 `DeleteTransferHistory(delete_src=true)` 会隐式调用 `RemoveTorrents(..., true)` 删除下载器任务，且没有 `added_on` 代际校验，已提交宿主 Issue #478。
 
-## 已知宿主能力缺口（已提交，功能保留）
+## 宿主能力与已知限制
 
-- **#474 插件仪表盘组件贡献能力缺失**：上游 `dashboard_widget` 可在 CineCircuit 仪表盘展示统计卡片；Neo 目前无插件仪表盘 SDK/槽位。本插件已保留并持久化 `dashboard_widget` 开关、在 `/state` 提供 `counts`/`waiting`/`moved_tasks`/`overview_rows` 等数据，待宿主支持后接入。
-- **#475 已由宿主 PR #476 落地**：`storage.move` 支持 `cleanup_empty_parents` / `preserve_dirs`，本插件 0.2.1 已直接传递这两个字段；宿主在移动成功后仅回收严格为空的源父目录，保护保种根和任务保存目录。失败以 `cleanup_warnings` 记录，不改变 moved 结果。
+- **主仪表盘组件**：宿主 PR #477 已实现 `ui.dashboard_widget` / `dashboard_widgets` 与 `ui.dashboard_widgets.v1`；本插件 0.3.0 已接入。旧宿主不支持该特性时开关仅保存，不显示组件。
+- **空源任务目录**：宿主 PR #476 已实现移动后的 `cleanup_empty_parents` / `preserve_dirs`；本插件另外通过 `storage:read` + `storage:delete` 的受控非递归删除补齐历史遗留目录，不触碰保种根、保存目录或非空目录。
+- **整理历史源文件/STRM 联动**：配置与匹配逻辑保留；当前宿主 Issue #478 指出 `DeleteTransferHistory(delete_src=true)` 隐式删种且未做 `added_on` 校验，因此 `history_source_media` / `history_source_media_strm` 暂不执行，避免误删下载器任务或复用 hash 的新任务。
 
 此前提出并在 Neo 2.0.0 落地的能力缺口已不再降级：
 
 - #469 → PR #473：独立 `storage:move`、`storage.move.v1`、`/host/v1/storage/move`（白名单根、跨盘校验复制、冲突保护、`source_remaining`）；
 - #470 → PR #471/#472：`DeleteTorrentRequest.added_on` 与 `downloader.delete_guard.v1`。
+- #474 → PR #477：插件主仪表盘组件（声明式卡片 + 自定义 ESM 视图）与 `ui.dashboard_widgets.v1`；
+- #475 → PR #476：`storage.move.cleanup_empty_parents` / `preserve_dirs` 与空源父目录回收。
 
 ## 与上游的对应关系
 
@@ -145,6 +160,5 @@ tar -czf harddiskguard-linux-amd64.tar.gz manifest.yaml harddiskguard
 | 直读 `cc.db` / `download_task_metadata` | 宿主受控 `GetDownloadContext`（脱敏 `type`） |
 | 直读本机文件系统 / 直接 `os.rename` | 宿主 `storage.move`（插件进程不触盘） |
 | 直连 CC 整理历史 batch-delete | 宿主 `ListTransferHistory` / `DeleteTransferHistory` |
-| 仪表盘插件组件 | 保留 `dashboard_widget`，待 #474 |
+| 仪表盘插件组件 | `ui.dashboard_widget` + `enabled_config_key: dashboard_widget` + `/state` |
 | 移动后空任务文件夹清理 | 宿主 `storage.move.cleanup_empty_parents` + `preserve_dirs` |
-

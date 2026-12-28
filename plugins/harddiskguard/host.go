@@ -22,6 +22,8 @@ type hostAPI interface {
 	DeleteTransferHistory(ctx context.Context, req pluginsdk.DeleteTransferHistoryRequest) (*pluginsdk.DeleteTransferHistoryResponse, error)
 	GetDownloadContext(ctx context.Context, hash string) (*pluginsdk.DownloadContextResponse, error)
 	ListDirectories(ctx context.Context) ([]pluginsdk.DirectoryMapping, error)
+	ListStorageFiles(ctx context.Context, storage, dirPath string) ([]pluginsdk.StorageEntry, error)
+	DeleteStorageDirectory(ctx context.Context, req pluginsdk.DeleteStorageDirectoryRequest) (*pluginsdk.StorageDeleteResponse, error)
 }
 
 // refreshHostCapabilities 合并初始化握手与运行时探测结果。旧宿主没有 capabilities
@@ -69,6 +71,8 @@ func (p *Plugin) capabilities(ctx context.Context) CapabilitySet {
 			Feature: pluginsdk.HostFeatureStorageBridge,
 		},
 		CleanupEmptyParents: CapabilityStatus{Feature: pluginsdk.HostFeatureStorageMove},
+		DashboardWidgets:    CapabilityStatus{Feature: pluginsdk.HostFeatureDashboardWidgets},
+		LegacyEmptyParents:  CapabilityStatus{Feature: "storage.read+delete"},
 		HostFeatures:        append([]string(nil), caps.Features...),
 		GrantedPermissions:  append([]string(nil), caps.GrantedPermissions...),
 	}
@@ -109,11 +113,11 @@ func (p *Plugin) capabilities(ctx context.Context) CapabilitySet {
 	} else {
 		set.DeleteTaskAfterMove.Reason = "宿主已支持代际校验，但当前插件包尚未声明 downloader:write"
 	}
-	if capabilityFeatureStatus(caps, pluginsdk.HostFeatureDownloadContext) {
+	if capabilityFeatureStatus(caps, pluginsdk.HostFeatureDownloadContext) && p.permissionAvailable(caps, pluginsdk.PermDownloaderRead) {
 		set.MediaTypeContext.Supported = true
 		set.MediaTypeContext.Reason = "可通过宿主下载上下文读取任务媒体类型"
 	} else {
-		set.MediaTypeContext.Reason = "宿主未宣告 download.context.v1；任务媒体类型未知时按目录推断或保守放行"
+		set.MediaTypeContext.Reason = "宿主未提供 download.context.v1 或 downloader:read 权限；任务媒体类型未知时按目录推断或保守放行"
 	}
 	if capabilityFeatureStatus(caps, pluginsdk.HostFeatureHistoryRead) && p.permissionAvailable(caps, pluginsdk.PermTransferRead) {
 		set.PreviewCleanup.Supported = true
@@ -132,6 +136,21 @@ func (p *Plugin) capabilities(ctx context.Context) CapabilitySet {
 		set.CleanupEmptyParents.Reason = "可通过宿主受控非递归删除清理空源父目录"
 	} else {
 		set.CleanupEmptyParents.Reason = "宿主未提供受控空目录删除能力"
+	}
+	if capabilityFeatureStatus(caps, pluginsdk.HostFeatureDashboardWidgets) {
+		set.DashboardWidgets.Supported = true
+		set.DashboardWidgets.Reason = "宿主支持声明式主仪表盘组件"
+	} else {
+		set.DashboardWidgets.Reason = "宿主未宣告 ui.dashboard_widgets.v1；dashboard_widget 配置仅保存，不显示组件"
+	}
+	if capabilityFeatureStatus(caps, pluginsdk.HostFeatureStorageDelete) &&
+		capabilityFeatureStatus(caps, pluginsdk.HostFeatureStorageBridge) &&
+		p.permissionAvailable(caps, pluginsdk.PermStorageDelete) &&
+		p.permissionAvailable(caps, pluginsdk.PermStorageRead) {
+		set.LegacyEmptyParents.Supported = true
+		set.LegacyEmptyParents.Reason = "可读目录并受控清理历史遗留的空任务父目录"
+	} else {
+		set.LegacyEmptyParents.Reason = "缺少 storage.bridge.v1 / storage.delete.v1 或 storage:read / storage:delete 权限"
 	}
 	return set
 }

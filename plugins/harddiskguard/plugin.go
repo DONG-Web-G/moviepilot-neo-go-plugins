@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"net/http"
 	"path"
 	"sort"
 	"strings"
@@ -558,6 +559,17 @@ func (p *Plugin) buildState(ctx context.Context) map[string]any {
 			row["task_deleted"] = st.TaskDeleted
 			row["task_delete_error"] = st.TaskDeleteError
 			row["cleanup_error"] = st.CleanupError
+			parentText := ""
+			if st.ParentChecked {
+				parentText = "无空目录或无需清理"
+				if st.ParentRemoved {
+					parentText = "已清理空源目录"
+				}
+			}
+			if strings.TrimSpace(st.ParentWarning) != "" {
+				parentText = st.ParentWarning
+			}
+			row["parent_text"] = parentText
 			if st.SourceRemaining {
 				sourceRemaining++
 			}
@@ -620,6 +632,8 @@ func (p *Plugin) buildState(ctx context.Context) map[string]any {
 		{Label: "整理历史联动", Value: capabilityLabel(caps.CleanupHistory)},
 		{Label: "移动后删任务", Value: capabilityLabel(caps.DeleteTaskAfterMove)},
 		{Label: "媒体类型上下文", Value: capabilityLabel(caps.MediaTypeContext)},
+		{Label: "主仪表盘组件", Value: capabilityLabel(caps.DashboardWidgets)},
+		{Label: "历史空目录清理", Value: capabilityLabel(caps.LegacyEmptyParents)},
 	}
 	// 将 RunSummary 的 cleanup 结果里的历史计数拍平，便于原生表格展示。
 	flatHistory := make([]map[string]any, 0, len(hist))
@@ -629,8 +643,10 @@ func (p *Plugin) buildState(ctx context.Context) map[string]any {
 			"scanned": h.Scanned, "waiting": h.Waiting, "moved": h.Moved,
 			"skipped": h.Skipped, "failed": h.Failed,
 			"tasks_deleted": h.TasksDeleted, "stale_tasks_removed": h.StaleTasksRemoved,
-			"source_remaining": h.SourceRemaining,
-			"message":          h.Message,
+			"source_remaining":   h.SourceRemaining,
+			"empty_dirs_removed": h.EmptyDirsRemoved, "parent_warnings": h.ParentWarnings,
+			"generation_resets": h.GenerationResets,
+			"message":           h.Message,
 		}
 		if h.Cleanup != nil {
 			row["cleanup_deleted"] = h.Cleanup.Deleted
@@ -701,7 +717,7 @@ func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSum
 		return RunSummary{}, err
 	}
 	caps := p.capabilities(ctx)
-	sum := RunSummary{Time: nowText(), Trigger: trigger, DryRun: dry}
+	sum := RunSummary{Time: nowText(), Trigger: trigger, DryRun: dry, MinSeedHours: c.MinSeedHours}
 	if !c.CleanupHistoryEnabled {
 		sum.Cleanup = &CleanupResult{Enabled: false, Supported: caps.CleanupHistory.Supported, Scope: c.CleanupDeleteScope}
 	}
@@ -724,6 +740,7 @@ func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSum
 		if dlType != "qbittorrent" && dlType != "transmission" {
 			continue
 		}
+		sum.Downloaders = append(sum.Downloaders, snap.Name)
 		if strings.TrimSpace(snap.Error) != "" {
 			sum.DownloaderErrors = append(sum.DownloaderErrors, snap.Name+": "+snap.Error)
 			continue
@@ -775,6 +792,19 @@ func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSum
 			p.mu.RLock()
 			existing, hasExisting := p.states[key]
 			p.mu.RUnlock()
+			currentAddedOn := addedOn(task)
+			if hasExisting && existing.AddedOn > 0 && currentAddedOn > 0 && existing.AddedOn != currentAddedOn {
+				// Hash 被复用（删除后重新添加同一任务）：旧 moved/等待状态不能套用到新任务，
+				// 否则会跳过新任务或按旧完成时间误移动/误清理。宁可重置状态并让用户重新确认。
+				p.mu.Lock()
+				if cur, ok := p.states[key]; ok && cur.AddedOn == existing.AddedOn {
+					delete(p.states, key)
+				}
+				p.mu.Unlock()
+				existing = TaskState{}
+				hasExisting = false
+				sum.GenerationResets++
+			}
 			base := existing
 			base.Key = key
 			base.Name = name
@@ -786,7 +816,7 @@ func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSum
 			base.SavePath = save
 			base.SourcePath = taskSourcePath(task)
 			base.SourceRoot = pair.SeedRoot
-			base.AddedOn = addedOn(task)
+			base.AddedOn = currentAddedOn
 			if base.FirstSeen == 0 {
 				base.FirstSeen = nowUnix
 			}
@@ -894,7 +924,10 @@ func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSum
 			res, moveErr := h.MoveStorage(ctx, moveReq)
 			switch {
 			case moveErr != nil:
-				if isMoveConflict(moveErr) {
+				if isMoveSourceMissing(moveErr) {
+					base.Stage = stageSkipped
+					base.Detail = "本地源文件不存在"
+				} else if isMoveConflict(moveErr) {
 					base.Stage = stageSkipped
 				} else {
 					base.Stage = stageFailed
@@ -923,12 +956,10 @@ func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSum
 				base.TaskDeleteError = ""
 				sum.Moved++
 				sum.SourceRemaining++
-				base.ParentChecked = c.CleanupEmptyParents
-				if c.CleanupEmptyParents && len(res.Items) > 0 {
-					base.ParentRemoved = res.Items[0].CleanedEmptyDirs > 0
-					if len(res.Items[0].CleanupWarnings) > 0 {
-						base.ParentWarning = strings.Join(res.Items[0].CleanupWarnings, "；")
-					}
+				sum.EmptyDirsRemoved += res.CleanedEmptyDirs
+				base.ParentChecked, base.ParentRemoved, base.ParentWarning = hostParentCleanup(c, res)
+				if base.ParentWarning != "" {
+					sum.ParentWarnings++
 				}
 				if c.DeleteTaskAfterMove {
 					ok, msg := p.deleteTaskAfterMoveSafely(ctx, h, snap.Name, hash, base.AddedOn, caps)
@@ -937,6 +968,7 @@ func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSum
 						sum.TasksDeleted++
 					} else {
 						base.TaskDeleteError = msg
+						sum.DeleteFailed++
 					}
 				}
 			case res.MovedCount > 0:
@@ -950,10 +982,10 @@ func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSum
 				base.TaskDeleted = false
 				base.TaskDeleteError = ""
 				sum.Moved++
-				base.ParentChecked = c.CleanupEmptyParents
-				base.ParentRemoved = c.CleanupEmptyParents && res.CleanedEmptyDirs > 0
-				if c.CleanupEmptyParents && len(res.Items) > 0 && len(res.Items[0].CleanupWarnings) > 0 {
-					base.ParentWarning = strings.Join(res.Items[0].CleanupWarnings, "；")
+				sum.EmptyDirsRemoved += res.CleanedEmptyDirs
+				base.ParentChecked, base.ParentRemoved, base.ParentWarning = hostParentCleanup(c, res)
+				if base.ParentWarning != "" {
+					sum.ParentWarnings++
 				}
 				if c.DeleteTaskAfterMove {
 					ok, msg := p.deleteTaskAfterMoveSafely(ctx, h, snap.Name, hash, base.AddedOn, caps)
@@ -962,6 +994,7 @@ func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSum
 						sum.TasksDeleted++
 					} else {
 						base.TaskDeleteError = msg
+						sum.DeleteFailed++
 					}
 				}
 			case res.ErrorCount > 0:
@@ -990,6 +1023,13 @@ func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSum
 		if clErr != nil {
 			sum.Message = strings.TrimSpace(strings.Join([]string{sum.Message, "联动清理异常: " + clErr.Error()}, "；"))
 		}
+	}
+	// 上游会在每次真实巡检后回收此前已移动任务遗留的空文件夹；新移动已由
+	// storage.move.cleanup_empty_parents 原生处理，这里只补旧状态（ParentChecked=false）。
+	if !dry && c.CleanupEmptyParents {
+		legacyRemoved, legacyWarnings := p.cleanupLegacyEmptyParents(ctx, h, c, dirs, caps)
+		sum.EmptyDirsRemoved += legacyRemoved
+		sum.ParentWarnings += legacyWarnings
 	}
 
 	// 清理已从下载器消失的任务状态，仅针对本次成功读取的下载器。
@@ -1068,6 +1108,20 @@ func isMoveConflict(err error) bool {
 	t := strings.ToLower(err.Error())
 	return strings.Contains(t, "已存在") || strings.Contains(t, "exists") ||
 		strings.Contains(t, "相同") || strings.Contains(t, "conflict") || strings.Contains(t, "冲突")
+}
+
+func isMoveSourceMissing(err error) bool {
+	if err == nil {
+		return false
+	}
+	if pluginsdk.IsHostStatus(err, http.StatusNotFound) {
+		return true
+	}
+	text := strings.ToLower(err.Error())
+	return strings.Contains(text, "本地源文件不存在") ||
+		strings.Contains(text, "源文件不存在") ||
+		strings.Contains(text, "源路径不存在") ||
+		(strings.Contains(text, "源路径") && strings.Contains(text, "not found"))
 }
 
 func firstMovedPath(res *pluginsdk.StorageMoveResponse, fallback string) string {
@@ -1187,8 +1241,8 @@ func (p *Plugin) UISchema(ctx context.Context) (*pluginsdk.UISchema, error) {
 		{Key: "enabled", Label: "启用硬盘守卫", Type: "boolean", Default: false, Help: "启用后才执行定时巡检；手动“立即检查”也要求已启用"},
 		{Key: "dry_run", Label: "仅预演不实际移动", Type: "boolean", Default: true, Help: "建议先预演确认目录映射和路径；默认开启"},
 		{Key: "notification_enabled", Label: "移动后发送通知", Type: "boolean", Default: false},
-		{Key: "cleanup_empty_parents", Label: "移动后清理空源任务目录", Type: "boolean", Default: false, Help: "仅删除本次源文件所在、已确认为空的任务专属目录；不会删除保种根/保存目录。需要宿主 storage:delete 与 storage:list，默认关闭"},
-		{Key: "dashboard_widget", Label: "兼容上游仪表盘开关", Type: "boolean", Default: false, Help: "仅保存开关以兼容上游配置；当前 Neo 宿主尚未提供插件仪表盘卡片能力（已提交宿主 Issue #474）"},
+		{Key: "cleanup_empty_parents", Label: "移动后清理空源任务目录", Type: "boolean", Default: true, Help: "对齐上游：仅删除严格为空的任务专属父目录，绝不删除保种根/任务保存目录。新移动由宿主 storage.move 清理，历史遗留目录由受控 storage 列表+非递归删除清理"},
+		{Key: "dashboard_widget", Label: "启用主仪表盘组件", Type: "boolean", Default: false, Help: "开启后在宿主主仪表盘显示硬盘守卫组件（等待/已移动/待清理/能力状态与等待列表）；需要宿主支持 ui.dashboard_widgets.v1"},
 		{Key: "downloaders", Label: "监控下载器", Type: "multiselect", Default: []string{}, Options: downloaderUIOptions(p), Help: "留空表示监控全部 qBittorrent / Transmission 下载器；宿主未提供枚举时可手动填写名称"},
 		{Key: "dir_pairs", Label: "目录对应（保种目录 => 115 上传监控目录）", Type: "textarea", ColSpan: 2, Help: "每行：名称 | movie/tv | 保种目录 => 上传目录；旧格式 名称 | 保种目录 => 上传目录 或 保种目录 => 上传目录 也兼容。目标上传根与保种根都必须位于 Neo 已配置的本地下载/整理/监控目录白名单内；移动会保留相对保种根的层级"},
 		{Key: "min_seed_hours", Label: "最短保种时间（小时）", Type: "number", Default: 72, Min: floatPtr(1)},
@@ -1211,7 +1265,7 @@ func (p *Plugin) UISchema(ctx context.Context) (*pluginsdk.UISchema, error) {
 	capabilityAlert := pluginsdk.UISection{
 		ID: "capability_notice", Kind: pluginsdk.SectionKindAlert, Tone: "warning",
 		Title:       "宿主能力与安全边界",
-		Description: "真实移动由宿主 storage.move.v1 执行（Neo 2.0.0+，独立高危 storage:move 权限）；目标父目录会自动创建并做白名单/符号链接/包含关系二次校验，跨盘使用受控复制校验替换。未就绪时插件明确报错，绝不绕过 UDS 直接操作文件。联动清理默认关闭，开启后按范围删除整理记录/文件（高危）。移动后删任务仅在 added_on 代际校验可用时执行（downloader:write，默认关闭）。目标已落位但源清理失败会标记 source_remaining。上游的移动后空源任务文件夹清理尚待宿主支持（Issue #475）。",
+		Description: "真实移动由宿主 storage.move.v1 执行（独立高危 storage:move 权限）；目标父目录自动创建并做白名单/符号链接/包含关系二次校验，跨盘使用受控复制校验替换。空源任务目录默认清理：新移动走宿主 cleanup_empty_parents，历史遗留走受控列表+非递归删除。联动清理默认关闭，源文件/STRM 联动因宿主删除整理记录会隐式删种且无 added_on 契约而保持 fail-closed。移动后删任务仅在 added_on 代际校验可用时执行。目标已落位但源清理失败会标记 source_remaining。",
 	}
 	overview := pluginsdk.UISection{
 		ID: "overview_table", Title: "运行概览", Kind: pluginsdk.SectionKindDataTable,
@@ -1246,6 +1300,8 @@ func (p *Plugin) UISchema(ctx context.Context) (*pluginsdk.UISchema, error) {
 			{Key: "moved", Label: "移动", Type: "number"}, {Key: "skipped", Label: "跳过", Type: "number"},
 			{Key: "failed", Label: "失败", Type: "number"}, {Key: "tasks_deleted", Label: "删任务", Type: "number"},
 			{Key: "source_remaining", Label: "源残留", Type: "number"},
+			{Key: "empty_dirs_removed", Label: "空目录", Type: "number"},
+			{Key: "generation_resets", Label: "代际重置", Type: "number"},
 			{Key: "cleanup_deleted", Label: "清理历史", Type: "number"}, {Key: "message", Label: "说明"},
 		},
 		EmptyText: "暂无运行记录",
@@ -1257,6 +1313,7 @@ func (p *Plugin) UISchema(ctx context.Context) (*pluginsdk.UISchema, error) {
 			{Key: "name", Label: "任务名"}, {Key: "downloader", Label: "下载器"},
 			{Key: "destination", Label: "已移动到"}, {Key: "cleanup", Label: "联动清理"},
 			{Key: "source_remaining_text", Label: "源残留"},
+			{Key: "parent_text", Label: "空源目录"},
 			{Key: "cleanup_error", Label: "清理告警"},
 			{Key: "task_delete_error", Label: "删任务状态"},
 		},

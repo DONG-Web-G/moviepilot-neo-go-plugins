@@ -65,6 +65,7 @@ func futureCaps() pluginsdk.HostCapabilitiesResponse {
 		pluginsdk.HostFeatureDownloadContext,
 		pluginsdk.HostFeatureHistoryRead,
 		pluginsdk.HostFeatureStorageBridge,
+		pluginsdk.HostFeatureDashboardWidgets,
 	}}
 	caps.GrantedPermissions = testGrantedPermissions()
 	return caps

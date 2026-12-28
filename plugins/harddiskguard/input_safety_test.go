@@ -151,8 +151,12 @@ func TestConfigBooleanSafetyAndCleanupOption(t *testing.T) {
 	if got := c.ToMap()["cleanup_empty_parents"]; got != true {
 		t.Fatalf("cleanup_empty_parents not persisted: %#v", got)
 	}
-	if !c.Meaningful() {
-		t.Fatal("cleanup_empty_parents should make config meaningful")
+	if !defaultConfig().CleanupEmptyParents {
+		t.Fatal("cleanup_empty_parents should default true to match upstream empty-dir cleanup")
+	}
+	disabled, err := parseConfigMap(map[string]any{"cleanup_empty_parents": false})
+	if err != nil || disabled.CleanupEmptyParents || !disabled.Meaningful() {
+		t.Fatalf("explicit cleanup_empty_parents=false not honored/meaningful: cfg=%+v err=%v", disabled, err)
 	}
 
 	// A valid explicit false must remain false; malformed input must not turn a

@@ -54,6 +54,7 @@ type RunSummary struct {
 	EmptyDirsRemoved  int            `json:"empty_dirs_removed"`
 	ParentWarnings    int            `json:"parent_warnings,omitempty"`
 	DeleteFailed      int            `json:"delete_failed,omitempty"`
+	GenerationResets  int            `json:"generation_resets,omitempty"`
 	Planned           int            `json:"planned"`
 	Downloaders       []string       `json:"downloaders"`
 	MinSeedHours      int            `json:"min_seed_hours"`
@@ -96,6 +97,8 @@ type CapabilitySet struct {
 	CleanupEmptyParents CapabilityStatus `json:"cleanup_empty_parents"`
 	DeleteTaskAfterMove CapabilityStatus `json:"delete_task_after_move"`
 	MediaTypeContext    CapabilityStatus `json:"media_type_context"`
+	DashboardWidgets    CapabilityStatus `json:"dashboard_widgets"`
+	LegacyEmptyParents  CapabilityStatus `json:"legacy_empty_parent_cleanup"`
 	HostFeatures        []string         `json:"host_features,omitempty"`
 	GrantedPermissions  []string         `json:"granted_permissions,omitempty"`
 }

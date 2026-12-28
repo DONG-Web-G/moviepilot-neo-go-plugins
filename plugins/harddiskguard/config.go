@@ -13,7 +13,7 @@ import (
 
 const (
 	pluginID      = "HardDiskGuard"
-	pluginVersion = "0.2.1"
+	pluginVersion = "0.3.0"
 	jobID         = "HardDiskGuardJob"
 
 	kvStateKey         = "state_v1"
@@ -66,7 +66,7 @@ type ConfigBackup struct {
 var cleanupScopes = []string{"history", "history_media", "history_source_media", "history_source_media_strm"}
 
 func defaultConfig() Config {
-	return Config{DryRun: true, MinSeedHours: 72, CheckIntervalMin: 30, CleanupDeleteScope: "history_media"}
+	return Config{DryRun: true, MinSeedHours: 72, CheckIntervalMin: 30, CleanupDeleteScope: "history_media", CleanupEmptyParents: true}
 }
 
 func (c Config) ToMap() map[string]any {
@@ -94,7 +94,7 @@ func (c Config) Meaningful() bool {
 	return c.Enabled || c.Downloaders != nil && len(c.Downloaders) > 0 ||
 		strings.TrimSpace(c.DirPairs) != "" || strings.TrimSpace(c.RequiredTags) != "" ||
 		strings.TrimSpace(c.ExcludeTags) != "" || c.NotificationEnabled || c.CleanupHistoryEnabled ||
-		c.CleanupEmptyParents || c.DeleteTaskAfterMove || !c.DryRun || c.DashboardWidget ||
+		c.CleanupEmptyParents != d.CleanupEmptyParents || c.DeleteTaskAfterMove || !c.DryRun || c.DashboardWidget ||
 		c.MinSeedHours != d.MinSeedHours || c.CheckIntervalMin != d.CheckIntervalMin ||
 		c.CleanupDeleteScope != d.CleanupDeleteScope
 }

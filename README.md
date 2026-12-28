@@ -1,4 +1,4 @@
-﻿# MoviePilot Neo Go 插件
+# MoviePilot Neo Go 插件
 
 本仓库维护面向 **MoviePilot Neo（binary 插件 API v1）** 的插件源码、发布包与插件源索引。
 
@@ -22,7 +22,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | IYUU自动辅种 | `IYUUAutoSeed` | `1.0.34` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
 | 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.25` | 订阅全生命周期自动化管理 | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
 | 栖影自动签到 | `HDHavenSignIn` | `1.2.3` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
-| 硬盘守卫 | `HardDiskGuard` | `0.2.1` | 保种到期后将本地源文件受控移动到 115 上传监控目录（需 Neo 2.0.0+，默认预演） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
+| 硬盘守卫 | `HardDiskGuard` | `0.3.0` | 保种到期后将本地源文件受控移动到 115 上传监控目录（需 Neo 2.0.0+，默认预演） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
 
 > 旧版 `subscribe-assistant-enhanced`（0.1.0）已废弃并从仓库与索引中移除；请使用 `SubscribeAssistantEnhanced`。
 
@@ -134,7 +134,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 硬盘守卫（HardDiskGuard）
 
-- 版本：`0.2.1`
+- 版本：`0.3.0`
 - 最低宿主：Neo `2.0.0+`
 - 来源：CineCircuit `seed-upload-after-seed` 1.7.3（保种到期移到 115 上传目录）
 - 类型：Neo binary 插件（原生 JSON Schema UI，无 iframe）
@@ -147,17 +147,21 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 - 默认预演；宿主能力就绪时预演调用只读 `storage.move` 做源存在/目标冲突校验，否则明确标注仅本地路径预演
 - 真实移动经宿主 `storage.move.v1`（独立高危 `storage:move`）完成，保留相对保种根路径，宿主负责白名单根校验、缺失目标父目录创建、冲突保护、同盘原子落位及跨盘校验复制替换
 - 正确处理 `source_remaining`：目标已落位但源清理失败记为 moved + 源残留，不误报完整成功也不永久卡在冲突
+- 默认清理空源任务目录：新移动使用宿主 `cleanup_empty_parents` / `preserve_dirs`，历史遗留 moved 状态通过受控目录列表 + 非递归删除补齐，不删保种根、保存目录或非空目录
+- 声明并接入宿主主仪表盘组件：`ui.dashboard_widget` + `enabled_config_key: dashboard_widget`，展示等待/移动/待清理/源残留指标、移动能力状态和等待任务列表
+- 同一 hash 被重新添加且 `added_on` 变化时重置旧代际状态；源文件缺失按 skipped 处理
 - 可选移动后删除下载器任务（默认关闭）：携带 `added_on` 与 `downloader.delete_guard.v1` 代际校验，`delete_files=false`，不匹配/缺失时 fail-closed
 - 可选整理历史联动清理（默认关闭）：按 `history` / `history_media` / `history_source_media` / `history_source_media_strm` 范围调用宿主受控删除；按下载 hash + 本地硬链接模式 + 源路径/严格名称匹配，支持游标全量回退与失败重试
 - 任务状态 GC（只清理成功读取的下载器；读取失败不误删；moved 未清理始终保留）；配置备份/恢复（恢复后保持未启用）；KV 状态/历史/已处理历史 ID；移动通知与原生状态页
 - 真实移动、删任务和联动清理均有宿主能力探测与清晰降级，插件不读取数据库/配置/Token，不直接操作宿主文件系统
 
-宿主能力缺口已提交并保留功能：
+宿主能力进展：
 
-- #474：Neo 插件缺少仪表盘组件贡献能力，`dashboard_widget` 开关仅保存，`/state` 已提供统计所需数据，待宿主支持后接入；
-- #475：`storage.move` 不回收移动后遗留的空源任务文件夹，插件不绕过隔离自行删目录，待宿主支持后对齐上游空目录清理。
-
-此前缺口已落地并接入：#469 → PR #473（受控 `storage:move`）、#470 → PR #471/#472（`added_on` 代际校验）。
+- #469 → PR #473：受控 `storage:move`；
+- #470 → PR #471/#472：`added_on` 代际校验；
+- #474 → PR #477：插件主仪表盘组件，本插件 0.3.0 已接入；
+- #475 → PR #476：`storage.move` 空源父目录清理，本插件 0.3.0 已接入新字段；
+- #478（当前开放的宿主 Bug）：`DeleteTransferHistory(delete_src=true)` 隐式删种却绕过 `added_on` 代际校验；`history_source_media` / `history_source_media_strm` 在修复前保持 fail-closed。
 
 ## 构建
 
@@ -197,7 +201,7 @@ go test -mod=mod -count=1 ./...
 │   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.34
 │   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.25
 │   ├── hdhaven-signin/                 HDHavenSignIn 1.2.3
-│   └── harddiskguard/                  HardDiskGuard 0.2.1
+│   └── harddiskguard/                  HardDiskGuard 0.3.0
 ├── main.go / manifest.yaml             早期 MeowNotify 1.0.0 示例（非当前发布插件）
 └── vendor/                             Plugin SDK 依赖
 ```
@@ -209,14 +213,15 @@ go test -mod=mod -count=1 ./...
 - 安装包文件名固定为 `*-linux-amd64.tar.gz`，与 `registry.json` 中 URL 一致
 - 提交信息建议使用 `fix:` / `feat:` / `chore:` 前缀，并注明涉及插件与版本
 
-### 2026-12-28（HardDiskGuard 0.2.1：再次对齐上游安全与升级逻辑）
-
-- 仅针对 HardDiskGuard 与上游 1.7.3 重新对比：补齐旧 path_mappings / seed_paths / upload_paths 配置迁移、原始路径穿越/NUL/非有限数防护、启用时目录白名单校验、任务 added_on 严格解析、状态错误持久化、整理历史分页 fail-closed 与严格 source/hash 匹配。
-- 接入宿主受控空任务目录清理：只读确认目录为空后使用非递归删除，保护保种根与任务保存目录；清理失败只留 warning，不影响已完成移动。
-- 未获得明确的宿主历史读取/删除能力时，预演和真实清理均不执行；源文件/STRM 历史清理范围继续 fail-closed，待宿主提供带代际校验的联动契约。
-- 新增输入安全、清理安全、配置备份、白名单校验、源残留、能力门禁回归测试；本插件测试/vet/无 CGO 构建通过。
-
 ## 版本更新记录
+
+### 2026-12-28（HardDiskGuard 0.3.0：最终对比并接入宿主主仪表盘组件）
+
+- 接入宿主 PR #477 的 `ui.dashboard_widgets.v1`：硬盘守卫声明声明式主仪表盘组件，使用 `enabled_config_key: dashboard_widget` 联动配置开关，`data_action: /state`，展示等待/已移动/待联动清理/源残留指标、真实移动状态与等待任务列表；配置页和当前状态页增加能力诊断。
+- 对齐上游历史空目录清理：`cleanup_empty_parents` 默认改为 `true`，新移动由宿主 `storage.move` 的 `cleanup_empty_parents` + `preserve_dirs` 处理；旧 moved 状态通过 `storage:read` 检查空目录并使用受控非递归 `storage:delete` 补齐，失败保留告警、不改变 moved 结果。仅确认清理完成才标记已检查；宿主未清理、带清理告警或目录仍非空时保持待重试，目录变空后下次巡检再回收。默认配置不会因该默认值被误判为用户数据覆盖配置备份。
+- 补齐任务代际与结果分类：同一 hash 被重新添加且 `added_on` 变化时重置旧状态；新任务不完整时移除旧 moved 状态；源文件不存在按 skipped 处理；运行摘要补齐下载器、最短保种、空目录数、告警数、删任务失败与代际重置计数。
+- 保留上游 `history_source_media` / `history_source_media_strm` 配置与匹配逻辑，但宿主 `DeleteTransferHistory(delete_src=true)` 会隐式 `RemoveTorrents(..., true)` 且未做 `added_on` 校验，继续 fail-closed；已提交宿主 Bug Issue #478。
+- 新增 `runtime_parity_test.go` 覆盖主仪表盘 manifest 契约与 `/state` 数据路径、历史空目录清理与非空目录后续重试、宿主已清理/未清理两种回退路径、代际重置、源缺失分类及宿主空目录告警摘要。
 
 ### 2026-12-28（HardDiskGuard 0.2.1：对齐上游核心逻辑并接入 Neo 2.0.0 宿主能力）
 
@@ -371,5 +376,3 @@ go test -mod=mod -count=1 ./...
 - MeoW 1.0.16：兼容 `subscribe.added`、`subscribe.complete` 事件，兼容订阅/下载事件字段别名，卡片新增「种子」「站点」字段
 - MeoW 1.0.1：按上游 2.13.0 裁剪，移除每日统计报告/定时任务、宿主渠道回退、工作流/MCP/导出入口、去重等；保留推送、富文本模板、HTTPS 图片、消息类型过滤、历史统计与 413 分档降级
 - 修正 `registry.json` 权限声明，三个插件均可从最新索引正常安装
-
-

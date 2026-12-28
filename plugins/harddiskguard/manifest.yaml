@@ -3,9 +3,9 @@ runtime: binary
 id: HardDiskGuard
 storage_namespace: HardDiskGuard
 name: 硬盘守卫
-version: 0.2.1
+version: 0.3.0
 min_core_version: "2.0.0"
-description: 保种到期后将本地下载器源文件受控移动到已配置的 115 上传监控目录；支持媒体类型匹配、配置备份恢复、整理历史联动清理与安全删任务，默认仅预演。需要 Neo 2.0.0+。
+description: 保种到期后将本地下载器源文件受控移动到已配置的 115 上传监控目录；支持媒体类型匹配、配置备份恢复、整理历史联动清理、安全删任务、空源目录清理与主仪表盘组件，默认仅预演。需要 Neo 2.0.0+。
 author: DONG-Web-G
 author_url: https://github.com/DONG-Web-G/moviepilot-neo-go-plugins
 label: 保种,115,硬盘,自动化
@@ -42,3 +42,52 @@ sidebar_nav:
     order: 56
 ui:
   mode: json_schema
+  dashboard_widget:
+    id: overview
+    title: 硬盘守卫
+    description: 保种等待、移动与清理状态概览
+    icon: HardDrive
+    data_action: /state
+    refresh_interval_sec: 60
+    size: wide
+    cols: 8
+    order: 56
+    enabled_config_key: dashboard_widget
+    cards:
+      - id: waiting
+        type: metric
+        label: 等待保种
+        data_path: counts.waiting
+        unit: 个
+        tone: info
+      - id: moved
+        type: metric
+        label: 已移动到上传目录
+        data_path: counts.moved
+        unit: 个
+        tone: success
+      - id: cleanup_pending
+        type: metric
+        label: 待联动清理
+        data_path: cleanup_pending
+        unit: 个
+        tone: warning
+      - id: source_remaining
+        type: metric
+        label: 源文件残留
+        data_path: counts.source_remaining
+        unit: 个
+        tone: danger
+      - id: move_ready
+        type: status
+        label: 真实移动能力
+        data_path: capabilities.storage_move.supported
+        true_label: 真实移动已就绪
+        false_label: 当前仅预演
+        tone: success
+      - id: waiting_list
+        type: list
+        label: 保种等待中
+        data_path: waiting
+        max_items: 5
+        empty_text: 暂无等待保种的任务
