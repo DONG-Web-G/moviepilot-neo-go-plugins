@@ -1,6 +1,6 @@
 # 栖影自动签到（HDHavenSignIn）
 
-MoviePilot Neo binary 插件，版本 `1.2.0`。
+MoviePilot Neo binary 插件，版本 `1.2.1`。
 
 栖影 HDHaven（<https://hdhaven.com>）每日自动签到插件：使用浏览器会话 Cookie 鉴权，支持普通签到 / 赌狗签到、失败自动重试、结果通知、账号信息与签到记录展示。
 

@@ -21,7 +21,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | MeoW消息通知 | `MeowMsg` | `1.0.25` | MeoW 推送、富文本卡片、事件通知 | `plugins/meowmsg/meowmsg-linux-amd64.tar.gz` |
 | IYUU自动辅种 | `IYUUAutoSeed` | `1.0.30` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
 | 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.20` | 订阅全生命周期自动化管理 | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
-| 栖影自动签到 | `HDHavenSignIn` | `1.2.0` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
+| 栖影自动签到 | `HDHavenSignIn` | `1.2.1` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
 
 > 旧版 `subscribe-assistant-enhanced`（0.1.0）已废弃并从仓库与索引中移除；请使用 `SubscribeAssistantEnhanced`。
 
@@ -110,7 +110,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 栖影自动签到（HDHavenSignIn）
 
-- 版本：`1.2.0`
+- 版本：`1.2.1`
 - 类型：Neo binary 插件（hybrid iframe 配置页）
 - 站点：栖影 HDHaven（`https://hdhaven.com`）
 - 作者：`DONG-Web-G`
@@ -163,7 +163,7 @@ go test -mod=mod -count=1 ./...
 │   ├── meowmsg/                        MeowMsg 1.0.25
 │   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.30
 │   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.20
-│   └── hdhaven-signin/                 HDHavenSignIn 1.2.0
+│   └── hdhaven-signin/                 HDHavenSignIn 1.2.1
 ├── main.go / manifest.yaml             早期 MeowNotify 1.0.0 示例（非当前发布插件）
 └── vendor/                             Plugin SDK 依赖
 ```
@@ -176,6 +176,16 @@ go test -mod=mod -count=1 ./...
 - 提交信息建议使用 `fix:` / `feat:` / `chore:` 前缀，并注明涉及插件与版本
 
 ## 版本更新记录
+
+### 2026-12-28（HDHavenSignIn 1.2.1：第二轮宿主联动审计修复）
+
+- 更换会话 Cookie 后自动清空旧账号缓存并持久化，避免展示上一账号的积分/昵称
+- 账号接口显式返回 `success:false` 时按业务错误处理，不再写入空账号缓存
+- 签到响应缺少 `success` 且无任何结果字段时按业务错误处理，避免误判签到成功；`401/403/429` 优先按鉴权/风控/限流分类，不再被「已签到」文案误判
+- 401/403/429 与 Cloudflare 网页校验、空 JSON 等错误处理回归测试补齐
+- 负收益（赌狗扣分）通知文案改为「积分变化」，成功/失败通知分类与文案回归验证
+- 「立即签到一次」后台结果轮询改用状态签名（记录数+首条时间+今日签到态），记录达到上限后仍能正确刷新并弹出结果提示
+- 新增审计回归测试；`registry.json` 包大小与 SHA256 同步更新
 
 ### 2026-12-28（HDHavenSignIn 1.2.0：宿主联动审计修复 + 统计页铺满可用高度）
 

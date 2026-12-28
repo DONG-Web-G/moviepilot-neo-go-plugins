@@ -294,6 +294,10 @@ func (p *Plugin) getAccount(ctx context.Context, cfg Config) (AccountInfo, *apiE
 	if root == nil {
 		return AccountInfo{}, newAPIError(errKindBadResponse, status, "栖影账号接口返回空 JSON 响应")
 	}
+	if sv, ok := root["success"]; ok && !anyToBool(sv) {
+		msg := firstNonEmpty(jsonMessage(body), "获取账号信息失败")
+		return AccountInfo{}, newAPIError(errKindAccountFailed, status, "获取账号信息失败："+msg)
+	}
 	payload := root
 	if inner, ok := root["data"].(map[string]any); ok {
 		payload = inner
@@ -349,6 +353,10 @@ func (p *Plugin) checkin(ctx context.Context, cfg Config, mode string) (checkinR
 		return checkinResult{}, aerr
 	}
 
+	// 鉴权/风控/限流错误优先于「已签到」文案判断，避免 401/403/429 被误判为已签到。
+	if status == 401 || status == 403 || status == 429 {
+		return checkinResult{}, classifyHTTPError(status, body, label)
+	}
 	// 已签到：409 或响应包含已签到提示
 	if status == 409 || (status >= 400 && looksAlreadyCheckedIn(body)) {
 		return checkinResult{
@@ -387,6 +395,15 @@ func (p *Plugin) checkin(ctx context.Context, cfg Config, mode string) (checkinR
 			}, nil
 		}
 		return checkinResult{}, newAPIError(errKindCheckinFailed, status, msg)
+	}
+	// 缺少 success 字段且没有任何签到结果字段时，视为业务错误响应，避免误判成功。
+	if _, hasSuccess := root["success"]; !hasSuccess {
+		if root["data"] == nil && root["earned"] == nil && root["reward"] == nil &&
+			root["points_change"] == nil && root["points"] == nil && root["outcome"] == nil {
+			if msg := jsonMessage(body); msg != "" {
+				return checkinResult{}, newAPIError(errKindCheckinFailed, status, label+"失败："+msg)
+			}
+		}
 	}
 
 	inner := root

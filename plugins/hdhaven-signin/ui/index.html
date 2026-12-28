@@ -1104,7 +1104,14 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
   });
 
   var onceWatchSeq = 0;
-  function watchOnceResult(prevRuns, prevHistory) {
+  function stateSig(s) {
+    var runs = (s && s.runs) || [];
+    var hist = (s && s.history) || [];
+    var r0 = runs[0] || {};
+    var h0 = hist[0] || {};
+    return [runs.length, r0.time || '', r0.summary || '', hist.length, h0.date || '', (s && s.today && s.today.signed) ? '1' : '0'].join('|');
+  }
+  function watchOnceResult(prevSig) {
     var seq = ++onceWatchSeq;
     var deadline = Date.now() + 60000;
     function tick() {
@@ -1114,10 +1121,10 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
         api('/state', 'GET').then(function (res) {
           if (seq !== onceWatchSeq) return;
           var s = res.data || res;
-          var runs = (s.runs || []).length;
-          var hist = (s.history || []).length;
-          if (runs !== prevRuns || hist !== prevHistory) {
+          if (stateSig(s) !== prevSig) {
+            var latest = (s.runs || [])[0] || {};
             load();
+            showToast(latest.summary || '后台签到已结束', latest.status && latest.status !== 'ok');
             return;
           }
           tick();
@@ -1137,14 +1144,13 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
       return;
     }
     var wantOnce = toBool(payload.onlyonce);
-    var prevRuns = ((state && state.runs) || []).length;
-    var prevHistory = ((state && state.history) || []).length;
+    var prevSig = stateSig(state);
     btn.disabled = true;
     btn.textContent = '保存中…';
     api('/config', 'POST', payload, 60000).then(function () {
       showToast(wantOnce ? '配置已保存，正在后台签到…' : '配置已保存');
       return load().then(function () {
-        if (wantOnce) watchOnceResult(prevRuns, prevHistory);
+        if (wantOnce) watchOnceResult(prevSig);
       });
     }).catch(function (e) {
       showToast('保存失败: ' + e.message, true);

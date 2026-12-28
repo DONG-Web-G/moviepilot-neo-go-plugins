@@ -22,7 +22,7 @@ import (
 const (
 	pluginID   = "HDHavenSignIn"
 	pluginName = "栖影自动签到"
-	pluginVer  = "1.2.0"
+	pluginVer  = "1.2.1"
 
 	kvHistoryKey = "history"
 	kvRunsKey    = "runs"
@@ -592,9 +592,17 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 			return err
 		}
 	}
+	cookieChanged := old.Cookie != cfg.Cookie
 	p.mu.Lock()
 	p.cfg = cfg
+	if cookieChanged {
+		// 会话 Cookie 变化后旧账号缓存不再可信，清空后由用户刷新或下次签到重新获取。
+		p.account = AccountInfo{}
+	}
 	p.mu.Unlock()
+	if cookieChanged {
+		p.flush(ctx)
+	}
 
 	pluginsdk.LogInfo("HDHavenSignIn 配置已保存", map[string]any{
 		"enabled": cfg.Enabled, "notify": cfg.Notify, "use_proxy": cfg.UseProxy,
@@ -1004,7 +1012,11 @@ func (p *Plugin) sendResultNotify(ctx context.Context, cfg Config, success bool,
 	var sb strings.Builder
 	label := modeLabel(mode)
 	if success {
-		sb.WriteString(fmt.Sprintf("- 签到模式：%s\n- 获得积分：%d\n", label, reward))
+		if reward < 0 {
+			sb.WriteString(fmt.Sprintf("- 签到模式：%s\n- 积分变化：%d\n", label, reward))
+		} else {
+			sb.WriteString(fmt.Sprintf("- 签到模式：%s\n- 获得积分：%d\n", label, reward))
+		}
 		if acc.Points > 0 {
 			sb.WriteString(fmt.Sprintf("- 当前积分：%d\n", acc.Points))
 		}
