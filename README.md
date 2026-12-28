@@ -21,7 +21,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | MeoW消息通知 | `MeowMsg` | `1.0.25` | MeoW 推送、富文本卡片、事件通知 | `plugins/meowmsg/meowmsg-linux-amd64.tar.gz` |
 | IYUU自动辅种 | `IYUUAutoSeed` | `1.0.30` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
 | 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.20` | 订阅全生命周期自动化管理 | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
-| 栖影自动签到 | `HDHavenSignIn` | `1.1.0` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
+| 栖影自动签到 | `HDHavenSignIn` | `1.1.1` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
 
 > 旧版 `subscribe-assistant-enhanced`（0.1.0）已废弃并从仓库与索引中移除；请使用 `SubscribeAssistantEnhanced`。
 
@@ -89,7 +89,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 - 支持 `https=1` 特殊站点参数与 M-Team / Monika / GPW / 详情页抓取等专用下载链接
 - 对齐 V3 的校验完成检查（`check_recheck`，每 3 分钟一次）与成功/临时失败/永久失败缓存
 - 自定义 iframe 配置页，「配置」「运行记录」「数据统计」三个独立页签
-- 数据统计页：累计/连续签到、成功率、累计与平均积分收益、失败重试指标卡；近 30 天签到日历、近 30 天积分收益柱状图、签到模式与触发方式分布、月度统计表
+- 数据统计页：单屏仪表盘布局；累计/连续签到、成功率、累计与平均积分收益、失败重试指标卡；近 30 天签到日历、近 30 天积分收益柱状图、签到模式与触发方式分布、月度统计表
 
 ### 订阅助手（增强版）（SubscribeAssistantEnhanced）
 
@@ -110,7 +110,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 栖影自动签到（HDHavenSignIn）
 
-- 版本：`1.1.0`
+- 版本：`1.1.1`
 - 类型：Neo binary 插件（hybrid iframe 配置页）
 - 站点：栖影 HDHaven（`https://hdhaven.com`）
 - 作者：`DONG-Web-G`
@@ -163,7 +163,7 @@ go test -mod=mod -count=1 ./...
 │   ├── meowmsg/                        MeowMsg 1.0.25
 │   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.30
 │   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.20
-│   └── hdhaven-signin/                 HDHavenSignIn 1.1.0
+│   └── hdhaven-signin/                 HDHavenSignIn 1.1.1
 ├── main.go / manifest.yaml             早期 MeowNotify 1.0.0 示例（非当前发布插件）
 └── vendor/                             Plugin SDK 依赖
 ```
@@ -176,6 +176,13 @@ go test -mod=mod -count=1 ./...
 - 提交信息建议使用 `fix:` / `feat:` / `chore:` 前缀，并注明涉及插件与版本
 
 ## 版本更新记录
+
+### 2026-12-28（HDHavenSignIn 1.1.1：数据统计页单屏布局）
+
+- 数据统计页改为单屏仪表盘：顶部 6 个指标卡一行；日历（7 列）与收益柱状图（5 列）并排；模式/触发合并卡片与月度统计并排
+- 压缩卡片内边距、日历格子高度（30px）与表格字号/列数（模式去掉「签到天数」、月度去掉「成功次数」）；980×800 下整页高度约 646px，无需纵向滚动
+- 窄屏（≤860px / ≤520px）自动回退为纵向堆叠
+- `registry.json` 包大小与 SHA256 同步更新
 
 ### 2026-12-28（HDHavenSignIn 1.1.0：新增数据统计页）
 

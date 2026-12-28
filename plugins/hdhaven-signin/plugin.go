@@ -22,7 +22,7 @@ import (
 const (
 	pluginID   = "HDHavenSignIn"
 	pluginName = "栖影自动签到"
-	pluginVer  = "1.1.0"
+	pluginVer  = "1.1.1"
 
 	kvHistoryKey = "history"
 	kvRunsKey    = "runs"
