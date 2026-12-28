@@ -22,6 +22,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | IYUU自动辅种 | `IYUUAutoSeed` | `1.0.34` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
 | 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.25` | 订阅全生命周期自动化管理 | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
 | 栖影自动签到 | `HDHavenSignIn` | `1.2.3` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
+| 硬盘守卫 | `HardDiskGuard` | `0.1.0` | 保种到期后将本地源文件移动到 115 上传监控目录（默认预演，需宿主 storage.move.v1） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
 
 > 旧版 `subscribe-assistant-enhanced`（0.1.0）已废弃并从仓库与索引中移除；请使用 `SubscribeAssistantEnhanced`。
 
@@ -168,7 +169,8 @@ go test -mod=mod -count=1 ./...
 │   ├── meowmsg/                        MeowMsg 1.0.27
 │   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.34
 │   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.25
-│   └── hdhaven-signin/                 HDHavenSignIn 1.2.3
+│   ├── hdhaven-signin/                 HDHavenSignIn 1.2.3
+│   └── harddiskguard/                  HardDiskGuard 0.1.0
 ├── main.go / manifest.yaml             早期 MeowNotify 1.0.0 示例（非当前发布插件）
 └── vendor/                             Plugin SDK 依赖
 ```
@@ -181,6 +183,14 @@ go test -mod=mod -count=1 ./...
 - 提交信息建议使用 `fix:` / `feat:` / `chore:` 前缀，并注明涉及插件与版本
 
 ## 版本更新记录
+
+### 2026-12-28（HardDiskGuard 0.1.0：迁移保种到期移动到 115 上传目录）
+
+- 从 CineCircuit `seed-upload-after-seed` 迁移为 Neo binary 插件 `HardDiskGuard`，显示名称为「硬盘守卫」。
+- 保留核心逻辑：下载器完成任务扫描、保种时长阈值、qBittorrent/Transmission 过滤、目录映射、标签过滤、预演、移动状态/历史 KV、运行通知与原生 JSON Schema 配置页。
+- 默认 `dry_run=true`；实际移动只通过宿主受控 `storage.move.v1`/`storage:move` 执行，插件不读取 `cc.db`、`app.env`、Token，不直连宿主 HTTP，也不直接操作宿主文件系统。
+- 源插件的“移动后删下载器任务”和“联动清理整理历史”能力保留为后续扩展位：当前 Neo v1.0.15 缺少安全的 `added_on` 删除代际校验和外部插件 storage move/history delete 组合契约，插件默认不执行这些高危动作；已向宿主仓库提交对应能力 Issue。
+- 新增 `plugins/harddiskguard`、`registry.json` 条目和 Linux amd64 安装包；插件单测/vet/无 CGO 构建通过。
 
 ### 2026-12-28（SubscribeAssistantEnhanced 0.9.25：修复设置页下拉/多选标签显示）
 

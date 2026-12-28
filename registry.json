@@ -1,7 +1,7 @@
 {
     "schema_version":  1,
     "name":  "MoviePilot Neo Go 插件",
-    "updated_at":  "2026-12-28T07:24:08Z",
+    "updated_at":  "2026-12-28T09:04:08Z",
     "plugins":  [
                     {
                         "id":  "LibraryScraper",
@@ -169,6 +169,32 @@
                                             "notify:send",
                                             "metadata:read",
                                             "ui:esm"
+                                        ]
+                    },
+                    {
+                        "id":  "HardDiskGuard",
+                        "name":  "硬盘守卫",
+                        "version":  "0.1.0",
+                        "api_version":  1,
+                        "runtime":  "binary",
+                        "description":  "保种到期后将本地源文件移动到115上传监控目录（默认预演，需宿主 storage.move.v1）。",
+                        "author":  "DONG-Web-G",
+                        "author_url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins",
+                        "artifacts":  {
+                                          "linux/amd64":  {
+                                                              "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz",
+                                                              "size":  3360480,
+                                                              "sha256":  "b2e8cca2719f20d1ed2b7ba0599912c6001e384766b7da9d82027761f46310a0"
+                                                          }
+                                      },
+                        "permissions":  [
+                                            "kv:read",
+                                            "kv:write",
+                                            "config:read",
+                                            "config:write",
+                                            "downloader:read",
+                                            "notify:send",
+                                            "storage:move"
                                         ]
                     }
                 ]

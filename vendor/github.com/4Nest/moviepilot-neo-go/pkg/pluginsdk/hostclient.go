@@ -373,6 +373,14 @@ func (c *HostClient) DeleteTorrent(ctx context.Context, req DeleteTorrentRequest
 	return out.Deleted, out.Message, nil
 }
 
+func (c *HostClient) MoveStorage(ctx context.Context, req StorageMoveRequest) (*StorageMoveResponse, error) {
+	var out StorageMoveResponse
+	if err := c.doJSONLong(ctx, http.MethodPost, "/host/v1/storage/move", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // ControlTorrents 请求宿主对指定下载器的种子批量执行 start/stop/recheck/reannounce 操作（需 downloader:write）。
 // 当 ctx 未设置 Deadline 时使用 DefaultLongOperationTimeout（3m）；传入带 Deadline 的 ctx 时以 ctx 为准。
 // 注意：若返回客户端超时（errors.Is(err, context.DeadlineExceeded)），宿主侧下载器操作仍可能在后台继续完成。
@@ -1292,4 +1300,3 @@ func (c *HostClient) GetPlexAnnualStats(ctx context.Context, query PlexAnnualSta
 	}
 	return &out, nil
 }
-

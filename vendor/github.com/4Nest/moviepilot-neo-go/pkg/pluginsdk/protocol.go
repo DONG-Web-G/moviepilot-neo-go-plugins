@@ -74,6 +74,7 @@ const (
 	HostFeatureNetFetch                   = "net.fetch.v1"
 	HostFeatureStorageBridge              = "storage.bridge.v1"
 	HostFeatureStorageDelete              = "storage.delete.v1"
+	HostFeatureStorageMove                = "storage.move.v1"
 	HostFeatureMediaRecognize       = "media.recognize.v1"
 	HostFeatureMediaServerRefresh   = "mediaserver.refresh.v1"
 	HostFeatureCrossPluginRPC       = "plugin.call.v1"
@@ -321,6 +322,42 @@ type DeleteTorrentRequest struct {
 type DeleteTorrentResponse struct {
 	Deleted bool   `json:"deleted"`
 	Message string `json:"message,omitempty"`
+}
+
+type StorageMoveItem struct {
+	Path string `json:"path"`
+	Name string `json:"name,omitempty"`
+}
+
+type StorageMoveRequest struct {
+	Storage             string            `json:"storage,omitempty"`
+	Items               []StorageMoveItem `json:"items"`
+	TargetPath          string            `json:"target_path"`
+	SourceRoot          string            `json:"source_root,omitempty"`
+	DryRun              bool              `json:"dry_run,omitempty"`
+	OnConflict          string            `json:"on_conflict,omitempty"`
+	CleanupEmptyParents bool              `json:"cleanup_empty_parents,omitempty"`
+}
+
+type StorageMoveItemResult struct {
+	Name    string `json:"name,omitempty"`
+	Path    string `json:"path,omitempty"`
+	Status  string `json:"status"`
+	Reason  string `json:"reason,omitempty"`
+	NewPath string `json:"new_path,omitempty"`
+}
+
+type StorageMoveResponse struct {
+	Success    bool                    `json:"success"`
+	Message    string                  `json:"message,omitempty"`
+	Storage    string                  `json:"storage,omitempty"`
+	TargetPath string                  `json:"target_path,omitempty"`
+	Total      int                     `json:"total"`
+	Succeeded  int                     `json:"succeeded"`
+	Skipped    int                     `json:"skipped"`
+	Failed     int                     `json:"failed"`
+	Conflicts  []string                `json:"conflicts,omitempty"`
+	Results    []StorageMoveItemResult `json:"results,omitempty"`
 }
 
 // 下载器控制动作与标签更新模式标准枚举。

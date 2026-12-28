@@ -61,6 +61,7 @@ const (
 	PermStorageRead    = "storage:read"
 	PermStorageWrite   = "storage:write"
 	PermStorageDelete  = "storage:delete"
+	PermStorageMove    = "storage:move"
 	PermMediaRecognize = "media:recognize"
 	PermMetadataRead   = "metadata:read"
 	PermSiteRead       = "site:read"
@@ -143,6 +144,7 @@ var (
 		{Permission: PermStorageRead, Label: "读取媒体库与存储文件", RiskLevel: RiskLevelLow, Description: "列出已配置媒体库根目录下的文件，并支持流式 Range 读取或 115 短时流（不暴露凭据）。"},
 		{Permission: PermStorageWrite, Label: "写入媒体库附属文件", RiskLevel: RiskLevelHigh, HighRisk: true, Description: "高危：可在已配置媒体库根目录内写入字幕、封面与 NFO（白名单扩展名且 ≤ 20MB）。"},
 		{Permission: PermStorageDelete, Label: "删除已授权存储文件与目录", RiskLevel: RiskLevelHigh, HighRisk: true, Description: "高危：可在宿主已授权下载/媒体/转移根目录内执行受控文件或目录删除，或随整理记录联动删除源/目标文件（独立高危权限，绝不默认授予也不由 storage:write 隐式包含）。"},
+		{Permission: PermStorageMove, Label: "移动已授权存储文件与目录", RiskLevel: RiskLevelHigh, HighRisk: true, Description: "高危：可在宿主已授权本地下载/转移根目录内移动文件或目录；宿主执行路径白名单、符号链接、冲突与系统目录安全校验。"},
 		{Permission: PermMediaRecognize, Label: "调用媒体名称识别", RiskLevel: RiskLevelLow, Description: "调用宿主 NeoLex v2 媒体解析引擎识别文件名与路径。"},
 		{Permission: PermMetadataRead, Label: "查询元数据缓存", RiskLevel: RiskLevelLow, Description: "复用宿主 TMDB 缓存与代理查询影视元数据（不暴露 API Key）。"},
 		{Permission: PermSiteRead, Label: "读取站点脱敏列表", RiskLevel: RiskLevelLow, Description: "读取站点 ID、名称、域名、协议架构、启用态与凭据配置布尔状态（严禁包含 Cookie、UA、API Key、Token 或代理凭据明文）。"},
