@@ -1,7 +1,7 @@
 {
     "schema_version":  1,
     "name":  "MoviePilot Neo Go 插件",
-    "updated_at":  "2026-12-28T15:46:24Z",
+    "updated_at":  "2026-12-28T16:02:12Z",
     "plugins":  [
                     {
                         "id":  "LibraryScraper",
@@ -174,18 +174,18 @@
                     {
                         "id":  "HardDiskGuard",
                         "name":  "硬盘守卫",
-                        "version":  "0.3.1",
+                        "version":  "0.3.2",
                         "api_version":  1,
                         "runtime":  "binary",
-                        "min_core_version":  "2.0.0",
-                        "description":  "保种到期后将本地源文件受控移动到115上传监控目录；支持媒体类型匹配、配置备份恢复、整理历史联动清理、安全删任务、空源目录清理与主仪表盘组件，默认预演。需要 Neo 2.0.0+。",
+                        "min_core_version":  "1.0.16",
+                        "description":  "保种到期后将本地源文件受控移动到115上传监控目录；支持媒体类型匹配、配置备份恢复、整理历史联动清理、安全删任务、空源目录清理与主仪表盘组件，默认预演。需要 Neo 1.0.16+（含 storage.move.v1；当前公开版 1.0.15 不支持）。",
                         "author":  "DONG-Web-G",
                         "author_url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins",
                         "artifacts":  {
                                           "linux/amd64":  {
                                                               "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz",
-                                                              "size":  3465435,
-                                                              "sha256":  "bd35a80293a09da3a8e1b626b6e541031c87eca6ce296f29dbe9c27e73d12937"
+                                                              "size":  3465464,
+                                                              "sha256":  "9731fc41e688544adfd4e8a057e71c54ebf31774b6ddbefa4131158619a6c417"
                                                           }
                                       },
                         "permissions":  [

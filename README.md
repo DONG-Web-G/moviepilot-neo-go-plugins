@@ -22,7 +22,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | IYUU自动辅种 | `IYUUAutoSeed` | `1.0.34` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
 | 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.25` | 订阅全生命周期自动化管理 | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
 | 栖影自动签到 | `HDHavenSignIn` | `1.2.3` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
-| 硬盘守卫 | `HardDiskGuard` | `0.3.1` | 保种到期后将本地源文件受控移动到 115 上传监控目录（需 Neo 2.0.0+，默认预演） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
+| 硬盘守卫 | `HardDiskGuard` | `0.3.2` | 保种到期后将本地源文件受控移动到 115 上传监控目录（需 Neo 1.0.16+ 且含 `storage.move.v1`；当前公开版 v1.0.15 不支持，默认预演） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
 
 > 旧版 `subscribe-assistant-enhanced`（0.1.0）已废弃并从仓库与索引中移除；请使用 `SubscribeAssistantEnhanced`。
 
@@ -134,8 +134,8 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 硬盘守卫（HardDiskGuard）
 
-- 版本：`0.3.1`
-- 最低宿主：Neo `2.0.0+`
+- 版本：`0.3.2`
+- 最低宿主：Neo `1.0.16+`（需包含 `storage.move.v1`；当前公开版 `v1.0.15` 不支持本版本）
 - 来源：CineCircuit `seed-upload-after-seed` 1.7.3（保种到期移到 115 上传目录）
 - 类型：Neo binary 插件（原生 JSON Schema UI，无 iframe）
 - 作者：`DONG-Web-G`
@@ -157,10 +157,10 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 宿主能力进展：
 
-- #469 → PR #473：受控 `storage:move`；
+- #469 → PR #473：受控 `storage:move`（已合入 main，预期随 `v1.0.16+` 发布；`v1.0.15` 不含）；
 - #470 → PR #471/#472：`added_on` 代际校验；
-- #474 → PR #477：插件主仪表盘组件，本插件 0.3.1 已接入；
-- #475 → PR #476：`storage.move` 空源父目录清理，本插件 0.3.1 已接入新字段；
+- #474 → PR #477：插件主仪表盘组件，本插件 0.3.2 已接入；
+- #475 → PR #476：`storage.move` 空源父目录清理，本插件 0.3.2 已接入新字段；
 - #478（当前开放的宿主 Bug）：`DeleteTransferHistory(delete_src=true)` 隐式删种却绕过 `added_on` 代际校验；`history_source_media` / `history_source_media_strm` 在修复前保持 fail-closed。
 
 ## 构建
@@ -201,7 +201,7 @@ go test -mod=mod -count=1 ./...
 │   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.34
 │   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.25
 │   ├── hdhaven-signin/                 HDHavenSignIn 1.2.3
-│   └── harddiskguard/                  HardDiskGuard 0.3.1
+│   └── harddiskguard/                  HardDiskGuard 0.3.2
 ├── main.go / manifest.yaml             早期 MeowNotify 1.0.0 示例（非当前发布插件）
 └── vendor/                             Plugin SDK 依赖
 ```
@@ -214,6 +214,13 @@ go test -mod=mod -count=1 ./...
 - 提交信息建议使用 `fix:` / `feat:` / `chore:` 前缀，并注明涉及插件与版本
 
 ## 版本更新记录
+
+### 2026-12-28（HardDiskGuard 0.3.2：修正最低宿主版本为 1.0.16，修复“不兼容”误判）
+
+- 原因：插件此前按宿主源码默认值声明 `min_core_version: "2.0.0"`，但宿主正式发布标签一直是 `v1.0.x`（当前最新 `v1.0.15`），`2.0.0` 只存在于源码/文档默认值，从未随 release 发布。因此正式宿主的目录页显示“不兼容（需 ≥2.0.0）”，无法安装 0.2.0+。
+- 0.2.0+ 依赖的 `storage.move.v1`（PR #473）、`downloader.delete_guard.v1`（PR #471/#472）、`storage.move.cleanup_empty_parents`（PR #476）与 `ui.dashboard_widgets.v1`（PR #477）目前只在 main 合入，尚未包含在任何正式版中；预期随下一宿主版本 `v1.0.16+` 发布。
+- 已将 `min_core_version` 修正为 `1.0.16`。`v1.0.15` 及更早宿主仍然会显示不兼容，这是正确的：这些宿主没有 `storage.move.v1` 与 `storage:move` 权限，旧宿主 Manifest 校验会拒绝该权限，无法安全执行真实移动。需要先升级宿主到包含这些能力的构建/下一正式版；仅升级插件不能解决。
+- 0.1.0 是最后一个可在 `v1.0.15` 安装的版本，但它同样没有真实移动能力（仅预演）。
 
 ### 2026-12-28（HardDiskGuard 0.3.1：修复插件源索引 BOM，并补齐审查发现的空目录清理边界）
 
@@ -232,12 +239,12 @@ go test -mod=mod -count=1 ./...
 - 保留上游 `history_source_media` / `history_source_media_strm` 配置与匹配逻辑，但宿主 `DeleteTransferHistory(delete_src=true)` 会隐式 `RemoveTorrents(..., true)` 且未做 `added_on` 校验，继续 fail-closed；已提交宿主 Bug Issue #478。
 - 新增 `runtime_parity_test.go` 覆盖主仪表盘 manifest 契约与 `/state` 数据路径、历史空目录清理与非空目录后续重试、宿主已清理/未清理两种回退路径、代际重置、源缺失分类及宿主空目录告警摘要。
 
-### 2026-12-28（HardDiskGuard 0.2.1：对齐上游核心逻辑并接入 Neo 2.0.0 宿主能力）
+### 2026-12-28（HardDiskGuard 0.2.1：对齐上游核心逻辑并接入宿主 main 新能力）
 
 - 完成上游核心逻辑对比补齐：保种时间/完成时间回退、最长前缀与类型选行、媒体类型不匹配记录、移动前源/目标包含关系校验、相对目录层级保留、任务状态 GC、配置备份/恢复、运行状态快照、整理历史联动清理、失败重试与已处理历史去重、移动后安全删任务、空任务文件夹清理能力位。
-- 接入宿主 2.0.0 真实能力：#469 的 `storage.move.v1`/`storage:move` 与 #470 的 `downloader.delete_guard.v1`/`added_on` 已合入；实际移动使用受控 `MoveStorage`（`TargetPath` 父目录 + 单级 `Name`，保留相对保种根层级），删任务仅在 `added_on>0` 且代际校验能力就绪时调用，绝不 hash-only 降级；预演在能力就绪时调用只读 `dry_run` 校验。
+- 接入宿主 main 新能力：#469 的 `storage.move.v1`/`storage:move` 与 #470 的 `downloader.delete_guard.v1`/`added_on` 已合入；实际移动使用受控 `MoveStorage`（`TargetPath` 父目录 + 单级 `Name`，保留相对保种根层级），删任务仅在 `added_on>0` 且代际校验能力就绪时调用，绝不 hash-only 降级；预演在能力就绪时调用只读 `dry_run` 校验。当时误按源码默认值写为“需要 Neo 2.0.0”，已在 0.3.2 修正为 `1.0.16`。
 - 使用宿主 `download.context.v1` 的脱敏下载上下文 `type` 补全媒体类型，不直读 `download_task_metadata`；整理历史清理使用宿主 `ListTransferHistory`/`DeleteTransferHistory`，支持 hash 过滤与游标全量回退。
-- 新增 `source_remaining` 语义处理与 UI 提示；新增 `storage:move`、`downloader:write`、`transfer:read/write`、`storage:delete` 权限声明；`min_core_version` 提升为 `2.0.0`；vendor SDK 同步宿主 2.0.0（含 `storage_move.go`、`downloader_torrent.go`、`hostclient_capability.go`）。
+- 新增 `source_remaining` 语义处理与 UI 提示；新增 `storage:move`、`downloader:write`、`transfer:read/write`、`storage:delete` 权限声明；`min_core_version` 当时提升为 `2.0.0`（0.3.2 已按正式发布标签修正为 `1.0.16`）；vendor SDK 同步宿主 main（含 `storage_move.go`、`downloader_torrent.go`、`hostclient_capability.go`）。
 - 新增 40+ 离线测试函数（含表驱动子用例；假宿主注入，不触盘、不直连宿主）：能力/权限门禁、真实移动与源残留、删任务代际校验、媒体类型上下文选行、整理历史预演/删除/失败保留/全量回退、配置备份恢复、GC、通知、动作与 UI 契约。
 - 向宿主提交 2 个已核实最新 main 缺失的能力 Issue：#474 插件仪表盘组件贡献能力、#475 `storage.move` 空源任务文件夹回收；现有 #469/#470 已关闭并实现，不再重复提交。
 

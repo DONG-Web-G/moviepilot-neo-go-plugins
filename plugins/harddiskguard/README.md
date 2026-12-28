@@ -1,10 +1,10 @@
 # 硬盘守卫（HardDiskGuard）
 
 - 插件 ID：`HardDiskGuard`
-- 版本：`0.3.1`
+- 版本：`0.3.2`
 - 类型：Neo binary 插件，`ui.mode: json_schema`（宿主原生渲染，无 iframe/无额外前端资源）
 - 来源：迁移自 CineCircuit `seed-upload-after-seed` 1.7.3（保种到期移到 115 上传目录）
-- 最低宿主：Neo `2.0.0+`
+- 最低宿主：Neo `1.0.16+`（需包含 `storage.move.v1`；当前公开版 `v1.0.15` 不支持本版本）
 - 作者：`DONG-Web-G`
 
 ## 功能概览
@@ -71,7 +71,7 @@
 
 ## 安装与宿主前置条件
 
-1. 宿主需为 **Neo 2.0.0+**，并具备 `storage.move.v1`、`storage.bridge.v1`、`storage.delete.v1`、`history.read.v1`、`transfer.history_delete.v1`、`download.context.v1`、`downloader.delete_guard.v1`、`ui.dashboard_widgets.v1`（主仪表盘组件；插件逐项探测并降级）。
+1. 宿主需为 **Neo 1.0.16+**，并具备 `storage.move.v1`、`storage.bridge.v1`、`storage.delete.v1`、`history.read.v1`、`transfer.history_delete.v1`、`download.context.v1`、`downloader.delete_guard.v1`、`ui.dashboard_widgets.v1`（主仪表盘组件；插件逐项探测并降级）。`v1.0.15` 及更早宿主不含 `storage.move.v1`/`storage:move`，Manifest 校验会拒绝旧宿主不认识的权限，因此无法安装 0.2.0+，只能留在 0.1.0（仅预演）或先升级宿主。
 2. **Neo「目录配置」**中必须能解析出保种目录与上传目录的本地根目录：
    - 白名单根包含已启用下载器的本地下载根，以及 `Directories` 中本地 `DownloadPath` / `LibraryPath` / `StrmPath`；
    - 目录对应左侧（保种根）和右侧（上传根）必须位于这些白名单根内，否则宿主会以安全策略拒绝；
@@ -127,9 +127,15 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=mod -trimpath -ldflags "-s -
 tar -czf harddiskguard-linux-amd64.tar.gz manifest.yaml harddiskguard
 ```
 
-- `go.mod` 通过 `replace` 使用本仓库 `vendor/github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk`；vendor 已同步宿主 v2.0.0 SDK（`storage_move.go`、`downloader_torrent.go`、`hostclient_capability.go`、`dashboard_widget.go`、`manifest.go` 等）。构建时需与本仓库 vendor 一起使用；独立构建插件源码会缺少该替换。
+- `go.mod` 通过 `replace` 使用本仓库 `vendor/github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk`；vendor 已同步宿主 main SDK（`storage_move.go`、`downloader_torrent.go`、`hostclient_capability.go`、`dashboard_widget.go`、`manifest.go` 等）。构建时需与本仓库 vendor 一起使用；独立构建插件源码会缺少该替换。
 - 安装包只包含 `manifest.yaml` 与 `harddiskguard` 二进制，无 iframe 资源。
 - 单元测试均为离线测试，覆盖路径规划/完成与保种回退/媒体类型选行/状态 GC/配置备份恢复/宿主能力降级/移动成功与源残留/删任务代际校验/整理历史清理及游标回退/通知/动作/UI 契约。
+
+## 0.3.2 最低宿主版本修正
+
+- 宿主正式发布标签是 `v1.0.x`（当前最新 `v1.0.15`），但插件此前按源码默认值声明 `min_core_version: "2.0.0"`，导致正式宿主显示“不兼容（需 ≥2.0.0）”。
+- 0.2.0+ 需要宿主 main 上的 `storage.move.v1`、`storage:move` 权限、`downloader.delete_guard.v1`、`storage.move.cleanup_empty_parents` 与 `ui.dashboard_widgets.v1`；这些能力目前未包含在 `v1.0.15`，预期随下一宿主版本 `v1.0.16+` 发布。
+- 将 `min_core_version` 修正为 `1.0.16`。`v1.0.15` 及更早宿主仍会显示不兼容（正确行为）：它们缺少 `storage.move.v1`，且 Manifest 权限校验不接受 `storage:move`。升级插件无法解决，需要升级宿主；`0.1.0` 是最后一个可在 `v1.0.15` 安装的版本，但只能预演，不能真实移动。
 
 ## 0.3.1 审查补齐
 
@@ -150,12 +156,12 @@ tar -czf harddiskguard-linux-amd64.tar.gz manifest.yaml harddiskguard
 
 ## 宿主能力与已知限制
 
-- **主仪表盘组件**：宿主 PR #477 已实现 `ui.dashboard_widget` / `dashboard_widgets` 与 `ui.dashboard_widgets.v1`；本插件 0.3.1 已接入。旧宿主不支持该特性时开关仅保存，不显示组件。
+- **主仪表盘组件**：宿主 PR #477 已实现 `ui.dashboard_widget` / `dashboard_widgets` 与 `ui.dashboard_widgets.v1`；本插件 0.3.2 已接入。旧宿主不支持该特性时开关仅保存，不显示组件。
 - **空源任务目录**：宿主 PR #476 已实现移动后的 `cleanup_empty_parents` / `preserve_dirs`；本插件另外通过 `storage.bridge.v1` + `storage:read`/`storage:delete` 的受控非递归删除补齐历史遗留目录，不触碰保种根、保存目录或非空目录。
 - **空目录回收取舍**：历史遗留目录只尝试删除“直接任务父目录”；若该父目录下仅剩空子目录（无文件），宿主非递归删除会把它视为非空并拒绝，插件不会递归遍历或强制删除，需人工确认后处理。
 - **整理历史源文件/STRM 联动**：配置与匹配逻辑保留；当前宿主 Issue #478 指出 `DeleteTransferHistory(delete_src=true)` 隐式删种且未做 `added_on` 校验，因此 `history_source_media` / `history_source_media_strm` 暂不执行，避免误删下载器任务或复用 hash 的新任务。
 
-此前提出并在 Neo 2.0.0 落地的能力缺口已不再降级：
+此前提出并已在宿主 main 落地的能力缺口（预期随 `v1.0.16+` 发布）已不再降级：
 
 - #469 → PR #473：独立 `storage:move`、`storage.move.v1`、`/host/v1/storage/move`（白名单根、跨盘校验复制、冲突保护、`source_remaining`）；
 - #470 → PR #471/#472：`DeleteTorrentRequest.added_on` 与 `downloader.delete_guard.v1`。

@@ -1241,7 +1241,7 @@ func TestDeleteTaskWithoutAddedOnRefusesHashOnly(t *testing.T) {
 	}
 }
 
-func TestManifestTargetsHostV2Capabilities(t *testing.T) {
+func TestManifestTargetsHostCapabilities(t *testing.T) {
 	m, err := pluginsdk.LoadManifestFile("manifest.yaml")
 	if err != nil {
 		t.Fatalf("manifest invalid: %v", err)
@@ -1249,8 +1249,16 @@ func TestManifestTargetsHostV2Capabilities(t *testing.T) {
 	if m.ID != pluginID || m.Version != pluginVersion || m.Name != "硬盘守卫" || m.Runtime != "binary" {
 		t.Fatalf("manifest identity mismatch: %+v", m)
 	}
-	if m.MinCoreVersion != "2.0.0" {
-		t.Fatalf("min_core_version=%q want 2.0.0", m.MinCoreVersion)
+	if m.MinCoreVersion != "1.0.16" {
+		t.Fatalf("min_core_version=%q want 1.0.16", m.MinCoreVersion)
+	}
+	if ok, _ := pluginsdk.IsCoreVersionCompatible("v1.0.15", m.MinCoreVersion, m.MaxCoreVersion); ok {
+		t.Fatal("v1.0.15 lacks storage.move.v1 and must be rejected as incompatible")
+	}
+	for _, hostVersion := range []string{"v1.0.16", "v2.0.0-go"} {
+		if ok, reason := pluginsdk.IsCoreVersionCompatible(hostVersion, m.MinCoreVersion, m.MaxCoreVersion); !ok {
+			t.Fatalf("host %s should satisfy min_core_version=%s: %s", hostVersion, m.MinCoreVersion, reason)
+		}
 	}
 	for _, perm := range []string{
 		pluginsdk.PermStorageMove, pluginsdk.PermDownloaderWrite, pluginsdk.PermStorageDelete,
