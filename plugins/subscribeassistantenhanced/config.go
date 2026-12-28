@@ -13,7 +13,7 @@ import (
 const (
 	pluginID            = "SubscribeAssistantEnhanced"
 	pluginName          = "订阅助手（增强版）"
-	pluginVersion       = "0.9.24"
+	pluginVersion       = "0.9.25"
 	defaultMPAPIURL     = "http://127.0.0.1:3000"
 	defaultTMDBDomain   = "api.themoviedb.org"
 	pendingTagPrefix    = "[待定]"

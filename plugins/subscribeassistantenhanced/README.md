@@ -1,6 +1,6 @@
 # 订阅助手（增强版）（SubscribeAssistantEnhanced）
 
-MoviePilot Neo binary 插件，版本 `0.9.24`。
+MoviePilot Neo binary 插件，版本 `0.9.25`。
 
 Go 移植自 `InfinityPacer/MoviePilot-Plugins` V3 0.8.2（原作者 InfinityPacer），在 Neo SDK 上实现订阅全生命周期管理。
 
@@ -62,3 +62,5 @@ plugins/subscribeassistantenhanced/
 ## 说明
 
 > 旧版 `subscribe-assistant-enhanced`（0.1.0）已废弃，请使用本插件（ID：`SubscribeAssistantEnhanced`）。
+
+- 0.9.25：修复设置页所有嵌入式下拉/多选（巡检周期、清理范围/场景、无下载策略、暂停补搜场景、补搜间隔、洗版类型、完结守卫模式、识别增强模式/通知/二次识别）的选项标签错误；现统一显示完整中文标签与已选摘要，不再出现单字符标签或原始英文值。

@@ -20,7 +20,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | 自动转移做种 | `TorrentTransfer` | `1.0.34` | qBittorrent 做种转移到其他下载器 | `plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz` |
 | MeoW消息通知 | `MeowMsg` | `1.0.27` | MeoW 推送、富文本卡片、事件通知 | `plugins/meowmsg/meowmsg-linux-amd64.tar.gz` |
 | IYUU自动辅种 | `IYUUAutoSeed` | `1.0.34` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
-| 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.24` | 订阅全生命周期自动化管理 | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
+| 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.25` | 订阅全生命周期自动化管理 | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
 | 栖影自动签到 | `HDHavenSignIn` | `1.2.3` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
 
 > 旧版 `subscribe-assistant-enhanced`（0.1.0）已废弃并从仓库与索引中移除；请使用 `SubscribeAssistantEnhanced`。
@@ -97,7 +97,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 订阅助手（增强版）（SubscribeAssistantEnhanced）
 
-- 版本：`0.9.24`
+- 版本：`0.9.25`
 - 来源：Go 移植自 `InfinityPacer/MoviePilot-Plugins` V3 0.8.2（原作者 InfinityPacer）
 - 作者：`DONG-Web-G`
 
@@ -167,7 +167,7 @@ go test -mod=mod -count=1 ./...
 │   ├── torrent-transfer/               TorrentTransfer 1.0.34
 │   ├── meowmsg/                        MeowMsg 1.0.27
 │   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.34
-│   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.24
+│   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.25
 │   └── hdhaven-signin/                 HDHavenSignIn 1.2.3
 ├── main.go / manifest.yaml             早期 MeowNotify 1.0.0 示例（非当前发布插件）
 └── vendor/                             Plugin SDK 依赖
@@ -181,6 +181,12 @@ go test -mod=mod -count=1 ./...
 - 提交信息建议使用 `fix:` / `feat:` / `chore:` 前缀，并注明涉及插件与版本
 
 ## 版本更新记录
+
+### 2026-12-28（SubscribeAssistantEnhanced 0.9.25：修复设置页下拉/多选标签显示）
+
+- 修复 iframe 配置页全部嵌入式下拉与多选控件：前端 `optList` 误用单参数签名，只接收到首个值字符串并按字符两两切分为选项，导致所有下拉项显示单字符/空白、已选值显示原始英文值（如 `no_download`）。现改为变参解析（兼容数组入参），巡检周期、清理范围/场景、无下载策略、暂停补搜场景、补搜间隔、洗版类型、完结守卫模式、识别增强模式/通知/二次识别均恢复完整中文标签与正确选中回显。
+- 新增 `ui_optlist_test.go` 回归测试，校验全部 13 个 `optList` 调用点的值/标签参数成对；经本地无头 Edge 实际打开下拉菜单复核显示与选中状态正常。
+- 重新构建 Linux amd64 安装包并同步 `registry.json` 版本/包大小/SHA256。
 
 ### 2026-12-28（MeowMsg 1.0.27 / HDHavenSignIn 1.2.3：宿主联动深审修复）
 

@@ -411,7 +411,12 @@ button,input,select,textarea{font-family:inherit}
     }[name] || '';
     return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + p + '</svg>';
   }
-  function optList(pairs){ var out=[]; for (var i=0;i<pairs.length;i+=2) out.push([pairs[i], pairs[i+1]]); return out; }
+  // 调用方均为 optList(值, 标签, 值, 标签, ...) 变参形式。旧的单参数签名只会收到
+  // 第一个值字符串，导致所有下拉/多选的标签被按字符两两切分（如 no_download -> o/d/w/l/a）。
+  function optList(){
+    var pairs = (arguments.length === 1 && Array.isArray(arguments[0])) ? arguments[0] : arguments;
+    var out=[]; for (var i=0;i<pairs.length;i+=2) out.push([pairs[i], pairs[i+1]]); return out;
+  }
 
   var TABS = [
     {id:'global', label:'全局运行', icon:'sliders', title:'全局运行', subtitle:'插件开关、通知、一次性动作与公共周期', sections:[
