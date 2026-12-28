@@ -74,6 +74,13 @@ func (p *Plugin) initWithHost(ctx context.Context, host hostAPI, req pluginsdk.I
 	// granted permissions and make the next validation run less conservative.
 	p.hostCapabilitiesKnown = false
 	p.mu.Unlock()
+	// Validate before load/apply backup: a bad enabled config must never poison
+	// the last known-good recovery snapshot.
+	if cfg.Enabled {
+		if err := p.validateEnabledConfig(ctx, cfg); err != nil {
+			return nil, err
+		}
+	}
 	p.loadKV(ctx)
 	p.applyConfigOnInit(ctx, cfg)
 	p.refreshHostCapabilities(ctx)
@@ -82,16 +89,9 @@ func (p *Plugin) initWithHost(ctx context.Context, host hostAPI, req pluginsdk.I
 	p.mu.RUnlock()
 	if finalCfg.Enabled {
 		if err := p.validateEnabledConfig(ctx, finalCfg); err != nil {
-			// Never leave a rejected enabled configuration active in memory.  This
-			// matters when a host hot-reloads a plugin after a bad config update.
-			p.mu.Lock()
-			p.cfg.Enabled = false
-			finalCfg = p.cfg
-			p.mu.Unlock()
-			if h := p.getHost(); h != nil {
-				_ = h.ConfigSave(ctx, finalCfg.ToMap())
-			}
-			p.flush(ctx)
+			// Do not overwrite persisted config/backup on a failed post-restore
+			// validation. The host rejects this Init and the next start can retry
+			// after directory/permission configuration is fixed.
 			return nil, err
 		}
 	}

@@ -1,7 +1,7 @@
 ﻿{
     "schema_version":  1,
     "name":  "MoviePilot Neo Go 插件",
-    "updated_at":  "2026-12-28T14:54:51Z",
+    "updated_at":  "2026-12-28T15:00:40Z",
     "plugins":  [
                     {
                         "id":  "LibraryScraper",
@@ -184,8 +184,8 @@
                         "artifacts":  {
                                           "linux/amd64":  {
                                                               "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz",
-                                                              "size":  3431759,
-                                                              "sha256":  "18c10c6828d25884dd6f133b250b2077b6c42e616461b23ef1c6aec000f28105"
+                                                              "size":  3431629,
+                                                              "sha256":  "1249fe5a8a4345ece8e3fb0534193ddad08a402d581ac635f1c1f9453503060d"
                                                           }
                                       },
                         "permissions":  [

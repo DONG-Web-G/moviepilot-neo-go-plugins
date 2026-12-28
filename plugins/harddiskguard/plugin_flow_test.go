@@ -974,6 +974,26 @@ func TestInitRejectsEnabledConfigOutsideHostRoots(t *testing.T) {
 	}
 }
 
+func TestInitDoesNotOverwriteBackupBeforeEnabledValidation(t *testing.T) {
+	h := newFakeHost()
+	h.caps = futureCaps()
+	h.directories = []pluginsdk.DirectoryMapping{{Storage: "local", DownloadPath: "/downloads", LibraryStorage: "local", LibraryPath: "/library", StrmPath: "/strm"}}
+	h.putKV(kvConfigBackupKey, ConfigBackup{SavedAt: "known-good", Config: map[string]any{
+		"enabled": true, "dir_pairs": "/downloads/seed => /library/upload", "min_seed_hours": 72,
+	}})
+	p := NewPlugin()
+	_, err := p.initWithHost(context.Background(), h, pluginsdk.InitRequest{Config: map[string]any{
+		"enabled": true, "dir_pairs": "/outside/seed => /downloads/upload", "min_seed_hours": 72,
+	}})
+	if err == nil {
+		t.Fatal("expected enabled config validation error")
+	}
+	var backup ConfigBackup
+	if !h.getKV(kvConfigBackupKey, &backup) || backup.SavedAt != "known-good" || backup.Config["dir_pairs"] != "/downloads/seed => /library/upload" {
+		t.Fatalf("invalid enabled config overwrote recovery backup: %+v", backup)
+	}
+}
+
 func TestInitAcceptsEnabledConfigInsideHostRoots(t *testing.T) {
 	h := newFakeHost()
 	h.caps = futureCaps()
