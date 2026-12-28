@@ -130,6 +130,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
 .pw-toggle:hover{background:var(--hover)}
 .pw-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .f-hint{font-size:10.5px;line-height:1.4;color:var(--muted);margin-top:3px;word-break:break-word}
+.refresh-alert{margin:0 0 10px;padding:9px 12px;border:1px solid color-mix(in srgb,var(--err) 40%,transparent);background:color-mix(in srgb,var(--err) 10%,transparent);color:var(--err);border-radius:10px;font-size:12px;line-height:1.5;word-break:break-word}
 .foot{display:flex;justify-content:flex-end;align-items:center;gap:16px;padding:14px 22px 16px;margin-top:16px;border-top:1px solid var(--line-soft)}
 .foot-left{display:flex;align-items:center;gap:8px;margin-right:auto}
 .btn{border:0;border-radius:999px;padding:9px 20px;font-family:inherit;font-size:13px;cursor:pointer;transition:.15s}
@@ -249,6 +250,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
   </div>
   <div class="body" id="page-config" role="tabpanel" aria-labelledby="tab-config">
     <div id="kpis" class="kpis"></div>
+    <div id="refresh-alert" class="refresh-alert" hidden></div>
     <div id="form"></div>
   </div>
   <div class="body" id="page-history" role="tabpanel" aria-labelledby="tab-history" hidden>
@@ -581,20 +583,59 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
       toggle.className = 'pw-toggle';
       toggle.textContent = '显示';
       toggle.setAttribute('aria-label', '显示或隐藏 Cookie');
+      var revealed = false;
       var syncPwToggle = function () {
-        var masked = f.key === 'cookie' && String(pw.value || '') === COOKIE_MASK;
-        toggle.disabled = masked;
-        toggle.textContent = masked ? '不可回显' : (pw.type === 'password' ? '显示' : '隐藏');
-        toggle.title = masked ? '已保存的 Cookie 出于安全不回显；粘贴新的 Cookie 后可查看' : '';
-        toggle.setAttribute('aria-label', masked ? '已保存的 Cookie 不可回显' : '显示或隐藏 Cookie');
+        var value = String(pw.value || '');
+        var masked = f.key === 'cookie' && value === COOKIE_MASK;
+        toggle.disabled = false;
+        if (masked) {
+          toggle.textContent = '查看明文';
+          toggle.title = '显示已保存 Cookie 的明文；请勿在共享屏幕或截图中暴露';
+          toggle.setAttribute('aria-label', '查看 Cookie 明文');
+        } else if (f.key === 'cookie' && revealed) {
+          toggle.textContent = '隐藏明文';
+          toggle.title = '恢复为掩码显示';
+          toggle.setAttribute('aria-label', '隐藏 Cookie 明文');
+        } else {
+          toggle.textContent = pw.type === 'password' ? '显示' : '隐藏';
+          toggle.title = '';
+          toggle.setAttribute('aria-label', '显示或隐藏 Cookie');
+        }
       };
       toggle.addEventListener('click', function () {
-        if (toggle.disabled) return;
+        if (f.key === 'cookie' && String(pw.value || '') === COOKIE_MASK) {
+          toggle.disabled = true;
+          api('/cookie/reveal', 'POST', {}).then(function (res) {
+            var secret = res && res.data && res.data.cookie;
+            if (typeof secret !== 'string' || secret === '') throw new Error('宿主未返回 Cookie');
+            pw.value = secret;
+            pw.type = 'text';
+            revealed = true;
+            toggle.disabled = false;
+            syncPwToggle();
+            showToast('已显示 Cookie 明文，请勿在共享屏幕或截图中暴露', false);
+          }).catch(function (e) {
+            toggle.disabled = false;
+            syncPwToggle();
+            showToast('查看 Cookie 失败: ' + e.message, true);
+          });
+          return;
+        }
+        if (f.key === 'cookie' && revealed) {
+          revealed = false;
+          pw.value = COOKIE_MASK;
+          pw.type = 'password';
+          syncPwToggle();
+          return;
+        }
         var show = pw.type === 'password';
         pw.type = show ? 'text' : 'password';
         syncPwToggle();
       });
-      pw.addEventListener('input', syncPwToggle);
+      pw.addEventListener('input', function () {
+        if (f.key === 'cookie' && revealed) revealed = false;
+        syncPwToggle();
+      });
       row.appendChild(pw);
       row.appendChild(toggle);
       box.appendChild(row);
@@ -1066,6 +1107,17 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
     return api('/state', 'GET').then(function (res) {
       state = res.data || res;
       if (state && state.cookie_mask) COOKIE_MASK = String(state.cookie_mask);
+      var alertEl = document.getElementById('refresh-alert');
+      if (alertEl) {
+        var errText = (state && state.last_refresh_error) ? String(state.last_refresh_error) : '';
+        if (errText) {
+          alertEl.hidden = false;
+          alertEl.textContent = '最近一次刷新账号失败：' + errText + (state.last_refresh_error_at ? '（' + state.last_refresh_error_at + '）' : '');
+        } else {
+          alertEl.hidden = true;
+          alertEl.textContent = '';
+        }
+      }
       if (state && state.title) document.getElementById('head-title').textContent = state.title;
       var sub = (state && state.subtitle) ? String(state.subtitle) : '';
       if (state && state.version) sub = (sub ? sub + ' · ' : '') + 'v' + state.version;

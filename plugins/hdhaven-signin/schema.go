@@ -40,7 +40,7 @@ func panelFields() []panelField {
 			Hint: "保存后立即执行一次签到，完成后自动复位。"},
 		{Key: "server", Label: "站点地址", Type: "text", Placeholder: DefaultServer, Default: DefaultServer},
 		{Key: "cookie", Label: "会话 Cookie", Type: "password", Placeholder: "hdh_session=...",
-			Hint: "浏览器登录栖影后，从任意请求的请求头复制 Cookie（含 hdh_session=...）；仅保存在本机插件配置中。已保存的 Cookie 出于安全不回显，只显示掩码，实际内容不会因保存而缩短；清空后保存可删除。"},
+			Hint: "浏览器登录栖影后，从任意请求的请求头复制 Cookie（含 hdh_session=...）；仅保存在本机插件配置中。已保存的 Cookie 默认只显示掩码，实际内容不会因保存而缩短；需要核对时点击「查看明文」，清空后保存可删除。"},
 		{Key: "mode", Label: "签到模式", Type: "select", Default: "normal", Options: []panelOption{
 			{Label: "普通签到", Value: "normal"},
 			{Label: "赌狗签到", Value: "gambler"},
@@ -123,6 +123,18 @@ func (p *Plugin) panelStateJSON(_ context.Context) map[string]any {
 	acc := p.account
 	retry := p.retry
 	p.mu.RUnlock()
+
+	lastRefreshError, lastRefreshErrorAt := "", ""
+	for _, r := range runs {
+		if r.Action != "refresh" {
+			continue
+		}
+		if r.Status == "error" {
+			lastRefreshError = firstNonEmpty(r.Detail, r.Summary)
+			lastRefreshErrorAt = r.Time
+		}
+		break
+	}
 
 	// 今日签到状态：取今日最新一条成功/已签到的历史记录。
 	todaySigned := false
@@ -229,27 +241,29 @@ func (p *Plugin) panelStateJSON(_ context.Context) map[string]any {
 	stats := buildStatsView(hist, now)
 
 	return map[string]any{
-		"plugin_id":       pluginID,
-		"title":           pluginName,
-		"subtitle":        "栖影 HDHaven 每日自动签到：Cookie 鉴权 · 普通/赌狗签到 · 失败重试 · 签到记录",
-		"version":         pluginVer,
-		"enabled":         cfg.Enabled,
-		"can_run":         true,
-		"run_label":       "立即签到",
-		"configured":      strings.TrimSpace(cfg.Cookie) != "",
-		"cookie_chars":    len(cfg.Cookie),
-		"cookie_mask":     cookieMask,
-		"account":         accountView,
-		"today":           map[string]any{"signed": todaySigned, "status": todayStatus, "message": todayMessage, "reward": todayReward},
-		"retry":           retryView,
-		"kpis":            kpis,
-		"fields":          panelFields(),
-		"config":          cfgMap,
-		"history_columns": panelHistoryColumns(),
-		"history":         histRows,
-		"runs_columns":    panelRunColumns(),
-		"runs":            runRows,
-		"stats":           stats,
+		"plugin_id":             pluginID,
+		"title":                 pluginName,
+		"subtitle":              "栖影 HDHaven 每日自动签到：Cookie 鉴权 · 普通/赌狗签到 · 失败重试 · 签到记录",
+		"version":               pluginVer,
+		"enabled":               cfg.Enabled,
+		"can_run":               true,
+		"run_label":             "立即签到",
+		"configured":            strings.TrimSpace(cfg.Cookie) != "",
+		"cookie_chars":          len(cfg.Cookie),
+		"cookie_mask":           cookieMask,
+		"last_refresh_error":    lastRefreshError,
+		"last_refresh_error_at": lastRefreshErrorAt,
+		"account":               accountView,
+		"today":                 map[string]any{"signed": todaySigned, "status": todayStatus, "message": todayMessage, "reward": todayReward},
+		"retry":                 retryView,
+		"kpis":                  kpis,
+		"fields":                panelFields(),
+		"config":                cfgMap,
+		"history_columns":       panelHistoryColumns(),
+		"history":               histRows,
+		"runs_columns":          panelRunColumns(),
+		"runs":                  runRows,
+		"stats":                 stats,
 	}
 }
 

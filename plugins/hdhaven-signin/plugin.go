@@ -23,7 +23,7 @@ import (
 const (
 	pluginID   = "HDHavenSignIn"
 	pluginName = "栖影自动签到"
-	pluginVer  = "1.2.4"
+	pluginVer  = "1.2.5"
 	// cookieMask is returned to the community iframe instead of the real session
 	// cookie.  The backend still accepts an omitted cookie field for partial saves.
 	cookieMask = "••••••••"
@@ -360,6 +360,15 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 			return pluginsdk.Fail("保存配置失败: " + err.Error())
 		}
 		return pluginsdk.OK(p.publicConfigMap(), "配置已保存并生效")
+	case "/cookie/reveal":
+		if req.Method != http.MethodPost {
+			return pluginsdk.Fail("查看 Cookie 仅支持 POST 请求")
+		}
+		data, err := p.cookieRevealPayload()
+		if err != nil {
+			return pluginsdk.Fail(err.Error())
+		}
+		return pluginsdk.OK(data, "已返回 Cookie 明文")
 	case "/run":
 		msg, err := p.runSignIn(ctx, "manual")
 		if err != nil {
@@ -452,6 +461,13 @@ func (p *Plugin) ServeProxyHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeProxyOK(w, p.publicConfigMap(), "配置已保存并生效")
+	case clean == "/cookie/reveal" && r.Method == http.MethodPost:
+		data, err := p.cookieRevealPayload()
+		if err != nil {
+			writeProxyErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeProxyOK(w, data, "ok")
 	case clean == "/run" && r.Method == http.MethodPost:
 		msg, err := p.runSignIn(r.Context(), "manual")
 		if err != nil {
@@ -544,6 +560,20 @@ func (p *Plugin) publicConfigMap() map[string]any {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return publicConfigMapFor(p.cfg)
+}
+
+// cookieRevealPayload 仅在用户显式请求时返回真实 Cookie 明文；
+// /state 与 /config 始终只返回掩码，避免页面加载或轮询自动把密钥写入 DOM。
+func (p *Plugin) cookieRevealPayload() (map[string]any, error) {
+	cfg := p.currentConfig()
+	if strings.TrimSpace(cfg.Cookie) == "" {
+		return nil, errors.New("尚未配置会话 Cookie")
+	}
+	return map[string]any{
+		"cookie":       cfg.Cookie,
+		"cookie_chars": len(cfg.Cookie),
+		"cookie_mask":  cookieMask,
+	}, nil
 }
 
 func publicConfigMapFor(cfg Config) map[string]any {

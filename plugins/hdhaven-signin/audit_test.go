@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
@@ -409,6 +411,94 @@ func TestNormalizeCookiePreservesInternalContent(t *testing.T) {
 	}
 }
 
+func TestCookieRevealRequiresExplicitPostAndDoesNotLeakInState(t *testing.T) {
+	now := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+	cookie := "hdh_session=secret; cf_clearance=abc"
+	p, _ := newTestPlugin(t, map[string]any{"enabled": true, "cookie": cookie}, now)
+
+	if got := p.publicConfigMap()["cookie"]; got != cookieMask {
+		t.Fatalf("/config 不应自动回显 Cookie: %v", got)
+	}
+	state := p.panelStateJSON(context.Background())
+	cfgMap, _ := state["config"].(map[string]any)
+	if cfgMap["cookie"] != cookieMask {
+		t.Fatalf("/state 不应自动回显 Cookie: %v", cfgMap["cookie"])
+	}
+
+	// GET 既不能在 action 路径泄露 Cookie，也不能在 proxy 路径泄露。
+	getResp := p.HandleAction(context.Background(), &pluginsdk.ActionRequest{Action: "/cookie/reveal", Method: http.MethodGet})
+	var getOut struct {
+		Success bool `json:"success"`
+	}
+	// 插件动作约定：失败也返回 HTTP 200 + success=false，不能只按状态码判断。
+	if json.Unmarshal(getResp.Body, &getOut) != nil || getOut.Success || strings.Contains(string(getResp.Body), cookie) {
+		t.Fatalf("GET action 不应返回 Cookie: %d %s", getResp.StatusCode, getResp.Body)
+	}
+	rec := httptest.NewRecorder()
+	p.ServeProxyHTTP(rec, httptest.NewRequest(http.MethodGet, "/cookie/reveal", nil))
+	if rec.Code == http.StatusOK || strings.Contains(rec.Body.String(), cookie) {
+		t.Fatalf("GET proxy 不应返回 Cookie: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 只有显式 POST 才返回明文，供用户主动核对保存内容。
+	resp := p.HandleAction(context.Background(), &pluginsdk.ActionRequest{Action: "/cookie/reveal", Method: http.MethodPost})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST action 失败: %d %s", resp.StatusCode, resp.Body)
+	}
+	var actionOut struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Cookie      string `json:"cookie"`
+			CookieChars int    `json:"cookie_chars"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(resp.Body, &actionOut); err != nil || !actionOut.Success || actionOut.Data.Cookie != cookie || actionOut.Data.CookieChars != len(cookie) {
+		t.Fatalf("POST action 返回异常: %s err=%v", resp.Body, err)
+	}
+
+	rec = httptest.NewRecorder()
+	p.ServeProxyHTTP(rec, httptest.NewRequest(http.MethodPost, "/cookie/reveal", strings.NewReader("{}")))
+	var proxyOut struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Cookie      string `json:"cookie"`
+			CookieChars int    `json:"cookie_chars"`
+		} `json:"data"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &proxyOut) != nil || !proxyOut.Success || proxyOut.Data.Cookie != cookie || proxyOut.Data.CookieChars != len(cookie) {
+		t.Fatalf("POST proxy 返回异常: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPanelStateShowsLatestRefreshErrorUntilResolved(t *testing.T) {
+	now := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+	p, fh := newTestPlugin(t, map[string]any{"enabled": true, "cookie": "hdh_session=old"}, now)
+	fh.fetchFn = func(req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error) {
+		return &pluginsdk.NetFetchResponse{StatusCode: 401, Body: `{"message":"unauthorized"}`}, nil
+	}
+	if _, err := p.refreshAccount(context.Background()); err == nil {
+		t.Fatal("401 应返回刷新失败")
+	}
+	state := p.panelStateJSON(context.Background())
+	if got, _ := state["last_refresh_error"].(string); !strings.Contains(got, "会话已失效") {
+		t.Fatalf("state 应暴露可读的刷新失败原因: %q", got)
+	}
+	if got, _ := state["last_refresh_error_at"].(string); got == "" {
+		t.Fatal("state 应同时提供刷新失败时间")
+	}
+
+	fh.fetchFn = func(req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error) {
+		return &pluginsdk.NetFetchResponse{StatusCode: 200, Body: `{"nickname":"new-user","points":15}`}, nil
+	}
+	if _, err := p.refreshAccount(context.Background()); err != nil {
+		t.Fatalf("成功的刷新失败: %v", err)
+	}
+	state = p.panelStateJSON(context.Background())
+	if got, _ := state["last_refresh_error"].(string); got != "" {
+		t.Fatalf("成功刷新后不应继续显示旧错误: %q", got)
+	}
+}
+
 func TestNegativeRewardNotifyWording(t *testing.T) {
 	now := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
 	p, fh := newTestPlugin(t, map[string]any{"enabled": true, "cookie": "hdh_session=abc", "notify": true, "mode": "gambler"}, now)
@@ -541,9 +631,12 @@ func TestUIAvoidsBlockedNativeDialogs(t *testing.T) {
 		"function askConfirm(",
 		"function closeConfirm(",
 		"askConfirm('清空签到记录'",
-		"不可回显",
+		"查看明文",
+		"隐藏明文",
 		"COOKIE_MASK",
 		"state.cookie_chars",
+		"state.last_refresh_error",
+		`id="refresh-alert"`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("UI 缺少页内确认弹窗要素 %q", want)

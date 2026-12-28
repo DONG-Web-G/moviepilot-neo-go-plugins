@@ -21,7 +21,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | MeoW消息通知 | `MeowMsg` | `1.0.27` | MeoW 推送、富文本卡片、事件通知 | `plugins/meowmsg/meowmsg-linux-amd64.tar.gz` |
 | IYUU自动辅种 | `IYUUAutoSeed` | `1.0.34` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
 | 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.25` | 订阅全生命周期自动化管理 | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
-| 栖影自动签到 | `HDHavenSignIn` | `1.2.4` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
+| 栖影自动签到 | `HDHavenSignIn` | `1.2.5` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
 | 硬盘守卫 | `HardDiskGuard` | `0.3.2` | 保种到期后将本地源文件受控移动到 115 上传监控目录（需 Neo 1.0.16+ 且含 `storage.move.v1`；当前公开版 v1.0.15 不支持，默认预演） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
 
 > 旧版 `subscribe-assistant-enhanced`（0.1.0）已废弃并从仓库与索引中移除；请使用 `SubscribeAssistantEnhanced`。
@@ -115,7 +115,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 栖影自动签到（HDHavenSignIn）
 
-- 版本：`1.2.4`
+- 版本：`1.2.5`
 - 类型：Neo binary 插件（hybrid iframe 配置页）
 - 站点：栖影 HDHaven（`https://hdhaven.com`）
 - 作者：`DONG-Web-G`
@@ -200,7 +200,7 @@ go test -mod=mod -count=1 ./...
 │   ├── meowmsg/                        MeowMsg 1.0.27
 │   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.34
 │   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.25
-│   ├── hdhaven-signin/                 HDHavenSignIn 1.2.4
+│   ├── hdhaven-signin/                 HDHavenSignIn 1.2.5
 │   └── harddiskguard/                  HardDiskGuard 0.3.2
 ├── main.go / manifest.yaml             早期 MeowNotify 1.0.0 示例（非当前发布插件）
 └── vendor/                             Plugin SDK 依赖
@@ -214,6 +214,12 @@ go test -mod=mod -count=1 ./...
 - 提交信息建议使用 `fix:` / `feat:` / `chore:` 前缀，并注明涉及插件与版本
 
 ## 版本更新记录
+
+### 2026-12-29（HDHavenSignIn 1.2.5：显式查看 Cookie 明文 + 配置页显示最近刷新失败原因）
+
+- 针对“Cookie 保存后变少”的反复反馈，新增显式「查看明文 / 隐藏明文」：默认仍只返回掩码；用户主动点击后才通过 `POST /cookie/reveal` 取回真实 Cookie 并显示，页面加载、轮询与 `/state` 不会自动把明文写入 DOM。查看时给出安全提示，便于核对保存长度与内容。
+- 配置页新增「最近一次刷新账号失败」提示，读取最近一次 refresh 运行记录的 `kind=session_expired` / 原因；Cookie 更换或刷新成功后自动消失。这样不会只留下“当前积分 —”，能直接看到“栖影登录会话已失效，请重新登录后复制最新 Cookie”。
+- 新增测试：显式 POST 才返回 Cookie、GET 的 action/proxy 均不泄露、`/state` 与 `/config` 不泄露；刷新失败 401 暴露可读错误、成功刷新后清除旧错误；UI 校验「查看明文/隐藏明文」与提示元素。
 
 ### 2026-12-29（HDHavenSignIn 1.2.4：修复保存后 Cookie “变少”的误解与空白清洗问题）
 
