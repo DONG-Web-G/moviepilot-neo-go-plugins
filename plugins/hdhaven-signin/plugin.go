@@ -22,7 +22,7 @@ import (
 const (
 	pluginID   = "HDHavenSignIn"
 	pluginName = "栖影自动签到"
-	pluginVer  = "1.0.0"
+	pluginVer  = "1.1.0"
 
 	kvHistoryKey = "history"
 	kvRunsKey    = "runs"
@@ -140,7 +140,7 @@ func builtinManifest() pluginsdk.Manifest {
 		Name:             pluginName,
 		Version:          pluginVer,
 		MinCoreVersion:   "1.0.0",
-		Description:      "栖影 HDHaven（hdhaven.com）每日自动签到：Cookie 鉴权、普通/赌狗签到、失败重试、账号信息与签到记录展示。",
+		Description:      "栖影 HDHaven（hdhaven.com）每日自动签到：Cookie 鉴权、普通/赌狗签到、失败重试、账号信息、签到记录与数据统计。",
 		Author:           "DONG-Web-G",
 		AuthorURL:        "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins",
 		Label:            "签到,栖影,HDHaven,PT",

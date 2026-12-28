@@ -21,7 +21,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | MeoW消息通知 | `MeowMsg` | `1.0.25` | MeoW 推送、富文本卡片、事件通知 | `plugins/meowmsg/meowmsg-linux-amd64.tar.gz` |
 | IYUU自动辅种 | `IYUUAutoSeed` | `1.0.30` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
 | 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.20` | 订阅全生命周期自动化管理 | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
-| 栖影自动签到 | `HDHavenSignIn` | `1.0.0` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
+| 栖影自动签到 | `HDHavenSignIn` | `1.1.0` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
 
 > 旧版 `subscribe-assistant-enhanced`（0.1.0）已废弃并从仓库与索引中移除；请使用 `SubscribeAssistantEnhanced`。
 
@@ -88,7 +88,8 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 - 支持 CookieCloud 与站点 Passkey（精确/子域匹配）
 - 支持 `https=1` 特殊站点参数与 M-Team / Monika / GPW / 详情页抓取等专用下载链接
 - 对齐 V3 的校验完成检查（`check_recheck`，每 3 分钟一次）与成功/临时失败/永久失败缓存
-- 自定义 iframe 配置页，「配置」与「运行记录」拆分为独立页签
+- 自定义 iframe 配置页，「配置」「运行记录」「数据统计」三个独立页签
+- 数据统计页：累计/连续签到、成功率、累计与平均积分收益、失败重试指标卡；近 30 天签到日历、近 30 天积分收益柱状图、签到模式与触发方式分布、月度统计表
 
 ### 订阅助手（增强版）（SubscribeAssistantEnhanced）
 
@@ -109,7 +110,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 栖影自动签到（HDHavenSignIn）
 
-- 版本：`1.0.0`
+- 版本：`1.1.0`
 - 类型：Neo binary 插件（hybrid iframe 配置页）
 - 站点：栖影 HDHaven（`https://hdhaven.com`）
 - 作者：`DONG-Web-G`
@@ -162,7 +163,7 @@ go test -mod=mod -count=1 ./...
 │   ├── meowmsg/                        MeowMsg 1.0.25
 │   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.30
 │   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.20
-│   └── hdhaven-signin/                 HDHavenSignIn 1.0.0
+│   └── hdhaven-signin/                 HDHavenSignIn 1.1.0
 ├── main.go / manifest.yaml             早期 MeowNotify 1.0.0 示例（非当前发布插件）
 └── vendor/                             Plugin SDK 依赖
 ```
@@ -175,6 +176,14 @@ go test -mod=mod -count=1 ./...
 - 提交信息建议使用 `fix:` / `feat:` / `chore:` 前缀，并注明涉及插件与版本
 
 ## 版本更新记录
+
+### 2026-12-28（HDHavenSignIn 1.1.0：新增数据统计页）
+
+- 新增数据统计聚合（`stats.go`）：累计签到天数、当前/最长连续签到、签到成功率、累计积分收益、平均每次收益、失败/重试次数、首末签到日期
+- 新增近 30 天签到日历（已签到/失败/漏签/无数据）、近 30 天积分收益柱状图（支持赌狗负收益）、签到模式（普通/赌狗）分布、触发方式（定时/手动/重试）占比、月度统计表
+- iframe 新增「数据统计」页签（配置 / 运行记录 / 数据统计），适配亮/暗主题与窄屏
+- 新增 `stats_test.go` 覆盖连续签到、成功率、日历状态、模式/触发/月度聚合、负收益与空数据
+- `registry.json` 包大小与 SHA256 同步更新
 
 ### 2026-12-28（新增 HDHavenSignIn 1.0.0）
 

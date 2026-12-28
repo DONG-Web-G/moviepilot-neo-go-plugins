@@ -1,6 +1,6 @@
 # 栖影自动签到（HDHavenSignIn）
 
-MoviePilot Neo binary 插件，版本 `1.0.0`。
+MoviePilot Neo binary 插件，版本 `1.1.0`。
 
 栖影 HDHaven（<https://hdhaven.com>）每日自动签到插件：使用浏览器会话 Cookie 鉴权，支持普通签到 / 赌狗签到、失败自动重试、结果通知、账号信息与签到记录展示。
 
@@ -15,6 +15,7 @@ MoviePilot Neo binary 插件，版本 `1.0.0`。
 - **防重复签到**：当日已有成功/已签到记录时跳过，不再请求签到接口；接口返回 409 或「已签到」文案也按已签到处理
 - **结果通知**：通过宿主 `notify:send` 推送签到成功/失败结果（分类「站点」）
 - **账号信息与签到记录**：hybrid iframe 配置页提供 KPI、账号卡片（昵称、等级/VIP、积分、保号期限、上次签到）、签到记录表与运行记录表
+- **数据统计页**：独立「数据统计」页签，展示累计签到天数、当前/最长连续签到、成功率、累计积分收益、平均收益、失败重试等指标卡；近 30 天签到日历（签到/失败/漏签）、近 30 天积分收益柱状图、签到模式与触发方式分布、月度统计表
 - **复用宿主代理**：经宿主 `net/fetch` 代发请求（`use_proxy` 默认开启）；宿主直连栖影可能被 Cloudflare 拦截，走宿主全局代理可正常访问
 - **类浏览器请求头**：自动附加 `sec-ch-ua` / `sec-fetch-*` / `Referer` / `Origin` 等站点校验所需请求头，避免 `BROWSER_REQUIRED`
 
@@ -40,7 +41,7 @@ MoviePilot Neo binary 插件，版本 `1.0.0`。
 
 | 动作 | 方法 | 说明 |
 | --- | --- | --- |
-| `/state` | GET | 面板状态（KPI、账号、今日状态、重试队列、配置字段、签到记录、运行记录） |
+| `/state` | GET | 面板状态（KPI、账号、今日状态、重试队列、配置字段、签到记录、运行记录、数据统计） |
 | `/config` | GET / POST | 读取 / 保存配置（POST 仅覆盖提交的字段） |
 | `/run` | POST | 立即签到（手动） |
 | `/recheck` | POST | 检查失败重试队列（到点则重试） |
@@ -103,8 +104,10 @@ plugins/hdhaven-signin/
 ├── config.go        配置结构、解析与校验
 ├── client.go        栖影 API 客户端（宿主 net/fetch 代发）
 ├── plugin.go        插件生命周期、签到/重试/通知/持久化、HTTP 代理
-├── schema.go        iframe 字段与面板状态（KPI/账号/记录）
+├── schema.go        iframe 字段与面板状态（KPI/账号/记录/统计）
+├── stats.go         数据统计聚合（连续签到、日历、模式/触发/月度统计）
 ├── plugin_test.go   单元测试（假宿主）
+├── stats_test.go    数据统计聚合测试
 ├── ui/index.html    hybrid 配置页
 ├── hdhavensignin    Linux amd64 二进制
 └── hdhaven-signin-linux-amd64.tar.gz

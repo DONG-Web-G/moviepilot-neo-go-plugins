@@ -227,6 +227,8 @@ func (p *Plugin) panelStateJSON(_ context.Context) map[string]any {
 	cfgMap := cfg.ToMap()
 	cfgMap["onlyonce"] = false
 
+	stats := buildStatsView(hist, now)
+
 	return map[string]any{
 		"plugin_id":       pluginID,
 		"title":           pluginName,
@@ -246,6 +248,7 @@ func (p *Plugin) panelStateJSON(_ context.Context) map[string]any {
 		"history":         histRows,
 		"runs_columns":    panelRunColumns(),
 		"runs":            runRows,
+		"stats":           stats,
 	}
 }
 

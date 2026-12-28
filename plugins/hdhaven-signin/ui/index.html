@@ -142,11 +142,51 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
 .btn:focus-visible,.close:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .btn:disabled{opacity:.55;cursor:not-allowed}
 .toast{position:fixed;right:16px;bottom:16px;padding:9px 14px;border-radius:8px;background:var(--panel);border:1px solid var(--accent);color:var(--text);font-size:12px;display:none;z-index:99;max-width:70vw;box-shadow:var(--shadow-pop)}
+.stat-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin:0 0 14px}
+.kpi-sub{font-size:10.5px;line-height:1.35;color:var(--muted);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stat-card{border:1px solid var(--line);border-radius:var(--hdh-radius);background:var(--panel);padding:12px 14px;margin-bottom:14px;min-width:0}
+.stat-card .sec-head{margin-bottom:8px}
+.cal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px}
+.cal-wd{font-size:10.5px;color:var(--muted);text-align:center;line-height:1.4;padding:0 0 2px}
+.cal-cell{border:1px solid var(--line-soft);border-radius:6px;min-height:44px;padding:4px 5px;background:var(--field);display:flex;flex-direction:column;justify-content:space-between;gap:2px;min-width:0;overflow:hidden}
+.cal-dom{font-size:11px;font-weight:600;line-height:1;color:var(--text2)}
+.cal-rew{font-size:9.5px;line-height:1;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cal-cell.success{background:color-mix(in srgb,var(--ok) 16%,transparent);border-color:color-mix(in srgb,var(--ok) 45%,transparent)}
+.cal-cell.success .cal-dom,.cal-cell.success .cal-rew{color:var(--ok)}
+.cal-cell.fail{background:color-mix(in srgb,var(--err) 14%,transparent);border-color:color-mix(in srgb,var(--err) 40%,transparent)}
+.cal-cell.fail .cal-dom,.cal-cell.fail .cal-rew{color:var(--err)}
+.cal-cell.miss{border-style:dashed;border-color:var(--line-strong)}
+.cal-cell.miss .cal-dom,.cal-cell.miss .cal-rew{color:var(--muted);opacity:.75}
+.cal-cell.none{opacity:.5}
+.cal-cell.today{box-shadow:inset 0 0 0 2px var(--accent)}
+.cal-blank{visibility:hidden}
+.cal-legend{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:10.5px;color:var(--muted)}
+.cal-legend i.dot{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:3px;vertical-align:-1px;border:1px solid var(--line-soft);background:var(--field)}
+.cal-legend i.dot.ok{background:color-mix(in srgb,var(--ok) 45%,transparent);border-color:var(--ok)}
+.cal-legend i.dot.err{background:color-mix(in srgb,var(--err) 45%,transparent);border-color:var(--err)}
+.cal-legend i.dot.miss{border-style:dashed;border-color:var(--line-strong)}
+.bars{display:flex;align-items:flex-end;gap:3px;height:112px;padding-top:4px}
+.bar-col{flex:1;height:100%;min-width:0;display:flex;align-items:flex-end;justify-content:center;cursor:default}
+.bar-fill{width:100%;max-width:16px;min-height:2px;border-radius:3px 3px 1px 1px;background:var(--accent);opacity:.82;transition:opacity .15s}
+.bar-fill.zero{background:var(--line-strong);opacity:.55;height:2px!important}
+.bar-fill.neg{background:var(--err)}
+.bar-col:hover .bar-fill{opacity:1}
+.bars-empty{flex:1;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px}
+.bars-axis{display:flex;justify-content:space-between;font-size:10.5px;color:var(--muted);margin-top:4px}
+.two-col{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-bottom:14px}
+.two-col .stat-card{margin-bottom:0}
+.mini-wrap{border:1px solid var(--line);border-radius:6px;overflow:hidden;background:var(--field)}
+.mini-wrap .hist-table th{background:var(--field);padding:7px 9px}
+.mini-wrap .hist-table td{padding:7px 9px}
+.mini-wrap .hist-empty{padding:14px}
+#stats-months .hist-table th,#stats-months .hist-table td{white-space:nowrap}
 @media(max-width:860px){
   .head{padding:14px 14px 12px}
   .body{padding:12px 14px 0}
   .foot{padding:12px 14px 14px}
   .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .stat-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .two-col{grid-template-columns:1fr}
   .toggles{grid-template-columns:repeat(2,minmax(0,1fr))}
   .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .f{grid-column:span 2!important}
@@ -154,6 +194,9 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
 }
 @media(max-width:520px){
   .kpis{grid-template-columns:1fr}
+  .stat-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .cal-cell{min-height:38px;padding:3px 4px}
+  .bars{gap:2px;height:96px}
   .toggles{grid-template-columns:1fr}
   .grid{grid-template-columns:1fr}
   .f,.f.c4,.f.c6,.f.c12{grid-column:span 1!important}
@@ -176,6 +219,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
   <div class="tabs" role="tablist" aria-label="页面">
     <button class="tab active" id="tab-config" type="button" role="tab" aria-selected="true">配置</button>
     <button class="tab" id="tab-history" type="button" role="tab" aria-selected="false">运行记录 <span class="tab-count" id="hist-tab-count"></span></button>
+    <button class="tab" id="tab-stats" type="button" role="tab" aria-selected="false">数据统计</button>
   </div>
   <div class="body" id="page-config" role="tabpanel" aria-labelledby="tab-config">
     <div id="kpis" class="kpis"></div>
@@ -198,7 +242,50 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
       <div class="hist-wrap" id="runs"></div>
     </div>
   </div>
-  <div class="foot">
+  <div class="body" id="page-stats" role="tabpanel" aria-labelledby="tab-stats" hidden>
+    <div id="stats-summary" class="stat-grid"></div>
+    <div class="stat-card">
+      <div class="sec-head">
+        <span class="sec-title">近 30 天签到日历</span>
+        <span class="cal-legend">
+          <span><i class="dot ok"></i>已签到</span>
+          <span><i class="dot err"></i>失败</span>
+          <span><i class="dot miss"></i>漏签</span>
+        </span>
+      </div>
+      <div class="cal-grid" id="stats-calendar"></div>
+    </div>
+    <div class="stat-card">
+      <div class="sec-head">
+        <span class="sec-title">近 30 天积分收益</span>
+        <span class="sec-count" id="stats-reward-meta"></span>
+      </div>
+      <div class="bars" id="stats-bars"></div>
+      <div class="bars-axis" id="stats-bars-axis" hidden>
+        <span id="stats-axis-start"></span>
+        <span id="stats-axis-mid"></span>
+        <span id="stats-axis-end"></span>
+      </div>
+    </div>
+    <div class="two-col">
+      <div class="stat-card">
+        <div class="sec-head"><span class="sec-title">签到模式</span></div>
+        <div class="mini-wrap" id="stats-modes"></div>
+      </div>
+      <div class="stat-card">
+        <div class="sec-head"><span class="sec-title">触发方式</span></div>
+        <div class="mini-wrap" id="stats-triggers"></div>
+      </div>
+    </div>
+    <div class="stat-card">
+      <div class="sec-head">
+        <span class="sec-title">月度统计</span>
+        <span class="sec-count" id="stats-months-meta"></span>
+      </div>
+      <div class="hist-wrap" id="stats-months"></div>
+    </div>
+  </div>
+  <div class="foot" id="foot">
     <div class="foot-left" id="foot-config">
       <button id="btn-run" class="btn ghost accent" type="button">立即签到</button>
       <button id="btn-refresh" class="btn ghost" type="button">刷新账号</button>
@@ -221,15 +308,19 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
   var activeTab = 'config';
 
   function setActiveTab(tab) {
-    activeTab = tab === 'history' ? 'history' : 'config';
+    activeTab = tab === 'history' ? 'history' : tab === 'stats' ? 'stats' : 'config';
     var cfg = document.getElementById('page-config');
     var his = document.getElementById('page-history');
+    var sta = document.getElementById('page-stats');
     var tabCfg = document.getElementById('tab-config');
     var tabHis = document.getElementById('tab-history');
+    var tabSta = document.getElementById('tab-stats');
     if (cfg) cfg.hidden = activeTab !== 'config';
     if (his) his.hidden = activeTab !== 'history';
+    if (sta) sta.hidden = activeTab !== 'stats';
     if (tabCfg) { tabCfg.classList.toggle('active', activeTab === 'config'); tabCfg.setAttribute('aria-selected', activeTab === 'config' ? 'true' : 'false'); }
     if (tabHis) { tabHis.classList.toggle('active', activeTab === 'history'); tabHis.setAttribute('aria-selected', activeTab === 'history' ? 'true' : 'false'); }
+    if (tabSta) { tabSta.classList.toggle('active', activeTab === 'stats'); tabSta.setAttribute('aria-selected', activeTab === 'stats' ? 'true' : 'false'); }
     syncFooter();
     try { if (window.history && window.history.replaceState) window.history.replaceState(null, '', '#' + activeTab); } catch (e) {}
     setTimeout(notifyResize, 20);
@@ -479,10 +570,12 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
   }
 
   function syncFooter() {
+    var foot = document.getElementById('foot');
     var cfgFoot = document.getElementById('foot-config');
     var histFoot = document.getElementById('foot-history');
     var cancel = document.getElementById('btn-cancel');
     var save = document.getElementById('btn-save');
+    if (foot) foot.hidden = activeTab === 'stats';
     if (cfgFoot) cfgFoot.hidden = activeTab !== 'config';
     if (histFoot) histFoot.hidden = activeTab !== 'history';
     if (cancel) cancel.hidden = activeTab !== 'config';
@@ -645,6 +738,191 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
     if (tabCount) tabCount.textContent = histRows.length ? String(histRows.length) : '';
   }
 
+  function mkEl(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  }
+
+  function shortDay(day) {
+    var s = String(day || '');
+    return s.length >= 10 ? s.slice(5) : s;
+  }
+
+  function renderStatsSummary(st) {
+    var box = document.getElementById('stats-summary');
+    if (!box) return;
+    box.innerHTML = '';
+    var cards = st.summary || [];
+    cards.forEach(function (k) {
+      var card = mkEl('div', 'kpi');
+      card.appendChild(mkEl('div', 'kpi-lbl', k.label || ''));
+      var val = mkEl('div', 'kpi-val', (k.value === undefined || k.value === null || k.value === '') ? '—' : k.value);
+      val.title = val.textContent;
+      card.appendChild(val);
+      if (k.sub) {
+        var sub = mkEl('div', 'kpi-sub', k.sub);
+        sub.title = sub.textContent;
+        card.appendChild(sub);
+      }
+      box.appendChild(card);
+    });
+  }
+
+  function renderStatsCalendar(st) {
+    var grid = document.getElementById('stats-calendar');
+    if (!grid) return;
+    grid.innerHTML = '';
+    ['一', '二', '三', '四', '五', '六', '日'].forEach(function (w) {
+      grid.appendChild(mkEl('div', 'cal-wd', w));
+    });
+    var offset = Math.max(0, Math.min(6, Number(st.calendar_offset || 0)));
+    for (var i = 0; i < offset; i++) grid.appendChild(mkEl('div', 'cal-cell cal-blank'));
+    var cal = st.calendar || [];
+    cal.forEach(function (d) {
+      var cls = 'cal-cell ' + (d.state || 'none');
+      if (d.is_today) cls += ' today';
+      var cell = mkEl('div', cls);
+      var tip = d.day || '';
+      if (d.status) tip += ' · ' + d.status;
+      if (d.reward) tip += ' · ' + (d.reward > 0 ? '+' : '') + d.reward + ' 积分';
+      cell.title = tip;
+      cell.appendChild(mkEl('div', 'cal-dom', d.dom));
+      var note = '';
+      if (d.reward) note = (d.reward > 0 ? '+' : '') + d.reward;
+      else if (d.state === 'miss') note = '漏签';
+      else if (d.state === 'fail') note = '失败';
+      cell.appendChild(mkEl('div', 'cal-rew', note));
+      grid.appendChild(cell);
+    });
+  }
+
+  function renderStatsBars(st) {
+    var box = document.getElementById('stats-bars');
+    if (!box) return;
+    box.innerHTML = '';
+    var cal = st.calendar || [];
+    var max = Number(st.reward_max || 0);
+    var meta = document.getElementById('stats-reward-meta');
+    var axis = document.getElementById('stats-bars-axis');
+    if (meta) {
+      if (st.success_days) meta.textContent = '累计 ' + (st.total_reward > 0 ? '+' : '') + st.total_reward + ' 积分';
+      else meta.textContent = '';
+    }
+    if (!cal.length || max <= 0) {
+      box.appendChild(mkEl('div', 'bars-empty', '暂无积分收益记录'));
+      if (axis) axis.hidden = true;
+      return;
+    }
+    cal.forEach(function (d) {
+      var col = mkEl('div', 'bar-col');
+      var reward = Number(d.reward || 0);
+      var fill = mkEl('div', 'bar-fill' + (reward === 0 ? ' zero' : (reward < 0 ? ' neg' : '')));
+      if (reward !== 0) {
+        var pct = Math.max(6, Math.round(Math.abs(reward) / max * 100));
+        fill.style.height = pct + '%';
+      }
+      var tip = d.day + '：' + (reward > 0 ? '+' : '') + reward + ' 积分' + (d.status ? '（' + d.status + '）' : '');
+      fill.title = tip;
+      col.title = tip;
+      col.appendChild(fill);
+      box.appendChild(col);
+    });
+    if (axis) {
+      axis.hidden = false;
+      var startEl = document.getElementById('stats-axis-start');
+      var midEl = document.getElementById('stats-axis-mid');
+      var endEl = document.getElementById('stats-axis-end');
+      if (startEl) startEl.textContent = shortDay(cal[0].day);
+      if (midEl) midEl.textContent = shortDay(cal[Math.floor(cal.length / 2)].day);
+      if (endEl) endEl.textContent = shortDay(cal[cal.length - 1].day);
+    }
+  }
+
+  function renderStatsTable(boxId, cols, rows, emptyText) {
+    var box = document.getElementById(boxId);
+    if (!box) return;
+    box.innerHTML = '';
+    if (!rows.length) {
+      box.appendChild(mkEl('div', 'hist-empty', emptyText));
+      return;
+    }
+    var table = mkEl('table', 'hist-table');
+    var thead = mkEl('thead');
+    var htr = mkEl('tr');
+    cols.forEach(function (c) { htr.appendChild(mkEl('th', '', c.label)); });
+    thead.appendChild(htr);
+    table.appendChild(thead);
+    var tbody = mkEl('tbody');
+    rows.forEach(function (r) {
+      var tr = mkEl('tr');
+      cols.forEach(function (c) {
+        var v = r[c.key];
+        tr.appendChild(mkEl('td', '', (v === undefined || v === null || v === '') ? '—' : v));
+      });
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    box.appendChild(table);
+  }
+
+  function renderStatsBreakdown(st) {
+    var modes = (st.modes || []).map(function (m) {
+      return { label: m.label || m.mode, success: m.success, fail: m.fail, days: m.days, reward: m.reward };
+    });
+    renderStatsTable('stats-modes', [
+      { key: 'label', label: '模式' },
+      { key: 'success', label: '成功' },
+      { key: 'fail', label: '失败' },
+      { key: 'days', label: '签到天数' },
+      { key: 'reward', label: '积分收益' }
+    ], modes, '暂无模式统计');
+
+    var triggers = st.triggers || [];
+    var total = triggers.reduce(function (n, t) { return n + Number(t.count || 0); }, 0);
+    var rows = triggers.map(function (t) {
+      return {
+        label: t.label || t.trigger,
+        count: t.count,
+        share: total > 0 ? Math.round(Number(t.count || 0) * 100 / total) + '%' : '—'
+      };
+    });
+    renderStatsTable('stats-triggers', [
+      { key: 'label', label: '触发方式' },
+      { key: 'count', label: '次数' },
+      { key: 'share', label: '占比' }
+    ], rows, '暂无触发记录');
+  }
+
+  function renderStatsMonths(st) {
+    var months = (st.months || []).map(function (m) {
+      return {
+        month: m.month, success_days: m.success_days, checkins: m.checkins,
+        fail_days: m.fail_days, reward: m.reward, rate: m.rate
+      };
+    });
+    var meta = document.getElementById('stats-months-meta');
+    if (meta) meta.textContent = months.length ? ('共 ' + months.length + ' 个月') : '';
+    renderStatsTable('stats-months', [
+      { key: 'month', label: '月份' },
+      { key: 'success_days', label: '签到天数' },
+      { key: 'checkins', label: '成功次数' },
+      { key: 'fail_days', label: '失败天数' },
+      { key: 'reward', label: '积分收益' },
+      { key: 'rate', label: '成功率' }
+    ], months, '暂无月度数据');
+  }
+
+  function renderStats() {
+    var st = (state && state.stats) || {};
+    renderStatsSummary(st);
+    renderStatsCalendar(st);
+    renderStatsBars(st);
+    renderStatsBreakdown(st);
+    renderStatsMonths(st);
+  }
+
   function collectConfig() {
     var out = {};
     var bad = '';
@@ -679,6 +957,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
       renderForm();
       renderAccount();
       renderHistory();
+      renderStats();
     }).catch(function (e) {
       showToast('加载失败: ' + e.message, true);
     });
@@ -687,9 +966,12 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
 
   var tabCfg = document.getElementById('tab-config');
   var tabHis = document.getElementById('tab-history');
+  var tabSta = document.getElementById('tab-stats');
   if (tabCfg) tabCfg.addEventListener('click', function () { setActiveTab('config'); });
   if (tabHis) tabHis.addEventListener('click', function () { setActiveTab('history'); });
+  if (tabSta) tabSta.addEventListener('click', function () { setActiveTab('stats'); });
   if (location.hash === '#history') setActiveTab('history');
+  else if (location.hash === '#stats') setActiveTab('stats');
 
   document.getElementById('btn-close').addEventListener('click', function () {
     callBridge('navigate', { to: '/plugins' }, 3000).catch(function () {
