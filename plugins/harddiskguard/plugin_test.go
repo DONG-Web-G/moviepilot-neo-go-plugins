@@ -12,9 +12,9 @@ func TestParseDirPairs(t *testing.T) {
 	}
 }
 func TestMatchPairLongestAndMedia(t *testing.T) {
-	ps, _ := parseDirPairs("base | /downloads/seed => /uploads/base\ntv | tv | /downloads/seed/tv => /uploads/tv")
+	ps, _ := parseDirPairs("base | /downloads/seed => /uploads/base\n剧集 | tv | /downloads/seed/tv => /uploads/tv")
 	p := matchPair(ps, "/downloads/seed/tv/Show", "tv")
-	if p == nil || p.Name != "tv" {
+	if p == nil || p.Name != "剧集" || p.MediaType != "tv" {
 		t.Fatalf("pair=%+v", p)
 	}
 }
@@ -35,7 +35,7 @@ func TestConfigRejectsBadPair(t *testing.T) {
 func TestUISchema(t *testing.T) {
 	p := NewPlugin()
 	s, err := p.UISchema(context.Background())
-	if err != nil || s.Title != "硬盘守卫" || len(s.Tabs) != 2 {
+	if err != nil || s.Title != "硬盘守卫" || len(s.Tabs) != 3 {
 		t.Fatalf("schema=%+v err=%v", s, err)
 	}
 }

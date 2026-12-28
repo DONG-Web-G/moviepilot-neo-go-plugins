@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
-	"path/filepath"
+	"math"
+	"path"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -11,30 +13,21 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
 )
 
-type TaskState struct {
-	Key, Stage, Name, Downloader, Hash, SavePath, SourcePath, Destination, Detail string
-	SeedSeconds                                                                   float64
-	UpdatedAt                                                                     string `json:"updated_at"`
-}
-type RunSummary struct {
-	Time                                     string `json:"time"`
-	Trigger                                  string `json:"trigger"`
-	DryRun                                   bool   `json:"dry_run"`
-	Scanned, Waiting, Moved, Skipped, Failed int
-	Records                                  []TaskState `json:"records,omitempty"`
-	Message                                  string      `json:"message,omitempty"`
-}
-
 type Plugin struct {
-	mu           sync.RWMutex
-	runMu        sync.Mutex
-	host         *pluginsdk.HostClient
-	cfg          Config
-	states       map[string]TaskState
-	history      []RunSummary
-	lastRun      time.Time
-	manifestOnce sync.Once
-	manifest     pluginsdk.Manifest
+	mu                 sync.RWMutex
+	runMu              sync.Mutex
+	host               hostAPI
+	cfg                Config
+	states             map[string]TaskState
+	history            []RunSummary
+	lastRun            time.Time
+	lastScheduled      time.Time
+	configBackup       ConfigBackup
+	handledHistory     map[int64]bool
+	hostFeatures       []string
+	grantedPermissions []string
+	manifestOnce       sync.Once
+	manifest           pluginsdk.Manifest
 }
 
 var _ pluginsdk.Plugin = (*Plugin)(nil)
@@ -42,7 +35,13 @@ var _ pluginsdk.UISchemaPlugin = (*Plugin)(nil)
 var _ pluginsdk.RuntimeStatusPlugin = (*Plugin)(nil)
 var _ pluginsdk.CronPlugin = (*Plugin)(nil)
 
-func NewPlugin() *Plugin { return &Plugin{cfg: defaultConfig(), states: map[string]TaskState{}} }
+func NewPlugin() *Plugin {
+	return &Plugin{
+		cfg: defaultConfig(), states: map[string]TaskState{}, handledHistory: map[int64]bool{},
+	}
+}
+
+func nowText() string { return time.Now().Format("2006-01-02 15:04:05") }
 
 func (p *Plugin) Manifest() pluginsdk.Manifest {
 	p.manifestOnce.Do(func() {
@@ -56,6 +55,10 @@ func (p *Plugin) Manifest() pluginsdk.Manifest {
 }
 
 func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req pluginsdk.InitRequest) (*pluginsdk.InitResponse, error) {
+	return p.initWithHost(ctx, host, req)
+}
+
+func (p *Plugin) initWithHost(ctx context.Context, host hostAPI, req pluginsdk.InitRequest) (*pluginsdk.InitResponse, error) {
 	cfg, err := parseConfigMap(req.Config)
 	if err != nil {
 		return nil, err
@@ -63,27 +66,35 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 	p.mu.Lock()
 	p.host = host
 	p.cfg = cfg
+	p.hostFeatures = append([]string(nil), req.HostFeatures...)
+	p.grantedPermissions = nil
 	p.mu.Unlock()
 	p.loadKV(ctx)
-	return &pluginsdk.InitResponse{OK: true, Enabled: cfg.Enabled, SidebarNav: p.Manifest().SidebarNav, CronJobs: p.cronJobs()}, nil
+	p.applyConfigOnInit(ctx, cfg)
+	p.refreshHostCapabilities(ctx)
+	p.flush(ctx)
+
+	p.mu.RLock()
+	final := p.cfg
+	p.mu.RUnlock()
+	return &pluginsdk.InitResponse{OK: true, Enabled: final.Enabled, SidebarNav: p.Manifest().SidebarNav, CronJobs: p.cronJobsFor(final)}, nil
 }
+
 func (p *Plugin) Stop(context.Context) error { return nil }
+
 func (p *Plugin) RuntimeStatus(context.Context) (bool, []pluginsdk.SidebarNavItem, []pluginsdk.CronJobSpec) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	return p.cfg.Enabled, p.Manifest().SidebarNav, p.cronJobsLocked(p.cfg)
+	return p.cfg.Enabled, p.Manifest().SidebarNav, p.cronJobsFor(p.cfg)
 }
-func (p *Plugin) cronJobs() []pluginsdk.CronJobSpec {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return p.cronJobsLocked(p.cfg)
-}
-func (p *Plugin) cronJobsLocked(c Config) []pluginsdk.CronJobSpec {
+
+func (p *Plugin) cronJobsFor(c Config) []pluginsdk.CronJobSpec {
 	if !c.Enabled {
 		return []pluginsdk.CronJobSpec{}
 	}
 	return []pluginsdk.CronJobSpec{{ID: jobID, Name: "硬盘守卫保种巡检", Expr: "*/1 * * * *", Action: "/run"}}
 }
+
 func (p *Plugin) OnCron(ctx context.Context, id string) error {
 	if strings.TrimSpace(id) != jobID {
 		return nil
@@ -92,59 +103,188 @@ func (p *Plugin) OnCron(ctx context.Context, id string) error {
 	return err
 }
 
-func (p *Plugin) loadKV(ctx context.Context) {
+// applyConfigOnInit 实现上游的“配置备份/恢复”保护：
+//   - 当前配置有用户数据 -> 更新备份；
+//   - 当前配置为空/被重装清空且有备份 -> 自动恢复（强制保持未启用，避免意外自动运行）；
+//   - 备份只写插件自己的 KV，恢复后通过 ConfigSave 写回插件配置。
+func (p *Plugin) applyConfigOnInit(ctx context.Context, cfg Config) {
+	if cfg.Meaningful() {
+		p.saveConfigBackup(ctx, cfg)
+		return
+	}
 	p.mu.RLock()
-	h := p.host
+	backup := p.configBackup
 	p.mu.RUnlock()
+	if len(backup.Config) == 0 {
+		return
+	}
+	restored, err := parseConfigMap(backup.Config)
+	if err != nil {
+		return
+	}
+	// 自动恢复不启用插件，也不消费 run_once。
+	restored.Enabled = false
+	restored.RunOnce = false
+	p.mu.Lock()
+	p.cfg = restored
+	p.configBackup.RestoredAt = nowText()
+	p.mu.Unlock()
+	if h := p.getHost(); h != nil {
+		_ = h.ConfigSave(ctx, restored.ToMap())
+	}
+	p.flush(ctx)
+}
+
+func (p *Plugin) getHost() hostAPI {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.host
+}
+
+func (p *Plugin) loadKV(ctx context.Context) {
+	h := p.getHost()
 	if h == nil {
 		return
 	}
 	var st map[string]TaskState
 	if ok, _ := h.KVGet(ctx, kvStateKey, &st); ok && st != nil {
+		clean := make(map[string]TaskState, len(st))
+		for k, v := range st {
+			if v.Key == "" {
+				v.Key = k
+			}
+			clean[strings.ToLower(v.Key)] = v
+		}
 		p.mu.Lock()
-		p.states = st
+		p.states = clean
 		p.mu.Unlock()
 	}
 	var hist []RunSummary
-	if ok, _ := h.KVGet(ctx, kvHistoryKey, &hist); ok {
+	if ok, _ := h.KVGet(ctx, kvHistoryKey, &hist); ok && hist != nil {
+		if len(hist) > historyKeepLimit {
+			hist = hist[:historyKeepLimit]
+		}
 		p.mu.Lock()
 		p.history = hist
 		p.mu.Unlock()
 	}
-	var lr int64
+	var lr, ls int64
 	if ok, _ := h.KVGet(ctx, kvLastRunKey, &lr); ok && lr > 0 {
 		p.mu.Lock()
 		p.lastRun = time.Unix(lr, 0)
 		p.mu.Unlock()
 	}
+	if ok, _ := h.KVGet(ctx, kvLastScheduledKey, &ls); ok && ls > 0 {
+		p.mu.Lock()
+		p.lastScheduled = time.Unix(ls, 0)
+		p.mu.Unlock()
+	}
+	var backup ConfigBackup
+	if ok, _ := h.KVGet(ctx, kvConfigBackupKey, &backup); ok {
+		p.mu.Lock()
+		p.configBackup = backup
+		p.mu.Unlock()
+	}
+	var handled []int64
+	if ok, _ := h.KVGet(ctx, kvHandledHistory, &handled); ok {
+		m := make(map[int64]bool, len(handled))
+		for _, id := range handled {
+			if id > 0 {
+				m[id] = true
+			}
+		}
+		p.mu.Lock()
+		p.handledHistory = m
+		p.mu.Unlock()
+	}
 }
-func (p *Plugin) flush(ctx context.Context) {
+
+func (p *Plugin) saveConfigBackup(ctx context.Context, cfg Config) {
+	snapshot := cfg.ToMap()
+	snapshot["run_once"] = false
+	p.mu.Lock()
+	p.configBackup = ConfigBackup{SavedAt: nowText(), Config: snapshot}
+	p.mu.Unlock()
+	if h := p.getHost(); h != nil {
+		_ = h.KVSet(ctx, kvConfigBackupKey, p.configBackupSnapshot())
+	}
+}
+
+func (p *Plugin) configBackupSnapshot() ConfigBackup {
 	p.mu.RLock()
-	h := p.host
-	st := map[string]TaskState{}
+	defer p.mu.RUnlock()
+	return p.configBackup
+}
+
+func (p *Plugin) rememberHandled(ids []int64) {
+	if len(ids) == 0 {
+		return
+	}
+	p.mu.Lock()
+	for _, id := range ids {
+		if id > 0 {
+			p.handledHistory[id] = true
+		}
+	}
+	// 只保留最近 1000 个已处理 ID，防止 KV 无限增长。map 无顺序，按 ID 倒序保留。
+	if len(p.handledHistory) > handledHistoryLimit {
+		all := make([]int64, 0, len(p.handledHistory))
+		for id := range p.handledHistory {
+			all = append(all, id)
+		}
+		sort.Slice(all, func(i, j int) bool { return all[i] < all[j] })
+		for _, id := range all[:len(all)-handledHistoryLimit] {
+			delete(p.handledHistory, id)
+		}
+	}
+	p.mu.Unlock()
+}
+
+func (p *Plugin) flush(ctx context.Context) {
+	h := p.getHost()
+	if h == nil {
+		return
+	}
+	p.mu.RLock()
+	st := make(map[string]TaskState, len(p.states))
 	for k, v := range p.states {
 		st[k] = v
 	}
 	hist := append([]RunSummary(nil), p.history...)
-	lr := p.lastRun.Unix()
+	lr, ls := p.lastRun.Unix(), p.lastScheduled.Unix()
+	backup := p.configBackup
+	handled := make([]int64, 0, len(p.handledHistory))
+	for id, ok := range p.handledHistory {
+		if ok {
+			handled = append(handled, id)
+		}
+	}
 	p.mu.RUnlock()
-	if h == nil {
-		return
+	sort.Slice(handled, func(i, j int) bool { return handled[i] < handled[j] })
+	if lr < 0 {
+		lr = 0
+	}
+	if ls < 0 {
+		ls = 0
 	}
 	_ = h.KVSet(ctx, kvStateKey, st)
 	_ = h.KVSet(ctx, kvHistoryKey, hist)
 	_ = h.KVSet(ctx, kvLastRunKey, lr)
+	_ = h.KVSet(ctx, kvLastScheduledKey, ls)
+	_ = h.KVSet(ctx, kvConfigBackupKey, backup)
+	_ = h.KVSet(ctx, kvHandledHistory, handled)
 }
 
 func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest) *pluginsdk.ActionResponse {
 	if req == nil {
 		return pluginsdk.Fail("无效请求")
 	}
-	switch req.Action {
-	case "/state":
-		return pluginsdk.OK(p.state())
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	switch action {
+	case "/state", "/page", "/status":
+		return pluginsdk.OK(p.buildState(ctx))
 	case "/config":
-		if req.Method == "GET" {
+		if strings.EqualFold(req.Method, "GET") {
 			return pluginsdk.OK(p.cfgMap())
 		}
 		var m map[string]any
@@ -160,164 +300,694 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 		if e != nil {
 			return pluginsdk.Fail(e.Error())
 		}
-		return pluginsdk.OK(s, "检查完成")
+		msg := "检查完成"
+		if strings.TrimSpace(s.Message) != "" {
+			msg = s.Message
+		}
+		return pluginsdk.OK(s, msg)
 	case "/scan":
-		s, e := p.run(ctx, "manual", true)
+		s, e := p.run(ctx, "scan", true)
 		if e != nil {
 			return pluginsdk.Fail(e.Error())
 		}
-		return pluginsdk.OK(s, "预演完成")
-	case "/clear":
+		msg := "预演完成"
+		if strings.TrimSpace(s.Message) != "" {
+			msg = s.Message
+		}
+		return pluginsdk.OK(s, msg)
+	case "/clear", "/clear_history":
 		p.mu.Lock()
+		cleared := len(p.history)
 		p.history = nil
-		p.states = map[string]TaskState{}
 		p.mu.Unlock()
 		p.flush(ctx)
-		return pluginsdk.OK(nil, "运行记录已清空")
+		return pluginsdk.OK(map[string]any{"cleared": cleared, "time": nowText()}, "运行记录已清空")
+	case "/cleanup_history":
+		var payload map[string]any
+		_ = req.DecodeJSON(&payload)
+		p.mu.RLock()
+		c := p.cfg
+		p.mu.RUnlock()
+		dry := c.DryRun
+		if payload != nil {
+			if _, ok := payload["dry_run"]; ok && mapBool(payload, "dry_run", false) {
+				dry = true
+			}
+		}
+		p.runMu.Lock()
+		defer p.runMu.Unlock()
+		res, err := p.cleanupMovedHistories(ctx, dry)
+		p.flush(ctx)
+		if err != nil {
+			return pluginsdk.Fail(err.Error(), res)
+		}
+		msg := res.Message
+		if strings.TrimSpace(msg) == "" {
+			msg = "联动清理完成"
+		}
+		return pluginsdk.OK(res, msg)
+	case "/force_cleanup", "/cleanup_force":
+		marked := 0
+		now := nowText()
+		p.mu.Lock()
+		for key, st := range p.states {
+			if st.Stage == stageMoved && st.Cleanup != "done" {
+				st.Cleanup = ""
+				st.UpdatedAt = now
+				p.states[key] = st
+				marked++
+			}
+		}
+		p.mu.Unlock()
+		p.flush(ctx)
+		return pluginsdk.OK(map[string]any{"marked": marked, "time": now}, fmt.Sprintf("已标记 %d 个待联动清理任务", marked))
+	case "/restore_config":
+		return p.restoreConfigAction(ctx)
+	default:
+		return pluginsdk.Fail("未知操作: " + req.Action)
 	}
-	return pluginsdk.Fail("未知操作: " + req.Action)
+}
+
+func (p *Plugin) restoreConfigAction(ctx context.Context) *pluginsdk.ActionResponse {
+	p.mu.RLock()
+	backup := p.configBackup
+	old := p.cfg
+	p.mu.RUnlock()
+	if len(backup.Config) == 0 {
+		return pluginsdk.OK(map[string]any{"restored": false, "config": old.ToMap()}, "没有可恢复的配置备份")
+	}
+	restored, err := parseConfigMap(backup.Config)
+	if err != nil {
+		return pluginsdk.Fail("配置备份无效: " + err.Error())
+	}
+	restored.Enabled = false
+	restored.RunOnce = false
+	p.mu.Lock()
+	p.cfg = restored
+	prevRestoredAt := p.configBackup.RestoredAt
+	p.configBackup.RestoredAt = nowText()
+	p.mu.Unlock()
+	if h := p.getHost(); h != nil {
+		if err := h.ConfigSave(ctx, restored.ToMap()); err != nil {
+			p.mu.Lock()
+			p.cfg = old
+			p.configBackup.RestoredAt = prevRestoredAt
+			p.mu.Unlock()
+			return pluginsdk.Fail("恢复配置失败: " + err.Error())
+		}
+	}
+	p.flush(ctx)
+	return pluginsdk.OK(map[string]any{"restored": true, "config": restored.ToMap()}, "配置已从插件备份恢复；为安全起见保持未启用，请确认后手动启用")
+}
+
+func (p *Plugin) cfgMap() map[string]any {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.cfg.ToMap()
 }
 
 func (p *Plugin) saveConfig(ctx context.Context, m map[string]any) error {
-	c, e := parseConfigMap(m)
-	if e != nil {
-		return e
+	c, err := parseConfigMap(m)
+	if err != nil {
+		return err
 	}
+	runOnce := mapBool(m, "run_once", false)
 	c.RunOnce = false
 	p.mu.Lock()
 	old := p.cfg
 	p.cfg = c
 	p.mu.Unlock()
-	if p.host != nil {
-		if e = p.host.ConfigSave(ctx, c.ToMap()); e != nil {
+	if h := p.getHost(); h != nil {
+		if err := h.ConfigSave(ctx, c.ToMap()); err != nil {
 			p.mu.Lock()
 			p.cfg = old
 			p.mu.Unlock()
-			return e
+			return err
 		}
 	}
+	if c.Meaningful() {
+		p.saveConfigBackup(ctx, c)
+	}
 	p.flush(ctx)
-	if mapBool(m, "run_once", false) {
+	if runOnce {
 		go func() { _, _ = p.run(context.Background(), "once", true) }()
 	}
 	return nil
 }
-func (p *Plugin) cfgMap() map[string]any { p.mu.RLock(); defer p.mu.RUnlock(); return p.cfg.ToMap() }
-func (p *Plugin) state() map[string]any {
+
+// buildState 提供上游 page/snapshot 等价的状态快照，供原生 UI 动态表格与诊断使用。
+func (p *Plugin) buildState(ctx context.Context) map[string]any {
+	caps := p.capabilities(ctx)
 	p.mu.RLock()
-	defer p.mu.RUnlock()
-	out := map[string]any{"config": p.cfg.ToMap(), "enabled": p.cfg.Enabled, "states": p.history, "tracked": len(p.states), "last_run": ""}
-	if !p.lastRun.IsZero() {
-		out["last_run"] = p.lastRun.Format("2006-01-02 15:04:05")
+	c := p.cfg
+	states := make([]TaskState, 0, len(p.states))
+	for _, st := range p.states {
+		states = append(states, st)
 	}
-	return out
+	hist := append([]RunSummary(nil), p.history...)
+	lastRun := p.lastRun
+	lastScheduled := p.lastScheduled
+	backup := p.configBackup
+	p.mu.RUnlock()
+
+	sort.SliceStable(states, func(i, j int) bool { return states[i].UpdatedAt > states[j].UpdatedAt })
+	counts := map[string]int{"waiting": 0, "moved": 0, "skipped": 0, "failed": 0, "dry_run": 0, "tracked": len(states)}
+	waiting := make([]map[string]any, 0)
+	movedTasks := make([]map[string]any, 0)
+	cleanupPending := 0
+	sourceRemaining := 0
+	for _, st := range states {
+		counts[st.Stage]++
+		if st.Stage == stageMoved && st.Cleanup != "done" {
+			cleanupPending++
+		}
+		row := map[string]any{
+			"name": st.Name, "downloader": st.Downloader, "stage": st.Stage,
+			"save_path": st.SavePath, "seed_seconds": st.SeedSeconds,
+			"seed_text": formatSeedDuration(st.SeedSeconds), "detail": st.Detail,
+		}
+		if st.Stage == stageWaiting {
+			waiting = append(waiting, row)
+		}
+		if st.Stage == stageMoved {
+			row["destination"] = st.Destination
+			row["cleanup"] = st.Cleanup
+			row["source_remaining"] = st.SourceRemaining
+			row["source_remaining_text"] = boolLabel(st.SourceRemaining, "是（需人工清理源）", "否")
+			row["task_deleted"] = st.TaskDeleted
+			row["task_delete_error"] = st.TaskDeleteError
+			if st.SourceRemaining {
+				sourceRemaining++
+			}
+			movedTasks = append(movedTasks, row)
+		}
+	}
+	counts["source_remaining"] = sourceRemaining
+	sort.SliceStable(waiting, func(i, j int) bool {
+		return waiting[i]["seed_seconds"].(float64) > waiting[j]["seed_seconds"].(float64)
+	})
+	if len(waiting) > 30 {
+		waiting = waiting[:30]
+	}
+	if len(movedTasks) > 30 {
+		movedTasks = movedTasks[:30]
+	}
+	if len(states) > 100 {
+		states = states[:100]
+	}
+	if len(hist) > 30 {
+		hist = hist[:30]
+	}
+	dirs, _ := parseDirPairs(c.DirPairs)
+	pairs := make([]map[string]any, 0, len(dirs))
+	for _, pair := range dirs {
+		pairs = append(pairs, map[string]any{
+			"name": pair.Name, "media_type": pair.MediaType,
+			"seed_dir": pair.SeedRoot, "upload_dir": pair.UploadRoot,
+		})
+	}
+	lastRunSummary := any(nil)
+	if len(hist) > 0 {
+		lastRunSummary = hist[0]
+	}
+	lastRunText := ""
+	if !lastRun.IsZero() {
+		lastRunText = lastRun.Format("2006-01-02 15:04:05")
+	}
+	lastScheduledText := ""
+	if !lastScheduled.IsZero() {
+		lastScheduledText = lastScheduled.Format("2006-01-02 15:04:05")
+	}
+	backupView := map[string]any{"available": len(backup.Config) > 0}
+	if len(backup.Config) > 0 {
+		backupView["saved_at"] = backup.SavedAt
+		backupView["restored_at"] = backup.RestoredAt
+		backupView["config"] = backup.Config
+	}
+	overviewRows := []OverviewRow{
+		{Label: "等待保种任务", Value: fmt.Sprintf("%d", counts["waiting"])},
+		{Label: "已移动到上传目录", Value: fmt.Sprintf("%d", counts["moved"])},
+		{Label: "已跟踪任务", Value: fmt.Sprintf("%d", counts["tracked"])},
+		{Label: "待联动清理任务", Value: fmt.Sprintf("%d", cleanupPending)},
+		{Label: "目标已落位但源残留", Value: fmt.Sprintf("%d", sourceRemaining)},
+		{Label: "上次巡检", Value: lastRunText},
+		{Label: "上次计划巡检", Value: lastScheduledText},
+		{Label: "真实移动能力", Value: capabilityLabel(caps.StorageMove)},
+		{Label: "整理历史联动", Value: capabilityLabel(caps.CleanupHistory)},
+		{Label: "移动后删任务", Value: capabilityLabel(caps.DeleteTaskAfterMove)},
+		{Label: "媒体类型上下文", Value: capabilityLabel(caps.MediaTypeContext)},
+	}
+	// 将 RunSummary 的 cleanup 结果里的历史计数拍平，便于原生表格展示。
+	flatHistory := make([]map[string]any, 0, len(hist))
+	for _, h := range hist {
+		row := map[string]any{
+			"time": h.Time, "trigger": h.Trigger, "dry_run": h.DryRun,
+			"scanned": h.Scanned, "waiting": h.Waiting, "moved": h.Moved,
+			"skipped": h.Skipped, "failed": h.Failed,
+			"tasks_deleted": h.TasksDeleted, "stale_tasks_removed": h.StaleTasksRemoved,
+			"source_remaining": h.SourceRemaining,
+			"message":          h.Message,
+		}
+		if h.Cleanup != nil {
+			row["cleanup_deleted"] = h.Cleanup.Deleted
+			row["cleanup_failed"] = h.Cleanup.Failed
+			row["cleanup_marked"] = h.Cleanup.MarkedDone
+		}
+		flatHistory = append(flatHistory, row)
+	}
+	snapshot := map[string]any{
+		"enabled": c.Enabled, "dry_run": c.DryRun, "notification_enabled": c.NotificationEnabled,
+		"dashboard_widget": c.DashboardWidget, "downloaders": append([]string(nil), c.Downloaders...),
+		"dir_pairs": pairs, "min_seed_hours": c.MinSeedHours, "check_interval_minutes": c.CheckIntervalMin,
+		"cleanup_history_enabled": c.CleanupHistoryEnabled, "cleanup_delete_scope": c.CleanupDeleteScope,
+		"delete_task_after_move": c.DeleteTaskAfterMove,
+		"cleanup_pending":        cleanupPending,
+		"counts":                 counts, "waiting": waiting, "moved_tasks": movedTasks, "tasks": states,
+		"history": flatHistory, "last_run": lastRunSummary, "last_run_at": lastRunText,
+		"last_scheduled_at": lastScheduledText, "server_time": nowText(),
+		"config": c.ToMap(), "config_backup": backupView,
+		"capabilities": caps, "overview_rows": overviewRows,
+	}
+	return snapshot
 }
 
+func capabilityLabel(s CapabilityStatus) string {
+	if s.Supported {
+		return "已就绪"
+	}
+	if strings.TrimSpace(s.Reason) != "" {
+		return "不可用：" + s.Reason
+	}
+	return "待宿主支持"
+}
+
+// run 执行一次扫描/移动。触发类型：
+//   - scheduled：启用且到检查间隔才执行；
+//   - manual：手动“立即检查”，要求启用；
+//   - scan/once：显式预演/立即扫描一次，可绕过启用和间隔，但始终 dry-run。
 func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSummary, error) {
 	p.runMu.Lock()
 	defer p.runMu.Unlock()
 	p.mu.RLock()
 	c := p.cfg
 	h := p.host
-	last := p.lastRun
+	lastScheduled := p.lastScheduled
 	p.mu.RUnlock()
 	if h == nil {
 		return RunSummary{}, fmt.Errorf("宿主未初始化")
 	}
-	if trigger == "scheduled" && !c.Enabled {
-		return RunSummary{Message: "插件未启用"}, nil
+	if trigger == "scheduled" {
+		if !c.Enabled {
+			return RunSummary{Message: "插件未启用"}, nil
+		}
+		if !lastScheduled.IsZero() && time.Since(lastScheduled) < time.Duration(c.CheckIntervalMin)*time.Minute {
+			return RunSummary{Message: "检查间隔未到"}, nil
+		}
 	}
-	if trigger == "scheduled" && time.Since(last) < time.Duration(c.CheckIntervalMin)*time.Minute {
-		return RunSummary{Message: "检查间隔未到"}, nil
+	if trigger == "manual" && !c.Enabled {
+		return RunSummary{Message: "插件未启用，请先在配置页开启后执行检查（可先用“预演”验证）"}, nil
 	}
 	dry := c.DryRun || forceDry
-	dirs, e := parseDirPairs(c.DirPairs)
-	if e != nil {
-		return RunSummary{}, e
+	dirs, err := parseDirPairs(c.DirPairs)
+	if err != nil {
+		return RunSummary{}, err
 	}
-	snaps, e := h.ListDownloaders(ctx)
-	if e != nil {
-		return RunSummary{}, e
+	caps := p.capabilities(ctx)
+	sum := RunSummary{Time: nowText(), Trigger: trigger, DryRun: dry}
+	if !c.CleanupHistoryEnabled {
+		sum.Cleanup = &CleanupResult{Enabled: false, Supported: caps.CleanupHistory.Supported, Scope: c.CleanupDeleteScope}
 	}
-	sum := RunSummary{Time: time.Now().Format("2006-01-02 15:04:05"), Trigger: trigger, DryRun: dry}
-	for _, d := range snaps {
-		if !selectedDownloader(c, d.Name) || !strings.EqualFold(d.Type, "qbittorrent") && !strings.EqualFold(d.Type, "transmission") {
+	snaps, err := h.ListDownloaders(ctx)
+	if err != nil {
+		return RunSummary{}, err
+	}
+	now := time.Now()
+	nowUnix := now.Unix()
+	readable := map[string]bool{}
+	live := map[string]bool{}
+	mediaCache := map[string]string{}
+	mediaTried := map[string]bool{}
+
+	for _, snap := range snaps {
+		if !selectedDownloader(c, snap.Name) {
 			continue
 		}
-		for _, t := range d.Torrents {
-			sum.Scanned++
-			hash := anyString(t["hash"])
+		dlType := strings.ToLower(strings.TrimSpace(snap.Type))
+		if dlType != "qbittorrent" && dlType != "transmission" {
+			continue
+		}
+		if strings.TrimSpace(snap.Error) != "" {
+			sum.DownloaderErrors = append(sum.DownloaderErrors, snap.Name+": "+snap.Error)
+			continue
+		}
+		readable[strings.ToLower(snap.Name)] = true
+		for _, task := range snap.Torrents {
+			hash := strings.ToLower(strings.TrimSpace(anyString(task["hash"])))
 			if hash == "" {
 				continue
 			}
-			if !anyBool(t["completed"]) && anyFloat(t["progress"]) < 99.99 {
+			key := taskKey(snap.Name, hash)
+			live[strings.ToLower(key)] = true
+			sum.Scanned++
+			save := portableCleanPath(anyString(task["save_path"]))
+			if save == "" {
 				continue
 			}
-			if !tagsAllowed(c, anyStrings(t["tags"])) {
-				continue
-			}
-			save := anyString(t["save_path"])
-			src := anyString(t["content_path"])
-			if src == "" {
-				src = filepath.Join(save, anyString(t["name"]))
-			}
-			pair := matchPair(dirs, save, taskMedia(t))
+			name := anyString(task["name"])
+			media := taskMediaType(task)
+			completed := isCompleted(task)
+			pair := matchPair(dirs, save, media)
 			if pair == nil {
 				continue
 			}
-			seed := anyFloat(t["seeding_time"])
-			if seed <= 0 {
-				if on := int64(anyFloat(t["completion_on"])); on > 0 {
-					seed = time.Since(time.Unix(on, 0)).Seconds()
+			// Neo 下载器快照本身不含媒体类型；若宿主提供 download.context.v1，按 hash 读取
+			// 脱敏下载上下文的 type（电影/电视剧），再按类型重新选择目录行。失败时保持
+			// 未知并按上游规则保守放行，不会因为查询失败而误跳过任务。
+			if completed && media == "" && caps.MediaTypeContext.Supported && hasTypedPairs(dirs) {
+				if !mediaTried[hash] {
+					mediaTried[hash] = true
+					if ctxResp, ctxErr := h.GetDownloadContext(ctx, hash); ctxErr == nil && ctxResp != nil {
+						mediaCache[hash] = normalizeMediaType(ctxResp.Type)
+					}
+				}
+				media = mediaCache[hash]
+				if media != "" {
+					pair = matchPair(dirs, save, media)
+					if pair == nil {
+						continue
+					}
 				}
 			}
-			key := strings.ToLower(d.Name + "|" + hash)
-			state := TaskState{Key: key, Stage: "waiting", Name: anyString(t["name"]), Downloader: d.Name, Hash: hash, SavePath: save, SourcePath: src, SeedSeconds: seed, UpdatedAt: sum.Time}
-			if seed < float64(c.MinSeedHours)*3600 {
-				sum.Waiting++
-				p.setState(state)
+			if media == "" {
+				if inferred := inferMediaTypeFromSavePath(save, dirs); inferred != "" && pair.MediaType != "" && inferred == pair.MediaType {
+					media = inferred
+				}
+			}
+			tags := anyStrings(task["tags"])
+			p.mu.RLock()
+			existing, hasExisting := p.states[key]
+			p.mu.RUnlock()
+			base := existing
+			base.Key = key
+			base.Name = name
+			base.Downloader = snap.Name
+			base.Hash = hash
+			base.PairName = pair.Name
+			base.PairMediaType = pair.MediaType
+			base.MediaType = media
+			base.SavePath = save
+			base.SourcePath = taskSourcePath(task)
+			base.AddedOn = int64(anyFloat(task["added_on"]))
+			if base.FirstSeen == 0 {
+				base.FirstSeen = nowUnix
+			}
+			if base.CompletedOn == 0 {
+				base.CompletedOn = completedTimestamp(task)
+			}
+			base.UpdatedAt = sum.Time
+
+			// 媒体类型不匹配：只有已完成且标签允许的任务才记录为 skipped，且绝不覆盖
+			// 已 moved 的状态（防止清理/统计丢失）。
+			if !mediaTypeAllowed(media, pair.MediaType) {
+				if !completed || !tagsAllowed(c, tags) {
+					continue
+				}
+				if hasExisting && existing.Stage == stageMoved {
+					continue
+				}
+				base.Stage = stageSkipped
+				base.Detail = fmt.Sprintf("媒体类型不匹配（任务 %s / 行 %s）", mediaOrUnknown(media), pair.MediaType)
+				p.storeState(base)
+				sum.Skipped++
+				sum.Records = append(sum.Records, base)
 				continue
 			}
-			dst := filepath.Join(pair.UploadRoot, filepath.Base(src))
-			state.Destination = dst
-			if dry {
-				state.Stage = "dry_run"
-				state.Detail = "预演：将移动到 " + dst
-				sum.Skipped++
-			} else {
-				res, me := h.MoveStorage(ctx, pluginsdk.StorageMoveRequest{Storage: "local", Items: []pluginsdk.StorageMoveItem{{Path: src, Name: filepath.Base(src)}}, TargetPath: pair.UploadRoot, SourceRoot: pair.SeedRoot, DryRun: false, OnConflict: "skip"})
-				if me != nil {
-					state.Stage = "failed"
-					state.Detail = me.Error()
-					sum.Failed++
-				} else if res.Succeeded > 0 {
-					state.Stage = "moved"
-					state.Detail = res.Message
-					sum.Moved++
-				} else {
-					state.Stage = "skipped"
-					state.Detail = res.Message
-					sum.Skipped++
-				}
+			if hasExisting && existing.Stage == stageMoved {
+				continue
 			}
-			p.setState(state)
-			sum.Records = append(sum.Records, state)
+			if !completed {
+				continue
+			}
+			if !tagsAllowed(c, tags) {
+				continue
+			}
+			seed := resolvedSeedSeconds(task, base.FirstSeen, nowUnix)
+			base.SeedSeconds = math.Round(seed*10) / 10
+			if seed < float64(c.MinSeedHours)*3600 {
+				base.Stage = stageWaiting
+				base.Detail = fmt.Sprintf("已保种 %s，等待满 %d 小时", formatSeedDuration(seed), c.MinSeedHours)
+				p.storeState(base)
+				sum.Waiting++
+				continue
+			}
+			dest, reason := planMove(base.SourcePath, pair.SeedRoot, pair.UploadRoot, save)
+			base.Destination = dest
+			if reason != "" {
+				base.Stage = stageSkipped
+				base.Detail = reason
+				p.storeState(base)
+				sum.Skipped++
+				sum.Records = append(sum.Records, base)
+				continue
+			}
+			// TargetPath 设为最终父目录、Name 为单级目标名：既保留保种根下的相对层级，
+			// 又符合宿主 storage.move 的“目标父目录 + 单级文件名”契约；缺失父目录由
+			// 宿主在通过白名单与符号链接校验后创建。
+			moveReq := pluginsdk.StorageMoveRequest{
+				Storage: "local",
+				Items: []pluginsdk.StorageMoveItem{{
+					Path: base.SourcePath, Name: path.Base(dest),
+				}},
+				TargetPath: path.Dir(dest), SourceRoot: pair.SeedRoot,
+				DryRun: false, OnConflict: pluginsdk.StorageMoveConflictSkip,
+			}
+			if dry {
+				base.Stage = stageDry
+				base.Detail = fmt.Sprintf("预演：已保种 %s，将移动到 %s", formatSeedDuration(seed), dest)
+				if caps.StorageMove.Supported {
+					// 上游预演会校验源存在性与目标冲突；宿主能力就绪时调用只读 dry_run
+					// 做同等预检，但绝不写盘、不创建目录。
+					dryReq := moveReq
+					dryReq.DryRun = true
+					dryRes, dryErr := h.MoveStorage(ctx, dryReq)
+					switch {
+					case dryErr != nil:
+						base.Detail += "；宿主预检失败: " + dryErr.Error()
+					case dryRes != nil && dryRes.PlannedCount > 0:
+						if pth := firstMovedPath(dryRes, dest); pth != "" {
+							base.Destination = pth
+						}
+						base.Detail += "（宿主 dry_run 校验通过）"
+					case dryRes != nil:
+						base.Detail += "；宿主预检: " + moveFailureDetail(dryRes)
+					}
+				} else {
+					base.Detail += "（宿主受控移动未就绪，仅本地路径预演，未校验源是否真实存在及目标冲突）"
+				}
+				p.storeState(base)
+				sum.Skipped++
+				sum.Records = append(sum.Records, base)
+				continue
+			}
+			if !caps.StorageMove.Supported {
+				base.Stage = stageFailed
+				base.Detail = caps.StorageMove.Reason
+				p.storeState(base)
+				sum.Failed++
+				sum.Records = append(sum.Records, base)
+				continue
+			}
+			res, moveErr := h.MoveStorage(ctx, moveReq)
+			switch {
+			case moveErr != nil:
+				if isMoveConflict(moveErr) {
+					base.Stage = stageSkipped
+				} else {
+					base.Stage = stageFailed
+				}
+				base.Detail = moveErr.Error()
+				sum.SkippedOrFailed(base.Stage)
+			case res == nil:
+				base.Stage = stageFailed
+				base.Detail = "宿主返回空移动结果"
+				sum.Failed++
+			case res.SourceRemainingCount > 0:
+				// 目标已完整落位，仅源文件删除失败（宿主 source_remaining 语义）。
+				// 按“已送达”记为 moved，同时明确标记源残留；不降级为失败反复重试，
+				// 否则后续会因目标已存在而永远卡在冲突。
+				base.Stage = stageMoved
+				base.Destination = firstMovedPath(res, dest)
+				base.SourceRemaining = true
+				base.Detail = "目标已落位但源文件清理失败: " + base.Destination
+				if msg := moveFailureDetail(res); strings.TrimSpace(msg) != "" {
+					base.Detail += "；" + msg
+				}
+				base.Cleanup = ""
+				base.TaskDeleted = false
+				base.TaskDeleteError = ""
+				sum.Moved++
+				sum.SourceRemaining++
+				if c.DeleteTaskAfterMove {
+					ok, msg := p.deleteTaskAfterMoveSafely(ctx, h, snap.Name, hash, base.AddedOn, caps)
+					if ok {
+						base.TaskDeleted = true
+						sum.TasksDeleted++
+					} else {
+						base.TaskDeleteError = msg
+					}
+				}
+			case res.MovedCount > 0:
+				base.Stage = stageMoved
+				base.Destination = firstMovedPath(res, dest)
+				base.SourceRemaining = false
+				base.Detail = "已移动到 " + base.Destination
+				base.Cleanup = ""
+				base.TaskDeleted = false
+				base.TaskDeleteError = ""
+				sum.Moved++
+				if c.DeleteTaskAfterMove {
+					ok, msg := p.deleteTaskAfterMoveSafely(ctx, h, snap.Name, hash, base.AddedOn, caps)
+					if ok {
+						base.TaskDeleted = true
+						sum.TasksDeleted++
+					} else {
+						base.TaskDeleteError = msg
+					}
+				}
+			case res.ErrorCount > 0:
+				base.Stage = stageFailed
+				base.Detail = moveFailureDetail(res)
+				sum.Failed++
+			default:
+				base.Stage = stageSkipped
+				base.Detail = moveFailureDetail(res)
+				if strings.TrimSpace(base.Detail) == "" || base.Detail == "移动完成" {
+					base.Detail = "宿主跳过移动（可能目标已存在）"
+				}
+				sum.Skipped++
+			}
+			p.storeState(base)
+			sum.Records = append(sum.Records, base)
 		}
 	}
+
+	// 自动联动清理：仅真实模式且显式启用；清理失败不会影响本次移动结果，但会记录在
+	// RunSummary.Cleanup 中，任务保持 pending 供下次重试。
+	if c.CleanupHistoryEnabled && !dry {
+		clRes, clErr := p.cleanupMovedHistories(ctx, false)
+		clCopy := clRes
+		sum.Cleanup = &clCopy
+		if clErr != nil {
+			sum.Message = strings.TrimSpace(strings.Join([]string{sum.Message, "联动清理异常: " + clErr.Error()}, "；"))
+		}
+	}
+
+	// 清理已从下载器消失的任务状态，仅针对本次成功读取的下载器。
+	if !dry && len(readable) > 0 {
+		p.mu.Lock()
+		sum.StaleTasksRemoved = gcTaskStates(p.states, readable, live)
+		p.mu.Unlock()
+	}
+
+	if len(sum.Records) > 50 {
+		sum.Records = sum.Records[:50]
+	}
 	p.mu.Lock()
-	p.lastRun = time.Now()
+	p.lastRun = now
+	if trigger == "scheduled" {
+		p.lastScheduled = now
+	}
 	p.history = append([]RunSummary{sum}, p.history...)
-	if len(p.history) > 100 {
-		p.history = p.history[:100]
+	if len(p.history) > historyKeepLimit {
+		p.history = p.history[:historyKeepLimit]
 	}
 	p.mu.Unlock()
 	p.flush(ctx)
+
 	if sum.Moved > 0 && c.NotificationEnabled && !dry {
-		_, _ = h.SendMessage(ctx, pluginsdk.NotifyMessageRequest{MType: "资源下载", Title: "硬盘守卫移动完成", Text: fmt.Sprintf("保种到期后已移动 %d 个任务到 115 上传监控目录。", sum.Moved)})
+		text := fmt.Sprintf("保种已满，已把 %d 个本地源文件移动到 115 上传目录。", sum.Moved)
+		added := 0
+		for _, rec := range sum.Records {
+			if rec.Stage != stageMoved || added >= 5 {
+				continue
+			}
+			text += "\n• " + rec.Name
+			added++
+		}
+		if sum.Failed > 0 || sum.Skipped > 0 {
+			text += fmt.Sprintf("\n本次跳过 %d 个、失败 %d 个，请到硬盘守卫查看详情。", sum.Skipped, sum.Failed)
+		}
+		if sum.SourceRemaining > 0 {
+			text += fmt.Sprintf("\n其中 %d 个目标已落位但源文件残留，请人工清理源文件。", sum.SourceRemaining)
+		}
+		_, _ = h.SendMessage(ctx, pluginsdk.NotifyMessageRequest{
+			Source: pluginID, MType: "资源下载", Title: "保种后移动到 115 上传目录", Text: text,
+		})
 	}
 	return sum, nil
 }
-func (p *Plugin) setState(s TaskState) { p.mu.Lock(); p.states[s.Key] = s; p.mu.Unlock() }
+
+// SkippedOrFailed 是给 run 内部用的辅助方法，避免在多分支 switch 中重复计数。
+func (s *RunSummary) SkippedOrFailed(stage string) {
+	if stage == stageSkipped {
+		s.Skipped++
+	} else {
+		s.Failed++
+	}
+}
+
+func moveFailureDetail(res *pluginsdk.StorageMoveResponse) string {
+	if res == nil {
+		return "宿主返回空移动结果"
+	}
+	for _, r := range res.Items {
+		if strings.TrimSpace(r.Error) != "" {
+			return r.Error
+		}
+	}
+	if strings.TrimSpace(res.Message) != "" {
+		return res.Message
+	}
+	return "移动失败"
+}
+
+func isMoveConflict(err error) bool {
+	if err == nil {
+		return false
+	}
+	t := strings.ToLower(err.Error())
+	return strings.Contains(t, "已存在") || strings.Contains(t, "exists") ||
+		strings.Contains(t, "相同") || strings.Contains(t, "conflict") || strings.Contains(t, "冲突")
+}
+
+func firstMovedPath(res *pluginsdk.StorageMoveResponse, fallback string) string {
+	if res != nil {
+		for _, r := range res.Items {
+			if (r.Status == pluginsdk.StorageMoveStatusMoved || r.Status == pluginsdk.StorageMoveStatusSourceRemaining || r.Status == pluginsdk.StorageMoveStatusPlanned) &&
+				strings.TrimSpace(r.TargetPath) != "" {
+				return r.TargetPath
+			}
+		}
+	}
+	return fallback
+}
+
+func mediaOrUnknown(media string) string {
+	if media == "" {
+		return "未知"
+	}
+	return media
+}
+
+func (p *Plugin) storeState(s TaskState) {
+	p.mu.Lock()
+	if p.states == nil {
+		p.states = map[string]TaskState{}
+	}
+	p.states[strings.ToLower(s.Key)] = s
+	p.mu.Unlock()
+}
+
 func selectedDownloader(c Config, n string) bool {
 	if len(c.Downloaders) == 0 {
 		return true
@@ -329,104 +999,192 @@ func selectedDownloader(c Config, n string) bool {
 	}
 	return false
 }
-func tagsAllowed(c Config, t []string) bool {
-	has := map[string]bool{}
-	for _, x := range t {
-		has[strings.ToLower(strings.TrimSpace(x))] = true
-	}
-	if c.RequiredTags != "" {
-		for _, x := range strings.Split(c.RequiredTags, ",") {
-			if !has[strings.ToLower(strings.TrimSpace(x))] {
-				return false
-			}
-		}
-	}
-	for _, x := range strings.Split(c.ExcludeTags, ",") {
-		if strings.TrimSpace(x) != "" && has[strings.ToLower(strings.TrimSpace(x))] {
-			return false
-		}
-	}
-	return true
-}
-func matchPair(ps []DirPair, save, media string) *DirPair {
-	var best *DirPair
-	for i := range ps {
-		p := &ps[i]
-		if p.MediaType != "" && p.MediaType != media {
-			continue
-		}
-		if !pathWithin(save, p.SeedRoot) {
-			continue
-		}
-		if best == nil || len(p.SeedRoot) > len(best.SeedRoot) {
-			best = p
-		}
-	}
-	return best
-}
-func pathWithin(p, r string) bool {
-	p = strings.ReplaceAll(filepath.Clean(p), "\\", "/")
-	r = strings.TrimRight(strings.ReplaceAll(filepath.Clean(r), "\\", "/"), "/")
-	return p == r || strings.HasPrefix(p, r+"/")
-}
-func taskMedia(t map[string]any) string {
-	s := strings.ToLower(anyString(t["media_type"]))
-	if s == "movie" || s == "电影" {
-		return "movie"
-	}
-	if s == "tv" || s == "电视剧" {
-		return "tv"
-	}
-	return ""
-}
+
 func anyString(v any) string {
 	if v == nil {
 		return ""
 	}
 	return fmt.Sprint(v)
 }
+
 func anyFloat(v any) float64 {
-	switch x := v.(type) {
-	case float64:
-		return x
-	case int:
-		return float64(x)
-	case int64:
-		return float64(x)
-	case string:
-		var f float64
-		fmt.Sscanf(strings.TrimSpace(x), "%f", &f)
+	if f, ok := parseFloatOK(v); ok {
 		return f
 	}
 	return 0
 }
+
 func anyBool(v any) bool {
 	switch x := v.(type) {
 	case bool:
 		return x
 	case string:
-		return strings.EqualFold(x, "true") || x == "1"
+		return strings.EqualFold(strings.TrimSpace(x), "true") || strings.TrimSpace(x) == "1"
 	case float64:
+		return x != 0
+	case int:
+		return x != 0
+	case int64:
 		return x != 0
 	}
 	return false
 }
+
 func anyStrings(v any) []string {
 	switch x := v.(type) {
 	case []string:
-		return x
+		return append([]string(nil), x...)
 	case []any:
-		o := []string{}
+		o := make([]string, 0, len(x))
 		for _, i := range x {
-			o = append(o, anyString(i))
+			if s := strings.TrimSpace(anyString(i)); s != "" {
+				o = append(o, s)
+			}
 		}
 		return o
+	case string:
+		return splitTagValues(x)
 	}
 	return nil
 }
 
-func (p *Plugin) UISchema(context.Context) (*pluginsdk.UISchema, error) {
-	f := []pluginsdk.UIFormField{{Key: "enabled", Label: "启用硬盘守卫", Type: "boolean", Default: false}, {Key: "dry_run", Label: "仅预演不实际移动", Type: "boolean", Default: true, Help: "建议先预演确认路径"}, {Key: "notification_enabled", Label: "移动后发送通知", Type: "boolean"}, {Key: "downloaders", Label: "监控下载器", Type: "multiselect", Default: []string{}}, {Key: "dir_pairs", Label: "目录对应（保种目录 => 115 上传监控目录）", Type: "textarea", ColSpan: 2, Help: "每行：名称 | movie/tv | 保种目录 => 上传目录"}, {Key: "min_seed_hours", Label: "最短保种时间（小时）", Type: "number", Default: 72, Min: floatPtr(1)}, {Key: "check_interval_minutes", Label: "检查间隔（分钟）", Type: "number", Default: 30, Min: floatPtr(5)}, {Key: "required_tags", Label: "仅处理包含标签", Type: "text"}, {Key: "exclude_tags", Label: "排除标签", Type: "text"}, {Key: "run_once", Label: "立即扫描一次", Type: "boolean"}}
-	return &pluginsdk.UISchema{SchemaVersion: pluginsdk.UISchemaVersion, PluginID: pluginID, Title: "硬盘守卫", Subtitle: "保种到期后将本地源文件移动到 115 上传监控目录", RenderMode: pluginsdk.RenderModeJSONSchema, HeaderActions: []pluginsdk.UIActionButton{{ID: "run", Label: "立即检查", Variant: "primary", Action: "/run", Method: "POST", RefreshAfter: true}, {ID: "scan", Label: "预演", Variant: "secondary", Action: "/scan", Method: "POST", RefreshAfter: true}}, Tabs: []pluginsdk.UITab{{ID: "config", Label: "配置", Sections: []pluginsdk.UISection{{ID: "notice", Kind: pluginsdk.SectionKindAlert, Tone: "warning", Description: "硬盘守卫只负责受控移动本地文件；不直接上传 115。默认预演，确认目录映射无误后再关闭预演。"}, {ID: "form", Kind: pluginsdk.SectionKindForm, DataAction: "/config", SubmitAction: "/config", SubmitMethod: "POST", Fields: f}}}, {ID: "history", Label: "运行记录", Sections: []pluginsdk.UISection{{ID: "table", Kind: pluginsdk.SectionKindDataTable, DataAction: "/state", DataPath: "history", Columns: []pluginsdk.UITableColumn{{Key: "time", Label: "时间"}, {Key: "trigger", Label: "触发"}, {Key: "moved", Label: "移动数"}, {Key: "skipped", Label: "跳过数"}, {Key: "failed", Label: "失败数"}}, EmptyText: "暂无运行记录"}}}}}, nil
-}
 func floatPtr(v float64) *float64 { return &v }
+
+func (p *Plugin) UISchema(ctx context.Context) (*pluginsdk.UISchema, error) {
+	p.mu.RLock()
+	c := p.cfg
+	p.mu.RUnlock()
+	caps := p.capabilities(ctx)
+	mode := "预演"
+	if !c.DryRun {
+		mode = "真实移动"
+	}
+	moveLabel := "待宿主支持"
+	if caps.StorageMove.Supported {
+		moveLabel = "已就绪"
+	}
+	cleanupLabel := "待宿主支持"
+	if caps.CleanupHistory.Supported {
+		cleanupLabel = "已就绪（默认关闭）"
+	}
+	kpis := []pluginsdk.KPICard{
+		{ID: "enabled_state", Label: "插件状态", Value: boolLabel(c.Enabled, "已启用", "未启用"), Hint: "保存配置后生效", Tone: toneFor(c.Enabled, "success", "neutral")},
+		{ID: "mode", Label: "当前模式", Value: mode, Hint: "默认仅预演；关闭预演且宿主 2.0.0+ 受控移动就绪后才会真实移动", Tone: toneFor(c.DryRun, "warning", "info")},
+		{ID: "move_capability", Label: "真实移动能力", Value: moveLabel, Hint: caps.StorageMove.Reason, Tone: toneFor(caps.StorageMove.Supported, "success", "warning")},
+		{ID: "cleanup_capability", Label: "整理历史联动", Value: cleanupLabel, Hint: caps.CleanupHistory.Reason, Tone: toneFor(caps.CleanupHistory.Supported, "success", "warning")},
+	}
+	fields := []pluginsdk.UIFormField{
+		{Key: "enabled", Label: "启用硬盘守卫", Type: "boolean", Default: false, Help: "启用后才执行定时巡检；手动“立即检查”也要求已启用"},
+		{Key: "dry_run", Label: "仅预演不实际移动", Type: "boolean", Default: true, Help: "建议先预演确认目录映射和路径；默认开启"},
+		{Key: "notification_enabled", Label: "移动后发送通知", Type: "boolean", Default: false},
+		{Key: "dashboard_widget", Label: "兼容上游仪表盘开关", Type: "boolean", Default: false, Help: "仅保存开关以兼容上游配置；当前 Neo 宿主尚未提供插件仪表盘卡片能力（已提交宿主 Issue #474）"},
+		{Key: "downloaders", Label: "监控下载器", Type: "multiselect", Default: []string{}, Help: "留空表示监控全部 qBittorrent / Transmission 下载器"},
+		{Key: "dir_pairs", Label: "目录对应（保种目录 => 115 上传监控目录）", Type: "textarea", ColSpan: 2, Help: "每行：名称 | movie/tv | 保种目录 => 上传目录；旧格式 名称 | 保种目录 => 上传目录 或 保种目录 => 上传目录 也兼容。目标上传根与保种根都必须位于 Neo 已配置的本地下载/整理/监控目录白名单内；移动会保留相对保种根的层级"},
+		{Key: "min_seed_hours", Label: "最短保种时间（小时）", Type: "number", Default: 72, Min: floatPtr(1)},
+		{Key: "check_interval_minutes", Label: "检查间隔（分钟）", Type: "number", Default: 30, Min: floatPtr(5), Help: "每分钟唤醒一次，内部按该间隔节流"},
+		{Key: "required_tags", Label: "仅处理包含标签（逗号分隔）", Type: "text", Help: "任务必须同时包含全部标签"},
+		{Key: "exclude_tags", Label: "排除标签（逗号分隔）", Type: "text"},
+		{Key: "cleanup_history_enabled", Label: "移动后联动清理整理历史", Type: "boolean", Default: false, Help: "默认关闭；启用后按下方范围删除已移动任务的本地硬链接整理记录，可能联动删除媒体/源/STRM 文件（高危）"},
+		{Key: "cleanup_delete_scope", Label: "整理历史删除范围", Type: "select", Default: "history_media", ColSpan: 2, Options: []pluginsdk.UIOption{
+			{Label: "仅整理历史记录（不删除任何文件）", Value: "history", Description: "只删除 transferhistory 记录"},
+			{Label: "历史记录 + 入库媒体目标（默认）", Value: "history_media", Description: "删除记录及宿主关联的入库目标文件/STRM，不删保种源"},
+			{Label: "历史记录 + 源文件 + 入库媒体", Value: "history_source_media", Description: "同时删除保种源文件与入库目标，操作不可逆"},
+			{Label: "历史记录 + 源文件 + 入库媒体 + STRM", Value: "history_source_media_strm", Description: "在上一项基础上由宿主联动删除关联 STRM/伴生文件"},
+		}},
+		{Key: "delete_task_after_move", Label: "移动完成后删除下载器任务（保留文件）", Type: "boolean", Default: false, ColSpan: 2, Help: "高风险，默认关闭。仅在宿主支持 downloader.delete_guard.v1 且任务 added_on>0 时按代际校验删除（delete_files=false，不删磁盘文件）；校验不通过会拒绝，绝不降级为 hash-only"},
+		{Key: "run_once", Label: "保存后立即预演扫描一次", Type: "boolean", Default: false},
+	}
+	form := pluginsdk.UISection{
+		ID: "form", Kind: pluginsdk.SectionKindForm, DataAction: "/config", SubmitAction: "/config", SubmitMethod: "POST", Fields: fields,
+	}
+	capabilityAlert := pluginsdk.UISection{
+		ID: "capability_notice", Kind: pluginsdk.SectionKindAlert, Tone: "warning",
+		Title:       "宿主能力与安全边界",
+		Description: "真实移动由宿主 storage.move.v1 执行（Neo 2.0.0+，独立高危 storage:move 权限）；目标父目录会自动创建并做白名单/符号链接/包含关系二次校验，跨盘使用受控复制校验替换。未就绪时插件明确报错，绝不绕过 UDS 直接操作文件。联动清理默认关闭，开启后按范围删除整理记录/文件（高危）。移动后删任务仅在 added_on 代际校验可用时执行（downloader:write，默认关闭）。目标已落位但源清理失败会标记 source_remaining。上游的移动后空源任务文件夹清理尚待宿主支持（Issue #475）。",
+	}
+	overview := pluginsdk.UISection{
+		ID: "overview_table", Title: "运行概览", Kind: pluginsdk.SectionKindDataTable,
+		DataAction: "/state", DataPath: "overview_rows",
+		Columns:   []pluginsdk.UITableColumn{{Key: "label", Label: "项目"}, {Key: "value", Label: "当前值"}},
+		EmptyText: "暂无状态",
+	}
+	waitingTable := pluginsdk.UISection{
+		ID: "waiting_table", Title: "保种等待中", Kind: pluginsdk.SectionKindDataTable,
+		DataAction: "/state", DataPath: "waiting",
+		Columns: []pluginsdk.UITableColumn{
+			{Key: "name", Label: "任务名"}, {Key: "downloader", Label: "下载器"},
+			{Key: "seed_text", Label: "已保种"}, {Key: "save_path", Label: "保存目录"},
+		},
+		EmptyText: "暂无等待保种的任务",
+	}
+	overviewActions := pluginsdk.UISection{
+		ID: "overview_actions", Kind: pluginsdk.SectionKindActionBar,
+		Actions: []pluginsdk.UIActionButton{
+			{ID: "cleanup_history", Label: "联动清理整理历史", Variant: "secondary", Action: "/cleanup_history", Method: "POST", RefreshAfter: true,
+				ConfirmTitle: "联动清理整理历史", ConfirmMessage: "将按当前删除范围处理已移动任务对应的本地硬链接整理记录。若配置为真实模式且范围包含文件，会删除源/入库媒体/STRM 文件。是否继续？"},
+			{ID: "force_cleanup", Label: "重置待清理标记", Variant: "ghost", Action: "/force_cleanup", Method: "POST", RefreshAfter: true,
+				ConfirmTitle: "重置待清理标记", ConfirmMessage: "将把未完成的已移动任务重新标记为待联动清理，下次扫描或手动清理会重新匹配。不会立即删除任何记录。"},
+		},
+	}
+	historyTable := pluginsdk.UISection{
+		ID: "history_table", Title: "运行记录", Kind: pluginsdk.SectionKindDataTable,
+		DataAction: "/state", DataPath: "history",
+		Columns: []pluginsdk.UITableColumn{
+			{Key: "time", Label: "时间"}, {Key: "trigger", Label: "触发"},
+			{Key: "scanned", Label: "扫描", Type: "number"}, {Key: "waiting", Label: "等待", Type: "number"},
+			{Key: "moved", Label: "移动", Type: "number"}, {Key: "skipped", Label: "跳过", Type: "number"},
+			{Key: "failed", Label: "失败", Type: "number"}, {Key: "tasks_deleted", Label: "删任务", Type: "number"},
+			{Key: "source_remaining", Label: "源残留", Type: "number"},
+			{Key: "cleanup_deleted", Label: "清理历史", Type: "number"}, {Key: "message", Label: "说明"},
+		},
+		EmptyText: "暂无运行记录",
+	}
+	movedTable := pluginsdk.UISection{
+		ID: "moved_table", Title: "已移动到上传目录", Kind: pluginsdk.SectionKindDataTable,
+		DataAction: "/state", DataPath: "moved_tasks",
+		Columns: []pluginsdk.UITableColumn{
+			{Key: "name", Label: "任务名"}, {Key: "downloader", Label: "下载器"},
+			{Key: "destination", Label: "已移动到"}, {Key: "cleanup", Label: "联动清理"},
+			{Key: "source_remaining_text", Label: "源残留"},
+			{Key: "task_delete_error", Label: "删任务状态"},
+		},
+		EmptyText: "尚未移动任何任务",
+	}
+	historyActions := pluginsdk.UISection{
+		ID: "history_actions", Kind: pluginsdk.SectionKindActionBar,
+		Actions: []pluginsdk.UIActionButton{
+			{ID: "clear_history", Label: "清空运行记录", Variant: "ghost", Action: "/clear_history", Method: "POST", RefreshAfter: true,
+				ConfirmTitle: "清空运行记录", ConfirmMessage: "仅清空运行历史与本次运行记录，不会删除任务跟踪状态、已移动状态、配置或任何文件。"},
+			{ID: "restore_config", Label: "从备份恢复配置", Variant: "secondary", Action: "/restore_config", Method: "POST", RefreshAfter: true,
+				ConfirmTitle: "恢复配置备份", ConfirmMessage: "将用插件 KV 中最近一次有效配置备份覆盖当前配置；恢复后保持未启用，请检查后再手动启用。"},
+		},
+	}
+	return &pluginsdk.UISchema{
+		SchemaVersion: pluginsdk.UISchemaVersion, PluginID: pluginID,
+		Title: "硬盘守卫", Subtitle: "保种到期后将本地源文件移动到 115 上传监控目录（默认预演）",
+		RenderMode: pluginsdk.RenderModeJSONSchema, KPIs: kpis,
+		HeaderActions: []pluginsdk.UIActionButton{
+			{ID: "run", Label: "立即检查", Variant: "primary", Icon: "play", Action: "/run", Method: "POST", RefreshAfter: true},
+			{ID: "scan", Label: "预演", Variant: "secondary", Icon: "eye", Action: "/scan", Method: "POST", RefreshAfter: true},
+		},
+		Tabs: []pluginsdk.UITab{
+			{ID: "overview", Label: "概览", Sections: []pluginsdk.UISection{capabilityAlert, overview, waitingTable, movedTable, overviewActions}},
+			{ID: "config", Label: "配置", Sections: []pluginsdk.UISection{form}},
+			{ID: "history", Label: "运行记录", Sections: []pluginsdk.UISection{historyTable, historyActions}},
+		},
+	}, nil
+}
+
+func boolLabel(v bool, yes, no string) string {
+	if v {
+		return yes
+	}
+	return no
+}
+
+func toneFor(v bool, yes, no string) string {
+	if v {
+		return yes
+	}
+	return no
+}

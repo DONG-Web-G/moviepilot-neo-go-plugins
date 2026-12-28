@@ -22,7 +22,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | IYUU自动辅种 | `IYUUAutoSeed` | `1.0.34` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
 | 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.25` | 订阅全生命周期自动化管理 | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
 | 栖影自动签到 | `HDHavenSignIn` | `1.2.3` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
-| 硬盘守卫 | `HardDiskGuard` | `0.1.0` | 保种到期后将本地源文件移动到 115 上传监控目录（默认预演，需宿主 storage.move.v1） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
+| 硬盘守卫 | `HardDiskGuard` | `0.2.0` | 保种到期后将本地源文件受控移动到 115 上传监控目录（需 Neo 2.0.0+，默认预演） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
 
 > 旧版 `subscribe-assistant-enhanced`（0.1.0）已废弃并从仓库与索引中移除；请使用 `SubscribeAssistantEnhanced`。
 
@@ -132,6 +132,33 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 - 经宿主 `net/fetch` 代发请求并附加类浏览器请求头（`sec-ch-ua` / `sec-fetch-*`），支持复用宿主全局代理通过 Cloudflare 校验
 - 自定义 iframe 配置页，「配置」与「运行记录」拆分为独立页签
 
+### 硬盘守卫（HardDiskGuard）
+
+- 版本：`0.2.0`
+- 最低宿主：Neo `2.0.0+`
+- 来源：CineCircuit `seed-upload-after-seed` 1.7.3（保种到期移到 115 上传目录）
+- 类型：Neo binary 插件（原生 JSON Schema UI，无 iframe）
+- 作者：`DONG-Web-G`
+
+功能：
+
+- 扫描 qBittorrent / Transmission 本地保种任务，按完成状态、最短保种时长、必须/排除标签与目录对应筛选；完成时间和做种时长带旧快照回退
+- 目录映射支持 `名称 | movie/tv | 保种目录 => 上传目录` 与旧格式，最长前缀优先；通过宿主脱敏下载上下文补齐任务媒体类型，按类型选行并记录不匹配 skipped
+- 默认预演；宿主能力就绪时预演调用只读 `storage.move` 做源存在/目标冲突校验，否则明确标注仅本地路径预演
+- 真实移动经宿主 `storage.move.v1`（独立高危 `storage:move`）完成，保留相对保种根路径，宿主负责白名单根校验、缺失目标父目录创建、冲突保护、同盘原子落位及跨盘校验复制替换
+- 正确处理 `source_remaining`：目标已落位但源清理失败记为 moved + 源残留，不误报完整成功也不永久卡在冲突
+- 可选移动后删除下载器任务（默认关闭）：携带 `added_on` 与 `downloader.delete_guard.v1` 代际校验，`delete_files=false`，不匹配/缺失时 fail-closed
+- 可选整理历史联动清理（默认关闭）：按 `history` / `history_media` / `history_source_media` / `history_source_media_strm` 范围调用宿主受控删除；按下载 hash + 本地硬链接模式 + 源路径/严格名称匹配，支持游标全量回退与失败重试
+- 任务状态 GC（只清理成功读取的下载器；读取失败不误删；moved 未清理始终保留）；配置备份/恢复（恢复后保持未启用）；KV 状态/历史/已处理历史 ID；移动通知与原生状态页
+- 真实移动、删任务和联动清理均有宿主能力探测与清晰降级，插件不读取数据库/配置/Token，不直接操作宿主文件系统
+
+宿主能力缺口已提交并保留功能：
+
+- #474：Neo 插件缺少仪表盘组件贡献能力，`dashboard_widget` 开关仅保存，`/state` 已提供统计所需数据，待宿主支持后接入；
+- #475：`storage.move` 不回收移动后遗留的空源任务文件夹，插件不绕过隔离自行删目录，待宿主支持后对齐上游空目录清理。
+
+此前缺口已落地并接入：#469 → PR #473（受控 `storage:move`）、#470 → PR #471/#472（`added_on` 代际校验）。
+
 ## 构建
 
 各插件均可独立构建，需要 Go 1.27 或更高版本（`go.mod` 分别要求 1.19 / 1.27）：
@@ -170,7 +197,7 @@ go test -mod=mod -count=1 ./...
 │   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.34
 │   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.25
 │   ├── hdhaven-signin/                 HDHavenSignIn 1.2.3
-│   └── harddiskguard/                  HardDiskGuard 0.1.0
+│   └── harddiskguard/                  HardDiskGuard 0.2.0
 ├── main.go / manifest.yaml             早期 MeowNotify 1.0.0 示例（非当前发布插件）
 └── vendor/                             Plugin SDK 依赖
 ```
@@ -183,6 +210,15 @@ go test -mod=mod -count=1 ./...
 - 提交信息建议使用 `fix:` / `feat:` / `chore:` 前缀，并注明涉及插件与版本
 
 ## 版本更新记录
+
+### 2026-12-28（HardDiskGuard 0.2.0：对齐上游核心逻辑并接入 Neo 2.0.0 宿主能力）
+
+- 完成上游核心逻辑对比补齐：保种时间/完成时间回退、最长前缀与类型选行、媒体类型不匹配记录、移动前源/目标包含关系校验、相对目录层级保留、任务状态 GC、配置备份/恢复、运行状态快照、整理历史联动清理、失败重试与已处理历史去重、移动后安全删任务、空任务文件夹清理能力位。
+- 接入宿主 2.0.0 真实能力：#469 的 `storage.move.v1`/`storage:move` 与 #470 的 `downloader.delete_guard.v1`/`added_on` 已合入；实际移动使用受控 `MoveStorage`（`TargetPath` 父目录 + 单级 `Name`，保留相对保种根层级），删任务仅在 `added_on>0` 且代际校验能力就绪时调用，绝不 hash-only 降级；预演在能力就绪时调用只读 `dry_run` 校验。
+- 使用宿主 `download.context.v1` 的脱敏下载上下文 `type` 补全媒体类型，不直读 `download_task_metadata`；整理历史清理使用宿主 `ListTransferHistory`/`DeleteTransferHistory`，支持 hash 过滤与游标全量回退。
+- 新增 `source_remaining` 语义处理与 UI 提示；新增 `storage:move`、`downloader:write`、`transfer:read/write`、`storage:delete` 权限声明；`min_core_version` 提升为 `2.0.0`；vendor SDK 同步宿主 2.0.0（含 `storage_move.go`、`downloader_torrent.go`、`hostclient_capability.go`）。
+- 新增 40+ 离线测试函数（含表驱动子用例；假宿主注入，不触盘、不直连宿主）：能力/权限门禁、真实移动与源残留、删任务代际校验、媒体类型上下文选行、整理历史预演/删除/失败保留/全量回退、配置备份恢复、GC、通知、动作与 UI 契约。
+- 向宿主提交 2 个已核实最新 main 缺失的能力 Issue：#474 插件仪表盘组件贡献能力、#475 `storage.move` 空源任务文件夹回收；现有 #469/#470 已关闭并实现，不再重复提交。
 
 ### 2026-12-28（HardDiskGuard 0.1.0：迁移保种到期移动到 115 上传目录）
 

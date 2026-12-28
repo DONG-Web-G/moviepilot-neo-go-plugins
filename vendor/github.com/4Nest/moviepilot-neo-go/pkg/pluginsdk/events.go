@@ -7,6 +7,7 @@ import "time"
 // 关键消费方（如自动入库字幕队列）应持久化最后处理的 transfer_id，并在启动后调用 /host/v1/transfer/history?since_id= 补拉。
 const (
 	EventTransferComplete    = "transfer.complete"
+	EventTransferFailed      = "transfer.failed"
 	EventSubscribeAdded      = "subscribe.added"
 	EventSubscribeMatched    = "subscribe.matched"
 	EventSubscribeModified   = "subscribe.modified"
@@ -22,6 +23,7 @@ const (
 
 var knownPluginEvents = map[string]struct{}{
 	EventTransferComplete:    {},
+	EventTransferFailed:      {},
 	EventSubscribeAdded:      {},
 	EventSubscribeMatched:    {},
 	EventSubscribeModified:   {},
@@ -45,6 +47,7 @@ func IsKnownPluginEvent(eventType string) bool {
 func KnownPluginEvents() []string {
 	return []string{
 		EventTransferComplete,
+		EventTransferFailed,
 		EventSubscribeAdded,
 		EventSubscribeMatched,
 		EventSubscribeModified,
@@ -92,6 +95,29 @@ type TransferCompleteEventData struct {
 	Success      bool   `json:"success"`
 }
 
+// TransferFailedEventData 是 transfer.failed 事件的标准脱敏载荷 DTO。
+// Success 恒为 false，Reason 为经过脱敏、堆栈剥离与长度截断的失败原因摘要（严禁暴露凭据、私有链接或原始堆栈）。
+type TransferFailedEventData struct {
+	TransferID   int64  `json:"transfer_id,omitempty"`
+	SubscribeID  int64  `json:"subscribe_id,omitempty"`
+	DownloadHash string `json:"download_hash,omitempty"`
+	Mode         string `json:"mode,omitempty"`
+	SrcPath      string `json:"src_path,omitempty"`
+	DestPath     string `json:"dest_path,omitempty"`
+	DestStorage  string `json:"dest_storage,omitempty"`
+	CloudPath    string `json:"cloud_path,omitempty"`
+	StrmPath     string `json:"strm_path,omitempty"`
+	Title        string `json:"title,omitempty"`
+	Year         string `json:"year,omitempty"`
+	MediaType    string `json:"media_type,omitempty"`
+	TMDBID       int    `json:"tmdb_id,omitempty"`
+	Season       *int   `json:"season,omitempty"`
+	Episode      *int   `json:"episode,omitempty"`
+	Episodes     []int  `json:"episodes,omitempty"`
+	Success      bool   `json:"success"`
+	Reason       string `json:"reason,omitempty"`
+}
+
 // SubscribeMatchedEventData 是 subscribe.matched 事件的标准脱敏载荷 DTO。
 type SubscribeMatchedEventData struct {
 	SubscribeID  int64  `json:"subscribe_id"`
@@ -99,6 +125,7 @@ type SubscribeMatchedEventData struct {
 	Year         string `json:"year,omitempty"`
 	MediaType    string `json:"media_type,omitempty"`
 	TMDBID       int    `json:"tmdb_id,omitempty"`
+	// Season 为有效季号（语义与 SubscribeItem.Season 一致：电影为 nil，剧集显式 S00 为 &0，默认季为 &1，常规季为 &N）。
 	Season       *int   `json:"season,omitempty"`
 	TorrentTitle string `json:"torrent_title,omitempty"`
 	Site         string `json:"site,omitempty"`
@@ -131,16 +158,26 @@ type MediaScrapedEventData struct {
 	Episode    *int   `json:"episode,omitempty"`
 }
 
+// NoticeMessageButton 是 notice.message 事件中透传的安全只读按钮摘要（仅保留展示文案、安全 http(s) 外链与白名单语义样式，绝不包含 callback_data 等内部交互凭据）。
+type NoticeMessageButton struct {
+	Text  string `json:"text"`
+	URL   string `json:"url,omitempty"`
+	Style string `json:"style,omitempty"`
+}
+
 // NoticeMessageEventData 是 notice.message 通知广播事件的标准脱敏载荷 DTO（供微信消息转发等插件消费）。
 type NoticeMessageEventData struct {
-	Channel  string `json:"channel,omitempty"`
-	MType    string `json:"mtype,omitempty"`
-	Title    string `json:"title,omitempty"`
-	Text     string `json:"text,omitempty"`
-	Image    string `json:"image,omitempty"`
-	Link     string `json:"link,omitempty"`
-	UserID   string `json:"userid,omitempty"`
-	Username string `json:"username,omitempty"`
+	Channel    string                  `json:"channel,omitempty"`
+	MType      string                  `json:"mtype,omitempty"`
+	NoticeType string                  `json:"notice_type,omitempty"`
+	Title      string                  `json:"title,omitempty"`
+	Text       string                  `json:"text,omitempty"`
+	Content    *NotificationContent    `json:"content,omitempty"`
+	Image      string                  `json:"image,omitempty"`
+	Link       string                  `json:"link,omitempty"`
+	UserID     string                  `json:"userid,omitempty"`
+	Username   string                  `json:"username,omitempty"`
+	Buttons    [][]NoticeMessageButton `json:"buttons,omitempty"`
 }
 
 // SubscribeLifecycleEventData 是 subscribe.added / subscribe.modified / subscribe.complete / subscribe.deleted 事件的标准脱敏载荷 DTO。
@@ -156,6 +193,7 @@ type SubscribeLifecycleEventData struct {
 	IMDBID              string   `json:"imdbid,omitempty"`
 	MediaSource         string   `json:"media_source,omitempty"`
 	MediaID             string   `json:"media_id,omitempty"`
+	// Season 为与 SubscribeItem.Season 一致的有效季号（电影或最小未知类型载荷为 nil，剧集显式 S00 为 &0，默认季为 &1，常规季为 &N）。
 	Season              *int     `json:"season,omitempty"`
 	EpisodeGroup        string   `json:"episode_group,omitempty"`
 	Poster              string   `json:"poster,omitempty"`
@@ -178,12 +216,17 @@ type SubscribeLifecycleEventData struct {
 	ReleaseGroup        string   `json:"release_group,omitempty"`
 	EpisodeOffset       string   `json:"episode_offset,omitempty"`
 	CustomWords         string   `json:"custom_words,omitempty"`
+	UpgradeMinDelta     int      `json:"upgrade_min_delta,omitempty"`
 	SearchIMDBID        bool     `json:"search_imdbid,omitempty"`
+	SkipLibraryCheck    bool     `json:"skip_library_check,omitempty"`
 	BestVersion         bool     `json:"best_version,omitempty"`
 	BestVersionFull     bool     `json:"best_version_full,omitempty"`
 	HoldForBestVersion  bool     `json:"hold_for_best_version,omitempty"`
 	ReplaceOldOnUpgrade bool     `json:"replace_old_on_upgrade,omitempty"`
 	MediaCategory       string   `json:"media_category,omitempty"`
+	IncludeVariants     bool     `json:"include_variants,omitempty"`
+	IncludeVariantTypes []string `json:"include_variant_types,omitempty"`
+	VersionMode         string   `json:"version_mode,omitempty"`
 	Username            string   `json:"username,omitempty"`
 	Source              string   `json:"source,omitempty"`
 	Date                string   `json:"date,omitempty"`

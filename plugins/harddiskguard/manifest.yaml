@@ -3,9 +3,9 @@ runtime: binary
 id: HardDiskGuard
 storage_namespace: HardDiskGuard
 name: 硬盘守卫
-version: 0.1.0
-min_core_version: "1.0.15"
-description: 保种到期后将本地下载器源文件移动到已配置的 115 上传监控目录；默认仅预演，实际移动由宿主受控 storage.move 能力执行。
+version: 0.2.0
+min_core_version: "2.0.0"
+description: 保种到期后将本地下载器源文件受控移动到已配置的 115 上传监控目录；支持媒体类型匹配、配置备份恢复、整理历史联动清理与安全删任务，默认仅预演。需要 Neo 2.0.0+。
 author: DONG-Web-G
 author_url: https://github.com/DONG-Web-G/moviepilot-neo-go-plugins
 label: 保种,115,硬盘,自动化
@@ -18,7 +18,12 @@ permissions:
   - config:read
   - config:write
   - downloader:read
+  - downloader:write
   - notify:send
+  - transfer:read
+  - transfer:write
+  - storage:delete
+  - storage:move
 resources:
   max_memory_mb: 128
 cron_jobs:
