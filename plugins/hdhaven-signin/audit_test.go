@@ -352,6 +352,63 @@ func TestCookieMaskPreservesStoredSecret(t *testing.T) {
 	}
 }
 
+func TestLongCookieRoundTripPreservesAllPairsAndOnlyMasksDisplay(t *testing.T) {
+	now := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+	p, fh := newTestPlugin(t, map[string]any{"enabled": true}, now)
+	cookie := "hdh_session=" + strings.Repeat("s", 96) +
+		";  cf_clearance=" + strings.Repeat("c", 48) +
+		"; theme=dark; lang=zh-CN; note=a b"
+
+	if err := p.saveConfig(context.Background(), map[string]any{"cookie": cookie}); err != nil {
+		t.Fatalf("保存长 Cookie 失败: %v", err)
+	}
+	if got := fh.savedConfig["cookie"]; got != cookie {
+		t.Fatalf("宿主收到的 Cookie 被修改: len=%d want=%d", len(got.(string)), len(cookie))
+	}
+	if got := p.currentConfig().Cookie; got != cookie {
+		t.Fatalf("内存 Cookie 被修改: len=%d want=%d", len(got), len(cookie))
+	}
+	if got := p.publicConfigMap()["cookie"]; got != cookieMask {
+		t.Fatalf("状态接口不应回显真实 Cookie: %v", got)
+	}
+	state := p.panelStateJSON(context.Background())
+	if state["configured"] != true || state["cookie_mask"] != cookieMask {
+		t.Fatalf("状态元数据异常: configured=%v mask=%v", state["configured"], state["cookie_mask"])
+	}
+	if chars, ok := state["cookie_chars"].(int); !ok || chars != len(cookie) {
+		t.Fatalf("状态长度应反映完整 Cookie: got=%v want=%d", state["cookie_chars"], len(cookie))
+	}
+
+	// 重新保存其他配置时，表单带回的是掩码；后端必须保留原始长 Cookie。
+	if err := p.saveConfig(context.Background(), map[string]any{"enabled": false, "cookie": cookieMask}); err != nil {
+		t.Fatalf("保存其他字段失败: %v", err)
+	}
+	if got := p.currentConfig().Cookie; got != cookie {
+		t.Fatalf("掩码覆盖了真实 Cookie: len=%d want=%d", len(got), len(cookie))
+	}
+
+	// 只有显式提交空值才会清除 Cookie。
+	if err := p.saveConfig(context.Background(), map[string]any{"cookie": ""}); err != nil {
+		t.Fatalf("清除 Cookie 失败: %v", err)
+	}
+	if got := p.currentConfig().Cookie; got != "" {
+		t.Fatalf("显式空值应清除 Cookie: len=%d", len(got))
+	}
+}
+
+func TestNormalizeCookiePreservesInternalContent(t *testing.T) {
+	raw := "  hdh_session=abc;  cf_clearance=zzz\t; note=a b  \r\n"
+	want := "hdh_session=abc;  cf_clearance=zzz\t; note=a b"
+	if got := normalizeCookie(raw); got != want {
+		t.Fatalf("Cookie 内部内容被错误清洗: got=%q want=%q", got, want)
+	}
+	cfg := defaultConfig()
+	cfg.Cookie = "hdh_session=abc\x00evil"
+	if err := validateConfig(cfg); err == nil {
+		t.Fatal("Cookie 中的 NUL 控制字符应被拒绝")
+	}
+}
+
 func TestNegativeRewardNotifyWording(t *testing.T) {
 	now := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
 	p, fh := newTestPlugin(t, map[string]any{"enabled": true, "cookie": "hdh_session=abc", "notify": true, "mode": "gambler"}, now)
@@ -484,6 +541,9 @@ func TestUIAvoidsBlockedNativeDialogs(t *testing.T) {
 		"function askConfirm(",
 		"function closeConfirm(",
 		"askConfirm('清空签到记录'",
+		"不可回显",
+		"COOKIE_MASK",
+		"state.cookie_chars",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("UI 缺少页内确认弹窗要素 %q", want)

@@ -96,11 +96,13 @@ func normalizeServer(raw string) (string, error) {
 }
 
 // normalizeCookie 清理会话 Cookie 文本（去首尾空白、折叠换行）。
+// 只处理首尾空白与换行，不折叠 Cookie 内部的分号、等号或空格，
+// 避免保存后看似“变短”或破坏带空白的 Cookie 值。
 func normalizeCookie(raw string) string {
 	s := strings.ReplaceAll(raw, "\r\n", " ")
 	s = strings.ReplaceAll(s, "\n", " ")
 	s = strings.ReplaceAll(s, "\r", " ")
-	return strings.TrimSpace(strings.Join(strings.Fields(s), " "))
+	return strings.TrimSpace(s)
 }
 
 // normalizeMode 归一化签到模式：normal（普通签到）或 gambler（赌狗签到）。
@@ -227,6 +229,11 @@ func validateConfig(cfg Config) error {
 	}
 	if strings.ContainsAny(cfg.Cookie, "\r\n") {
 		return errors.New("会话 Cookie 不能包含换行")
+	}
+	for _, r := range cfg.Cookie {
+		if (r < 0x20 && r != '\t') || r == 0x7f {
+			return errors.New("会话 Cookie 包含非法控制字符")
+		}
 	}
 	if len(cfg.Cookie) > 8192 {
 		return errors.New("会话 Cookie 过长")

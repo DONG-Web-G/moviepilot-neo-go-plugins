@@ -350,6 +350,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
   var state = null;
   var fields = [];
   var activeTab = 'config';
+  var COOKIE_MASK = '••••••••';
 
   function setActiveTab(tab) {
     activeTab = tab === 'history' ? 'history' : tab === 'stats' ? 'stats' : 'config';
@@ -580,14 +581,24 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
       toggle.className = 'pw-toggle';
       toggle.textContent = '显示';
       toggle.setAttribute('aria-label', '显示或隐藏 Cookie');
+      var syncPwToggle = function () {
+        var masked = f.key === 'cookie' && String(pw.value || '') === COOKIE_MASK;
+        toggle.disabled = masked;
+        toggle.textContent = masked ? '不可回显' : (pw.type === 'password' ? '显示' : '隐藏');
+        toggle.title = masked ? '已保存的 Cookie 出于安全不回显；粘贴新的 Cookie 后可查看' : '';
+        toggle.setAttribute('aria-label', masked ? '已保存的 Cookie 不可回显' : '显示或隐藏 Cookie');
+      };
       toggle.addEventListener('click', function () {
+        if (toggle.disabled) return;
         var show = pw.type === 'password';
         pw.type = show ? 'text' : 'password';
-        toggle.textContent = show ? '隐藏' : '显示';
+        syncPwToggle();
       });
+      pw.addEventListener('input', syncPwToggle);
       row.appendChild(pw);
       row.appendChild(toggle);
       box.appendChild(row);
+      syncPwToggle();
     } else if (f.type === 'number') {
       var num = document.createElement('input');
       num.type = 'number';
@@ -610,6 +621,9 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
       var hint = document.createElement('div');
       hint.className = 'f-hint';
       hint.textContent = f.hint;
+      if (f.key === 'cookie' && state && state.configured) {
+        hint.textContent += ' 当前已保存 ' + String(state.cookie_chars || 0) + ' 个字符（界面上的 8 个掩码点不代表真实长度）。';
+      }
       box.appendChild(hint);
     }
     return box;
@@ -1040,7 +1054,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
         // The backend returns a fixed Cookie mask for an existing session.
         // Do not submit it unchanged; omission preserves the real secret on
         // partial saves. Clearing the field still submits an empty Cookie.
-        if (f.key === 'cookie' && String(el.value || '') === '••••••••') return;
+        if (f.key === 'cookie' && String(el.value || '') === COOKIE_MASK) return;
         out[f.key] = el.value;
       }
     });
@@ -1051,6 +1065,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
   function load() {
     return api('/state', 'GET').then(function (res) {
       state = res.data || res;
+      if (state && state.cookie_mask) COOKIE_MASK = String(state.cookie_mask);
       if (state && state.title) document.getElementById('head-title').textContent = state.title;
       var sub = (state && state.subtitle) ? String(state.subtitle) : '';
       if (state && state.version) sub = (sub ? sub + ' · ' : '') + 'v' + state.version;

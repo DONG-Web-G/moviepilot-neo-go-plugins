@@ -21,7 +21,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | MeoW消息通知 | `MeowMsg` | `1.0.27` | MeoW 推送、富文本卡片、事件通知 | `plugins/meowmsg/meowmsg-linux-amd64.tar.gz` |
 | IYUU自动辅种 | `IYUUAutoSeed` | `1.0.34` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
 | 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.25` | 订阅全生命周期自动化管理 | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
-| 栖影自动签到 | `HDHavenSignIn` | `1.2.3` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
+| 栖影自动签到 | `HDHavenSignIn` | `1.2.4` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
 | 硬盘守卫 | `HardDiskGuard` | `0.3.2` | 保种到期后将本地源文件受控移动到 115 上传监控目录（需 Neo 1.0.16+ 且含 `storage.move.v1`；当前公开版 v1.0.15 不支持，默认预演） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
 
 > 旧版 `subscribe-assistant-enhanced`（0.1.0）已废弃并从仓库与索引中移除；请使用 `SubscribeAssistantEnhanced`。
@@ -115,7 +115,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 栖影自动签到（HDHavenSignIn）
 
-- 版本：`1.2.3`
+- 版本：`1.2.4`
 - 类型：Neo binary 插件（hybrid iframe 配置页）
 - 站点：栖影 HDHaven（`https://hdhaven.com`）
 - 作者：`DONG-Web-G`
@@ -124,7 +124,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 - 每日定时自动签到（5 段 Cron，默认 `30 8 * * *`）
 - 两种签到模式：`normal` 普通签到 / `gambler` 赌狗签到（`/api/account/checkin/gamble`）
-- 会话 Cookie 鉴权（`hdh_session`）：浏览器登录后复制请求头 Cookie 粘贴到配置
+- 会话 Cookie 鉴权（`hdh_session`）：浏览器登录后复制请求头 Cookie 粘贴到配置；保存时只修剪首尾空白/换行，不压缩 Cookie 内部内容，界面以掩码展示并标明真实字符数，避免误以为 Cookie 被截短
 - 失败自动重试：按「重试次数 + 重试间隔」进入重试队列，`*/10 * * * *` 检查任务到点重试；跨午夜在计划时间 24 小时内保留重试，禁用态不承诺自动重试；会话失效/环境校验类错误不盲目重试
 - 防重复签到：当日已有成功/已签到记录时跳过；接口 409 或「已签到」文案按已签到处理；「立即签到一次」跳过后仍写入运行记录以提供完成反馈
 - 账号切换隔离：Cookie/站点变化时清空账号缓存、历史、运行与重试状态并丢弃在途旧响应；宿主 API 热更新与重启恢复按 Cookie 指纹识别切换
@@ -200,7 +200,7 @@ go test -mod=mod -count=1 ./...
 │   ├── meowmsg/                        MeowMsg 1.0.27
 │   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.34
 │   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.25
-│   ├── hdhaven-signin/                 HDHavenSignIn 1.2.3
+│   ├── hdhaven-signin/                 HDHavenSignIn 1.2.4
 │   └── harddiskguard/                  HardDiskGuard 0.3.2
 ├── main.go / manifest.yaml             早期 MeowNotify 1.0.0 示例（非当前发布插件）
 └── vendor/                             Plugin SDK 依赖
@@ -214,6 +214,13 @@ go test -mod=mod -count=1 ./...
 - 提交信息建议使用 `fix:` / `feat:` / `chore:` 前缀，并注明涉及插件与版本
 
 ## 版本更新记录
+
+### 2026-12-29（HDHavenSignIn 1.2.4：修复保存后 Cookie “变少”的误解与空白清洗问题）
+
+- 问题现象：保存 Cookie 后输入框从一长串字符变成 8 个圆点，看起来像 Cookie 被截短。根因并非保存链路截断：`/state` 与 `/config` 只向 iframe 返回固定掩码 `••••••••`，旧版「显示」按钮却会把这 8 个掩码点当作真实值展示，且提示未说明掩码不代表实际长度。
+- 修复：`/state` 增加 `cookie_chars`（完整 Cookie 字符数）与 `cookie_mask`；Cookie 输入框已保存时「显示」改为不可回显并标明“不可回显”，提示中明确显示“当前已保存 N 个字符（8 个掩码点不代表真实长度）”；粘贴新 Cookie 后可正常显示/隐藏，清空后保存才删除。
+- 修复：`normalizeCookie` 不再用 `strings.Fields` 折叠 Cookie 内部空格/Tab，只修剪首尾空白并把换行折叠为空格；同时拒绝 Cookie 中的 NUL 等非法控制字符，避免保存时改变 Cookie 值。
+- 新增回归测试：验证 160+ 字符多段 Cookie 完整写入宿主与内存、状态仅返回掩码与真实长度、再次保存掩码不覆盖原值、显式空值才清除；验证内部双空格/Tab 保留与 NUL 拒绝；校验 UI 包含“不可回显”与长度提示。
 
 ### 2026-12-28（HardDiskGuard 0.3.2：修正最低宿主版本为 1.0.16，修复“不兼容”误判）
 

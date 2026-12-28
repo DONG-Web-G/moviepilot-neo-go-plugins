@@ -40,7 +40,7 @@ func panelFields() []panelField {
 			Hint: "保存后立即执行一次签到，完成后自动复位。"},
 		{Key: "server", Label: "站点地址", Type: "text", Placeholder: DefaultServer, Default: DefaultServer},
 		{Key: "cookie", Label: "会话 Cookie", Type: "password", Placeholder: "hdh_session=...",
-			Hint: "浏览器登录栖影后，从任意请求的请求头复制 Cookie（含 hdh_session=...）；仅保存在本机插件配置中。"},
+			Hint: "浏览器登录栖影后，从任意请求的请求头复制 Cookie（含 hdh_session=...）；仅保存在本机插件配置中。已保存的 Cookie 出于安全不回显，只显示掩码，实际内容不会因保存而缩短；清空后保存可删除。"},
 		{Key: "mode", Label: "签到模式", Type: "select", Default: "normal", Options: []panelOption{
 			{Label: "普通签到", Value: "normal"},
 			{Label: "赌狗签到", Value: "gambler"},
@@ -237,6 +237,8 @@ func (p *Plugin) panelStateJSON(_ context.Context) map[string]any {
 		"can_run":         true,
 		"run_label":       "立即签到",
 		"configured":      strings.TrimSpace(cfg.Cookie) != "",
+		"cookie_chars":    len(cfg.Cookie),
+		"cookie_mask":     cookieMask,
 		"account":         accountView,
 		"today":           map[string]any{"signed": todaySigned, "status": todayStatus, "message": todayMessage, "reward": todayReward},
 		"retry":           retryView,
