@@ -1,0 +1,426 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
+)
+
+const (
+	chromeUA           = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	chromeSecChUA      = `"Chromium";v="131", "Not(A:Brand";v="24", "Google Chrome";v="131"`
+	fetchTimeoutSecond = 20
+)
+
+var alreadyCheckedInHints = []string{"今日已签到", "已经签到", "已签到", "今日已签到过", "already checked"}
+
+// signinErrorKind 是栖影 API 失败分类。
+type signinErrorKind string
+
+const (
+	errKindSessionExpired  signinErrorKind = "session_expired"
+	errKindBrowserRequired signinErrorKind = "browser_required"
+	errKindSessionVerify   signinErrorKind = "session_verify_required"
+	errKindCloudflare      signinErrorKind = "cf_blocked"
+	errKindRateLimited     signinErrorKind = "rate_limited"
+	errKindNetwork         signinErrorKind = "network_error"
+	errKindCheckinFailed   signinErrorKind = "checkin_failed"
+	errKindAccountFailed   signinErrorKind = "account_failed"
+	errKindBadResponse     signinErrorKind = "bad_response"
+	errKindNotConfigured   signinErrorKind = "not_configured"
+)
+
+// apiError 是携带分类的栖影接口错误。
+type apiError struct {
+	Kind   signinErrorKind
+	Msg    string
+	Status int
+}
+
+func (e *apiError) Error() string { return e.Msg }
+
+func newAPIError(kind signinErrorKind, status int, msg string) *apiError {
+	return &apiError{Kind: kind, Msg: msg, Status: status}
+}
+
+// isRetryable 决定失败后是否进入重试队列：仅瞬时/网络类失败重试；
+// 会话失效、环境验证、Cloudflare 拦截等需要用户干预的错误不盲目重试。
+func (e *apiError) isRetryable() bool {
+	switch e.Kind {
+	case errKindSessionExpired, errKindBrowserRequired, errKindSessionVerify, errKindNotConfigured:
+		return false
+	default:
+		return true
+	}
+}
+
+// checkinResult 是一次签到接口调用的结果。
+type checkinResult struct {
+	Success     bool   `json:"success"`
+	Already     bool   `json:"already_checked_in"`
+	Status      string `json:"status"`
+	Message     string `json:"message"`
+	Reward      int    `json:"reward"`
+	PointsAfter *int   `json:"points_after,omitempty"`
+	Outcome     string `json:"outcome,omitempty"`
+	Mode        string `json:"mode"`
+}
+
+func modeLabel(mode string) string {
+	if mode == "gambler" {
+		return "赌狗签到"
+	}
+	return "普通签到"
+}
+
+func isHTMLBody(body string) bool {
+	low := strings.ToLower(body)
+	return strings.Contains(low, "<!doctype html") || strings.Contains(low, "<html") ||
+		strings.Contains(low, "attention required") || strings.Contains(low, "just a moment") ||
+		strings.Contains(low, "cloudflare")
+}
+
+func looksAlreadyCheckedIn(body string) bool {
+	low := strings.ToLower(body)
+	for _, hint := range alreadyCheckedInHints {
+		if strings.Contains(low, strings.ToLower(hint)) {
+			return true
+		}
+	}
+	return false
+}
+
+// buildFetchHeaders 构造站点要求的类浏览器请求头（站点会校验 sec-ch-ua / sec-fetch-*，缺失返回 BROWSER_REQUIRED）。
+func buildFetchHeaders(server, cookie string) map[string]string {
+	base := strings.TrimRight(server, "/")
+	h := map[string]string{
+		"User-Agent":         chromeUA,
+		"Accept":             "*/*",
+		"Accept-Language":    "zh-CN,zh;q=0.9,en;q=0.8",
+		"Referer":            base + "/",
+		"Origin":             base,
+		"sec-ch-ua":          chromeSecChUA,
+		"sec-ch-ua-mobile":   "?0",
+		"sec-ch-ua-platform": `"Windows"`,
+		"sec-fetch-dest":     "empty",
+		"sec-fetch-mode":     "cors",
+		"sec-fetch-site":     "same-origin",
+		"cache-control":      "no-cache",
+		"pragma":             "no-cache",
+	}
+	if c := strings.TrimSpace(cookie); c != "" {
+		h["Cookie"] = c
+	}
+	return h
+}
+
+// netRequest 通过宿主 net/fetch 代发栖影接口请求（可选走宿主全局代理）。
+func (p *Plugin) netRequest(ctx context.Context, cfg Config, method, path, body string) (int, string, *apiError) {
+	if p.host == nil {
+		return 0, "", newAPIError(errKindNetwork, 0, "宿主能力不可用：无法发起网络请求")
+	}
+	server, err := normalizeServer(cfg.Server)
+	if err != nil {
+		return 0, "", newAPIError(errKindNetwork, 0, err.Error())
+	}
+	headers := buildFetchHeaders(server, normalizeCookie(cfg.Cookie))
+	if body != "" {
+		headers["Content-Type"] = "application/json"
+	}
+	req := pluginsdk.NetFetchRequest{
+		Method:         method,
+		URL:            server + path,
+		Headers:        headers,
+		Body:           body,
+		UseProxy:       cfg.UseProxy,
+		TimeoutSeconds: fetchTimeoutSecond,
+	}
+	resp, ferr := p.host.NetFetch(ctx, req)
+	if ferr != nil {
+		msg := "请求栖影失败: " + ferr.Error()
+		if !cfg.UseProxy {
+			msg += "（宿主直连栖影可能超时或被 Cloudflare 拦截，建议开启「使用宿主系统代理」）"
+		}
+		return 0, "", newAPIError(errKindNetwork, 0, msg)
+	}
+	if resp == nil {
+		return 0, "", newAPIError(errKindNetwork, 0, "请求栖影失败: 宿主返回空响应")
+	}
+	return resp.StatusCode, resp.Body, nil
+}
+
+// classifyHTTPError 把非预期 HTTP 响应映射为带中文说明的 apiError。
+func classifyHTTPError(status int, body, action string) *apiError {
+	trimmed := strings.TrimSpace(body)
+	if status == 401 {
+		return newAPIError(errKindSessionExpired, status, "栖影登录会话已失效，请重新登录站点后复制最新 Cookie 到插件配置")
+	}
+	if status == 429 {
+		return newAPIError(errKindRateLimited, status, "栖影请求过于频繁（429 限流），请稍后再试")
+	}
+	if status == 403 {
+		switch {
+		case strings.Contains(body, "BROWSER_REQUIRED"):
+			return newAPIError(errKindBrowserRequired, status, "栖影接口要求浏览器环境（BROWSER_REQUIRED）：请确认插件已通过宿主访问，或到站点个人中心 OPENAPI 授权页面查看接入方式")
+		case strings.Contains(body, "SESSION_VERIFY_REQUIRED"):
+			return newAPIError(errKindSessionVerify, status, "栖影要求重新验证当前网络环境（SESSION_VERIFY_REQUIRED）：请在与宿主相同出口下用浏览器打开 https://hdhaven.com/verify-session 完成验证后，重新复制 Cookie 到配置")
+		case isHTMLBody(body):
+			return newAPIError(errKindCloudflare, status, "请求被 Cloudflare 安全校验拦截：请检查宿主全局代理设置，或在插件配置中开启「使用宿主系统代理」")
+		}
+		return newAPIError(errKindBadResponse, status, "栖影拒绝访问（HTTP 403）："+shortBodyText(body, 120))
+	}
+	if status >= 500 {
+		return newAPIError(errKindBadResponse, status, fmt.Sprintf("栖影服务异常（HTTP %d），请稍后重试", status))
+	}
+	// 尝试从 JSON 中取 message
+	if msg := jsonMessage(body); msg != "" {
+		return newAPIError(errKindBadResponse, status, fmt.Sprintf("%s失败：%s", action, msg))
+	}
+	if trimmed == "" {
+		return newAPIError(errKindBadResponse, status, fmt.Sprintf("%s失败（HTTP %d）", action, status))
+	}
+	return newAPIError(errKindBadResponse, status, fmt.Sprintf("%s失败（HTTP %d）：%s", action, status, shortBodyText(trimmed, 120)))
+}
+
+func shortBodyText(s string, maxRunes int) string {
+	clean := strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+	rs := []rune(clean)
+	if maxRunes > 0 && len(rs) > maxRunes {
+		return string(rs[:maxRunes]) + "…"
+	}
+	return clean
+}
+
+func jsonMessage(body string) string {
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(body), &obj); err != nil {
+		return ""
+	}
+	for _, k := range []string{"message", "msg", "error"} {
+		if v, ok := obj[k].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func anyToInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case float64:
+		return int(n), true
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case json.Number:
+		if i, err := n.Int64(); err == nil {
+			return int(i), true
+		}
+	case string:
+		s := strings.TrimSpace(n)
+		if i, err := strconv.Atoi(s); err == nil {
+			return i, true
+		}
+		if f, err := strconv.ParseFloat(s, 64); err == nil {
+			return int(f), true
+		}
+	}
+	return 0, false
+}
+
+func anyToString(v any) string {
+	switch s := v.(type) {
+	case string:
+		return strings.TrimSpace(s)
+	case float64:
+		if s == float64(int64(s)) {
+			return strconv.FormatInt(int64(s), 10)
+		}
+		return strconv.FormatFloat(s, 'f', -1, 64)
+	case bool:
+		return strconv.FormatBool(s)
+	case json.Number:
+		return s.String()
+	case nil:
+		return ""
+	default:
+		return strings.TrimSpace(fmt.Sprint(v))
+	}
+}
+
+func anyToBool(v any) bool {
+	switch b := v.(type) {
+	case bool:
+		return b
+	case string:
+		switch strings.ToLower(strings.TrimSpace(b)) {
+		case "1", "true", "yes", "on":
+			return true
+		}
+	case float64:
+		return b != 0
+	}
+	return false
+}
+
+// getAccount 查询栖影账号信息（GET /api/auth/me）。
+func (p *Plugin) getAccount(ctx context.Context, cfg Config) (AccountInfo, *apiError) {
+	status, body, aerr := p.netRequest(ctx, cfg, "GET", "/api/auth/me", "")
+	if aerr != nil {
+		return AccountInfo{}, aerr
+	}
+	if status != 200 {
+		return AccountInfo{}, classifyHTTPError(status, body, "获取账号信息")
+	}
+	var root map[string]any
+	if err := json.Unmarshal([]byte(body), &root); err != nil {
+		return AccountInfo{}, newAPIError(errKindBadResponse, status, "栖影账号接口返回非 JSON 响应")
+	}
+	payload := root
+	if inner, ok := root["data"].(map[string]any); ok {
+		payload = inner
+	}
+	acc := AccountInfo{
+		Configured: true,
+	}
+	acc.Name = firstNonEmpty(anyToString(payload["nickname"]), anyToString(payload["username"]), anyToString(payload["email"]))
+	acc.Username = anyToString(payload["username"])
+	acc.Email = anyToString(payload["email"])
+	acc.Avatar = anyToString(payload["avatar_url"])
+	acc.Points, _ = anyToInt(payload["points"])
+	acc.IsVIP = anyToBool(payload["is_member"])
+	acc.Level = "普通用户"
+	if lv, ok := payload["level"].(map[string]any); ok {
+		if name := firstNonEmpty(anyToString(lv["name"]), anyToString(lv["key"])); name != "" {
+			acc.Level = name
+		}
+	}
+	if acc.IsVIP {
+		acc.Level = "VIP"
+	}
+	acc.CheckinToday = anyToBool(payload["checkin_today"])
+	acc.LastCheckin = anyToString(payload["last_checkin"])
+	acc.UserNumber = anyToString(payload["user_number"])
+	if rt, ok := payload["retention"].(map[string]any); ok {
+		acc.RetentionState = anyToString(rt["state"])
+		acc.RetentionDeadline = anyToString(rt["deadline"])
+	}
+	acc.UpdatedAt = p.now().Format("2006-01-02 15:04:05")
+	return acc, nil
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// checkin 执行签到（普通 or 赌狗）。
+func (p *Plugin) checkin(ctx context.Context, cfg Config, mode string) (checkinResult, *apiError) {
+	mode = normalizeMode(mode)
+	path := "/api/account/checkin"
+	if mode == "gambler" {
+		path = "/api/account/checkin/gamble"
+	}
+	label := modeLabel(mode)
+	status, body, aerr := p.netRequest(ctx, cfg, "POST", path, "{}")
+	if aerr != nil {
+		return checkinResult{}, aerr
+	}
+
+	// 已签到：409 或响应包含已签到提示
+	if status == 409 || (status >= 400 && looksAlreadyCheckedIn(body)) {
+		return checkinResult{
+			Success: true, Already: true, Status: "今日已签到",
+			Message: "今日已" + label + "，无需重复签到", Mode: mode,
+		}, nil
+	}
+	if status != 200 && status != 201 {
+		return checkinResult{}, classifyHTTPError(status, body, label)
+	}
+
+	var root map[string]any
+	if err := json.Unmarshal([]byte(body), &root); err != nil {
+		// 部分部署可能返回空体或纯文本成功
+		if strings.TrimSpace(body) == "" {
+			return checkinResult{
+				Success: true, Status: label + "成功", Message: label + "成功", Mode: mode,
+			}, nil
+		}
+		return checkinResult{}, newAPIError(errKindCheckinFailed, status, label+"返回非 JSON 响应："+shortBodyText(body, 120))
+	}
+
+	// 兼容业务层直接返回 success:false 但文案是「已签到」
+	if successVal, ok := root["success"]; ok && !anyToBool(successVal) {
+		msg := firstNonEmpty(jsonMessage(body), label+"失败")
+		if looksAlreadyCheckedIn(msg) {
+			return checkinResult{
+				Success: true, Already: true, Status: "今日已签到",
+				Message: "今日已" + label + "，无需重复签到", Mode: mode,
+			}, nil
+		}
+		return checkinResult{}, newAPIError(errKindCheckinFailed, status, msg)
+	}
+
+	inner := root
+	if d, ok := root["data"].(map[string]any); ok {
+		inner = d
+	}
+
+	gain, hasGain := pickInt(inner, "earned", "reward", "points_change", "gain")
+	if !hasGain {
+		gain = 0
+	}
+	res := checkinResult{
+		Success: true,
+		Reward:  gain,
+		Outcome: anyToString(inner["outcome"]),
+		Mode:    mode,
+	}
+	if pts, ok := anyToInt(inner["points"]); ok {
+		v := pts
+		res.PointsAfter = &v
+	} else if pts, ok := anyToInt(inner["points_after"]); ok {
+		v := pts
+		res.PointsAfter = &v
+	}
+	if gain < 0 {
+		res.Status = label + "完成"
+		if res.Outcome != "" {
+			res.Message = fmt.Sprintf("%s完成：%s（积分 %d）", label, res.Outcome, gain)
+		} else {
+			res.Message = fmt.Sprintf("%s完成，积分 %d", label, gain)
+		}
+	} else {
+		res.Status = label + "成功"
+		if res.Outcome != "" {
+			res.Message = fmt.Sprintf("%s成功：%s（获得 %d 积分）", label, res.Outcome, gain)
+		} else {
+			res.Message = fmt.Sprintf("%s成功，获得 %d 积分", label, gain)
+		}
+	}
+	return res, nil
+}
+
+func pickInt(m map[string]any, keys ...string) (int, bool) {
+	if m == nil {
+		return 0, false
+	}
+	for _, k := range keys {
+		v, ok := m[k]
+		if !ok || v == nil {
+			continue
+		}
+		if n, ok := anyToInt(v); ok {
+			return n, true
+		}
+	}
+	return 0, false
+}

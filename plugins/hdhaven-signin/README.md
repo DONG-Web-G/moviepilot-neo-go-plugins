@@ -1,0 +1,127 @@
+# 栖影自动签到（HDHavenSignIn）
+
+MoviePilot Neo binary 插件，版本 `1.0.0`。
+
+栖影 HDHaven（<https://hdhaven.com>）每日自动签到插件：使用浏览器会话 Cookie 鉴权，支持普通签到 / 赌狗签到、失败自动重试、结果通知、账号信息与签到记录展示。
+
+## 功能
+
+- **每日定时签到**：按 5 段 Cron（默认 `30 8 * * *`，每天 08:30）自动执行
+- **两种签到模式**：
+  - `normal` 普通签到：稳定获得积分
+  - `gambler` 赌狗签到：有几率暴击多倍积分，也有几率扣积分（`POST /api/account/checkin/gamble`）
+- **会话 Cookie 鉴权**：浏览器登录栖影后复制请求头 Cookie（含 `hdh_session=...`）到插件配置；不使用账号密码，不尝试自动登录/过人机验证
+- **失败自动重试**：签到失败（非会话失效/环境校验类）按「重试次数 + 重试间隔」进入重试队列，由 `*/10 * * * *` 检查任务到点重试；每日首次失败重新获得重试次数
+- **防重复签到**：当日已有成功/已签到记录时跳过，不再请求签到接口；接口返回 409 或「已签到」文案也按已签到处理
+- **结果通知**：通过宿主 `notify:send` 推送签到成功/失败结果（分类「站点」）
+- **账号信息与签到记录**：hybrid iframe 配置页提供 KPI、账号卡片（昵称、等级/VIP、积分、保号期限、上次签到）、签到记录表与运行记录表
+- **复用宿主代理**：经宿主 `net/fetch` 代发请求（`use_proxy` 默认开启）；宿主直连栖影可能被 Cloudflare 拦截，走宿主全局代理可正常访问
+- **类浏览器请求头**：自动附加 `sec-ch-ua` / `sec-fetch-*` / `Referer` / `Origin` 等站点校验所需请求头，避免 `BROWSER_REQUIRED`
+
+## 配置项
+
+| 键 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `false` | 启用定时签到（总开关，同时控制 cron 与侧栏入口） |
+| `notify` | boolean | `true` | 签到成功/失败时发送宿主通知 |
+| `use_proxy` | boolean | `true` | 通过宿主全局代理访问栖影（Cloudflare 场景建议开启） |
+| `onlyonce` | boolean | `false` | 保存后立即签到一次（一次性，自动复位） |
+| `server` | text | `https://hdhaven.com` | 站点地址（仅 http/https，禁止查询参数/锚点） |
+| `cookie` | password | 空 | 会话 Cookie，浏览器登录后从请求头复制（含 `hdh_session=...`） |
+| `mode` | select | `normal` | `normal` 普通签到 / `gambler` 赌狗签到 |
+| `cron` | text | `30 8 * * *` | 每日签到 Cron（5 段）；留空关闭定时签到 |
+| `retry_count` | number | `1` | 失败重试次数（0~5，0 = 不重试） |
+| `retry_interval_hours` | number | `2` | 失败后重试间隔小时数（1~24） |
+| `history_days` | number | `30` | 签到记录保留天数（1~365） |
+
+> 旧配置中残留的未声明键在解析时被忽略；非法值在启动时回退默认值并记录告警，在保存配置时直接拒绝并提示原因。
+
+## 动作接口
+
+| 动作 | 方法 | 说明 |
+| --- | --- | --- |
+| `/state` | GET | 面板状态（KPI、账号、今日状态、重试队列、配置字段、签到记录、运行记录） |
+| `/config` | GET / POST | 读取 / 保存配置（POST 仅覆盖提交的字段） |
+| `/run` | POST | 立即签到（手动） |
+| `/recheck` | POST | 检查失败重试队列（到点则重试） |
+| `/refresh` | POST | 仅刷新账号信息（GET `/api/auth/me`），不签到 |
+| `/clear` | POST | 清空签到记录、运行记录与重试队列 |
+| `/ping` | GET | 探活 |
+
+## 定时任务
+
+| Job ID | 默认 Cron | 动作 | 说明 |
+| --- | --- | --- | --- |
+| `HDHavenSignInJob` | `30 8 * * *`（跟随配置 `cron`） | `/run` | 每日签到 |
+| `HDHavenSignInRetryJob` | `*/10 * * * *` | `/recheck` | 失败重试队列检查 |
+
+插件禁用时返回空 cron 切片显式清空动态任务；`cron` 留空时仅保留重试检查任务。
+
+## 权限
+
+`kv:read`、`kv:write`、`config:read`、`config:write`、`notify:send`、`metadata:read`、`ui:esm`
+
+- `metadata:read`：宿主 `/host/v1/net/fetch` 与 `/host/v1/metadata/*` 的统一权限门禁（宿主实现如此）。
+- `notify:send`：签到结果通知（`/host/v1/notify/send`）。
+- `ui:esm`：hybrid iframe 自定义配置页。
+
+## 栖影接口
+
+站点为 Next.js 前端 + JSON REST API，本插件调用：
+
+| 接口 | 方法 | 用途 |
+| --- | --- | --- |
+| `/api/auth/me` | GET | 账号信息（昵称、积分、等级、VIP、保号期限、今日签到状态） |
+| `/api/account/checkin` | POST | 普通签到 |
+| `/api/account/checkin/gamble` | POST | 赌狗签到 |
+
+错误分类与处理：
+
+| 响应 | 提示 | 是否重试 |
+| --- | --- | --- |
+| `401` | 会话失效，重新复制 Cookie | 否 |
+| `403 BROWSER_REQUIRED` | 网页接口限制程序访问（提示查看站点 OPENAPI 授权） | 否 |
+| `403 SESSION_VERIFY_REQUIRED` | 出口环境变化，需浏览器访问 `/verify-session` 后更新 Cookie | 否 |
+| `403` + Cloudflare HTML | 被 Cloudflare 拦截，检查宿主代理 / `use_proxy` | 是（瞬时） |
+| `429` | 请求过于频繁 | 是（瞬时） |
+| `409` / 已签到文案 | 今日已签到（视作成功） | — |
+| `5xx` / 网络错误 | 服务异常/网络错误 | 是（瞬时） |
+
+## 如何获取会话 Cookie
+
+1. 浏览器登录栖影 <https://hdhaven.com>。
+2. 打开开发者工具 → Network（网络）→ 任意 `hdhaven.com` 请求 → 请求头 → 复制 `Cookie` 整行（至少包含 `hdh_session=...`）。
+3. 打开 Neo 插件「栖影自动签到」→ 配置 → 粘贴到「会话 Cookie」→ 保存。
+4. 点击「刷新账号」验证 Cookie 可用（能显示昵称与积分）；再点击「立即签到」或等待定时任务。
+
+## 目录
+
+```text
+plugins/hdhaven-signin/
+├── manifest.yaml
+├── main.go
+├── config.go        配置结构、解析与校验
+├── client.go        栖影 API 客户端（宿主 net/fetch 代发）
+├── plugin.go        插件生命周期、签到/重试/通知/持久化、HTTP 代理
+├── schema.go        iframe 字段与面板状态（KPI/账号/记录）
+├── plugin_test.go   单元测试（假宿主）
+├── ui/index.html    hybrid 配置页
+├── hdhavensignin    Linux amd64 二进制
+└── hdhaven-signin-linux-amd64.tar.gz
+```
+
+## 构建与测试
+
+```bash
+cd plugins/hdhaven-signin
+go vet -mod=mod ./...
+go test -mod=mod -count=1 ./...
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=mod -trimpath -ldflags "-s -w" -o hdhavensignin .
+tar -czf hdhaven-signin-linux-amd64.tar.gz manifest.yaml hdhavensignin ui/index.html
+```
+
+## 说明
+
+- 栖影网页接口有 Cloudflare 校验与风控（429 限流），默认通过宿主全局代理访问；若宿主未配置 `PROXY_HOST`，`use_proxy` 会自动回退直连。
+- 登录完全依赖配置里的会话 Cookie：Cookie 失效（401）时插件只提示重新复制，不会走账号密码登录流程。
+- 插件数据（签到记录、运行记录、账号缓存、重试队列）保存在插件 KV 命名空间 `HDHavenSignIn`，重装不丢失。

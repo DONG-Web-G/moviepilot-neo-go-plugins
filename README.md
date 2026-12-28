@@ -12,7 +12,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 `registry.json` 中每个插件都包含 `id`、`version`、`permissions`、平台安装包 URL、文件大小和 `sha256`；Neo 安装时会按索引校验安装包完整性。
 
-## 当前插件（v2026-12-27）
+## 当前插件（v2026-12-28）
 
 | 插件 | ID | 版本 | 说明 | 安装包 |
 | --- | --- | --- | --- | --- |
@@ -21,6 +21,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | MeoW消息通知 | `MeowMsg` | `1.0.25` | MeoW 推送、富文本卡片、事件通知 | `plugins/meowmsg/meowmsg-linux-amd64.tar.gz` |
 | IYUU自动辅种 | `IYUUAutoSeed` | `1.0.30` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
 | 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.20` | 订阅全生命周期自动化管理 | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
+| 栖影自动签到 | `HDHavenSignIn` | `1.0.0` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
 
 > 旧版 `subscribe-assistant-enhanced`（0.1.0）已废弃并从仓库与索引中移除；请使用 `SubscribeAssistantEnhanced`。
 
@@ -106,6 +107,24 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 - 命令 `/subscribe_toggle`，事件与 hooks 接入宿主生命周期
 - 自定义 iframe 配置页（`ui.mode: hybrid`）
 
+### 栖影自动签到（HDHavenSignIn）
+
+- 版本：`1.0.0`
+- 类型：Neo binary 插件（hybrid iframe 配置页）
+- 站点：栖影 HDHaven（`https://hdhaven.com`）
+- 作者：`DONG-Web-G`
+
+功能：
+
+- 每日定时自动签到（5 段 Cron，默认 `30 8 * * *`）
+- 两种签到模式：`normal` 普通签到 / `gambler` 赌狗签到（`/api/account/checkin/gamble`）
+- 会话 Cookie 鉴权（`hdh_session`）：浏览器登录后复制请求头 Cookie 粘贴到配置
+- 失败自动重试：按「重试次数 + 重试间隔」进入重试队列，`*/10 * * * *` 检查任务到点重试；会话失效/环境校验类错误不盲目重试
+- 防重复签到：当日已有成功/已签到记录时跳过；接口 409 或「已签到」文案按已签到处理
+- 结果通知（宿主 `notify:send`，分类「站点」）、账号信息（昵称/等级/积分/保号期限）与签到记录/运行记录展示
+- 经宿主 `net/fetch` 代发请求并附加类浏览器请求头（`sec-ch-ua` / `sec-fetch-*`），支持复用宿主全局代理通过 Cloudflare 校验
+- 自定义 iframe 配置页，「配置」与「运行记录」拆分为独立页签
+
 ## 构建
 
 各插件均可独立构建，需要 Go 1.27 或更高版本（`go.mod` 分别要求 1.19 / 1.27）：
@@ -142,7 +161,8 @@ go test -mod=mod -count=1 ./...
 │   ├── torrent-transfer/               TorrentTransfer 1.0.29
 │   ├── meowmsg/                        MeowMsg 1.0.25
 │   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.30
-│   └── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.20
+│   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.20
+│   └── hdhaven-signin/                 HDHavenSignIn 1.0.0
 ├── main.go / manifest.yaml             早期 MeowNotify 1.0.0 示例（非当前发布插件）
 └── vendor/                             Plugin SDK 依赖
 ```
@@ -155,6 +175,14 @@ go test -mod=mod -count=1 ./...
 - 提交信息建议使用 `fix:` / `feat:` / `chore:` 前缀，并注明涉及插件与版本
 
 ## 版本更新记录
+
+### 2026-12-28（新增 HDHavenSignIn 1.0.0）
+
+- 新增 `HDHavenSignIn` 栖影自动签到插件：Cookie 鉴权（`hdh_session`）、普通/赌狗签到、失败重试队列、结果通知、账号信息与签到/运行记录展示
+- 定时任务：`HDHavenSignInJob`（跟随配置 cron，默认 `30 8 * * *`）与 `HDHavenSignInRetryJob`（`*/10 * * * *` 重试检查）
+- 经宿主 `net/fetch` 代发并附加 `sec-ch-ua` / `sec-fetch-*` 等请求头，支持 `use_proxy` 复用宿主全局代理通过 Cloudflare
+- 新增 hybrid iframe 配置页（配置 + 运行记录页签、账号卡片、KPI、签到/运行记录表），适配宿主亮/暗主题令牌
+- `registry.json` 新增条目并同步包大小与 SHA256
 
 ### 2026-12-27（夜间：日志补齐 + 权限声明核对）
 

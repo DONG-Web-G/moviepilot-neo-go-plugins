@@ -1,0 +1,811 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>栖影自动签到</title>
+<style>
+:root{
+  color-scheme:dark;
+  --bg:var(--bg-surface,#181a20);
+  --panel:var(--bg-elevated,#20232b);
+  --field:var(--field-bg,#111318);
+  --line:var(--border-hairline,rgba(255,255,255,.085));
+  --line-soft:var(--border-subtle,rgba(255,255,255,.06));
+  --line-strong:var(--border-strong,rgba(255,255,255,.16));
+  --text:var(--fg-primary,#f4f4f6);
+  --text2:var(--fg-secondary,#c3c7d1);
+  --muted:var(--fg-muted,#9aa0ab);
+  --accent:var(--accent-primary,#6c5ae0);
+  --hdh-accent-hover:var(--accent-hover,var(--accent-primary,#6c5ae0));
+  --hdh-accent-text:var(--accent-text,var(--accent-primary,#6c5ae0));
+  --hdh-accent-fg:var(--accent-fg,#ffffff);
+  --hdh-accent-soft:var(--accent-soft,rgba(108,90,224,.14));
+  --ok:var(--status-ok,#34d399);
+  --err:var(--status-err,#f87171);
+  --warn:var(--status-warn,#f5b74f);
+  --off:var(--mp-switch-off-bg,#333640);
+  --hover:var(--tile-hover-bg,#232730);
+  --shadow-pop:var(--menu-shadow,0 16px 40px rgba(0,0,0,.45));
+  --shadow-card:var(--card-shadow,none);
+  --hdh-radius:8px;
+  --font:var(--font-sans,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif);
+}
+@media (prefers-color-scheme:light){
+  html:not([data-theme]){
+    color-scheme:light;
+    --bg:#ffffff;--panel:#ffffff;--field:#f6f7fb;--line:rgba(15,23,42,.12);--line-soft:rgba(15,23,42,.07);
+    --line-strong:rgba(15,23,42,.2);--text:#16181f;--text2:#3d4352;--muted:#5e6679;
+    --accent:#6450c8;--hdh-accent-hover:#5844b8;--hdh-accent-text:#5b47c2;--hdh-accent-soft:rgba(100,80,200,.11);
+    --ok:#16a34a;--err:#dc2626;--warn:#d97706;--off:#c9cedb;--hover:rgba(15,23,42,.06);
+    --shadow-pop:0 14px 34px rgba(15,23,42,.16);
+  }
+}
+html[data-theme="light"]{
+  color-scheme:light;
+  --bg:var(--bg-surface,#ffffff);--panel:var(--bg-elevated,#ffffff);--field:var(--field-bg,#f6f7fb);
+  --line:var(--border-hairline,rgba(15,23,42,.12));--line-soft:var(--border-subtle,rgba(15,23,42,.07));
+  --line-strong:var(--border-strong,rgba(15,23,42,.2));--text:var(--fg-primary,#16181f);
+  --text2:var(--fg-secondary,#3d4352);--muted:var(--fg-muted,#5e6679);
+  --accent:var(--accent-primary,#6450c8);--hdh-accent-hover:var(--accent-hover,#5844b8);
+  --hdh-accent-text:var(--accent-text,#5b47c2);--hdh-accent-soft:var(--accent-soft,rgba(100,80,200,.11));
+  --ok:var(--status-ok,#16a34a);--err:var(--status-err,#dc2626);--warn:var(--status-warn,#d97706);
+  --off:var(--mp-switch-off-bg,#c9cedb);--hover:var(--tile-hover-bg,rgba(15,23,42,.06));
+  --shadow-pop:var(--menu-shadow,0 14px 34px rgba(15,23,42,.16));
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+html{background:var(--bg)}
+body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13px;line-height:1.5;padding:0;-webkit-font-smoothing:antialiased;transition:background-color .15s,color .15s}
+::selection{background:var(--hdh-accent-soft);color:var(--text)}
+*{scrollbar-color:var(--line-strong) transparent}*::-webkit-scrollbar{width:8px;height:8px}*::-webkit-scrollbar-thumb{background:var(--line-strong);border-radius:4px}*::-webkit-scrollbar-track{background:transparent}
+.wrap{width:100%;min-height:100%;background:var(--bg);display:flex;flex-direction:column;box-shadow:var(--shadow-card)}
+.head{display:flex;align-items:flex-start;gap:12px;padding:18px 22px 16px;border-bottom:1px solid var(--line-soft)}
+.head-icon{width:24px;height:24px;flex:none;margin-top:2px;color:var(--accent)}
+.head-main{flex:1;min-width:0}
+.head-title{font-size:19px;font-weight:650;line-height:1.25;color:var(--text);letter-spacing:.2px}
+.head-sub{font-size:11.5px;color:var(--muted);margin-top:3px}
+.close{width:30px;height:30px;border:0;background:transparent;color:var(--muted);cursor:pointer;border-radius:6px;font-size:18px;line-height:1;display:flex;align-items:center;justify-content:center;flex:none}
+.close:hover{color:var(--text);background:var(--hover)}
+.body{padding:14px 22px 0}
+[hidden]{display:none!important}
+.tabs{display:flex;gap:8px;padding:10px 22px 0;border-bottom:1px solid var(--line-soft)}
+.tab{border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;background:transparent;color:var(--text2);padding:7px 14px;font-family:inherit;font-size:13px;cursor:pointer}
+.tab:hover{color:var(--text);background:var(--hover)}
+.tab.active{color:var(--hdh-accent-text);background:var(--panel);border-color:var(--line);font-weight:600}
+.tab-count{display:inline-block;min-width:18px;padding:0 5px;margin-left:4px;border-radius:999px;background:var(--hdh-accent-soft);color:var(--hdh-accent-text);font-size:11px;line-height:18px;text-align:center}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 0 14px}
+.kpi{border:1px solid var(--line);border-radius:var(--hdh-radius);background:var(--panel);padding:10px 12px;min-width:0}
+.kpi-lbl{font-size:11px;line-height:1.35;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kpi-val{font-size:15px;font-weight:600;color:var(--text);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sec{margin-top:16px}
+.sec-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}
+.sec-title{font-size:13px;font-weight:600;color:var(--text2)}
+.sec-count{font-size:11.5px;color:var(--muted)}
+.hist-wrap{border:1px solid var(--line);border-radius:var(--hdh-radius);background:var(--panel);overflow:auto;max-height:320px}
+.hist-table{width:100%;border-collapse:collapse;font-size:12px}
+.hist-table th{position:sticky;top:0;z-index:1;background:var(--panel);text-align:left;font-weight:600;color:var(--muted);padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+.hist-table td{padding:8px 10px;border-bottom:1px solid var(--line-soft);color:var(--text);vertical-align:top;word-break:break-word}
+.hist-table tr:last-child td{border-bottom:0}
+.hist-empty{padding:18px;text-align:center;color:var(--muted);font-size:12px}
+.account{border:1px solid var(--line);border-radius:var(--hdh-radius);background:var(--panel);padding:12px 14px;display:flex;align-items:center;gap:12px;min-width:0}
+.avatar{width:40px;height:40px;border-radius:50%;flex:none;background:var(--field);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;overflow:hidden;color:var(--muted);font-size:16px;font-weight:700}
+.avatar img{width:100%;height:100%;object-fit:cover;display:block}
+.acc-main{flex:1;min-width:0}
+.acc-name{font-size:14px;font-weight:600;color:var(--text);display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.acc-sub{font-size:11.5px;color:var(--muted);margin-top:2px;word-break:break-word}
+.badge{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:10.5px;font-weight:600;border:1px solid var(--line);color:var(--text2);background:var(--field)}
+.badge.ok{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 40%,transparent);background:color-mix(in srgb,var(--ok) 12%,transparent)}
+.badge.warn{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 40%,transparent);background:color-mix(in srgb,var(--warn) 12%,transparent)}
+.badge.err{color:var(--err);border-color:color-mix(in srgb,var(--err) 40%,transparent);background:color-mix(in srgb,var(--err) 12%,transparent)}
+.acc-side{flex:none;text-align:right}
+.acc-points{font-size:18px;font-weight:700;color:var(--text);line-height:1.2}
+.acc-points-lbl{font-size:10.5px;color:var(--muted)}
+.toggles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 18px;align-items:center;margin:0 0 12px}
+.grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:12px 14px;align-items:stretch;margin:0 0 12px}
+.f{min-width:0;grid-column:span 12;display:flex;min-height:0}
+.f>.field{flex:1 1 auto;width:100%;height:100%;min-height:100%}
+.f.c4{grid-column:span 4}.f.c6{grid-column:span 6}.f.c12{grid-column:span 12}
+.sw{display:inline-flex;align-items:center;gap:10px;cursor:pointer;user-select:none;min-height:32px;min-width:0}
+.sw input{position:absolute;opacity:0;width:0;height:0}
+.track{width:34px;height:20px;border-radius:999px;background:var(--off);position:relative;flex:none;transition:background-color .15s}
+.thumb{position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .15s;box-shadow:0 1px 3px rgba(0,0,0,.3)}
+.sw input:checked+.track{background:var(--accent)}
+.sw input:checked+.track .thumb{transform:translateX(14px)}
+.sw input:focus-visible+.track{outline:2px solid var(--accent);outline-offset:2px}
+.sw-lbl{font-size:12.5px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.field{position:relative;border:1px solid var(--line);border-radius:var(--hdh-radius);background:var(--field);padding:6px 12px 8px;min-width:0;transition:border-color .15s,background-color .15s;display:flex;flex-direction:column}
+.field:hover{border-color:var(--line-strong)}
+.field:focus-within{border-color:var(--accent)}
+.f-label{display:block;font-size:11px;line-height:1.35;color:var(--muted);margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.field>input,.field>select{width:100%;border:0;outline:0;background:transparent;color:var(--text);font-family:inherit;font-size:13px;padding:0;height:26px;min-width:0}
+.field>input[type=password]{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.field select{cursor:pointer}
+.field select option{background:var(--panel);color:var(--text)}
+.field input::placeholder{color:var(--muted);opacity:.72}
+.field input{caret-color:var(--accent)}
+.pw-row{display:flex;align-items:center;gap:6px;min-width:0}
+.pw-row>input{flex:1;min-width:0;border:0;outline:0;background:transparent;color:var(--text);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;padding:0;height:26px}
+.pw-toggle{border:0;background:transparent;color:var(--hdh-accent-text);font-size:11.5px;padding:3px 6px;border-radius:6px;cursor:pointer;font-family:inherit;flex:none}
+.pw-toggle:hover{background:var(--hover)}
+.pw-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.f-hint{font-size:10.5px;line-height:1.4;color:var(--muted);margin-top:3px;word-break:break-word}
+.foot{display:flex;justify-content:flex-end;align-items:center;gap:16px;padding:14px 22px 16px;margin-top:16px;border-top:1px solid var(--line-soft)}
+.foot-left{display:flex;align-items:center;gap:8px;margin-right:auto}
+.btn{border:0;border-radius:999px;padding:9px 20px;font-family:inherit;font-size:13px;cursor:pointer;transition:.15s}
+.btn.ghost{background:transparent;color:var(--text2)}
+.btn.ghost:hover{background:var(--hover)}
+.btn.ghost.accent{color:var(--hdh-accent-text)}
+.btn.ghost.accent:hover{background:var(--hdh-accent-soft)}
+.btn.primary{background:var(--accent);color:var(--hdh-accent-fg);font-weight:600;min-width:70px;box-shadow:0 1px 2px color-mix(in srgb,var(--accent) 30%,transparent)}
+.btn.primary:hover{background:var(--hdh-accent-hover);filter:none}
+.btn:focus-visible,.close:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.btn:disabled{opacity:.55;cursor:not-allowed}
+.toast{position:fixed;right:16px;bottom:16px;padding:9px 14px;border-radius:8px;background:var(--panel);border:1px solid var(--accent);color:var(--text);font-size:12px;display:none;z-index:99;max-width:70vw;box-shadow:var(--shadow-pop)}
+@media(max-width:860px){
+  .head{padding:14px 14px 12px}
+  .body{padding:12px 14px 0}
+  .foot{padding:12px 14px 14px}
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .toggles{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .f{grid-column:span 2!important}
+  .f.c4{grid-column:span 1!important}
+}
+@media(max-width:520px){
+  .kpis{grid-template-columns:1fr}
+  .toggles{grid-template-columns:1fr}
+  .grid{grid-template-columns:1fr}
+  .f,.f.c4,.f.c6,.f.c12{grid-column:span 1!important}
+  .foot{position:sticky;bottom:0;background:var(--bg)}
+  .account{flex-wrap:wrap}
+  .acc-side{text-align:left}
+}
+</style>
+</head>
+<body>
+<div class="wrap" id="wrap">
+  <div class="head">
+    <svg class="head-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="m9 16 2 2 4-4"/></svg>
+    <div class="head-main">
+      <div class="head-title" id="head-title">栖影自动签到</div>
+      <div class="head-sub" id="head-sub">栖影 HDHaven 每日自动签到</div>
+    </div>
+    <button class="close" id="btn-close" type="button" aria-label="关闭">×</button>
+  </div>
+  <div class="tabs" role="tablist" aria-label="页面">
+    <button class="tab active" id="tab-config" type="button" role="tab" aria-selected="true">配置</button>
+    <button class="tab" id="tab-history" type="button" role="tab" aria-selected="false">运行记录 <span class="tab-count" id="hist-tab-count"></span></button>
+  </div>
+  <div class="body" id="page-config" role="tabpanel" aria-labelledby="tab-config">
+    <div id="kpis" class="kpis"></div>
+    <div id="form"></div>
+  </div>
+  <div class="body" id="page-history" role="tabpanel" aria-labelledby="tab-history" hidden>
+    <div id="account"></div>
+    <div class="sec">
+      <div class="sec-head">
+        <span class="sec-title">签到记录</span>
+        <span class="sec-count" id="hist-count"></span>
+      </div>
+      <div class="hist-wrap" id="history"></div>
+    </div>
+    <div class="sec">
+      <div class="sec-head">
+        <span class="sec-title">运行记录</span>
+        <span class="sec-count" id="runs-count"></span>
+      </div>
+      <div class="hist-wrap" id="runs"></div>
+    </div>
+  </div>
+  <div class="foot">
+    <div class="foot-left" id="foot-config">
+      <button id="btn-run" class="btn ghost accent" type="button">立即签到</button>
+      <button id="btn-refresh" class="btn ghost" type="button">刷新账号</button>
+    </div>
+    <div class="foot-left" id="foot-history" hidden>
+      <button id="btn-clear" class="btn ghost" type="button">清空记录</button>
+    </div>
+    <button id="btn-cancel" class="btn ghost" type="button">取消</button>
+    <button id="btn-save" class="btn primary" type="button">保存</button>
+  </div>
+</div>
+<div id="toast" class="toast"></div>
+<script>
+(function () {
+  'use strict';
+  var pending = new Map();
+  var seq = 1;
+  var state = null;
+  var fields = [];
+  var activeTab = 'config';
+
+  function setActiveTab(tab) {
+    activeTab = tab === 'history' ? 'history' : 'config';
+    var cfg = document.getElementById('page-config');
+    var his = document.getElementById('page-history');
+    var tabCfg = document.getElementById('tab-config');
+    var tabHis = document.getElementById('tab-history');
+    if (cfg) cfg.hidden = activeTab !== 'config';
+    if (his) his.hidden = activeTab !== 'history';
+    if (tabCfg) { tabCfg.classList.toggle('active', activeTab === 'config'); tabCfg.setAttribute('aria-selected', activeTab === 'config' ? 'true' : 'false'); }
+    if (tabHis) { tabHis.classList.toggle('active', activeTab === 'history'); tabHis.setAttribute('aria-selected', activeTab === 'history' ? 'true' : 'false'); }
+    syncFooter();
+    try { if (window.history && window.history.replaceState) window.history.replaceState(null, '', '#' + activeTab); } catch (e) {}
+    setTimeout(notifyResize, 20);
+  }
+
+  function callBridge(method, payload, timeoutMs) {
+    var limit = typeof timeoutMs === 'number' ? timeoutMs : 60000;
+    return new Promise(function (resolve, reject) {
+      var id = 'req-' + (seq++);
+      var timer = setTimeout(function () { pending.delete(id); reject(new Error('Bridge timeout')); }, limit);
+      pending.set(id, { resolve: resolve, reject: reject, timer: timer });
+      window.parent.postMessage({ channel: 'mp-plugin-bridge', version: 1, type: 'request', id: id, method: method, payload: payload || {} }, '*');
+    });
+  }
+
+  window.addEventListener('message', function (e) {
+    if (e.source !== window.parent) return;
+    var d = e.data;
+    if (!d || d.channel !== 'mp-plugin-bridge') return;
+    if (d.type === 'theme') { applyTheme(d); return; }
+    if (d.type === 'response' && d.id && pending.has(d.id)) {
+      var p = pending.get(d.id);
+      clearTimeout(p.timer);
+      pending.delete(d.id);
+      if (d.ok) p.resolve(d.data); else p.reject(new Error(d.error || 'Request failed'));
+    }
+  });
+
+  var themeApplied = false;
+  function systemTheme() {
+    return (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
+  }
+  function applyTheme(d) {
+    if (!d) return;
+    var root = document.documentElement;
+    if (d.theme) {
+      var raw = String(d.theme).toLowerCase();
+      var t = raw === 'light' ? 'light' : raw === 'dark' ? 'dark' : systemTheme();
+      root.setAttribute('data-theme', t);
+      root.style.colorScheme = t;
+      root.setAttribute('data-host-theme', '1');
+      themeApplied = true;
+    }
+    if (d.tokens && typeof d.tokens === 'object') {
+      Object.keys(d.tokens).forEach(function (k) {
+        if (k.indexOf('--') === 0) { try { root.style.setProperty(k, String(d.tokens[k])); } catch (err) {} }
+      });
+      themeApplied = true;
+    }
+  }
+
+  var lastSentHeight = 0, lastSentAt = 0;
+  function notifyResize() {
+    var w = document.getElementById('wrap');
+    if (!w) return;
+    var h = Math.ceil(w.getBoundingClientRect().bottom + 2);
+    if (h < 360) h = 360;
+    if (h > 4096) h = 4096;
+    var applied = Math.round(window.innerHeight || 0);
+    var now = Date.now();
+    if (Math.abs(h - applied) < 2) return;
+    if (h === lastSentHeight && now - lastSentAt < 2000) return;
+    lastSentHeight = h;
+    lastSentAt = now;
+    window.parent.postMessage({ channel: 'mp-plugin-bridge', version: 1, type: 'resize', height: h }, '*');
+  }
+
+  function showToast(msg, isErr) {
+    var t = document.getElementById('toast');
+    t.textContent = msg;
+    t.style.borderColor = isErr ? 'var(--err)' : 'var(--accent)';
+    t.style.display = 'block';
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(function () { t.style.display = 'none'; }, 3200);
+  }
+
+  function api(path, method, body, timeoutMs) {
+    var payload = { path: path, method: method || 'GET', headers: {} };
+    if (body !== undefined && body !== null) {
+      payload.headers['Content-Type'] = 'application/json';
+      payload.body = JSON.stringify(body);
+    }
+    return callBridge('fetch', payload, timeoutMs || 60000).then(function (res) {
+      var data = {};
+      try { data = JSON.parse((res && res.body) || '{}'); } catch (e) { data = { raw: res && res.body }; }
+      if (!res || !res.ok || data.success === false) {
+        throw new Error((data && data.message) || ('HTTP ' + (res ? res.status : '?')));
+      }
+      return data;
+    });
+  }
+
+  function toBool(v) {
+    if (typeof v === 'boolean') return v;
+    if (typeof v === 'number') return v !== 0;
+    return ['true', '1', 'yes', 'on'].indexOf(String(v || '').trim().toLowerCase()) >= 0;
+  }
+
+  function cfgVal(f) {
+    if (state && state.config && state.config[f.key] !== undefined) return state.config[f.key];
+    return f.default !== undefined ? f.default : '';
+  }
+
+  function buildField(f) {
+    if (f.type === 'boolean') {
+      var sw = document.createElement('label');
+      sw.className = 'sw';
+      var cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.id = 'f_' + f.key;
+      cb.checked = toBool(cfgVal(f));
+      var track = document.createElement('span');
+      track.className = 'track';
+      var thumb = document.createElement('span');
+      thumb.className = 'thumb';
+      track.appendChild(thumb);
+      var lbl = document.createElement('span');
+      lbl.className = 'sw-lbl';
+      lbl.textContent = f.label || f.key;
+      sw.appendChild(cb);
+      sw.appendChild(track);
+      sw.appendChild(lbl);
+      if (f.hint) sw.title = f.hint;
+      return sw;
+    }
+    var box = document.createElement('div');
+    box.className = 'field';
+    var label = document.createElement('label');
+    label.className = 'f-label';
+    label.textContent = f.label || f.key;
+    label.setAttribute('for', 'f_' + f.key);
+    box.appendChild(label);
+
+    if (f.type === 'select') {
+      var sel = document.createElement('select');
+      sel.id = 'f_' + f.key;
+      (f.options || []).forEach(function (o) {
+        var opt = document.createElement('option');
+        opt.value = String(o.value);
+        opt.textContent = String(o.label);
+        sel.appendChild(opt);
+      });
+      sel.value = String(cfgVal(f) || '');
+      box.appendChild(sel);
+    } else if (f.type === 'password') {
+      var row = document.createElement('div');
+      row.className = 'pw-row';
+      var pw = document.createElement('input');
+      pw.type = 'password';
+      pw.id = 'f_' + f.key;
+      pw.value = String(cfgVal(f) || '');
+      pw.autocomplete = 'new-password';
+      pw.spellcheck = false;
+      if (f.placeholder) pw.placeholder = f.placeholder;
+      var toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'pw-toggle';
+      toggle.textContent = '显示';
+      toggle.setAttribute('aria-label', '显示或隐藏 Cookie');
+      toggle.addEventListener('click', function () {
+        var show = pw.type === 'password';
+        pw.type = show ? 'text' : 'password';
+        toggle.textContent = show ? '隐藏' : '显示';
+      });
+      row.appendChild(pw);
+      row.appendChild(toggle);
+      box.appendChild(row);
+    } else if (f.type === 'number') {
+      var num = document.createElement('input');
+      num.type = 'number';
+      num.id = 'f_' + f.key;
+      num.value = String(cfgVal(f) === undefined || cfgVal(f) === null ? '' : cfgVal(f));
+      num.spellcheck = false;
+      if (f.placeholder) num.placeholder = f.placeholder;
+      box.appendChild(num);
+    } else {
+      var el = document.createElement('input');
+      el.type = 'text';
+      el.id = 'f_' + f.key;
+      el.value = String(cfgVal(f) || '');
+      el.spellcheck = false;
+      el.autocomplete = 'off';
+      if (f.placeholder) el.placeholder = f.placeholder;
+      box.appendChild(el);
+    }
+    if (f.hint) {
+      var hint = document.createElement('div');
+      hint.className = 'f-hint';
+      hint.textContent = f.hint;
+      box.appendChild(hint);
+    }
+    return box;
+  }
+
+  function fieldMap() {
+    var m = {};
+    fields.forEach(function (f) { m[f.key] = f; });
+    return m;
+  }
+
+  var LAYOUT = [
+    { cls: 'toggles', keys: ['enabled', 'notify', 'use_proxy', 'onlyonce'], bool: true },
+    { cls: 'grid', keys: ['server'], cols: ['c12'] },
+    { cls: 'grid', keys: ['cookie'], cols: ['c12'] },
+    { cls: 'grid', keys: ['mode', 'cron'], cols: ['c6', 'c6'] },
+    { cls: 'grid', keys: ['retry_count', 'retry_interval_hours', 'history_days'], cols: ['c4', 'c4', 'c4'] }
+  ];
+
+  function renderForm() {
+    fields = (state && state.fields) || [];
+    var map = fieldMap();
+    var form = document.getElementById('form');
+    form.innerHTML = '';
+    var listed = {};
+    LAYOUT.forEach(function (row) {
+      var rowEl = document.createElement('div');
+      rowEl.className = row.cls;
+      row.keys.forEach(function (key, i) {
+        var f = map[key];
+        if (!f) return;
+        listed[key] = true;
+        var node = buildField(f);
+        if (!row.bool) {
+          var wrap = document.createElement('div');
+          wrap.className = 'f ' + (row.cols[i] || 'c12');
+          wrap.appendChild(node);
+          rowEl.appendChild(wrap);
+        } else {
+          rowEl.appendChild(node);
+        }
+      });
+      if (rowEl.childNodes.length) form.appendChild(rowEl);
+    });
+    var extra = fields.filter(function (f) { return !listed[f.key]; });
+    if (extra.length) {
+      var extraGrid = document.createElement('div');
+      extraGrid.className = 'grid';
+      extra.forEach(function (f) {
+        var wrap = document.createElement('div');
+        wrap.className = 'f c12';
+        wrap.appendChild(buildField(f));
+        extraGrid.appendChild(wrap);
+      });
+      form.appendChild(extraGrid);
+    }
+    setTimeout(notifyResize, 20);
+  }
+
+  function syncFooter() {
+    var cfgFoot = document.getElementById('foot-config');
+    var histFoot = document.getElementById('foot-history');
+    var cancel = document.getElementById('btn-cancel');
+    var save = document.getElementById('btn-save');
+    if (cfgFoot) cfgFoot.hidden = activeTab !== 'config';
+    if (histFoot) histFoot.hidden = activeTab !== 'history';
+    if (cancel) cancel.hidden = activeTab !== 'config';
+    if (save) save.hidden = activeTab !== 'config';
+  }
+
+  function renderKpis() {
+    var box = document.getElementById('kpis');
+    box.innerHTML = '';
+    var kpis = (state && state.kpis) || [];
+    if (!kpis.length) {
+      box.style.display = 'none';
+      return;
+    }
+    box.style.display = '';
+    kpis.forEach(function (k) {
+      var card = document.createElement('div');
+      card.className = 'kpi';
+      var lbl = document.createElement('div');
+      lbl.className = 'kpi-lbl';
+      lbl.textContent = k.label || '';
+      var val = document.createElement('div');
+      val.className = 'kpi-val';
+      val.textContent = (k.value === undefined || k.value === null || k.value === '') ? '—' : String(k.value);
+      val.title = val.textContent;
+      card.appendChild(lbl);
+      card.appendChild(val);
+      box.appendChild(card);
+    });
+  }
+
+  function renderAccount() {
+    var box = document.getElementById('account');
+    var acc = (state && state.account) || {};
+    var today = (state && state.today) || {};
+    var retry = (state && state.retry) || {};
+    box.innerHTML = '';
+
+    var card = document.createElement('div');
+    card.className = 'account';
+    var avatar = document.createElement('div');
+    avatar.className = 'avatar';
+    if (acc.avatar) {
+      var img = document.createElement('img');
+      img.src = acc.avatar;
+      img.alt = '';
+      img.referrerPolicy = 'no-referrer';
+      img.addEventListener('error', function () { avatar.textContent = (acc.name || '?').slice(0, 1).toUpperCase(); });
+      avatar.appendChild(img);
+    } else {
+      avatar.textContent = acc.configured ? (acc.name || '?').slice(0, 1).toUpperCase() : '?';
+    }
+    card.appendChild(avatar);
+
+    var main = document.createElement('div');
+    main.className = 'acc-main';
+    var name = document.createElement('div');
+    name.className = 'acc-name';
+    var nameTxt = document.createElement('span');
+    nameTxt.textContent = acc.configured ? (acc.name || '未知用户') : '尚未获取账号信息';
+    name.appendChild(nameTxt);
+    if (acc.configured) {
+      var lv = document.createElement('span');
+      lv.className = 'badge' + (acc.is_vip ? ' ok' : '');
+      lv.textContent = acc.is_vip ? 'VIP' : (acc.level || '普通用户');
+      name.appendChild(lv);
+      var st = document.createElement('span');
+      if (today.signed) { st.className = 'badge ok'; st.textContent = '今日已签到'; }
+      else if (retry.pending) { st.className = 'badge warn'; st.textContent = '待重试 ' + (retry.attempts || 0) + '/' + (retry.max || 0); }
+      else { st.className = 'badge'; st.textContent = '今日未签到'; }
+      name.appendChild(st);
+    }
+    main.appendChild(name);
+
+    var sub = document.createElement('div');
+    sub.className = 'acc-sub';
+    var subParts = [];
+    if (acc.configured) {
+      if (acc.user_number) subParts.push('UID ' + acc.user_number);
+      if (acc.retention_deadline) subParts.push('保号期限 ' + acc.retention_deadline);
+      if (acc.last_checkin) subParts.push('上次签到 ' + acc.last_checkin);
+      if (today.message) subParts.push(today.message);
+      if (retry.pending && retry.next_retry_in) subParts.push('将于 ' + retry.next_retry_in + '后重试');
+      if (acc.updated_at) subParts.push('更新于 ' + acc.updated_at);
+    } else {
+      subParts.push('填写会话 Cookie 并点击「刷新账号」后可查看积分与保号期限');
+    }
+    sub.textContent = subParts.join(' · ');
+    main.appendChild(sub);
+    card.appendChild(main);
+
+    var side = document.createElement('div');
+    side.className = 'acc-side';
+    var pts = document.createElement('div');
+    pts.className = 'acc-points';
+    pts.textContent = acc.configured ? String(acc.points == null ? 0 : acc.points) : '—';
+    var ptsLbl = document.createElement('div');
+    ptsLbl.className = 'acc-points-lbl';
+    ptsLbl.textContent = '当前积分';
+    side.appendChild(pts);
+    side.appendChild(ptsLbl);
+    card.appendChild(side);
+
+    box.appendChild(card);
+  }
+
+  function renderTable(containerId, countId, cols, rows, emptyText, limit) {
+    var box = document.getElementById(containerId);
+    var countEl = document.getElementById(countId);
+    if (!box) return;
+    box.innerHTML = '';
+    if (countEl) countEl.textContent = rows.length ? ('共 ' + rows.length + ' 条') : '';
+    if (!cols.length || !rows.length) {
+      var empty = document.createElement('div');
+      empty.className = 'hist-empty';
+      empty.textContent = emptyText;
+      box.appendChild(empty);
+      return;
+    }
+    var table = document.createElement('table');
+    table.className = 'hist-table';
+    var thead = document.createElement('thead');
+    var htr = document.createElement('tr');
+    cols.forEach(function (c) {
+      var th = document.createElement('th');
+      th.textContent = c.label || c.key || '';
+      htr.appendChild(th);
+    });
+    thead.appendChild(htr);
+    table.appendChild(thead);
+    var tbody = document.createElement('tbody');
+    rows.slice(0, limit || 60).forEach(function (row) {
+      var tr = document.createElement('tr');
+      cols.forEach(function (c) {
+        var td = document.createElement('td');
+        var v = row ? row[c.key] : '';
+        td.textContent = (v === undefined || v === null || v === '') ? '—' : String(v);
+        tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    box.appendChild(table);
+    if (rows.length > (limit || 60)) {
+      var more = document.createElement('div');
+      more.className = 'hist-empty';
+      more.textContent = '仅显示最近 ' + (limit || 60) + ' 条，共 ' + rows.length + ' 条';
+      box.appendChild(more);
+    }
+  }
+
+  function renderHistory() {
+    var histCols = (state && state.history_columns) || [];
+    var histRows = (state && state.history) || [];
+    var runCols = (state && state.runs_columns) || [];
+    var runRows = (state && state.runs) || [];
+    renderTable('history', 'hist-count', histCols, histRows, '暂无签到记录', 60);
+    renderTable('runs', 'runs-count', runCols, runRows, '暂无运行记录', 40);
+    var tabCount = document.getElementById('hist-tab-count');
+    if (tabCount) tabCount.textContent = histRows.length ? String(histRows.length) : '';
+  }
+
+  function collectConfig() {
+    var out = {};
+    var bad = '';
+    fields.forEach(function (f) {
+      if (f.type === 'boolean') {
+        var cb = document.getElementById('f_' + f.key);
+        if (cb) out[f.key] = cb.checked;
+        return;
+      }
+      var el = document.getElementById('f_' + f.key);
+      if (!el) return;
+      if (f.type === 'number') {
+        var raw = String(el.value || '').trim();
+        if (raw === '' || !/^-?\d+$/.test(raw)) { bad = (f.label || f.key) + ' 请输入整数'; return; }
+        out[f.key] = parseInt(raw, 10);
+      } else {
+        out[f.key] = el.value;
+      }
+    });
+    if (bad) throw new Error(bad);
+    return out;
+  }
+
+  function load() {
+    return api('/state', 'GET').then(function (res) {
+      state = res.data || res;
+      if (state && state.title) document.getElementById('head-title').textContent = state.title;
+      var sub = (state && state.subtitle) ? String(state.subtitle) : '';
+      if (state && state.version) sub = (sub ? sub + ' · ' : '') + 'v' + state.version;
+      document.getElementById('head-sub').textContent = sub || '栖影 HDHaven 每日自动签到';
+      renderKpis();
+      renderForm();
+      renderAccount();
+      renderHistory();
+    }).catch(function (e) {
+      showToast('加载失败: ' + e.message, true);
+    });
+  }
+  syncFooter();
+
+  var tabCfg = document.getElementById('tab-config');
+  var tabHis = document.getElementById('tab-history');
+  if (tabCfg) tabCfg.addEventListener('click', function () { setActiveTab('config'); });
+  if (tabHis) tabHis.addEventListener('click', function () { setActiveTab('history'); });
+  if (location.hash === '#history') setActiveTab('history');
+
+  document.getElementById('btn-close').addEventListener('click', function () {
+    callBridge('navigate', { to: '/plugins' }, 3000).catch(function () {
+      try { window.history.back(); } catch (e) {}
+    });
+  });
+
+  document.getElementById('btn-cancel').addEventListener('click', function () {
+    load().then(function () { showToast('已还原为已保存配置'); });
+  });
+
+  document.getElementById('btn-run').addEventListener('click', function () {
+    var btn = this;
+    if (btn.disabled) return;
+    btn.disabled = true;
+    var oldText = btn.textContent;
+    btn.textContent = '签到中…';
+    api('/run', 'POST', {}, 90000).then(function (r) {
+      var msg = (r && (r.message || (r.data && r.data.message))) || '签到完成';
+      showToast(msg);
+      return load();
+    }).catch(function (e) {
+      showToast('签到失败: ' + e.message, true);
+      return load();
+    }).finally(function () {
+      btn.disabled = false;
+      btn.textContent = oldText || '立即签到';
+    });
+  });
+
+  document.getElementById('btn-refresh').addEventListener('click', function () {
+    var btn = this;
+    if (btn.disabled) return;
+    btn.disabled = true;
+    var oldText = btn.textContent;
+    btn.textContent = '刷新中…';
+    api('/refresh', 'POST', {}, 60000).then(function (r) {
+      var msg = (r && r.message) || '账号信息已刷新';
+      showToast(msg);
+      return load();
+    }).catch(function (e) {
+      showToast('刷新失败: ' + e.message, true);
+      return load();
+    }).finally(function () {
+      btn.disabled = false;
+      btn.textContent = oldText || '刷新账号';
+    });
+  });
+
+  document.getElementById('btn-clear').addEventListener('click', function () {
+    var btn = this;
+    if (btn.disabled) return;
+    if (!window.confirm('确定清空全部签到记录与运行记录？\n仅清空历史展示记录，不影响配置与账号缓存。')) return;
+    btn.disabled = true;
+    api('/clear', 'POST', {}, 60000).then(function () {
+      showToast('已清空记录');
+      return load();
+    }).catch(function (e) {
+      showToast('清空失败: ' + e.message, true);
+    }).finally(function () {
+      btn.disabled = false;
+    });
+  });
+
+  document.getElementById('btn-save').addEventListener('click', function () {
+    var btn = document.getElementById('btn-save');
+    var payload;
+    try {
+      payload = collectConfig();
+    } catch (e) {
+      showToast(e.message, true);
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = '保存中…';
+    api('/config', 'POST', payload, 60000).then(function () {
+      showToast('配置已保存');
+      return load();
+    }).catch(function (e) {
+      showToast('保存失败: ' + e.message, true);
+    }).finally(function () {
+      btn.disabled = false;
+      btn.textContent = '保存';
+    });
+  });
+
+  window.addEventListener('resize', function () { setTimeout(notifyResize, 60); });
+  window.addEventListener('pageshow', function () { setTimeout(notifyResize, 30); });
+  window.addEventListener('focus', function () { setTimeout(notifyResize, 30); });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) setTimeout(notifyResize, 30); });
+  setInterval(function () { if (!document.hidden) notifyResize(); }, 1000);
+  if (typeof ResizeObserver === 'function') {
+    try { new ResizeObserver(function () { notifyResize(); }).observe(document.getElementById('wrap')); } catch (e) {}
+  }
+
+  function handshake(n) {
+    try { window.parent.postMessage({ channel: 'mp-plugin-bridge', version: 1, type: 'ready' }, '*'); } catch (e) {}
+    callBridge('getTheme', {}, 4000).then(function (r) { if (r) applyTheme(r); }).catch(function () {});
+    if (!themeApplied && n < 6) setTimeout(function () { handshake(n + 1); }, 500);
+  }
+  function applySystemIfNeeded() {
+    if (themeApplied) return;
+    var r = document.documentElement;
+    var t = systemTheme();
+    r.setAttribute('data-theme', t);
+    r.style.colorScheme = t;
+  }
+  applySystemIfNeeded();
+  if (window.matchMedia) {
+    var mq = window.matchMedia('(prefers-color-scheme: light)');
+    var syncSystem = function () { if (!themeApplied && !document.documentElement.hasAttribute('data-host-theme')) applySystemIfNeeded(); };
+    if (mq.addEventListener) mq.addEventListener('change', syncSystem); else if (mq.addListener) mq.addListener(syncSystem);
+  }
+  handshake(0);
+  load();
+})();
+</script>
+</body>
+</html>
