@@ -77,6 +77,14 @@ func modeLabel(mode string) string {
 	return "普通签到"
 }
 
+func htmlBlockedError(status int, action string) *apiError {
+	action = strings.TrimSpace(action)
+	if action == "" {
+		action = "请求"
+	}
+	return newAPIError(errKindCloudflare, status, action+"返回了网页校验页（可能被 Cloudflare 拦截）：请检查宿主全局代理设置，或开启「使用宿主系统代理」")
+}
+
 func isHTMLBody(body string) bool {
 	low := strings.ToLower(body)
 	return strings.Contains(low, "<!doctype html") || strings.Contains(low, "<html") ||
@@ -276,9 +284,15 @@ func (p *Plugin) getAccount(ctx context.Context, cfg Config) (AccountInfo, *apiE
 	if status != 200 {
 		return AccountInfo{}, classifyHTTPError(status, body, "获取账号信息")
 	}
+	if isHTMLBody(body) {
+		return AccountInfo{}, htmlBlockedError(status, "获取账号信息")
+	}
 	var root map[string]any
 	if err := json.Unmarshal([]byte(body), &root); err != nil {
 		return AccountInfo{}, newAPIError(errKindBadResponse, status, "栖影账号接口返回非 JSON 响应")
+	}
+	if root == nil {
+		return AccountInfo{}, newAPIError(errKindBadResponse, status, "栖影账号接口返回空 JSON 响应")
 	}
 	payload := root
 	if inner, ok := root["data"].(map[string]any); ok {
@@ -346,6 +360,9 @@ func (p *Plugin) checkin(ctx context.Context, cfg Config, mode string) (checkinR
 		return checkinResult{}, classifyHTTPError(status, body, label)
 	}
 
+	if isHTMLBody(body) {
+		return checkinResult{}, htmlBlockedError(status, label)
+	}
 	var root map[string]any
 	if err := json.Unmarshal([]byte(body), &root); err != nil {
 		// 部分部署可能返回空体或纯文本成功
@@ -355,6 +372,9 @@ func (p *Plugin) checkin(ctx context.Context, cfg Config, mode string) (checkinR
 			}, nil
 		}
 		return checkinResult{}, newAPIError(errKindCheckinFailed, status, label+"返回非 JSON 响应："+shortBodyText(body, 120))
+	}
+	if root == nil {
+		return checkinResult{}, newAPIError(errKindBadResponse, status, label+"返回空 JSON 响应")
 	}
 
 	// 兼容业务层直接返回 success:false 但文案是「已签到」

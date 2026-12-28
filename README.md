@@ -21,7 +21,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | MeoW消息通知 | `MeowMsg` | `1.0.25` | MeoW 推送、富文本卡片、事件通知 | `plugins/meowmsg/meowmsg-linux-amd64.tar.gz` |
 | IYUU自动辅种 | `IYUUAutoSeed` | `1.0.30` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
 | 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.20` | 订阅全生命周期自动化管理 | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
-| 栖影自动签到 | `HDHavenSignIn` | `1.1.1` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
+| 栖影自动签到 | `HDHavenSignIn` | `1.2.0` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
 
 > 旧版 `subscribe-assistant-enhanced`（0.1.0）已废弃并从仓库与索引中移除；请使用 `SubscribeAssistantEnhanced`。
 
@@ -89,7 +89,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 - 支持 `https=1` 特殊站点参数与 M-Team / Monika / GPW / 详情页抓取等专用下载链接
 - 对齐 V3 的校验完成检查（`check_recheck`，每 3 分钟一次）与成功/临时失败/永久失败缓存
 - 自定义 iframe 配置页，「配置」「运行记录」「数据统计」三个独立页签
-- 数据统计页：单屏仪表盘布局；累计/连续签到、成功率、累计与平均积分收益、失败重试指标卡；近 30 天签到日历、近 30 天积分收益柱状图、签到模式与触发方式分布、月度统计表
+- 数据统计页：单屏仪表盘布局并自动铺满宿主可用高度；累计/连续签到、成功率、累计与平均积分收益、失败重试指标卡；近 30 天签到日历、近 30 天积分收益柱状图、签到模式与触发方式分布、月度统计表
 
 ### 订阅助手（增强版）（SubscribeAssistantEnhanced）
 
@@ -110,7 +110,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 栖影自动签到（HDHavenSignIn）
 
-- 版本：`1.1.1`
+- 版本：`1.2.0`
 - 类型：Neo binary 插件（hybrid iframe 配置页）
 - 站点：栖影 HDHaven（`https://hdhaven.com`）
 - 作者：`DONG-Web-G`
@@ -163,7 +163,7 @@ go test -mod=mod -count=1 ./...
 │   ├── meowmsg/                        MeowMsg 1.0.25
 │   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.30
 │   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.20
-│   └── hdhaven-signin/                 HDHavenSignIn 1.1.1
+│   └── hdhaven-signin/                 HDHavenSignIn 1.2.0
 ├── main.go / manifest.yaml             早期 MeowNotify 1.0.0 示例（非当前发布插件）
 └── vendor/                             Plugin SDK 依赖
 ```
@@ -176,6 +176,16 @@ go test -mod=mod -count=1 ./...
 - 提交信息建议使用 `fix:` / `feat:` / `chore:` 前缀，并注明涉及插件与版本
 
 ## 版本更新记录
+
+### 2026-12-28（HDHavenSignIn 1.2.0：宿主联动审计修复 + 统计页铺满可用高度）
+
+- 统计页按宿主 `--mp-panel-available-height` token 自动铺满可用视口高度，行内卡片自适应拉伸；宿主窗口变化时随主题 token 推送重新计算；窄屏仍按内容滚动
+- 修复插件状态持久化竞态：`flush` 与 `clearHistory` 共用 `ioMu` 串行化，避免在途旧快照覆盖清空/新记录
+- 修复跨天遗留重试状态未清理（启动、检查任务时自动清理）与清空 Cookie 后重试仍写失败记录的问题
+- 修复 200 HTML 校验页被误判为非 JSON 响应：签到/账号接口统一识别为 Cloudflare/网页校验错误并给出代理提示；空 JSON 响应明确报错
+- 「立即签到一次」保存后前端自动轮询刷新签到结果；已配置 Cookie 但未刷新账号时的文案优化
+- 内置回退清单补齐 SidebarNav / CronJobs / Resources 并与 `manifest.yaml` 对齐；日志字段避开宿主脱敏关键字
+- 新增 `audit_test.go` 回归测试；`registry.json` 包大小与 SHA256 同步更新
 
 ### 2026-12-28（HDHavenSignIn 1.1.1：数据统计页单屏布局）
 

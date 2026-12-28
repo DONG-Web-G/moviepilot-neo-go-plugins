@@ -59,7 +59,7 @@ html{background:var(--bg)}
 body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13px;line-height:1.5;padding:0;-webkit-font-smoothing:antialiased;transition:background-color .15s,color .15s}
 ::selection{background:var(--hdh-accent-soft);color:var(--text)}
 *{scrollbar-color:var(--line-strong) transparent}*::-webkit-scrollbar{width:8px;height:8px}*::-webkit-scrollbar-thumb{background:var(--line-strong);border-radius:4px}*::-webkit-scrollbar-track{background:transparent}
-.wrap{width:100%;min-height:100%;background:var(--bg);display:flex;flex-direction:column;box-shadow:var(--shadow-card)}
+.wrap{width:100%;min-height:100vh;background:var(--bg);display:flex;flex-direction:column;box-shadow:var(--shadow-card)}
 .head{display:flex;align-items:flex-start;gap:12px;padding:18px 22px 16px;border-bottom:1px solid var(--line-soft)}
 .head-icon{width:24px;height:24px;flex:none;margin-top:2px;color:var(--accent)}
 .head-main{flex:1;min-width:0}
@@ -142,8 +142,10 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
 .btn:focus-visible,.close:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .btn:disabled{opacity:.55;cursor:not-allowed}
 .toast{position:fixed;right:16px;bottom:16px;padding:9px 14px;border-radius:8px;background:var(--panel);border:1px solid var(--accent);color:var(--text);font-size:12px;display:none;z-index:99;max-width:70vw;box-shadow:var(--shadow-pop)}
-.stats-layout{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:10px 12px;align-items:stretch}
-.stat-grid{grid-column:span 12;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
+#page-stats{padding-bottom:14px}
+.stats-layout{display:flex;flex-direction:column;gap:10px;min-height:var(--hdh-fill-h,0px)}
+.stats-row{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:10px 12px;flex:1 1 auto;align-items:stretch}
+.stat-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
 .stat-grid .kpi{padding:7px 10px}
 .stat-grid .kpi-val{font-size:14px;line-height:1.35}
 .stat-grid .kpi-sub{margin-top:2px}
@@ -154,7 +156,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
 #card-reward{grid-column:span 5}
 #card-breakdown{grid-column:span 6}
 #card-months{grid-column:span 6}
-.cal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
+.cal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));grid-template-rows:auto;grid-auto-rows:minmax(30px,1fr);gap:4px;flex:1}
 .cal-wd{font-size:10px;color:var(--muted);text-align:center;line-height:1.3;padding:0 0 1px}
 .cal-cell{border:1px solid var(--line-soft);border-radius:5px;min-height:30px;padding:3px 4px;background:var(--field);display:flex;flex-direction:column;justify-content:space-between;gap:1px;min-width:0;overflow:hidden}
 .cal-dom{font-size:10.5px;font-weight:600;line-height:1;color:var(--text2)}
@@ -184,12 +186,13 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
 .breakdown-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;flex:1;min-height:0}
 .mini-block{min-width:0;display:flex;flex-direction:column}
 .mini-title{font-size:11px;color:var(--muted);margin:0 0 4px}
-.mini-wrap{border:1px solid var(--line);border-radius:6px;overflow:hidden;background:var(--field);flex:1}
+.mini-wrap{border:1px solid var(--line);border-radius:6px;overflow:auto;background:var(--field);flex:1;display:flex;flex-direction:column}
 .mini-wrap .hist-table{font-size:11.5px}
 .mini-wrap .hist-table th{background:var(--field);padding:4px 6px;font-size:11px}
 .mini-wrap .hist-table td{padding:5px 6px}
-.mini-wrap .hist-empty{padding:12px;font-size:11.5px}
-#stats-months{flex:1;overflow:auto;max-height:none}
+.mini-wrap .hist-empty{padding:12px;font-size:11.5px;flex:1;display:flex;align-items:center;justify-content:center}
+#stats-months{flex:1;overflow:auto;max-height:none;display:flex;flex-direction:column}
+#stats-months .hist-empty{flex:1;display:flex;align-items:center;justify-content:center}
 #stats-months .hist-table{font-size:11.5px}
 #stats-months .hist-table th{font-size:11px;padding:5px 8px}
 #stats-months .hist-table td{padding:5px 8px}
@@ -200,6 +203,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
   .foot{padding:12px 14px 14px}
   .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
   .stat-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .stats-row{grid-template-columns:1fr}
   #card-calendar,#card-reward,#card-breakdown,#card-months{grid-column:span 12}
   .cal-cell{min-height:36px}
   .toggles{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -261,6 +265,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
   <div class="body" id="page-stats" role="tabpanel" aria-labelledby="tab-stats" hidden>
     <div class="stats-layout">
       <div id="stats-summary" class="stat-grid"></div>
+      <div class="stats-row">
       <div class="stat-card" id="card-calendar">
         <div class="sec-head">
           <span class="sec-title">近 30 天签到日历</span>
@@ -284,6 +289,8 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
           <span id="stats-axis-end"></span>
         </div>
       </div>
+      </div>
+      <div class="stats-row">
       <div class="stat-card" id="card-breakdown">
         <div class="breakdown-grid">
           <div class="mini-block">
@@ -302,6 +309,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
           <span class="sec-count" id="stats-months-meta"></span>
         </div>
         <div class="hist-wrap" id="stats-months"></div>
+      </div>
       </div>
     </div>
   </div>
@@ -390,14 +398,54 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
       });
       themeApplied = true;
     }
+    setTimeout(notifyResize, 0);
   }
 
   var lastSentHeight = 0, lastSentAt = 0;
+
+  function hostAvailableHeight() {
+    try {
+      var raw = getComputedStyle(document.documentElement).getPropertyValue('--mp-panel-available-height');
+      var n = parseFloat(raw);
+      return isFinite(n) && n > 0 ? Math.ceil(n) : 0;
+    } catch (e) { return 0; }
+  }
+
+  function measureContentHeight() {
+    var wrap = document.getElementById('wrap');
+    if (!wrap) return 0;
+    var top = wrap.getBoundingClientRect().top;
+    var bottom = 0;
+    for (var i = 0; i < wrap.children.length; i++) {
+      var el = wrap.children[i];
+      if (el.id === 'toast' || el.hidden) continue;
+      var cs = window.getComputedStyle(el);
+      if (cs.display === 'none' || cs.position === 'fixed') continue;
+      var r = el.getBoundingClientRect();
+      if (r.height > 0 && r.bottom > bottom) bottom = r.bottom;
+    }
+    if (bottom <= 0) return Math.ceil(wrap.scrollHeight + 2);
+    return Math.ceil(bottom - top + 2);
+  }
+
+  function syncStatsFill(avail) {
+    var head = document.querySelector('.head');
+    var tabs = document.querySelector('.tabs');
+    var topH = 0;
+    if (head) topH += head.getBoundingClientRect().height;
+    if (tabs) topH += tabs.getBoundingClientRect().height;
+    var fill = 0;
+    if (avail > 0) fill = Math.max(0, Math.floor(avail - topH - 28) - 2);
+    document.documentElement.style.setProperty('--hdh-fill-h', fill + 'px');
+  }
+
   function notifyResize() {
-    var w = document.getElementById('wrap');
-    if (!w) return;
-    var h = Math.ceil(w.getBoundingClientRect().bottom + 2);
-    if (h < 360) h = 360;
+    var wrap = document.getElementById('wrap');
+    if (!wrap) return;
+    var avail = hostAvailableHeight();
+    syncStatsFill(avail);
+    var contentH = measureContentHeight();
+    var h = Math.max(360, contentH, avail);
     if (h > 4096) h = 4096;
     var applied = Math.round(window.innerHeight || 0);
     var now = Date.now();
@@ -681,7 +729,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
       if (retry.pending && retry.next_retry_in) subParts.push('将于 ' + retry.next_retry_in + '后重试');
       if (acc.updated_at) subParts.push('更新于 ' + acc.updated_at);
     } else {
-      subParts.push('填写会话 Cookie 并点击「刷新账号」后可查看积分与保号期限');
+      subParts.push((state && state.configured) ? '已配置 Cookie，点击「刷新账号」获取积分与保号期限' : '填写会话 Cookie 并点击「刷新账号」后可查看积分与保号期限');
     }
     sub.textContent = subParts.join(' · ');
     main.appendChild(sub);
@@ -976,6 +1024,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
       renderAccount();
       renderHistory();
       renderStats();
+      setTimeout(notifyResize, 20);
     }).catch(function (e) {
       showToast('加载失败: ' + e.message, true);
     });
@@ -1054,6 +1103,30 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
     });
   });
 
+  var onceWatchSeq = 0;
+  function watchOnceResult(prevRuns, prevHistory) {
+    var seq = ++onceWatchSeq;
+    var deadline = Date.now() + 60000;
+    function tick() {
+      if (seq !== onceWatchSeq || Date.now() > deadline) return;
+      setTimeout(function () {
+        if (seq !== onceWatchSeq) return;
+        api('/state', 'GET').then(function (res) {
+          if (seq !== onceWatchSeq) return;
+          var s = res.data || res;
+          var runs = (s.runs || []).length;
+          var hist = (s.history || []).length;
+          if (runs !== prevRuns || hist !== prevHistory) {
+            load();
+            return;
+          }
+          tick();
+        }).catch(function () { tick(); });
+      }, 2000);
+    }
+    tick();
+  }
+
   document.getElementById('btn-save').addEventListener('click', function () {
     var btn = document.getElementById('btn-save');
     var payload;
@@ -1063,11 +1136,16 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
       showToast(e.message, true);
       return;
     }
+    var wantOnce = toBool(payload.onlyonce);
+    var prevRuns = ((state && state.runs) || []).length;
+    var prevHistory = ((state && state.history) || []).length;
     btn.disabled = true;
     btn.textContent = '保存中…';
     api('/config', 'POST', payload, 60000).then(function () {
-      showToast('配置已保存');
-      return load();
+      showToast(wantOnce ? '配置已保存，正在后台签到…' : '配置已保存');
+      return load().then(function () {
+        if (wantOnce) watchOnceResult(prevRuns, prevHistory);
+      });
     }).catch(function (e) {
       showToast('保存失败: ' + e.message, true);
     }).finally(function () {

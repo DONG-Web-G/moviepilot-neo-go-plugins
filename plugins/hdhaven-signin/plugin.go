@@ -22,7 +22,7 @@ import (
 const (
 	pluginID   = "HDHavenSignIn"
 	pluginName = "栖影自动签到"
-	pluginVer  = "1.1.1"
+	pluginVer  = "1.2.0"
 
 	kvHistoryKey = "history"
 	kvRunsKey    = "runs"
@@ -111,6 +111,8 @@ type Plugin struct {
 	now     func() time.Time
 
 	runMu sync.Mutex
+	// ioMu 串行化插件状态持久化（flush / clearHistory），避免旧快照覆盖新记录。
+	ioMu sync.Mutex
 
 	manifestOnce sync.Once
 	manifest     pluginsdk.Manifest
@@ -140,7 +142,7 @@ func builtinManifest() pluginsdk.Manifest {
 		Name:             pluginName,
 		Version:          pluginVer,
 		MinCoreVersion:   "1.0.0",
-		Description:      "栖影 HDHaven（hdhaven.com）每日自动签到：Cookie 鉴权、普通/赌狗签到、失败重试、账号信息、签到记录与数据统计。",
+		Description:      "栖影 HDHaven（hdhaven.com）每日自动签到：Cookie 鉴权、普通/赌狗签到、失败重试、账号信息、签到记录与数据统计；支持复用宿主代理通过 Cloudflare 校验。",
 		Author:           "DONG-Web-G",
 		AuthorURL:        "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins",
 		Label:            "签到,栖影,HDHaven,PT",
@@ -154,6 +156,14 @@ func builtinManifest() pluginsdk.Manifest {
 		},
 		UI:        pluginsdk.UISpec{Mode: pluginsdk.RenderModeHybrid, IframeEntry: "ui/index.html", MountProtocol: "iframe"},
 		HTTPProxy: pluginsdk.HTTPProxySpec{Enabled: true, MaxBodyMB: 4, MaxConcurrency: 4},
+		Resources: pluginsdk.ResourcesSpec{MaxMemoryMB: 128},
+		SidebarNav: []pluginsdk.SidebarNavItem{
+			{NavKey: "main", Title: pluginName, Icon: "calendar-check", Section: "automation", Permission: "manage", Order: 51},
+		},
+		CronJobs: []pluginsdk.CronJobSpec{
+			{ID: jobDailyID, Name: "栖影每日签到", Expr: DefaultCron, Action: "/run", Description: "每日定时执行栖影签到（普通签到或赌狗签到按配置）"},
+			{ID: jobRetryID, Name: "栖影签到失败重试", Expr: retryCronExp, Action: "/recheck", Description: "检查失败重试队列，到达重试时间后自动再次签到"},
+		},
 	}
 	m.Normalize()
 	return m
@@ -214,6 +224,7 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 	p.mu.Unlock()
 
 	p.loadKV(ctx)
+	p.dropStaleRetry(ctx)
 
 	onlyOnce := cfg.OnlyOnce
 	if onlyOnce {
@@ -238,7 +249,7 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 	retryPending := p.retry.Pending
 	p.mu.RUnlock()
 	pluginsdk.LogInfo("HDHavenSignIn 插件初始化完成", map[string]any{
-		"enabled": enabled, "credential_set": configured, "cron": cronExpr,
+		"enabled": enabled, "configured": configured, "cron": cronExpr,
 		"mode": normalizeMode(p.currentConfig().Mode), "history": historyCount,
 		"retry_pending": retryPending, "only_once": onlyOnce,
 		"net_fetch": p.hasFeature(pluginsdk.HostFeatureNetFetch),
@@ -295,6 +306,7 @@ func (p *Plugin) OnCron(ctx context.Context, jobID string) error {
 			return nil
 		}
 		if strings.TrimSpace(cfg.Cookie) == "" {
+			pluginsdk.LogWarn("HDHavenSignIn 跳过定时签到：未配置会话 Cookie", nil)
 			return nil
 		}
 		_, err := p.runSignIn(ctx, "scheduled")
@@ -588,7 +600,7 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 		"enabled": cfg.Enabled, "notify": cfg.Notify, "use_proxy": cfg.UseProxy,
 		"mode": cfg.Mode, "cron": cfg.Cron, "retry_count": cfg.RetryCount,
 		"retry_interval_hours": cfg.RetryIntervalHrs, "history_days": cfg.HistoryDays,
-		"credential_set": strings.TrimSpace(cfg.Cookie) != "", "only_once": onlyOnce,
+		"configured": strings.TrimSpace(cfg.Cookie) != "", "only_once": onlyOnce,
 	})
 	if onlyOnce {
 		go p.runOnceAsync("once")
@@ -621,9 +633,28 @@ func (p *Plugin) checkRetry(ctx context.Context, manual bool) (string, error) {
 	p.mu.RLock()
 	retry := p.retry
 	p.mu.RUnlock()
-	if !retry.Pending || retry.Day != today {
+	if retry.Pending && retry.Day != today {
+		// 跨天后旧的重试任务自动失效，清理持久化状态。
+		p.mu.Lock()
+		p.retry = RetryState{}
+		p.mu.Unlock()
+		p.flush(ctx)
+		retry = RetryState{}
+	}
+	if !retry.Pending {
 		if manual {
 			return "没有待重试的签到任务", nil
+		}
+		return "", nil
+	}
+	if strings.TrimSpace(cfg.Cookie) == "" {
+		p.mu.Lock()
+		p.retry = RetryState{}
+		p.mu.Unlock()
+		p.flush(ctx)
+		pluginsdk.LogWarn("HDHavenSignIn 取消待重试签到：未配置会话 Cookie", nil)
+		if manual {
+			return "未配置会话 Cookie，已取消待重试任务", nil
 		}
 		return "", nil
 	}
@@ -832,13 +863,30 @@ func (p *Plugin) refreshAccount(ctx context.Context) (AccountInfo, error) {
 
 func (p *Plugin) clearHistory(ctx context.Context) error {
 	pluginsdk.LogInfo("HDHavenSignIn 清空签到记录", nil)
+	p.ioMu.Lock()
+	defer p.ioMu.Unlock()
 	p.mu.Lock()
 	p.history = []HistoryItem{}
 	p.runs = []RunItem{}
 	p.retry = RetryState{}
 	p.mu.Unlock()
-	p.flush(ctx)
+	p.flushLocked(ctx)
 	return nil
+}
+
+// dropStaleRetry 清理非当日遗留的重试状态（重启/跨天后自动失效）。
+func (p *Plugin) dropStaleRetry(ctx context.Context) {
+	today := p.now().Format("2006-01-02")
+	p.mu.Lock()
+	stale := p.retry.Pending && p.retry.Day != today
+	if stale {
+		p.retry = RetryState{}
+	}
+	p.mu.Unlock()
+	if stale {
+		pluginsdk.LogInfo("HDHavenSignIn 清理过期重试状态", map[string]any{"day": today})
+		p.flush(ctx)
+	}
 }
 
 func (p *Plugin) appendRun(item RunItem) {
@@ -905,6 +953,13 @@ func (p *Plugin) loadKV(ctx context.Context) {
 }
 
 func (p *Plugin) flush(ctx context.Context) {
+	p.ioMu.Lock()
+	defer p.ioMu.Unlock()
+	p.flushLocked(ctx)
+}
+
+// flushLocked 在 ioMu 已持有的前提下持久化当前状态快照。
+func (p *Plugin) flushLocked(ctx context.Context) {
 	p.mu.RLock()
 	host := p.host
 	hist := append([]HistoryItem(nil), p.history...)
