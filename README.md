@@ -22,7 +22,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | IYUU自动辅种 | `IYUUAutoSeed` | `1.0.34` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
 | 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.25` | 订阅全生命周期自动化管理 | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
 | 栖影自动签到 | `HDHavenSignIn` | `1.2.3` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
-| 硬盘守卫 | `HardDiskGuard` | `0.3.0` | 保种到期后将本地源文件受控移动到 115 上传监控目录（需 Neo 2.0.0+，默认预演） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
+| 硬盘守卫 | `HardDiskGuard` | `0.3.1` | 保种到期后将本地源文件受控移动到 115 上传监控目录（需 Neo 2.0.0+，默认预演） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
 
 > 旧版 `subscribe-assistant-enhanced`（0.1.0）已废弃并从仓库与索引中移除；请使用 `SubscribeAssistantEnhanced`。
 
@@ -134,7 +134,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 硬盘守卫（HardDiskGuard）
 
-- 版本：`0.3.0`
+- 版本：`0.3.1`
 - 最低宿主：Neo `2.0.0+`
 - 来源：CineCircuit `seed-upload-after-seed` 1.7.3（保种到期移到 115 上传目录）
 - 类型：Neo binary 插件（原生 JSON Schema UI，无 iframe）
@@ -147,11 +147,11 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 - 默认预演；宿主能力就绪时预演调用只读 `storage.move` 做源存在/目标冲突校验，否则明确标注仅本地路径预演
 - 真实移动经宿主 `storage.move.v1`（独立高危 `storage:move`）完成，保留相对保种根路径，宿主负责白名单根校验、缺失目标父目录创建、冲突保护、同盘原子落位及跨盘校验复制替换
 - 正确处理 `source_remaining`：目标已落位但源清理失败记为 moved + 源残留，不误报完整成功也不永久卡在冲突
-- 默认清理空源任务目录：新移动使用宿主 `cleanup_empty_parents` / `preserve_dirs`，历史遗留 moved 状态通过受控目录列表 + 非递归删除补齐，不删保种根、保存目录或非空目录
+- 默认清理空源任务目录：新移动使用宿主 `cleanup_empty_parents` / `preserve_dirs`，历史遗留 moved 状态（含 `source_remaining` 解除后）通过受控目录列表 + 非递归删除补齐，优先使用状态中的 `SourceRoot`，不删保种根、保存目录或非空目录
 - 声明并接入宿主主仪表盘组件：`ui.dashboard_widget` + `enabled_config_key: dashboard_widget`，展示等待/移动/待清理/源残留指标、移动能力状态和等待任务列表
 - 同一 hash 被重新添加且 `added_on` 变化时重置旧代际状态；源文件缺失按 skipped 处理
 - 可选移动后删除下载器任务（默认关闭）：携带 `added_on` 与 `downloader.delete_guard.v1` 代际校验，`delete_files=false`，不匹配/缺失时 fail-closed
-- 可选整理历史联动清理（默认关闭）：按 `history` / `history_media` / `history_source_media` / `history_source_media_strm` 范围调用宿主受控删除；按下载 hash + 本地硬链接模式 + 源路径/严格名称匹配，支持游标全量回退与失败重试
+- 可选整理历史联动清理（默认关闭）：保留 `history` / `history_media` / `history_source_media` / `history_source_media_strm` 四种范围配置；当前连接宿主受控删除的为 `history` 与 `history_media`，后两种因宿主 Issue #478 在能力判断阶段 fail-closed。按下载 hash + 本地硬链接模式 + 源路径/严格名称匹配，支持游标全量回退与失败重试
 - 任务状态 GC（只清理成功读取的下载器；读取失败不误删；moved 未清理始终保留）；配置备份/恢复（恢复后保持未启用）；KV 状态/历史/已处理历史 ID；移动通知与原生状态页
 - 真实移动、删任务和联动清理均有宿主能力探测与清晰降级，插件不读取数据库/配置/Token，不直接操作宿主文件系统
 
@@ -159,8 +159,8 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 - #469 → PR #473：受控 `storage:move`；
 - #470 → PR #471/#472：`added_on` 代际校验；
-- #474 → PR #477：插件主仪表盘组件，本插件 0.3.0 已接入；
-- #475 → PR #476：`storage.move` 空源父目录清理，本插件 0.3.0 已接入新字段；
+- #474 → PR #477：插件主仪表盘组件，本插件 0.3.1 已接入；
+- #475 → PR #476：`storage.move` 空源父目录清理，本插件 0.3.1 已接入新字段；
 - #478（当前开放的宿主 Bug）：`DeleteTransferHistory(delete_src=true)` 隐式删种却绕过 `added_on` 代际校验；`history_source_media` / `history_source_media_strm` 在修复前保持 fail-closed。
 
 ## 构建
@@ -201,7 +201,7 @@ go test -mod=mod -count=1 ./...
 │   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.34
 │   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.25
 │   ├── hdhaven-signin/                 HDHavenSignIn 1.2.3
-│   └── harddiskguard/                  HardDiskGuard 0.3.0
+│   └── harddiskguard/                  HardDiskGuard 0.3.1
 ├── main.go / manifest.yaml             早期 MeowNotify 1.0.0 示例（非当前发布插件）
 └── vendor/                             Plugin SDK 依赖
 ```
@@ -214,6 +214,15 @@ go test -mod=mod -count=1 ./...
 - 提交信息建议使用 `fix:` / `feat:` / `chore:` 前缀，并注明涉及插件与版本
 
 ## 版本更新记录
+
+### 2026-12-28（HardDiskGuard 0.3.1：修复插件源索引 BOM，并补齐审查发现的空目录清理边界）
+
+- 修复插件源索引 `registry.json` 的 UTF-8 BOM：此前在 Windows 上通过 PowerShell 写回索引时带入了 `EF BB BF`，宿主 Go JSON 解析报 `invalid character 'ueff'`，导致插件源「自己（DONG-Web-G main）」拉取失败。现已改为无 BOM UTF-8，并通过远端原始内容字节与 JSON 解析验证；同时补充说明，后续索引发布需用无 BOM UTF-8。
+- 独立审查发现并修复：`source_remaining` 任务此前被永久排除在历史空目录清理外；现在残留源未清除时父目录非空会安全跳过，残留源清除后下一轮巡检继续回收。
+- 历史空目录清理优先使用状态中已保存的 `SourceRoot`，当前 `dir_pairs` 删除/改名后仍能回收旧空目录；仅 `SourceRoot` 缺失时回退当前映射。
+- 收紧空目录缺失判断：`storage/list` 的 403 仅在底层明确为 `no such file`/`not exist` 或 HTTP 404 时视为目录消失；权限不足、符号链接循环等保留告警并重试，不再把 403 误当“已删除”。
+- 宿主清理告警在后续巡检仅确认直接父目录不存在时保持保留，不再静默清除；只有确认删除成功才清除。新增回归测试覆盖保存根回退、403 权限与缺失区分、`source_remaining` 解除后清理、告警保留及保护根目录。
+- 已知取舍：历史空目录仅尝试删除直接任务父目录，不递归删除“仅包含空子目录”的父目录；宿主非递归删除会拒绝该情况，插件明确保留不处理。
 
 ### 2026-12-28（HardDiskGuard 0.3.0：最终对比并接入宿主主仪表盘组件）
 

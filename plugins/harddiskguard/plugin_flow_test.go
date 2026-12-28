@@ -37,6 +37,8 @@ type fakeHost struct {
 	downloadContexts map[string]string
 	directories      []pluginsdk.DirectoryMapping
 	storageEntries   map[string][]pluginsdk.StorageEntry
+	storageListErr   error
+	storageDeleteErr error
 	deleteDirs       []pluginsdk.DeleteStorageDirectoryRequest
 }
 
@@ -224,6 +226,9 @@ func (f *fakeHost) ListDirectories(context.Context) ([]pluginsdk.DirectoryMappin
 func (f *fakeHost) ListStorageFiles(_ context.Context, storage, dirPath string) ([]pluginsdk.StorageEntry, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.storageListErr != nil {
+		return nil, f.storageListErr
+	}
 	if f.storageEntries == nil {
 		return nil, nil
 	}
@@ -233,7 +238,11 @@ func (f *fakeHost) ListStorageFiles(_ context.Context, storage, dirPath string) 
 func (f *fakeHost) DeleteStorageDirectory(_ context.Context, req pluginsdk.DeleteStorageDirectoryRequest) (*pluginsdk.StorageDeleteResponse, error) {
 	f.mu.Lock()
 	f.deleteDirs = append(f.deleteDirs, req)
+	err := f.storageDeleteErr
 	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
 	return &pluginsdk.StorageDeleteResponse{Success: true, Deleted: true, Storage: req.Storage, Path: req.Path}, nil
 }
 

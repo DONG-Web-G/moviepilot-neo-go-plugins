@@ -1,7 +1,7 @@
 # 硬盘守卫（HardDiskGuard）
 
 - 插件 ID：`HardDiskGuard`
-- 版本：`0.3.0`
+- 版本：`0.3.1`
 - 类型：Neo binary 插件，`ui.mode: json_schema`（宿主原生渲染，无 iframe/无额外前端资源）
 - 来源：迁移自 CineCircuit `seed-upload-after-seed` 1.7.3（保种到期移到 115 上传目录）
 - 最低宿主：Neo `2.0.0+`
@@ -33,7 +33,7 @@
    - 真实移动调用宿主 `POST /host/v1/storage/move`（`HostClient.MoveStorage`）。目标父目录不存在时由宿主安全创建；同名目标默认 `on_conflict=skip`，绝不覆盖；跨盘由宿主执行受控临时复制 + 校验 + 防覆盖落位。
    - 宿主返回 `source_remaining`（目标已落位但源文件删除失败）时，按“已送达”记为 moved 并明确标记源残留，不会误报完整成功，也不会因重复冲突永久卡住。
    - 源路径不存在或目标冲突按上游语义记录为 `skipped`，不误报为失败。
-   - 移动成功后默认清理空源任务父目录：新移动由宿主 `storage.move.cleanup_empty_parents` + `preserve_dirs` 完成；此前遗留的 moved 状态由受控目录列表 + 非递归删除补齐，绝不删除保种根、任务保存目录或非空目录。宿主未清理、返回清理告警或目录当前非空时不会标记为已检查，后续巡检会在目录变空后重试。
+   - 移动成功后默认清理空源任务父目录：新移动由宿主 `storage.move.cleanup_empty_parents` + `preserve_dirs` 完成；此前遗留的 moved 状态由受控目录列表 + 非递归删除补齐，绝不删除保种根、任务保存目录或非空目录。宿主未清理、返回清理告警或目录当前非空时不会标记为已检查，后续巡检会在目录变空后重试；`source_remaining` 任务在残留源被清除后同样会继续回收空父目录。历史状态优先使用已保存的 `SourceRoot`，删除当前目录映射行不会阻止历史空目录回收。
    - 宿主能力不足时按任务记录清晰的失败原因，绝不绕过 UDS 在插件进程直接操作宿主文件。
 5. **移动后删下载器任务（可选，默认关闭）**
    - 仅在宿主宣告 `downloader.delete_guard.v1`、插件声明 `downloader:write`、任务快照 `added_on > 0` 时调用 `DeleteTorrent`（`delete_files=false`，只删任务不删磁盘文件）。
@@ -71,7 +71,7 @@
 
 ## 安装与宿主前置条件
 
-1. 宿主需为 **Neo 2.0.0+**，并具备 `storage.move.v1`、`transfer.history_delete.v1`、`storage.delete.v1`、`download.context.v1`、`downloader.delete_guard.v1`、`ui.dashboard_widgets.v1`（主仪表盘组件；插件逐项探测并降级）。
+1. 宿主需为 **Neo 2.0.0+**，并具备 `storage.move.v1`、`storage.bridge.v1`、`storage.delete.v1`、`history.read.v1`、`transfer.history_delete.v1`、`download.context.v1`、`downloader.delete_guard.v1`、`ui.dashboard_widgets.v1`（主仪表盘组件；插件逐项探测并降级）。
 2. **Neo「目录配置」**中必须能解析出保种目录与上传目录的本地根目录：
    - 白名单根包含已启用下载器的本地下载根，以及 `Directories` 中本地 `DownloadPath` / `LibraryPath` / `StrmPath`；
    - 目录对应左侧（保种根）和右侧（上传根）必须位于这些白名单根内，否则宿主会以安全策略拒绝；
@@ -104,7 +104,7 @@
 | `dry_run` | 仅预演不实际移动 | `true` |
 | `notification_enabled` | 移动成功后通知 | `false` |
 | `dashboard_widget` | 是否在宿主主仪表盘显示硬盘守卫声明式组件（需 `ui.dashboard_widgets.v1`） | `false` |
-| `cleanup_empty_parents` | 移动后清理确认为空的任务父目录，不删保种根/save_path；新移动由宿主清理，历史遗留由受控目录列表+非递归删除补齐 | `true` |
+| `cleanup_empty_parents` | 移动后清理确认为空的任务父目录，不删保种根/save_path；新移动由宿主清理，历史遗留（包括 `source_remaining` 解除后）由受控目录列表+非递归删除补齐，优先使用状态中的 `SourceRoot` | `true` |
 | `downloaders` | 监控下载器名单，留空全部 | `[]` |
 | `dir_pairs` | 目录对应文本，每行一组 | 空 |
 | `min_seed_hours` | 最短保种时长（小时，≥1） | `72` |
@@ -131,6 +131,15 @@ tar -czf harddiskguard-linux-amd64.tar.gz manifest.yaml harddiskguard
 - 安装包只包含 `manifest.yaml` 与 `harddiskguard` 二进制，无 iframe 资源。
 - 单元测试均为离线测试，覆盖路径规划/完成与保种回退/媒体类型选行/状态 GC/配置备份恢复/宿主能力降级/移动成功与源残留/删任务代际校验/整理历史清理及游标回退/通知/动作/UI 契约。
 
+## 0.3.1 审查补齐
+
+- `source_remaining` 任务不再被永久排除在历史空目录清理之外：源残留期间父目录非空会安全跳过，残留源被清除后下一轮巡检继续回收空父目录。
+- 历史空目录清理优先使用状态中已保存的 `SourceRoot`，当前 `dir_pairs` 被删除或改名后仍可清理旧 moved 状态留下的空目录；仅当 `SourceRoot` 缺失时才回退当前目录映射。
+- 收紧“目录已消失”判断：宿主 `storage/list` 对 `EvalSymlinks` 失败统一返回 403，只有底层明确为 `no such file` / `not exist` 等缺失错误或 HTTP 404 才视为目录已消失；权限不足、符号链接循环等错误保留告警并继续重试。
+- 宿主清理告警在下一次巡检仅确认“直接父目录已不存在”时不会被静默清除；只有确认删除成功才清除告警，避免丢失更高层祖先目录的清理失败信息。
+- 修复插件源索引 `registry.json` 的 UTF-8 BOM 问题：此前 Windows 工具链写入 BOM，导致宿主 Go JSON 解析报 `invalid character 'ueff'`，无法拉取本插件源。当前索引为无 BOM UTF-8。
+- 新增回归测试覆盖 `source_remaining` 解除后回收、映射移除后清理、403 权限错误与缺失路径分类、宿主告警保留、保护根目录等边界。
+
 ## 0.3.0 最终对比补齐
 
 - 仅针对本插件与上游 1.7.3 重新对比：接入宿主主仪表盘组件、历史遗留空目录清理、同 hash 新代际状态重置、源缺失分类、运行摘要计数与能力诊断。
@@ -141,8 +150,9 @@ tar -czf harddiskguard-linux-amd64.tar.gz manifest.yaml harddiskguard
 
 ## 宿主能力与已知限制
 
-- **主仪表盘组件**：宿主 PR #477 已实现 `ui.dashboard_widget` / `dashboard_widgets` 与 `ui.dashboard_widgets.v1`；本插件 0.3.0 已接入。旧宿主不支持该特性时开关仅保存，不显示组件。
-- **空源任务目录**：宿主 PR #476 已实现移动后的 `cleanup_empty_parents` / `preserve_dirs`；本插件另外通过 `storage:read` + `storage:delete` 的受控非递归删除补齐历史遗留目录，不触碰保种根、保存目录或非空目录。
+- **主仪表盘组件**：宿主 PR #477 已实现 `ui.dashboard_widget` / `dashboard_widgets` 与 `ui.dashboard_widgets.v1`；本插件 0.3.1 已接入。旧宿主不支持该特性时开关仅保存，不显示组件。
+- **空源任务目录**：宿主 PR #476 已实现移动后的 `cleanup_empty_parents` / `preserve_dirs`；本插件另外通过 `storage.bridge.v1` + `storage:read`/`storage:delete` 的受控非递归删除补齐历史遗留目录，不触碰保种根、保存目录或非空目录。
+- **空目录回收取舍**：历史遗留目录只尝试删除“直接任务父目录”；若该父目录下仅剩空子目录（无文件），宿主非递归删除会把它视为非空并拒绝，插件不会递归遍历或强制删除，需人工确认后处理。
 - **整理历史源文件/STRM 联动**：配置与匹配逻辑保留；当前宿主 Issue #478 指出 `DeleteTransferHistory(delete_src=true)` 隐式删种且未做 `added_on` 校验，因此 `history_source_media` / `history_source_media_strm` 暂不执行，避免误删下载器任务或复用 hash 的新任务。
 
 此前提出并在 Neo 2.0.0 落地的能力缺口已不再降级：

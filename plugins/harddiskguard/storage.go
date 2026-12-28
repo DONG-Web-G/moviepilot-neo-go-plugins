@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"path"
 	"strings"
 
@@ -20,6 +21,37 @@ func hostParentCleanup(c Config, res *pluginsdk.StorageMoveResponse) (checked, r
 		warning = strings.Join(res.Items[0].CleanupWarnings, "；")
 	}
 	return removed && warning == "", removed, warning
+}
+
+// isStoragePathGone 判断 storage.list / storage.delete-dir 的错误是否明确表示目录已不存在。
+// 宿主 storage/list 把 EvalSymlinks 的所有失败都包装为 403“目标路径不存在或不可访问”，
+// 因此不能仅凭“不存在”或“403”字样判断；只有 HTTP 404 或底层明确的缺失错误才算目录消失，
+// 权限不足、符号链接循环等其它错误必须保留告警并继续重试。
+func isStoragePathGone(err error) bool {
+	if err == nil {
+		return false
+	}
+	if pluginsdk.IsHostStatus(err, http.StatusNotFound) {
+		return true
+	}
+	text := strings.ToLower(err.Error())
+	for _, blocked := range []string{
+		"permission denied", "operation not permitted",
+		"too many levels of symbolic links", "invalid argument",
+	} {
+		if strings.Contains(text, blocked) {
+			return false
+		}
+	}
+	for _, missing := range []string{
+		"no such file or directory", "no such file", "not exist", "not found",
+		"cannot find the file", "cannot find path",
+	} {
+		if strings.Contains(text, missing) {
+			return true
+		}
+	}
+	return false
 }
 
 // cleanupLegacyEmptyParents 对齐上游 _cleanup_empty_parents_for_moved：
@@ -40,7 +72,7 @@ func (p *Plugin) cleanupLegacyEmptyParents(ctx context.Context, h hostAPI, c Con
 	removed := 0
 	warnings := 0
 	for key, st := range states {
-		if st.Stage != stageMoved || st.ParentChecked || st.SourceRemaining ||
+		if st.Stage != stageMoved || st.ParentChecked ||
 			st.Cleanup == "superseded" || st.Cleanup == "review" {
 			continue
 		}
@@ -50,27 +82,28 @@ func (p *Plugin) cleanupLegacyEmptyParents(ctx context.Context, h hostAPI, c Con
 			continue
 		}
 		root := cleanupSafePath(st.SourceRoot)
-		var pair *DirPair
-		for i := range dirs {
-			candidate := dirs[i]
-			if !pathWithinPortable(save, candidate.SeedRoot) {
-				continue
+		seedRoot := root
+		if seedRoot == "" {
+			// 旧状态缺少 SourceRoot 时才回退当前目录配置。状态里已保存的
+			// SourceRoot 不依赖当前 dir_pairs，删除映射行后仍可回收历史空目录。
+			var pair *DirPair
+			for i := range dirs {
+				candidate := dirs[i]
+				if !pathWithinPortable(save, candidate.SeedRoot) {
+					continue
+				}
+				if pair == nil || len(candidate.SeedRoot) > len(pair.SeedRoot) {
+					cp := candidate
+					pair = &cp
+				}
 			}
-			if root != "" && !pathEqualPortable(root, candidate.SeedRoot) {
-				continue
+			if pair == nil {
+				pair = matchPair(dirs, save, st.MediaType)
 			}
-			if pair == nil || len(candidate.SeedRoot) > len(pair.SeedRoot) {
-				cp := candidate
-				pair = &cp
+			if pair != nil {
+				seedRoot = cleanupSafePath(pair.SeedRoot)
 			}
 		}
-		if pair == nil {
-			pair = matchPair(dirs, save, st.MediaType)
-		}
-		if pair == nil {
-			continue
-		}
-		seedRoot := cleanupSafePath(pair.SeedRoot)
 		if seedRoot == "" || !pathWithinPortable(save, seedRoot) ||
 			!pathWithinPortable(source, seedRoot) || !pathWithinPortable(source, save) {
 			continue
@@ -82,7 +115,7 @@ func (p *Plugin) cleanupLegacyEmptyParents(ctx context.Context, h hostAPI, c Con
 		}
 		entries, err := h.ListStorageFiles(ctx, "local", parent)
 		if err != nil {
-			if isTransferNotFound(err) {
+			if isStoragePathGone(err) {
 				p.updateParentState(key, true, false, "")
 				continue
 			}
@@ -98,7 +131,7 @@ func (p *Plugin) cleanupLegacyEmptyParents(ctx context.Context, h hostAPI, c Con
 			Storage: "local", Path: parent, Recursive: false,
 		})
 		if err != nil {
-			if isTransferNotFound(err) {
+			if isStoragePathGone(err) {
 				p.updateParentState(key, true, false, "")
 				continue
 			}
@@ -128,7 +161,23 @@ func (p *Plugin) updateParentState(key string, checked, removed bool, warning st
 	// A host-native cleanup may already have removed some ancestors before this
 	// legacy retry; never downgrade that confirmed fact on a later failure.
 	st.ParentRemoved = st.ParentRemoved || (checked && removed)
-	st.ParentWarning = strings.TrimSpace(warning)
+	prevWarning := strings.TrimSpace(st.ParentWarning)
+	newWarning := strings.TrimSpace(warning)
+	switch {
+	case newWarning != "":
+		if prevWarning != "" && prevWarning != newWarning && !strings.Contains(prevWarning, newWarning) {
+			st.ParentWarning = prevWarning + "；" + newWarning
+		} else {
+			st.ParentWarning = newWarning
+		}
+	case checked && removed:
+		// Only a confirmed successful deletion resolves and clears prior warnings.
+		st.ParentWarning = ""
+	default:
+		// A directory that is already gone confirms there is nothing left to retry,
+		// but must not erase an earlier host warning (e.g. failure on a higher ancestor).
+		st.ParentWarning = prevWarning
+	}
 	st.UpdatedAt = nowText()
 	p.states[key] = st
 }

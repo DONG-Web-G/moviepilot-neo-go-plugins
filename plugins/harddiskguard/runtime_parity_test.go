@@ -266,11 +266,14 @@ func TestMoveMissingSourceClassifiedSkipped(t *testing.T) {
 func TestHostCleanedEmptyDirsAndWarningsAreSurfaced(t *testing.T) {
 	h := newFakeHost()
 	h.caps = futureCaps()
-	h.snaps = []pluginsdk.DownloaderSnapshot{{Name: "qb", Type: "qbittorrent", Torrents: []map[string]any{scanTask()}}}
+	h.snaps = []pluginsdk.DownloaderSnapshot{{Name: "qb", Type: "qbittorrent", Torrents: []map[string]any{fileSourceTask()}}}
+	h.storageEntries = map[string][]pluginsdk.StorageEntry{
+		"local|/seed/tv/Show": {{Name: "remaining.mkv"}},
+	}
 	h.moveResp = &pluginsdk.StorageMoveResponse{
 		Success: true, Storage: "local", TargetPath: "/upload/tv", Total: 1, MovedCount: 1, CleanedEmptyDirs: 2,
 		Items: []pluginsdk.StorageMoveItemResult{{
-			SourcePath: "/seed/tv/Show.S01", TargetPath: "/upload/tv/Show.S01",
+			SourcePath: "/seed/tv/Show/Show.mkv", TargetPath: "/upload/tv/tv/Show/Show.mkv",
 			Status: pluginsdk.StorageMoveStatusMoved, CleanedEmptyDirs: 2,
 			CleanupWarnings: []string{"父目录清理失败一次"},
 		}},
@@ -289,6 +292,9 @@ func TestHostCleanedEmptyDirsAndWarningsAreSurfaced(t *testing.T) {
 	}
 	if len(h.moveCalls) != 1 || !h.moveCalls[0].CleanupEmptyParents || len(h.moveCalls[0].PreserveDirs) != 2 {
 		t.Fatalf("move cleanup request=%+v", h.moveCalls)
+	}
+	if len(h.deleteDirs) != 0 {
+		t.Fatalf("non-empty parent must not be deleted: %+v", h.deleteDirs)
 	}
 	st := p.states[taskKey("qb", "abcdef")]
 	if st.ParentChecked || !st.ParentRemoved || !strings.Contains(st.ParentWarning, "父目录清理失败一次") {
@@ -363,5 +369,191 @@ func TestHostZeroCleanedFallsBackToLegacyEmptyParentCleanup(t *testing.T) {
 	st := p.states[taskKey("qb", "abcdef")]
 	if !st.ParentChecked || !st.ParentRemoved {
 		t.Fatalf("state=%+v", st)
+	}
+}
+
+func TestLegacyCleanupKeepsHostWarningWhenParentIsAlreadyGone(t *testing.T) {
+	h := newFakeHost()
+	h.caps = futureCaps()
+	h.storageEntries = map[string][]pluginsdk.StorageEntry{
+		"local|/seed/tv/LegacyShow": {{Name: "remaining.mkv"}},
+	}
+	p := NewPlugin()
+	p.host = h
+	installManifest(p, futureManifest())
+	p.cfg = scanConfig(false)
+	p.cfg.CleanupEmptyParents = true
+	state := legacyMovedState()
+	state.ParentRemoved = true
+	state.ParentWarning = "父目录清理失败一次"
+	p.states = map[string]TaskState{state.Key: state}
+
+	sum, err := p.run(context.Background(), "manual", false)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if sum.EmptyDirsRemoved != 0 || sum.ParentWarnings != 0 || len(h.deleteDirs) != 0 {
+		t.Fatalf("non-empty parent was touched: sum=%+v deleteDirs=%+v", sum, h.deleteDirs)
+	}
+	if st := p.states[state.Key]; st.ParentChecked || !st.ParentRemoved || st.ParentWarning == "" {
+		t.Fatalf("state after non-empty retry=%+v", st)
+	}
+
+	// The next scan cannot list the already-removed direct parent. It confirms
+	// there is nothing left to retry, but must not erase the earlier host warning.
+	h.storageListErr = errors.New("HTTP 403 Forbidden: 目标路径不存在或不可访问: lstat /seed/tv/LegacyShow: no such file or directory")
+	sum, err = p.run(context.Background(), "manual", false)
+	if err != nil {
+		t.Fatalf("second run: %v", err)
+	}
+	if sum.EmptyDirsRemoved != 0 || len(h.deleteDirs) != 0 {
+		t.Fatalf("unexpected delete on missing parent: sum=%+v deleteDirs=%+v", sum, h.deleteDirs)
+	}
+	if st := p.states[state.Key]; !st.ParentChecked || !st.ParentRemoved || !strings.Contains(st.ParentWarning, "父目录清理失败一次") {
+		t.Fatalf("host warning lost after missing-parent retry: %+v", st)
+	}
+}
+
+func TestLegacyCleanupRetriesAfterSourceRemainingResolved(t *testing.T) {
+	h := newFakeHost()
+	h.caps = futureCaps()
+	p := NewPlugin()
+	p.host = h
+	installManifest(p, futureManifest())
+	p.cfg = scanConfig(false)
+	p.cfg.CleanupEmptyParents = true
+	state := legacyMovedState()
+	state.SourceRemaining = true
+	p.states = map[string]TaskState{state.Key: state}
+	h.storageEntries = map[string][]pluginsdk.StorageEntry{
+		"local|/seed/tv/LegacyShow": {{Name: "LegacyShow.mkv"}},
+	}
+
+	sum, err := p.run(context.Background(), "manual", false)
+	if err != nil {
+		t.Fatalf("run with source remaining: %v", err)
+	}
+	if sum.EmptyDirsRemoved != 0 || len(h.deleteDirs) != 0 {
+		t.Fatalf("source_remaining parent must not be deleted while non-empty: sum=%+v calls=%+v", sum, h.deleteDirs)
+	}
+	if st := p.states[state.Key]; st.ParentChecked {
+		t.Fatalf("source_remaining state must stay retryable: %+v", st)
+	}
+
+	// Once the residual source is gone the task parent becomes empty and is
+	// cleaned on the next scan, matching upstream's per-run rmdir attempt.
+	delete(h.storageEntries, "local|/seed/tv/LegacyShow")
+	sum, err = p.run(context.Background(), "manual", false)
+	if err != nil {
+		t.Fatalf("run after source cleanup: %v", err)
+	}
+	if sum.EmptyDirsRemoved != 1 || len(h.deleteDirs) != 1 || h.deleteDirs[0].Path != "/seed/tv/LegacyShow" {
+		t.Fatalf("source_remaining parent not cleaned after source removal: sum=%+v calls=%+v", sum, h.deleteDirs)
+	}
+	if st := p.states[state.Key]; !st.ParentChecked || !st.ParentRemoved {
+		t.Fatalf("state after resolved source_remaining=%+v", st)
+	}
+}
+
+func TestLegacyCleanupUsesSavedSourceRootAfterMappingRemoved(t *testing.T) {
+	h := newFakeHost()
+	h.caps = futureCaps()
+	p := NewPlugin()
+	p.host = h
+	installManifest(p, futureManifest())
+	p.cfg = scanConfig(false)
+	p.cfg.CleanupEmptyParents = true
+	p.cfg.DirPairs = ""
+	state := legacyMovedState()
+	p.states = map[string]TaskState{state.Key: state}
+
+	sum, err := p.run(context.Background(), "manual", false)
+	if err != nil {
+		t.Fatalf("run without current mapping: %v", err)
+	}
+	if sum.EmptyDirsRemoved != 1 || len(h.deleteDirs) != 1 || h.deleteDirs[0].Path != "/seed/tv/LegacyShow" {
+		t.Fatalf("saved SourceRoot was not used after mapping removal: sum=%+v calls=%+v", sum, h.deleteDirs)
+	}
+	if st := p.states[state.Key]; !st.ParentChecked || !st.ParentRemoved {
+		t.Fatalf("state=%+v", st)
+	}
+}
+
+func TestLegacyCleanupPermissionErrorKeepsRetryableWarning(t *testing.T) {
+	h := newFakeHost()
+	h.caps = futureCaps()
+	h.storageListErr = errors.New("HTTP 403 Forbidden: 目标路径不存在或不可访问: lstat /seed/tv/LegacyShow: permission denied")
+	p := NewPlugin()
+	p.host = h
+	installManifest(p, futureManifest())
+	p.cfg = scanConfig(false)
+	p.cfg.CleanupEmptyParents = true
+	state := legacyMovedState()
+	p.states = map[string]TaskState{state.Key: state}
+
+	sum, err := p.run(context.Background(), "manual", false)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if sum.ParentWarnings != 1 || sum.EmptyDirsRemoved != 0 || len(h.deleteDirs) != 0 {
+		t.Fatalf("permission error misclassified: sum=%+v calls=%+v", sum, h.deleteDirs)
+	}
+	st := p.states[state.Key]
+	if st.ParentChecked || !strings.Contains(st.ParentWarning, "检查空源父目录失败") {
+		t.Fatalf("permission error must keep warning and retry: %+v", st)
+	}
+}
+
+func TestLegacyCleanupNeverDeletesSeedRootOrSavePath(t *testing.T) {
+	h := newFakeHost()
+	h.caps = futureCaps()
+	p := NewPlugin()
+	p.host = h
+	installManifest(p, futureManifest())
+	p.cfg = scanConfig(false)
+	p.cfg.CleanupEmptyParents = true
+	rootState := legacyMovedState()
+	rootState.Key = "qb|root"
+	rootState.SourcePath = "/seed/LegacyShow.mkv"
+	rootState.SavePath = "/seed"
+	saveState := legacyMovedState()
+	saveState.Key = "qb|save"
+	saveState.SourcePath = "/seed/tv/LegacyShow.mkv"
+	saveState.SavePath = "/seed/tv"
+	traversalState := legacyMovedState()
+	traversalState.Key = "qb|traversal"
+	traversalState.SourcePath = "/seed/tv/../Escape/file.mkv"
+	p.states = map[string]TaskState{
+		rootState.Key: rootState, saveState.Key: saveState, traversalState.Key: traversalState,
+	}
+
+	sum, err := p.run(context.Background(), "manual", false)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if sum.EmptyDirsRemoved != 0 || len(h.deleteDirs) != 0 {
+		t.Fatalf("protected root/path was deleted: sum=%+v calls=%+v", sum, h.deleteDirs)
+	}
+}
+
+func TestStoragePathGoneClassification(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"missing list path", errors.New("HTTP 403 Forbidden: 目标路径不存在或不可访问: lstat /seed/tv/Show: no such file or directory"), true},
+		{"missing path text", errors.New("stat /seed/tv/Show: no such file or directory"), true},
+		{"permission denied", errors.New("HTTP 403 Forbidden: 目标路径不存在或不可访问: lstat /seed/tv/Show: permission denied"), false},
+		{"symlink loop", errors.New("HTTP 403 Forbidden: 目标路径不存在或不可访问: too many levels of symbolic links"), false},
+		{"generic forbidden", errors.New("HTTP 403 Forbidden"), false},
+		{"unrelated error", errors.New("context deadline exceeded"), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isStoragePathGone(tc.err); got != tc.want {
+				t.Fatalf("isStoragePathGone(%v)=%v want %v", tc.err, got, tc.want)
+			}
+		})
 	}
 }
