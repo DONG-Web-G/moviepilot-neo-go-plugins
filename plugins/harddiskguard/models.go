@@ -21,13 +21,19 @@ type TaskState struct {
 	MediaType       string  `json:"media_type,omitempty"`
 	SavePath        string  `json:"save_path,omitempty"`
 	SourcePath      string  `json:"source_path,omitempty"`
+	SourceRoot      string  `json:"source_root,omitempty"`
+	MovedAt         string  `json:"moved_at,omitempty"`
+	CleanupError    string  `json:"cleanup_error,omitempty"`
+	ParentChecked   bool    `json:"parent_checked,omitempty"`
+	ParentRemoved   bool    `json:"parent_removed,omitempty"`
+	ParentWarning   string  `json:"parent_warning,omitempty"`
 	Destination     string  `json:"destination,omitempty"`
 	Detail          string  `json:"detail,omitempty"`
 	SeedSeconds     float64 `json:"seed_seconds"`
 	AddedOn         int64   `json:"added_on,omitempty"`
 	CompletedOn     int64   `json:"completed_on,omitempty"`
 	FirstSeen       int64   `json:"first_seen,omitempty"`
-	Cleanup         string  `json:"cleanup,omitempty"` // "" 待清理 | done 已完成
+	Cleanup         string  `json:"cleanup,omitempty"` // 空/failed 待清理；done 已完成；review/superseded 不自动处理
 	SourceRemaining bool    `json:"source_remaining,omitempty"`
 	TaskDeleted     bool    `json:"task_deleted,omitempty"`
 	TaskDeleteError string  `json:"task_delete_error,omitempty"`
@@ -45,6 +51,12 @@ type RunSummary struct {
 	Failed            int            `json:"failed"`
 	TasksDeleted      int            `json:"tasks_deleted,omitempty"`
 	SourceRemaining   int            `json:"source_remaining,omitempty"`
+	EmptyDirsRemoved  int            `json:"empty_dirs_removed"`
+	ParentWarnings    int            `json:"parent_warnings,omitempty"`
+	DeleteFailed      int            `json:"delete_failed,omitempty"`
+	Planned           int            `json:"planned"`
+	Downloaders       []string       `json:"downloaders"`
+	MinSeedHours      int            `json:"min_seed_hours"`
 	StaleTasksRemoved int            `json:"stale_tasks_removed,omitempty"`
 	DownloaderErrors  []string       `json:"downloader_errors,omitempty"`
 	Cleanup           *CleanupResult `json:"cleanup_history,omitempty"`
@@ -79,6 +91,9 @@ type CapabilityStatus struct {
 type CapabilitySet struct {
 	StorageMove         CapabilityStatus `json:"storage_move"`
 	CleanupHistory      CapabilityStatus `json:"cleanup_history"`
+	PreviewCleanup      CapabilityStatus `json:"preview_cleanup"`
+	BrowseDirectories   CapabilityStatus `json:"browse_directories"`
+	CleanupEmptyParents CapabilityStatus `json:"cleanup_empty_parents"`
 	DeleteTaskAfterMove CapabilityStatus `json:"delete_task_after_move"`
 	MediaTypeContext    CapabilityStatus `json:"media_type_context"`
 	HostFeatures        []string         `json:"host_features,omitempty"`

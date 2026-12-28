@@ -3,7 +3,7 @@ runtime: binary
 id: HardDiskGuard
 storage_namespace: HardDiskGuard
 name: 硬盘守卫
-version: 0.2.0
+version: 0.2.1
 min_core_version: "2.0.0"
 description: 保种到期后将本地下载器源文件受控移动到已配置的 115 上传监控目录；支持媒体类型匹配、配置备份恢复、整理历史联动清理与安全删任务，默认仅预演。需要 Neo 2.0.0+。
 author: DONG-Web-G
@@ -22,6 +22,7 @@ permissions:
   - notify:send
   - transfer:read
   - transfer:write
+  - storage:read
   - storage:delete
   - storage:move
 resources:

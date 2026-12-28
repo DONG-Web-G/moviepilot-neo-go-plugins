@@ -48,6 +48,9 @@ func seedingSeconds(task map[string]any) (float64, bool) {
 		if key == "seed_hours" {
 			n *= 3600
 		}
+		if math.IsNaN(n) || math.IsInf(n, 0) {
+			continue
+		}
 		return n, true
 	}
 	return 0, false
@@ -87,7 +90,8 @@ func parseFloatOK(v any) (float64, bool) {
 	case float64:
 		return x, !math.IsNaN(x) && !math.IsInf(x, 0)
 	case float32:
-		return float64(x), true
+		f := float64(x)
+		return f, !math.IsNaN(f) && !math.IsInf(f, 0)
 	case int:
 		return float64(x), true
 	case int64:
@@ -100,9 +104,23 @@ func parseFloatOK(v any) (float64, bool) {
 		return float64(x), true
 	case string:
 		f, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
-		return f, err == nil
+		return f, err == nil && !math.IsNaN(f) && !math.IsInf(f, 0)
 	}
 	return 0, false
+}
+
+// addedOn returns a safe positive Unix-second generation marker.  A missing,
+// fractional, non-finite, zero or negative value is unusable for a guarded
+// downloader delete and therefore returns zero.
+func addedOn(task map[string]any) int64 {
+	v, ok := task["added_on"]
+	if !ok || v == nil {
+		return 0
+	}
+	if n, ok := parseFloatOK(v); ok && n > 0 && n < float64(math.MaxInt64) && math.Trunc(n) == n {
+		return int64(n)
+	}
+	return 0
 }
 
 // taskMediaType 优先读取任务自带媒体类型，其次下载元数据；Neo 快照暂无媒体类型
@@ -126,16 +144,31 @@ func taskMediaType(task map[string]any) string {
 // taskSourcePath 对齐上游 _source_path：content_path 优先，缺失时仅用
 // save_path + 无路径分隔符的任务名兜底，绝不把包含多任务的共享目录当任务内容。
 func taskSourcePath(task map[string]any) string {
-	save := portableCleanPath(anyString(task["save_path"]))
-	content := portableCleanPath(anyString(task["content_path"]))
+	saveRaw, contentRaw := anyString(task["save_path"]), anyString(task["content_path"])
+	if (saveRaw != "" && !safePathText(saveRaw)) || (contentRaw != "" && !safePathText(contentRaw)) {
+		return ""
+	}
+	saveRaw, contentRaw = strings.TrimSpace(saveRaw), strings.TrimSpace(contentRaw)
+	if contentRaw != "" && !safeAbsolutePath(contentRaw) {
+		return ""
+	}
+	if saveRaw != "" && !safeAbsolutePath(saveRaw) {
+		return ""
+	}
+	save := portableCleanPath(saveRaw)
+	content := portableCleanPath(contentRaw)
 	if content != "" {
 		return content
 	}
 	name := strings.TrimSpace(anyString(task["name"]))
-	if save != "" && name != "" && !strings.ContainsAny(name, `/\`) && name != "." && name != ".." {
+	if save != "" && name != "" && safeTaskName(name) {
 		return path.Join(save, name)
 	}
 	return ""
+}
+
+func safeTaskName(name string) bool {
+	return safePathText(name) && name != "." && name != ".." && !strings.ContainsAny(name, `/\\`)
 }
 
 func taskKey(downloader, hash string) string {
@@ -282,10 +315,20 @@ func pathEqualPortable(a, b string) bool {
 }
 
 func relativeWithin(source, root string) string {
-	source, root = pathKey(source), strings.TrimRight(pathKey(root), "/")
-	if source == "" || root == "" || source == root || !strings.HasPrefix(source, root+"/") {
+	source, root = portableCleanPath(source), strings.TrimRight(portableCleanPath(root), "/")
+	if source == "" || root == "" || pathEqualPortable(source, root) {
 		return ""
 	}
+	if isWindowsAbsPath(source) || isWindowsAbsPath(root) {
+		if !strings.HasPrefix(strings.ToLower(source), strings.ToLower(root)+"/") {
+			return ""
+		}
+		return source[len(root)+1:]
+	} else if !strings.HasPrefix(source, root+"/") {
+		return ""
+	}
+	// Slice the original cleaned spelling, not pathKey: pathKey deliberately
+	// folds Windows paths for comparison, but destination names must retain case.
 	return strings.TrimPrefix(source, root+"/")
 }
 
@@ -303,14 +346,18 @@ func hasDotDotSegment(raw string) bool {
 // 源必须位于保种目录和任务保存目录内、不得是根/保存目录本身、目标保留相对层级，
 // 源/目标不得相同或互相包含。真实路径穿越、符号链接与冲突仍由宿主 MoveStorage 二次校验。
 func planMove(source, seedRoot, uploadRoot, savePath string) (string, string) {
-	sourceRaw, seedRaw, uploadRaw, saveRaw := strings.TrimSpace(source), strings.TrimSpace(seedRoot), strings.TrimSpace(uploadRoot), strings.TrimSpace(savePath)
+	sourceRaw, seedRaw, uploadRaw, saveRaw := source, seedRoot, uploadRoot, savePath
+	if !safePathText(sourceRaw) || !safePathText(seedRaw) || !safePathText(uploadRaw) || !safePathText(saveRaw) {
+		return "", "路径包含 NUL 或换行，拒绝移动"
+	}
+	sourceRaw, seedRaw, uploadRaw, saveRaw = strings.TrimSpace(sourceRaw), strings.TrimSpace(seedRaw), strings.TrimSpace(uploadRaw), strings.TrimSpace(saveRaw)
 	if sourceRaw == "" {
 		return "", "任务源路径为空"
 	}
 	if hasDotDotSegment(sourceRaw) || hasDotDotSegment(seedRaw) || hasDotDotSegment(uploadRaw) || hasDotDotSegment(saveRaw) {
 		return "", "路径包含 .. 穿越段，拒绝移动"
 	}
-	if !isPortableAbsPath(sourceRaw) || !isPortableAbsPath(seedRaw) || !isPortableAbsPath(uploadRaw) {
+	if !safeAbsolutePath(sourceRaw) || !safeAbsolutePath(seedRaw) || !safeAbsolutePath(uploadRaw) || (saveRaw != "" && !safeAbsolutePath(saveRaw)) {
 		return "", "移动路径必须为绝对路径"
 	}
 	src, seed, upload, save := portableCleanPath(sourceRaw), portableCleanPath(seedRaw), portableCleanPath(uploadRaw), portableCleanPath(saveRaw)

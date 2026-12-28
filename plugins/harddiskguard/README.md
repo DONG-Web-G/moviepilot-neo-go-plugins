@@ -1,7 +1,7 @@
 # 硬盘守卫（HardDiskGuard）
 
 - 插件 ID：`HardDiskGuard`
-- 版本：`0.2.0`
+- 版本：`0.2.1`
 - 类型：Neo binary 插件，`ui.mode: json_schema`（宿主原生渲染，无 iframe/无额外前端资源）
 - 来源：迁移自 CineCircuit `seed-upload-after-seed` 1.7.3（保种到期移到 115 上传目录）
 - 最低宿主：Neo `2.0.0+`
@@ -82,7 +82,7 @@
 | `downloader:write` | 移动后按 `added_on` 代际校验删任务（默认关闭） | 高，仅 `delete_task_after_move=true` 时调用 |
 | `transfer:read` | 读取整理历史以匹配 moved 任务 | 低 |
 | `transfer:write` | 删除已匹配的整理历史记录（默认关闭） | 高 |
-| `storage:delete` | 历史清理范围连带删除源/目标/STRM 时由宿主要求 | 高 |
+| `storage:read` | 启用时读取宿主目录白名单与移动后父目录是否为空 | 低 |`r`n| `storage:delete` | 历史清理范围连带删除源/目标/STRM，或删除确认为空的源任务目录 | 高 |
 | `storage:move` | 真实受控移动（默认仅预演，能力未就绪时报错） | 高 |
 
 `storage:move` 与 `downloader:write` 均为独立高危权限，需要用户在宿主中明确授权；插件不会通过 `storage:write`/`storage:delete` 或 hash-only 降级绕过。
@@ -95,6 +95,7 @@
 | `dry_run` | 仅预演不实际移动 | `true` |
 | `notification_enabled` | 移动成功后通知 | `false` |
 | `dashboard_widget` | 兼容上游仪表盘开关；当前仅保存，见 Issue #474 | `false` |
+| `cleanup_empty_parents` | 移动后清理确认为空的任务父目录，不删保种根/save_path | `false` |
 | `downloaders` | 监控下载器名单，留空全部 | `[]` |
 | `dir_pairs` | 目录对应文本，每行一组 | 空 |
 | `min_seed_hours` | 最短保种时长（小时，≥1） | `72` |
@@ -121,10 +122,15 @@ tar -czf harddiskguard-linux-amd64.tar.gz manifest.yaml harddiskguard
 - 安装包只包含 `manifest.yaml` 与 `harddiskguard` 二进制，无 iframe 资源。
 - 单元测试均为离线测试，覆盖路径规划/完成与保种回退/媒体类型选行/状态 GC/配置备份恢复/宿主能力降级/移动成功与源残留/删任务代际校验/整理历史清理及游标回退/通知/动作/UI 契约。
 
+## 0.2.1 对比补齐
+
+- 仅针对本插件与上游 1.7.3 重新对比：旧配置迁移、原始路径安全校验、启用时宿主根校验、严格历史匹配/分页 fail-closed、错误持久化、空源父目录安全回收、最新 storage.move 契约字段均已补齐。
+- 宿主 PR #476 已落地空目录回收；HardDiskGuard 使用 cleanup_empty_parents=true 和 preserve_dirs=[seed_root, save_path]，由宿主报告 cleaned_empty_dirs / cleanup_warnings。
+
 ## 已知宿主能力缺口（已提交，功能保留）
 
 - **#474 插件仪表盘组件贡献能力缺失**：上游 `dashboard_widget` 可在 CineCircuit 仪表盘展示统计卡片；Neo 目前无插件仪表盘 SDK/槽位。本插件已保留并持久化 `dashboard_widget` 开关、在 `/state` 提供 `counts`/`waiting`/`moved_tasks`/`overview_rows` 等数据，待宿主支持后接入。
-- **#475 `storage.move` 空源目录回收缺失**：上游移动后会清理仅剩空壳的任务专属文件夹（不删保种根/save_path）。宿主当前 `storage.move` 只移动条目，不回收空源父目录；本插件不会绕过隔离自行删目录，保留待宿主支持。
+- **#475 已由宿主 PR #476 落地**：`storage.move` 支持 `cleanup_empty_parents` / `preserve_dirs`，本插件 0.2.1 已直接传递这两个字段；宿主在移动成功后仅回收严格为空的源父目录，保护保种根和任务保存目录。失败以 `cleanup_warnings` 记录，不改变 moved 结果。
 
 此前提出并在 Neo 2.0.0 落地的能力缺口已不再降级：
 
@@ -140,4 +146,5 @@ tar -czf harddiskguard-linux-amd64.tar.gz manifest.yaml harddiskguard
 | 直读本机文件系统 / 直接 `os.rename` | 宿主 `storage.move`（插件进程不触盘） |
 | 直连 CC 整理历史 batch-delete | 宿主 `ListTransferHistory` / `DeleteTransferHistory` |
 | 仪表盘插件组件 | 保留 `dashboard_widget`，待 #474 |
-| 移动后空任务文件夹清理 | 待 #475 |
+| 移动后空任务文件夹清理 | 宿主 `storage.move.cleanup_empty_parents` + `preserve_dirs` |
+

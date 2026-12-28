@@ -14,20 +14,21 @@ import (
 )
 
 type Plugin struct {
-	mu                 sync.RWMutex
-	runMu              sync.Mutex
-	host               hostAPI
-	cfg                Config
-	states             map[string]TaskState
-	history            []RunSummary
-	lastRun            time.Time
-	lastScheduled      time.Time
-	configBackup       ConfigBackup
-	handledHistory     map[int64]bool
-	hostFeatures       []string
-	grantedPermissions []string
-	manifestOnce       sync.Once
-	manifest           pluginsdk.Manifest
+	mu                    sync.RWMutex
+	runMu                 sync.Mutex
+	host                  hostAPI
+	cfg                   Config
+	states                map[string]TaskState
+	history               []RunSummary
+	lastRun               time.Time
+	lastScheduled         time.Time
+	configBackup          ConfigBackup
+	handledHistory        map[int64]bool
+	hostFeatures          []string
+	grantedPermissions    []string
+	hostCapabilitiesKnown bool
+	manifestOnce          sync.Once
+	manifest              pluginsdk.Manifest
 }
 
 var _ pluginsdk.Plugin = (*Plugin)(nil)
@@ -68,16 +69,93 @@ func (p *Plugin) initWithHost(ctx context.Context, host hostAPI, req pluginsdk.I
 	p.cfg = cfg
 	p.hostFeatures = append([]string(nil), req.HostFeatures...)
 	p.grantedPermissions = nil
+	// A new handshake must not inherit the result of a previous capability
+	// probe.  Otherwise a failed/unsupported probe can accidentally keep stale
+	// granted permissions and make the next validation run less conservative.
+	p.hostCapabilitiesKnown = false
 	p.mu.Unlock()
 	p.loadKV(ctx)
 	p.applyConfigOnInit(ctx, cfg)
 	p.refreshHostCapabilities(ctx)
+	p.mu.RLock()
+	finalCfg := p.cfg
+	p.mu.RUnlock()
+	if finalCfg.Enabled {
+		if err := p.validateEnabledConfig(ctx, finalCfg); err != nil {
+			// Never leave a rejected enabled configuration active in memory.  This
+			// matters when a host hot-reloads a plugin after a bad config update.
+			p.mu.Lock()
+			p.cfg.Enabled = false
+			finalCfg = p.cfg
+			p.mu.Unlock()
+			if h := p.getHost(); h != nil {
+				_ = h.ConfigSave(ctx, finalCfg.ToMap())
+			}
+			p.flush(ctx)
+			return nil, err
+		}
+	}
 	p.flush(ctx)
 
 	p.mu.RLock()
 	final := p.cfg
 	p.mu.RUnlock()
 	return &pluginsdk.InitResponse{OK: true, Enabled: final.Enabled, SidebarNav: p.Manifest().SidebarNav, CronJobs: p.cronJobsFor(final)}, nil
+}
+
+func (p *Plugin) validateEnabledConfig(ctx context.Context, cfg Config) error {
+	dirs, err := parseDirPairs(cfg.DirPairs)
+	if err != nil {
+		return err
+	}
+	if len(dirs) == 0 {
+		return fmt.Errorf("启用硬盘守卫前至少配置一条目录对应")
+	}
+	if p.host == nil {
+		return fmt.Errorf("宿主未初始化，无法验证目录白名单")
+	}
+	// 初始化时仍允许旧宿主/最小假宿主先完成握手；真实移动会在 run 前
+	// 再做 capabilities + MoveStorage fail-closed 检查。仅当宿主明确暴露
+	// storage bridge 且调用目录配置失败时才阻止启用。
+	if !p.capabilities(ctx).BrowseDirectories.Supported && len(p.hostFeatures) > 0 {
+		return fmt.Errorf("宿主未提供目录白名单读取能力，无法安全启用")
+	}
+	hostDirs, err := p.host.ListDirectories(ctx)
+	if err != nil {
+		return fmt.Errorf("读取宿主目录配置失败: %w", err)
+	}
+	var roots []string
+	for _, d := range hostDirs {
+		if strings.EqualFold(strings.TrimSpace(d.Storage), "local") || strings.TrimSpace(d.Storage) == "" {
+			roots = append(roots, d.DownloadPath)
+		}
+		if strings.EqualFold(strings.TrimSpace(d.LibraryStorage), "local") || strings.TrimSpace(d.LibraryStorage) == "" {
+			roots = append(roots, d.LibraryPath)
+		}
+		roots = append(roots, d.StrmPath)
+	}
+	for _, pair := range dirs {
+		if !anyPathWithin(pair.SeedRoot, roots) || !anyPathWithin(pair.UploadRoot, roots) {
+			return fmt.Errorf("目录对应 %q => %q 不在宿主本地下载/整理/监控根白名单内", pair.SeedRoot, pair.UploadRoot)
+		}
+	}
+	return nil
+}
+
+func (p *Plugin) validateConfigForSave(ctx context.Context, cfg Config) error {
+	if !cfg.Enabled {
+		return nil
+	}
+	return p.validateEnabledConfig(ctx, cfg)
+}
+
+func anyPathWithin(path string, roots []string) bool {
+	for _, root := range roots {
+		if pathWithinPortable(path, root) {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *Plugin) Stop(context.Context) error { return nil }
@@ -330,8 +408,8 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 		p.mu.RUnlock()
 		dry := c.DryRun
 		if payload != nil {
-			if _, ok := payload["dry_run"]; ok && mapBool(payload, "dry_run", false) {
-				dry = true
+			if _, ok := payload["dry_run"]; ok {
+				dry = mapBool(payload, "dry_run", true)
 			}
 		}
 		p.runMu.Lock()
@@ -413,6 +491,9 @@ func (p *Plugin) saveConfig(ctx context.Context, m map[string]any) error {
 	}
 	runOnce := mapBool(m, "run_once", false)
 	c.RunOnce = false
+	if err := p.validateConfigForSave(ctx, c); err != nil {
+		return err
+	}
 	p.mu.Lock()
 	old := p.cfg
 	p.cfg = c
@@ -476,6 +557,7 @@ func (p *Plugin) buildState(ctx context.Context) map[string]any {
 			row["source_remaining_text"] = boolLabel(st.SourceRemaining, "是（需人工清理源）", "否")
 			row["task_deleted"] = st.TaskDeleted
 			row["task_delete_error"] = st.TaskDeleteError
+			row["cleanup_error"] = st.CleanupError
 			if st.SourceRemaining {
 				sourceRemaining++
 			}
@@ -524,12 +606,14 @@ func (p *Plugin) buildState(ctx context.Context) map[string]any {
 		backupView["restored_at"] = backup.RestoredAt
 		backupView["config"] = backup.Config
 	}
+	parentWarnings := emptyParentWarningCount(states)
 	overviewRows := []OverviewRow{
 		{Label: "等待保种任务", Value: fmt.Sprintf("%d", counts["waiting"])},
 		{Label: "已移动到上传目录", Value: fmt.Sprintf("%d", counts["moved"])},
 		{Label: "已跟踪任务", Value: fmt.Sprintf("%d", counts["tracked"])},
 		{Label: "待联动清理任务", Value: fmt.Sprintf("%d", cleanupPending)},
 		{Label: "目标已落位但源残留", Value: fmt.Sprintf("%d", sourceRemaining)},
+		{Label: "空源目录清理警告", Value: fmt.Sprintf("%d", parentWarnings)},
 		{Label: "上次巡检", Value: lastRunText},
 		{Label: "上次计划巡检", Value: lastScheduledText},
 		{Label: "真实移动能力", Value: capabilityLabel(caps.StorageMove)},
@@ -562,6 +646,7 @@ func (p *Plugin) buildState(ctx context.Context) map[string]any {
 		"cleanup_history_enabled": c.CleanupHistoryEnabled, "cleanup_delete_scope": c.CleanupDeleteScope,
 		"delete_task_after_move": c.DeleteTaskAfterMove,
 		"cleanup_pending":        cleanupPending,
+		"parent_warnings":        parentWarnings,
 		"counts":                 counts, "waiting": waiting, "moved_tasks": movedTasks, "tasks": states,
 		"history": flatHistory, "last_run": lastRunSummary, "last_run_at": lastRunText,
 		"last_scheduled_at": lastScheduledText, "server_time": nowText(),
@@ -603,6 +688,9 @@ func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSum
 		if !lastScheduled.IsZero() && time.Since(lastScheduled) < time.Duration(c.CheckIntervalMin)*time.Minute {
 			return RunSummary{Message: "检查间隔未到"}, nil
 		}
+		p.mu.Lock()
+		p.lastScheduled = time.Now()
+		p.mu.Unlock()
 	}
 	if trigger == "manual" && !c.Enabled {
 		return RunSummary{Message: "插件未启用，请先在配置页开启后执行检查（可先用“预演”验证）"}, nil
@@ -697,7 +785,8 @@ func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSum
 			base.MediaType = media
 			base.SavePath = save
 			base.SourcePath = taskSourcePath(task)
-			base.AddedOn = int64(anyFloat(task["added_on"]))
+			base.SourceRoot = pair.SeedRoot
+			base.AddedOn = addedOn(task)
 			if base.FirstSeen == 0 {
 				base.FirstSeen = nowUnix
 			}
@@ -760,6 +849,11 @@ func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSum
 				}},
 				TargetPath: path.Dir(dest), SourceRoot: pair.SeedRoot,
 				DryRun: false, OnConflict: pluginsdk.StorageMoveConflictSkip,
+				CleanupEmptyParents: false,
+			}
+			if c.CleanupEmptyParents {
+				moveReq.CleanupEmptyParents = true
+				moveReq.PreserveDirs = []string{pair.SeedRoot, save}
 			}
 			if dry {
 				base.Stage = stageDry
@@ -823,10 +917,19 @@ func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSum
 					base.Detail += "；" + msg
 				}
 				base.Cleanup = ""
+				base.CleanupError = ""
+				base.MovedAt = nowText()
 				base.TaskDeleted = false
 				base.TaskDeleteError = ""
 				sum.Moved++
 				sum.SourceRemaining++
+				base.ParentChecked = c.CleanupEmptyParents
+				if c.CleanupEmptyParents && len(res.Items) > 0 {
+					base.ParentRemoved = res.Items[0].CleanedEmptyDirs > 0
+					if len(res.Items[0].CleanupWarnings) > 0 {
+						base.ParentWarning = strings.Join(res.Items[0].CleanupWarnings, "；")
+					}
+				}
 				if c.DeleteTaskAfterMove {
 					ok, msg := p.deleteTaskAfterMoveSafely(ctx, h, snap.Name, hash, base.AddedOn, caps)
 					if ok {
@@ -842,9 +945,16 @@ func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSum
 				base.SourceRemaining = false
 				base.Detail = "已移动到 " + base.Destination
 				base.Cleanup = ""
+				base.CleanupError = ""
+				base.MovedAt = nowText()
 				base.TaskDeleted = false
 				base.TaskDeleteError = ""
 				sum.Moved++
+				base.ParentChecked = c.CleanupEmptyParents
+				base.ParentRemoved = c.CleanupEmptyParents && res.CleanedEmptyDirs > 0
+				if c.CleanupEmptyParents && len(res.Items) > 0 && len(res.Items[0].CleanupWarnings) > 0 {
+					base.ParentWarning = strings.Join(res.Items[0].CleanupWarnings, "；")
+				}
 				if c.DeleteTaskAfterMove {
 					ok, msg := p.deleteTaskAfterMoveSafely(ctx, h, snap.Name, hash, base.AddedOn, caps)
 					if ok {
@@ -1077,19 +1187,20 @@ func (p *Plugin) UISchema(ctx context.Context) (*pluginsdk.UISchema, error) {
 		{Key: "enabled", Label: "启用硬盘守卫", Type: "boolean", Default: false, Help: "启用后才执行定时巡检；手动“立即检查”也要求已启用"},
 		{Key: "dry_run", Label: "仅预演不实际移动", Type: "boolean", Default: true, Help: "建议先预演确认目录映射和路径；默认开启"},
 		{Key: "notification_enabled", Label: "移动后发送通知", Type: "boolean", Default: false},
+		{Key: "cleanup_empty_parents", Label: "移动后清理空源任务目录", Type: "boolean", Default: false, Help: "仅删除本次源文件所在、已确认为空的任务专属目录；不会删除保种根/保存目录。需要宿主 storage:delete 与 storage:list，默认关闭"},
 		{Key: "dashboard_widget", Label: "兼容上游仪表盘开关", Type: "boolean", Default: false, Help: "仅保存开关以兼容上游配置；当前 Neo 宿主尚未提供插件仪表盘卡片能力（已提交宿主 Issue #474）"},
-		{Key: "downloaders", Label: "监控下载器", Type: "multiselect", Default: []string{}, Help: "留空表示监控全部 qBittorrent / Transmission 下载器"},
+		{Key: "downloaders", Label: "监控下载器", Type: "multiselect", Default: []string{}, Options: downloaderUIOptions(p), Help: "留空表示监控全部 qBittorrent / Transmission 下载器；宿主未提供枚举时可手动填写名称"},
 		{Key: "dir_pairs", Label: "目录对应（保种目录 => 115 上传监控目录）", Type: "textarea", ColSpan: 2, Help: "每行：名称 | movie/tv | 保种目录 => 上传目录；旧格式 名称 | 保种目录 => 上传目录 或 保种目录 => 上传目录 也兼容。目标上传根与保种根都必须位于 Neo 已配置的本地下载/整理/监控目录白名单内；移动会保留相对保种根的层级"},
 		{Key: "min_seed_hours", Label: "最短保种时间（小时）", Type: "number", Default: 72, Min: floatPtr(1)},
 		{Key: "check_interval_minutes", Label: "检查间隔（分钟）", Type: "number", Default: 30, Min: floatPtr(5), Help: "每分钟唤醒一次，内部按该间隔节流"},
 		{Key: "required_tags", Label: "仅处理包含标签（逗号分隔）", Type: "text", Help: "任务必须同时包含全部标签"},
 		{Key: "exclude_tags", Label: "排除标签（逗号分隔）", Type: "text"},
-		{Key: "cleanup_history_enabled", Label: "移动后联动清理整理历史", Type: "boolean", Default: false, Help: "默认关闭；启用后按下方范围删除已移动任务的本地硬链接整理记录，可能联动删除媒体/源/STRM 文件（高危）"},
+		{Key: "cleanup_history_enabled", Label: "移动后联动清理整理历史", Type: "boolean", Default: false, Help: "默认关闭；启用后按下方范围删除已移动任务的本地硬链接整理记录。源文件/STRM 两档当前因宿主缺少安全联动契约而拒绝执行（高危）"},
 		{Key: "cleanup_delete_scope", Label: "整理历史删除范围", Type: "select", Default: "history_media", ColSpan: 2, Options: []pluginsdk.UIOption{
 			{Label: "仅整理历史记录（不删除任何文件）", Value: "history", Description: "只删除 transferhistory 记录"},
 			{Label: "历史记录 + 入库媒体目标（默认）", Value: "history_media", Description: "删除记录及宿主关联的入库目标文件/STRM，不删保种源"},
-			{Label: "历史记录 + 源文件 + 入库媒体", Value: "history_source_media", Description: "同时删除保种源文件与入库目标，操作不可逆"},
-			{Label: "历史记录 + 源文件 + 入库媒体 + STRM", Value: "history_source_media_strm", Description: "在上一项基础上由宿主联动删除关联 STRM/伴生文件"},
+			{Label: "源文件联动（需未来宿主 added_on 联动契约）", Value: "history_source_media", Description: "当前宿主安全降级为不可执行，保留配置兼容"},
+			{Label: "源文件 + STRM 联动（需未来宿主契约）", Value: "history_source_media_strm", Description: "当前宿主安全降级为不可执行，保留配置兼容"},
 		}},
 		{Key: "delete_task_after_move", Label: "移动完成后删除下载器任务（保留文件）", Type: "boolean", Default: false, ColSpan: 2, Help: "高风险，默认关闭。仅在宿主支持 downloader.delete_guard.v1 且任务 added_on>0 时按代际校验删除（delete_files=false，不删磁盘文件）；校验不通过会拒绝，绝不降级为 hash-only"},
 		{Key: "run_once", Label: "保存后立即预演扫描一次", Type: "boolean", Default: false},
@@ -1146,6 +1257,7 @@ func (p *Plugin) UISchema(ctx context.Context) (*pluginsdk.UISchema, error) {
 			{Key: "name", Label: "任务名"}, {Key: "downloader", Label: "下载器"},
 			{Key: "destination", Label: "已移动到"}, {Key: "cleanup", Label: "联动清理"},
 			{Key: "source_remaining_text", Label: "源残留"},
+			{Key: "cleanup_error", Label: "清理告警"},
 			{Key: "task_delete_error", Label: "删任务状态"},
 		},
 		EmptyText: "尚未移动任何任务",
@@ -1173,6 +1285,32 @@ func (p *Plugin) UISchema(ctx context.Context) (*pluginsdk.UISchema, error) {
 			{ID: "history", Label: "运行记录", Sections: []pluginsdk.UISection{historyTable, historyActions}},
 		},
 	}, nil
+}
+
+func downloaderUIOptions(p *Plugin) []pluginsdk.UIOption {
+	h := p.getHost()
+	if h == nil {
+		return nil
+	}
+	snaps, err := h.ListDownloaders(context.Background())
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	options := make([]pluginsdk.UIOption, 0, len(snaps))
+	for _, snap := range snaps {
+		typ := strings.ToLower(strings.TrimSpace(snap.Type))
+		if typ != "qbittorrent" && typ != "transmission" {
+			continue
+		}
+		name := strings.TrimSpace(snap.Name)
+		if name == "" || seen[strings.ToLower(name)] {
+			continue
+		}
+		seen[strings.ToLower(name)] = true
+		options = append(options, pluginsdk.UIOption{Label: name, Value: name, Description: snap.Type})
+	}
+	return options
 }
 
 func boolLabel(v bool, yes, no string) string {

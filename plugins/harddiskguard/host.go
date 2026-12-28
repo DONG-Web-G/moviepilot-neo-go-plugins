@@ -21,6 +21,7 @@ type hostAPI interface {
 	ListTransferHistory(ctx context.Context, req pluginsdk.ListTransferHistoryRequest) (*pluginsdk.TransferHistoryPage, error)
 	DeleteTransferHistory(ctx context.Context, req pluginsdk.DeleteTransferHistoryRequest) (*pluginsdk.DeleteTransferHistoryResponse, error)
 	GetDownloadContext(ctx context.Context, hash string) (*pluginsdk.DownloadContextResponse, error)
+	ListDirectories(ctx context.Context) ([]pluginsdk.DirectoryMapping, error)
 }
 
 // refreshHostCapabilities 合并初始化握手与运行时探测结果。旧宿主没有 capabilities
@@ -37,6 +38,7 @@ func (p *Plugin) refreshHostCapabilities(ctx context.Context) *pluginsdk.HostCap
 			p.mu.Lock()
 			p.hostFeatures = features
 			p.grantedPermissions = append([]string(nil), caps.GrantedPermissions...)
+			p.hostCapabilitiesKnown = true
 			p.mu.Unlock()
 			caps.Features = features
 			return caps
@@ -47,7 +49,6 @@ func (p *Plugin) refreshHostCapabilities(ctx context.Context) *pluginsdk.HostCap
 
 func (p *Plugin) capabilities(ctx context.Context) CapabilitySet {
 	caps := p.refreshHostCapabilities(ctx)
-	m := p.Manifest()
 	set := CapabilitySet{
 		StorageMove: CapabilityStatus{
 			Feature: pluginsdk.HostFeatureStorageMove,
@@ -61,15 +62,22 @@ func (p *Plugin) capabilities(ctx context.Context) CapabilitySet {
 		MediaTypeContext: CapabilityStatus{
 			Feature: pluginsdk.HostFeatureDownloadContext,
 		},
-		HostFeatures:       append([]string(nil), caps.Features...),
-		GrantedPermissions: append([]string(nil), caps.GrantedPermissions...),
+		PreviewCleanup: CapabilityStatus{
+			Feature: pluginsdk.HostFeatureHistoryRead,
+		},
+		BrowseDirectories: CapabilityStatus{
+			Feature: pluginsdk.HostFeatureStorageBridge,
+		},
+		CleanupEmptyParents: CapabilityStatus{Feature: pluginsdk.HostFeatureStorageMove},
+		HostFeatures:        append([]string(nil), caps.Features...),
+		GrantedPermissions:  append([]string(nil), caps.GrantedPermissions...),
 	}
 
 	// 真实移动：必须同时满足宿主特性 + 插件声明独立高危权限。
 	switch {
 	case !capabilityFeatureStatus(caps, pluginsdk.HostFeatureStorageMove):
 		set.StorageMove.Reason = "宿主未宣告 storage.move.v1（需要 Neo 2.0.0+）；实际移动暂不可用，当前只能预演"
-	case !m.HasPermission(pluginsdk.PermStorageMove):
+	case !p.permissionAvailable(caps, pluginsdk.PermStorageMove):
 		set.StorageMove.Reason = "宿主支持 storage.move.v1，但当前插件包尚未声明 storage:move 权限"
 	default:
 		set.StorageMove.Supported = true
@@ -81,17 +89,19 @@ func (p *Plugin) capabilities(ctx context.Context) CapabilitySet {
 	switch {
 	case !capabilityFeatureStatus(caps, pluginsdk.HostFeatureTransferHistoryDelete):
 		set.CleanupHistory.Reason = "宿主未宣告 transfer.history_delete.v1，无法联动删除整理历史"
-	case !m.HasPermission(pluginsdk.PermTransferRead) || !m.HasPermission(pluginsdk.PermTransferWrite):
+	case !p.permissionAvailable(caps, pluginsdk.PermTransferRead) || !p.permissionAvailable(caps, pluginsdk.PermTransferWrite):
 		set.CleanupHistory.Reason = "当前插件包缺少 transfer:read / transfer:write 权限，无法匹配或删除整理历史"
-	case needStorageDelete && (!capabilityFeatureStatus(caps, pluginsdk.HostFeatureStorageDelete) || !m.HasPermission(pluginsdk.PermStorageDelete)):
+	case needStorageDelete && (!capabilityFeatureStatus(caps, pluginsdk.HostFeatureStorageDelete) || !p.permissionAvailable(caps, pluginsdk.PermStorageDelete)):
 		set.CleanupHistory.Reason = "当前删除范围需要宿主 storage.delete.v1 与插件 storage:delete 权限"
+	case needStorageDelete && strings.HasPrefix(scopeForConfig(p.cfg), "history_source_"):
+		set.CleanupHistory.Reason = "源文件联动删除可能触发下载器删种；宿主当前缺少该动作的 added_on 代际契约，插件拒绝自动执行"
 	default:
 		set.CleanupHistory.Supported = true
 		set.CleanupHistory.Reason = "宿主整理历史受控删除能力已就绪（默认关闭，需显式开启）"
 	}
 
 	// 移动后删任务：宿主必须支持 added_on 代际校验，且插件声明 downloader:write。
-	if capabilityFeatureStatus(caps, pluginsdk.HostFeatureDownloaderDeleteGuard) && m.HasPermission(pluginsdk.PermDownloaderWrite) {
+	if capabilityFeatureStatus(caps, pluginsdk.HostFeatureDownloaderDeleteGuard) && p.permissionAvailable(caps, pluginsdk.PermDownloaderWrite) {
 		set.DeleteTaskAfterMove.Supported = true
 		set.DeleteTaskAfterMove.Reason = "宿主已提供 added_on 代际校验"
 	} else if !capabilityFeatureStatus(caps, pluginsdk.HostFeatureDownloaderDeleteGuard) {
@@ -105,7 +115,53 @@ func (p *Plugin) capabilities(ctx context.Context) CapabilitySet {
 	} else {
 		set.MediaTypeContext.Reason = "宿主未宣告 download.context.v1；任务媒体类型未知时按目录推断或保守放行"
 	}
+	if capabilityFeatureStatus(caps, pluginsdk.HostFeatureHistoryRead) && p.permissionAvailable(caps, pluginsdk.PermTransferRead) {
+		set.PreviewCleanup.Supported = true
+		set.PreviewCleanup.Reason = "可读取整理历史做预演匹配，不会删除记录或文件"
+	} else {
+		set.PreviewCleanup.Reason = "未获得整理历史读取能力，无法预演匹配"
+	}
+	if capabilityFeatureStatus(caps, pluginsdk.HostFeatureStorageBridge) && p.permissionAvailable(caps, pluginsdk.PermStorageRead) {
+		set.BrowseDirectories.Supported = true
+		set.BrowseDirectories.Reason = "可读取宿主白名单目录"
+	} else {
+		set.BrowseDirectories.Reason = "未获得宿主目录读取能力"
+	}
+	if capabilityFeatureStatus(caps, pluginsdk.HostFeatureStorageMove) && p.permissionAvailable(caps, pluginsdk.PermStorageMove) {
+		set.CleanupEmptyParents.Supported = true
+		set.CleanupEmptyParents.Reason = "可通过宿主受控非递归删除清理空源父目录"
+	} else {
+		set.CleanupEmptyParents.Reason = "宿主未提供受控空目录删除能力"
+	}
 	return set
+}
+
+func scopeForConfig(c Config) string {
+	if s := strings.TrimSpace(c.CleanupDeleteScope); s != "" {
+		return s
+	}
+	return "history_media"
+}
+
+func (p *Plugin) permissionAvailable(caps *pluginsdk.HostCapabilitiesResponse, perm string) bool {
+	manifest := p.Manifest()
+	if !manifest.HasPermission(perm) {
+		return false
+	}
+	p.mu.RLock()
+	known := p.hostCapabilitiesKnown
+	p.mu.RUnlock()
+	if caps == nil || !known {
+		// 旧宿主没有 granted_permissions 时，manifest 声明即为兼容判断依据；
+		// 新宿主会返回真实授权列表并在这里 fail-closed。
+		return true
+	}
+	for _, granted := range caps.GrantedPermissions {
+		if strings.EqualFold(strings.TrimSpace(granted), perm) {
+			return true
+		}
+	}
+	return false
 }
 
 // cleanupScope 返回当前配置的清理范围；加锁读取，供能力判断与动作使用。

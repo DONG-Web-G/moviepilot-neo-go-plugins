@@ -3,14 +3,17 @@ package main
 import (
 	"errors"
 	"fmt"
+	"math"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
 	pluginID      = "HardDiskGuard"
-	pluginVersion = "0.2.0"
+	pluginVersion = "0.2.1"
 	jobID         = "HardDiskGuardJob"
 
 	kvStateKey         = "state_v1"
@@ -41,6 +44,7 @@ type Config struct {
 	RunOnce               bool     `json:"run_once"`
 	CleanupHistoryEnabled bool     `json:"cleanup_history_enabled"`
 	CleanupDeleteScope    string   `json:"cleanup_delete_scope"`
+	CleanupEmptyParents   bool     `json:"cleanup_empty_parents"`
 	DeleteTaskAfterMove   bool     `json:"delete_task_after_move"`
 }
 
@@ -80,7 +84,7 @@ func (c Config) ToMap() map[string]any {
 		"min_seed_hours": c.MinSeedHours, "check_interval_minutes": c.CheckIntervalMin,
 		"required_tags": c.RequiredTags, "exclude_tags": c.ExcludeTags, "run_once": false,
 		"cleanup_history_enabled": c.CleanupHistoryEnabled, "cleanup_delete_scope": scope,
-		"delete_task_after_move": c.DeleteTaskAfterMove,
+		"cleanup_empty_parents": c.CleanupEmptyParents, "delete_task_after_move": c.DeleteTaskAfterMove,
 	}
 }
 
@@ -90,7 +94,7 @@ func (c Config) Meaningful() bool {
 	return c.Enabled || c.Downloaders != nil && len(c.Downloaders) > 0 ||
 		strings.TrimSpace(c.DirPairs) != "" || strings.TrimSpace(c.RequiredTags) != "" ||
 		strings.TrimSpace(c.ExcludeTags) != "" || c.NotificationEnabled || c.CleanupHistoryEnabled ||
-		c.DeleteTaskAfterMove || !c.DryRun || c.DashboardWidget ||
+		c.CleanupEmptyParents || c.DeleteTaskAfterMove || !c.DryRun || c.DashboardWidget ||
 		c.MinSeedHours != d.MinSeedHours || c.CheckIntervalMin != d.CheckIntervalMin ||
 		c.CleanupDeleteScope != d.CleanupDeleteScope
 }
@@ -104,15 +108,26 @@ func parseConfigMap(m map[string]any) (Config, error) {
 	c.DryRun = mapBool(m, "dry_run", c.DryRun)
 	c.NotificationEnabled = mapBool(m, "notification_enabled", c.NotificationEnabled)
 	c.DashboardWidget = mapBool(m, "dashboard_widget", c.DashboardWidget)
-	c.Downloaders = mapStringSlice(m, "downloaders")
-	c.DirPairs = strings.TrimSpace(mapString(m, "dir_pairs", c.DirPairs))
+	downloaders, err := configText(m, "downloaders")
+	if err != nil {
+		return c, err
+	}
+	c.Downloaders = splitTagValues(downloaders)
+	if c.DirPairs, err = configDirPairs(m); err != nil {
+		return c, err
+	}
 	c.MinSeedHours = mapInt(m, "min_seed_hours", c.MinSeedHours)
 	c.CheckIntervalMin = mapInt(m, "check_interval_minutes", c.CheckIntervalMin)
-	c.RequiredTags = strings.TrimSpace(mapString(m, "required_tags", c.RequiredTags))
-	c.ExcludeTags = strings.TrimSpace(mapString(m, "exclude_tags", c.ExcludeTags))
+	if c.RequiredTags, err = configText(m, "required_tags"); err != nil {
+		return c, err
+	}
+	if c.ExcludeTags, err = configText(m, "exclude_tags"); err != nil {
+		return c, err
+	}
 	c.RunOnce = mapBool(m, "run_once", false)
 	c.CleanupHistoryEnabled = mapBool(m, "cleanup_history_enabled", c.CleanupHistoryEnabled)
 	c.CleanupDeleteScope = strings.ToLower(strings.TrimSpace(mapString(m, "cleanup_delete_scope", c.CleanupDeleteScope)))
+	c.CleanupEmptyParents = mapBool(m, "cleanup_empty_parents", c.CleanupEmptyParents)
 	c.DeleteTaskAfterMove = mapBool(m, "delete_task_after_move", c.DeleteTaskAfterMove)
 	if c.MinSeedHours < 1 {
 		return c, errors.New("最短保种时间必须不小于 1 小时")
@@ -120,14 +135,14 @@ func parseConfigMap(m map[string]any) (Config, error) {
 	if c.CheckIntervalMin < 5 {
 		return c, errors.New("检查间隔必须不小于 5 分钟")
 	}
+	if c.CheckIntervalMin > math.MaxInt64/int(time.Minute) {
+		return c, errors.New("检查间隔过大")
+	}
 	if c.CleanupDeleteScope == "" {
 		c.CleanupDeleteScope = "history_media"
 	}
 	if !validCleanupScope(c.CleanupDeleteScope) {
 		return c, fmt.Errorf("联动删除范围无效: %s", c.CleanupDeleteScope)
-	}
-	if _, err := parseDirPairs(c.DirPairs); err != nil {
-		return c, err
 	}
 	return c, nil
 }
@@ -141,78 +156,143 @@ func validCleanupScope(scope string) bool {
 	return false
 }
 
-func parseDirPairs(raw string) ([]DirPair, error) {
-	var out []DirPair
-	seen := map[string]bool{}
-	text := strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n")
-	for _, line := range strings.Split(text, "\n") {
+// configDirPairs 只在新版字段缺失时迁移旧配置，显式清空不得复活旧目录。
+// 旧版优先使用 path_mappings，否则按原顺序配对；不能跳过无效项后错位配对。
+func configDirPairs(m map[string]any) (string, error) {
+	if _, ok := m["dir_pairs"]; ok {
+		raw, err := configText(m, "dir_pairs")
+		if err != nil {
+			return "", err
+		}
+		_, err = parseDirPairs(raw)
+		return raw, err
+	}
+	lines, err := legacyLines(m, "path_mappings")
+	if err != nil {
+		return "", err
+	}
+	if len(lines) == 0 {
+		seeds, err := legacyLines(m, "seed_paths")
+		if err != nil {
+			return "", err
+		}
+		uploads, err := legacyLines(m, "upload_paths")
+		if err != nil {
+			return "", err
+		}
+		if len(seeds) != len(uploads) {
+			return "", errors.New("旧配置 seed_paths 和 upload_paths 必须逐项对应")
+		}
+		for i, seed := range seeds {
+			lines = append(lines, seed+" => "+uploads[i])
+		}
+	}
+	pairs, err := parseDirPairs(strings.Join(lines, "\n"))
+	if err != nil {
+		return "", err
+	}
+	for i, p := range pairs {
+		lines[i] = p.SeedRoot + " => " + p.UploadRoot
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+func legacyLines(m map[string]any, key string) ([]string, error) {
+	raw, err := configText(m, key)
+	if err != nil {
+		return nil, err
+	}
+	var lines []string
+	for _, line := range strings.FieldsFunc(raw, valueSeparator) {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		sep := ""
-		for _, candidate := range []string{"=>", "->", "="} {
-			if strings.Contains(line, candidate) {
-				sep = candidate
-				break
-			}
+		if strings.ContainsAny(line, "|｜") || (key != "path_mappings" && !safeAbsolutePath(line)) {
+			return nil, fmt.Errorf("旧配置 %s 第 %d 项不是有效的绝对路径", key, len(lines)+1)
 		}
-		if sep == "" {
-			return nil, fmt.Errorf("目录对应格式无效（缺少 =>）: %s", line)
+		lines = append(lines, line)
+	}
+	return lines, nil
+}
+
+var dirPairSeparator = regexp.MustCompile(`=>|->|=`)
+
+func parseDirPairs(raw string) ([]DirPair, error) {
+	var out []DirPair
+	seen := map[string]bool{}
+	text := strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n")
+	for i, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
 		}
-		left, dst, _ := strings.Cut(line, sep)
-		left, dst = strings.TrimSpace(left), strings.TrimSpace(dst)
-		if dst == "" || !isPortableAbsPath(dst) {
-			return nil, fmt.Errorf("上传目录必须是绝对路径: %s", line)
+		p, err := parseDirPair(line)
+		if err != nil {
+			return nil, fmt.Errorf("目录对应第 %d 行：%w", i+1, err)
 		}
-		fields := strings.Split(strings.ReplaceAll(left, "｜", "|"), "|")
-		src, name, media := "", "", ""
-		var textParts []string
-		for _, f := range fields {
-			f = strings.TrimSpace(f)
-			if f == "" {
-				continue
-			}
-			if isPortableAbsPath(f) || strings.HasPrefix(f, "./") {
-				src = f
-				break
-			}
-			textParts = append(textParts, f)
-		}
-		if len(textParts) > 0 {
-			first := textParts[0]
-			if isEnglishMediaKeyword(first) {
-				media = normalizeMediaType(first)
-			} else {
-				name = first
-			}
-			for _, seg := range textParts[1:] {
-				if media == "" {
-					media = normalizeMediaType(seg)
-				}
-			}
-		}
-		if src == "" || !isPortableAbsPath(src) {
-			return nil, fmt.Errorf("保种目录必须是绝对路径: %s", line)
-		}
-		if hasDotDotSegment(src) || hasDotDotSegment(dst) {
-			return nil, fmt.Errorf("目录对应不能包含 .. 路径穿越: %s", line)
-		}
-		src, dst = portableCleanPath(src), portableCleanPath(dst)
-		if isFilesystemRoot(src) || isFilesystemRoot(dst) {
-			return nil, fmt.Errorf("保种目录和上传目录不能是文件系统根目录: %s", line)
-		}
-		if src == dst {
-			return nil, fmt.Errorf("保种目录与上传目录不能相同: %s", line)
-		}
-		key := strings.ToLower(src) + "|" + media
+		key := pathKey(p.SeedRoot) + "|" + p.MediaType
 		if seen[key] {
-			return nil, fmt.Errorf("保种目录与媒体类型存在重复映射: %s", line)
+			return nil, fmt.Errorf("目录对应第 %d 行：保种目录与媒体类型存在重复映射", i+1)
+		}
+		// 保种目录之间允许嵌套或按媒体类型复用；任何行的输出都不能重新进入保种范围。
+		for _, prev := range out {
+			if pathsOverlapPortable(p.SeedRoot, prev.UploadRoot) || pathsOverlapPortable(p.UploadRoot, prev.SeedRoot) {
+				return nil, fmt.Errorf("目录对应第 %d 行：保种目录与其他行上传目录相同或互相包含", i+1)
+			}
 		}
 		seen[key] = true
-		out = append(out, DirPair{Name: name, MediaType: media, SeedRoot: src, UploadRoot: dst})
+		out = append(out, p)
 	}
 	return out, nil
+}
+
+func parseDirPair(line string) (DirPair, error) {
+	var p DirPair
+	parts := dirPairSeparator.Split(line, 3)
+	if len(parts) != 2 || strings.ContainsAny(parts[1], "|｜") || strings.ContainsRune(line, 0) {
+		return p, errors.New("每行仅允许一组「名称 | 媒体类型 | 保种目录 => 上传目录」，不能包含 NUL")
+	}
+	fields := strings.Split(strings.ReplaceAll(parts[0], "｜", "|"), "|")
+	cleanFields := make([]string, 0, len(fields))
+	for _, field := range fields {
+		if field = strings.TrimSpace(field); field != "" {
+			cleanFields = append(cleanFields, field)
+		}
+	}
+	fields = cleanFields
+	if len(fields) == 0 {
+		return p, errors.New("缺少保种目录")
+	}
+	switch len(fields) {
+	case 1:
+	case 2:
+		if isEnglishMediaKeyword(fields[0]) {
+			p.MediaType = normalizeMediaType(fields[0])
+		} else {
+			p.Name = fields[0]
+		}
+	case 3:
+		p.Name = fields[0]
+		p.MediaType = normalizeMediaType(fields[1])
+		if fields[1] != "" && p.MediaType == "" {
+			return p, errors.New("媒体类型无效，请填写 movie、tv 或留空")
+		}
+	default:
+		return p, errors.New("保种目录前只能填写名称和媒体类型")
+	}
+	if strings.ContainsAny(p.Name, `/\`) || p.Name == ".." || p.Name == "." {
+		return p, errors.New("名称位置不能填写路径")
+	}
+	src, dst := fields[len(fields)-1], strings.TrimSpace(parts[1])
+	if !safeAbsolutePath(src) || !safeAbsolutePath(dst) {
+		return p, errors.New("保种目录和上传目录必须是非根绝对路径，不能包含 .. 穿越段")
+	}
+	p.SeedRoot, p.UploadRoot = portableCleanPath(src), portableCleanPath(dst)
+	if pathsOverlapPortable(p.SeedRoot, p.UploadRoot) {
+		return p, errors.New("保种目录与上传目录不能相同或互相包含")
+	}
+	return p, nil
 }
 
 func isEnglishMediaKeyword(v string) bool {
@@ -224,11 +304,73 @@ func isEnglishMediaKeyword(v string) bool {
 }
 
 func portableCleanPath(p string) string {
+	if !safePathText(p) || hasDotSegment(p, ".") {
+		return ""
+	}
 	p = strings.TrimSpace(strings.ReplaceAll(p, "\\", "/"))
 	if p == "" {
 		return ""
 	}
 	return path.Clean(p)
+}
+
+func safePathText(p string) bool {
+	return !strings.ContainsRune(p, 0) && !strings.ContainsAny(p, "\r\n")
+}
+
+// safeAbsolutePath validates the raw spelling before any Clean operation.
+// Cleaning first would silently turn traversal input into an unrelated safe path.
+func safeAbsolutePath(p string) bool {
+	if !safePathText(p) || hasDotSegment(p, "..") || !isPortableAbsPath(p) {
+		return false
+	}
+	clean := portableCleanPath(p)
+	return clean != "" && !isFilesystemRoot(clean)
+}
+
+func pathsOverlapPortable(a, b string) bool {
+	return pathWithinPortable(a, b) || pathWithinPortable(b, a)
+}
+
+func hasDotSegment(raw, want string) bool {
+	raw = strings.ReplaceAll(raw, "\\", "/")
+	for _, seg := range strings.Split(raw, "/") {
+		if seg == want {
+			return true
+		}
+	}
+	return false
+}
+
+func valueSeparator(r rune) bool {
+	return r == ',' || r == '，' || r == '\n' || r == '\r'
+}
+
+// configText accepts the host's string and list encodings without fmt.Sprint-ing
+// arbitrary maps/booleans into a path or tag value.
+func configText(m map[string]any, key string) (string, error) {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return "", nil
+	}
+	switch x := v.(type) {
+	case string:
+		return strings.TrimSpace(x), nil
+	case []string:
+		return strings.Join(x, "\n"), nil
+	case []any:
+		parts := make([]string, 0, len(x))
+		for _, item := range x {
+			s, ok := item.(string)
+			if !ok {
+				return "", fmt.Errorf("配置 %s 含有非字符串项", key)
+			}
+			parts = append(parts, s)
+		}
+		return strings.Join(parts, "\n"), nil
+	default:
+		return "", fmt.Errorf("配置 %s 类型无效", key)
+	}
 }
 
 // Neo runs in Linux containers while tests/builds may run on Windows; accept
@@ -258,8 +400,14 @@ func normalizeMediaType(v string) string {
 
 func splitTagValues(v string) []string {
 	var out []string
+	seen := map[string]bool{}
 	for _, s := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == '，' || r == '\n' || r == '\r' }) {
 		if s = strings.TrimSpace(s); s != "" {
+			key := strings.ToLower(s)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
 			out = append(out, s)
 		}
 	}
@@ -281,11 +429,43 @@ func mapBool(m map[string]any, k string, d bool) bool {
 	case bool:
 		return x
 	case string:
-		b, _ := strconv.ParseBool(strings.TrimSpace(x))
-		return b
+		switch strings.ToLower(strings.TrimSpace(x)) {
+		case "1", "true", "yes", "on", "y", "t":
+			return true
+		case "0", "false", "no", "off", "n", "f", "":
+			return false
+		default:
+			return d
+		}
 	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return d
+		}
+		return x != 0
+	case float32:
+		if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) {
+			return d
+		}
 		return x != 0
 	case int:
+		return x != 0
+	case int8:
+		return x != 0
+	case int16:
+		return x != 0
+	case int32:
+		return x != 0
+	case int64:
+		return x != 0
+	case uint:
+		return x != 0
+	case uint8:
+		return x != 0
+	case uint16:
+		return x != 0
+	case uint32:
+		return x != 0
+	case uint64:
 		return x != 0
 	}
 	return d
@@ -301,11 +481,22 @@ func mapInt(m map[string]any, k string, d int) int {
 	case int64:
 		return int(x)
 	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return d
+		}
+		return int(x)
+	case float32:
+		if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) {
+			return d
+		}
 		return int(x)
 	case string:
-		n, e := strconv.Atoi(strings.TrimSpace(x))
+		n, e := strconv.ParseInt(strings.TrimSpace(x), 10, 64)
 		if e == nil {
-			return n
+			if int64(int(n)) != n {
+				return d
+			}
+			return int(n)
 		}
 	}
 	return d

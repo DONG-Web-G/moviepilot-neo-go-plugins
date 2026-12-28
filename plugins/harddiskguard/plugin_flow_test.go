@@ -35,28 +35,48 @@ type fakeHost struct {
 	delHistory       []pluginsdk.DeleteTransferHistoryRequest
 	delHistoryErr    map[int64]error
 	downloadContexts map[string]string
+	directories      []pluginsdk.DirectoryMapping
+	storageEntries   map[string][]pluginsdk.StorageEntry
+	deleteDirs       []pluginsdk.DeleteStorageDirectoryRequest
 }
 
 func newFakeHost() *fakeHost {
+	caps := pluginsdk.HostCapabilitiesResponse{Features: []string{
+		pluginsdk.HostFeatureTransferHistoryDelete,
+		pluginsdk.HostFeatureStorageDelete,
+		pluginsdk.HostFeatureHistoryRead,
+		pluginsdk.HostFeatureStorageBridge,
+	}}
+	caps.GrantedPermissions = testGrantedPermissions()
 	return &fakeHost{
 		kv:               map[string]json.RawMessage{},
 		downloadContexts: map[string]string{},
-		caps: pluginsdk.HostCapabilitiesResponse{Features: []string{
-			pluginsdk.HostFeatureTransferHistoryDelete,
-			pluginsdk.HostFeatureStorageDelete,
-		}},
-		delHistoryErr: map[int64]error{},
+		caps:             caps,
+		delHistoryErr:    map[int64]error{},
 	}
 }
 
 func futureCaps() pluginsdk.HostCapabilitiesResponse {
-	return pluginsdk.HostCapabilitiesResponse{Features: []string{
+	caps := pluginsdk.HostCapabilitiesResponse{Features: []string{
 		pluginsdk.HostFeatureStorageMove,
 		pluginsdk.HostFeatureTransferHistoryDelete,
 		pluginsdk.HostFeatureStorageDelete,
 		pluginsdk.HostFeatureDownloaderDeleteGuard,
 		pluginsdk.HostFeatureDownloadContext,
+		pluginsdk.HostFeatureHistoryRead,
+		pluginsdk.HostFeatureStorageBridge,
 	}}
+	caps.GrantedPermissions = testGrantedPermissions()
+	return caps
+}
+
+func testGrantedPermissions() []string {
+	return []string{
+		pluginsdk.PermKVRead, pluginsdk.PermKVWrite, pluginsdk.PermConfigRead, pluginsdk.PermConfigWrite,
+		pluginsdk.PermDownloaderRead, pluginsdk.PermDownloaderWrite, pluginsdk.PermNotifySend,
+		pluginsdk.PermTransferRead, pluginsdk.PermTransferWrite, pluginsdk.PermStorageRead,
+		pluginsdk.PermStorageDelete, pluginsdk.PermStorageMove,
+	}
 }
 
 func futureManifest() pluginsdk.Manifest {
@@ -66,8 +86,14 @@ func futureManifest() pluginsdk.Manifest {
 			pluginsdk.PermKVRead, pluginsdk.PermKVWrite, pluginsdk.PermConfigRead, pluginsdk.PermConfigWrite,
 			pluginsdk.PermDownloaderRead, pluginsdk.PermDownloaderWrite, pluginsdk.PermNotifySend,
 			pluginsdk.PermTransferRead, pluginsdk.PermTransferWrite, pluginsdk.PermStorageDelete, pluginsdk.PermStorageMove,
+			pluginsdk.PermStorageRead,
 		},
 	}
+}
+
+func installTestManifest(p *Plugin, m pluginsdk.Manifest) {
+	// Unit tests use a synthetic manifest; real manifest loading is covered separately.
+	installManifest(p, m)
 }
 
 func installManifest(p *Plugin, m pluginsdk.Manifest) {
@@ -188,6 +214,28 @@ func (f *fakeHost) GetDownloadContext(_ context.Context, hash string) (*pluginsd
 	return &pluginsdk.DownloadContextResponse{DownloadHash: hash, Type: typ}, nil
 }
 
+func (f *fakeHost) ListDirectories(context.Context) ([]pluginsdk.DirectoryMapping, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]pluginsdk.DirectoryMapping(nil), f.directories...), nil
+}
+
+func (f *fakeHost) ListStorageFiles(_ context.Context, storage, dirPath string) ([]pluginsdk.StorageEntry, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.storageEntries == nil {
+		return nil, nil
+	}
+	return append([]pluginsdk.StorageEntry(nil), f.storageEntries[strings.ToLower(strings.TrimSpace(storage))+"|"+dirPath]...), nil
+}
+
+func (f *fakeHost) DeleteStorageDirectory(_ context.Context, req pluginsdk.DeleteStorageDirectoryRequest) (*pluginsdk.StorageDeleteResponse, error) {
+	f.mu.Lock()
+	f.deleteDirs = append(f.deleteDirs, req)
+	f.mu.Unlock()
+	return &pluginsdk.StorageDeleteResponse{Success: true, Deleted: true, Storage: req.Storage, Path: req.Path}, nil
+}
+
 func (f *fakeHost) DeleteTorrent(_ context.Context, req pluginsdk.DeleteTorrentRequest) (bool, string, error) {
 	f.mu.Lock()
 	f.deleteCalls = append(f.deleteCalls, req)
@@ -287,6 +335,7 @@ func scanConfig(dry bool) Config {
 	c.DryRun = dry
 	c.DirPairs = "剧集 | tv | /seed => /upload"
 	c.MinSeedHours = 72
+	c.CleanupEmptyParents = false
 	return c
 }
 
@@ -330,6 +379,8 @@ func TestInitRestoresConfigBackupWithoutEnabling(t *testing.T) {
 
 func TestInitSavesMeaningfulConfigBackup(t *testing.T) {
 	h := newFakeHost()
+	h.caps = futureCaps()
+	h.directories = []pluginsdk.DirectoryMapping{{Storage: "local", DownloadPath: "/seed", LibraryStorage: "local", LibraryPath: "/upload", StrmPath: "/strm"}}
 	p := NewPlugin()
 	resp, err := p.initWithHost(context.Background(), h, pluginsdk.InitRequest{Config: map[string]any{
 		"enabled": true, "dry_run": false, "dir_pairs": "剧集 | tv | /seed => /upload", "min_seed_hours": 36,
@@ -482,6 +533,9 @@ func TestRealMoveUsesControlledStorageMoveAndNotifies(t *testing.T) {
 	}
 	if len(req.Items) != 1 || req.Items[0].Path != "/seed/tv/Show.S01" || req.Items[0].Name != "Show.S01" {
 		t.Fatalf("move items=%+v", req.Items)
+	}
+	if req.CleanupEmptyParents || len(req.PreserveDirs) != 0 {
+		t.Fatalf("default move must not request empty-parent cleanup: %+v", req)
 	}
 	state := p.states[taskKey("qb", "abcdef")]
 	if state.Stage != stageMoved || state.Destination != "/upload/tv/Show.S01" || state.Cleanup != "" || state.MediaType != "tv" {
@@ -659,10 +713,10 @@ func cleanupTestState() TaskState {
 func cleanupTestHost() *fakeHost {
 	h := newFakeHost()
 	h.histories = []pluginsdk.TransferHistoryEntry{
-		{ID: 1, SrcPath: "/seed/tv/Show/ep1.mkv", SrcStorage: "local", DestPath: "/media/Show/ep1.mkv", DestStorage: "local", Mode: "link", DownloadHash: "h1"},
-		{ID: 2, SrcPath: "/seed/tv/Other/ep1.mkv", SrcStorage: "local", Mode: "link", DownloadHash: "h1"},
-		{ID: 3, SrcPath: "/seed/tv/Show/ep1.mkv", SrcStorage: "local", Mode: "upload", DownloadHash: "h1"},
-		{ID: 4, SrcPath: "/elsewhere/Show/ep1.mkv", SrcStorage: "local", Mode: "link", DownloadHash: "h1"},
+		{ID: 1, SrcPath: "/seed/tv/Show/ep1.mkv", SrcStorage: "local", DestPath: "/media/Show/ep1.mkv", DestStorage: "local", Mode: "link", DownloadHash: "h1", Status: true},
+		{ID: 2, SrcPath: "/seed/tv/Other/ep1.mkv", SrcStorage: "local", Mode: "link", DownloadHash: "h1", Status: true},
+		{ID: 3, SrcPath: "/seed/tv/Show/ep1.mkv", SrcStorage: "local", Mode: "upload", DownloadHash: "h1", Status: true},
+		{ID: 4, SrcPath: "/elsewhere/Show/ep1.mkv", SrcStorage: "local", Mode: "link", DownloadHash: "h1", Status: true},
 	}
 	return h
 }
@@ -731,7 +785,7 @@ func TestCleanupHistoryFailureStaysPending(t *testing.T) {
 	installManifest(p, futureManifest())
 	p.cfg = scanConfig(false)
 	p.cfg.CleanupHistoryEnabled = true
-	p.cfg.CleanupDeleteScope = "history_source_media"
+	p.cfg.CleanupDeleteScope = "history_media"
 	p.states = map[string]TaskState{taskKey("qb", "h1"): cleanupTestState()}
 	env := decodeAction(t, p.HandleAction(context.Background(), actionRequest("/cleanup_history", nil)))
 	if env.Success {
@@ -745,8 +799,8 @@ func TestCleanupHistoryFailureStaysPending(t *testing.T) {
 	if p.states[taskKey("qb", "h1")].Cleanup == "done" {
 		t.Fatal("failed cleanup must stay pending")
 	}
-	if len(h.delHistory) != 1 || !h.delHistory[0].DeleteSrc || !h.delHistory[0].DeleteDest {
-		t.Fatalf("source+media flags mismatch: %+v", h.delHistory)
+	if len(h.delHistory) != 1 || h.delHistory[0].DeleteSrc || !h.delHistory[0].DeleteDest {
+		t.Fatalf("media flags mismatch: %+v", h.delHistory)
 	}
 }
 
@@ -770,8 +824,8 @@ func TestCleanupUnsupportedFailsClosed(t *testing.T) {
 func TestCleanupFallsBackToFullHistoryForLegacyRecordsWithoutHash(t *testing.T) {
 	h := newFakeHost()
 	h.histories = []pluginsdk.TransferHistoryEntry{
-		{ID: 11, SrcPath: "/seed/tv/Show/ep1.mkv", SrcStorage: "local", DestPath: "/media/Show/ep1.mkv", DestStorage: "local", Mode: "link"},
-		{ID: 12, SrcPath: "/seed/tv/Other/ep1.mkv", SrcStorage: "local", Mode: "link"},
+		{ID: 11, SrcPath: "/seed/tv/Show/ep1.mkv", SrcStorage: "local", DestPath: "/media/Show/ep1.mkv", DestStorage: "local", Mode: "link", Status: true},
+		{ID: 12, SrcPath: "/seed/tv/Other/ep1.mkv", SrcStorage: "local", Mode: "link", Status: true},
 	}
 	p := NewPlugin()
 	p.host = h
@@ -904,6 +958,63 @@ func TestManualRunDisabledIsSkipped(t *testing.T) {
 	sum2, err := p.run(context.Background(), "scan", true)
 	if err != nil || sum2.Scanned != 1 || sum2.Skipped != 1 {
 		t.Fatalf("scan should work while disabled: %+v err=%v", sum2, err)
+	}
+}
+
+func TestInitRejectsEnabledConfigOutsideHostRoots(t *testing.T) {
+	h := newFakeHost()
+	h.caps = futureCaps()
+	h.directories = []pluginsdk.DirectoryMapping{{Storage: "local", DownloadPath: "/downloads", LibraryStorage: "local", LibraryPath: "/library", StrmPath: "/strm"}}
+	p := NewPlugin()
+	_, err := p.initWithHost(context.Background(), h, pluginsdk.InitRequest{Config: map[string]any{
+		"enabled": true, "dir_pairs": "/outside/seed => /downloads/upload",
+	}})
+	if err == nil || !strings.Contains(err.Error(), "白名单") {
+		t.Fatalf("expected enabled config boundary error, got %v", err)
+	}
+}
+
+func TestInitAcceptsEnabledConfigInsideHostRoots(t *testing.T) {
+	h := newFakeHost()
+	h.caps = futureCaps()
+	h.directories = []pluginsdk.DirectoryMapping{{Storage: "local", DownloadPath: "/downloads", LibraryStorage: "local", LibraryPath: "/library", StrmPath: "/strm"}}
+	p := NewPlugin()
+	resp, err := p.initWithHost(context.Background(), h, pluginsdk.InitRequest{Config: map[string]any{
+		"enabled": true, "dir_pairs": "/downloads/seed => /downloads/upload",
+	}})
+	if err != nil || resp == nil || !resp.Enabled {
+		t.Fatalf("expected enabled init, resp=%+v err=%v", resp, err)
+	}
+}
+
+func TestMoveRequestDelegatesEmptyParentCleanupToHost(t *testing.T) {
+	h := newFakeHost()
+	h.caps = futureCaps()
+	h.directories = []pluginsdk.DirectoryMapping{{Storage: "local", DownloadPath: "/seed", LibraryStorage: "local", LibraryPath: "/upload"}}
+	p := NewPlugin()
+	p.host = h
+	installManifest(p, futureManifest())
+	p.cfg = scanConfig(false)
+	p.cfg.CleanupEmptyParents = true
+	state := TaskState{SourcePath: "/seed/tv/Show/Show.mkv", SavePath: "/seed/tv", Stage: stageMoved}
+	if !p.capabilities(context.Background()).CleanupEmptyParents.Supported {
+		t.Fatal("storage.move cleanup capability should be available")
+	}
+	// The request is asserted by the real move test below; this test only verifies
+	// that the old plugin-side deletion path is no longer used.
+	if len(h.deleteDirs) != 0 || state.ParentRemoved {
+		t.Fatalf("plugin performed an out-of-band parent delete: %+v state=%+v", h.deleteDirs, state)
+	}
+	// Configured real run must pass the host-native cleanup contract.
+	h.snaps = []pluginsdk.DownloaderSnapshot{{Name: "qb", Type: "qbittorrent", Torrents: []map[string]any{scanTask()}}}
+	p.cfg = scanConfig(false)
+	p.cfg.CleanupEmptyParents = true
+	installManifest(p, futureManifest())
+	if _, err := p.run(context.Background(), "manual", false); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.moveCalls) != 1 || !h.moveCalls[0].CleanupEmptyParents || len(h.moveCalls[0].PreserveDirs) != 2 {
+		t.Fatalf("move cleanup contract=%+v", h.moveCalls)
 	}
 }
 

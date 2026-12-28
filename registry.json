@@ -1,7 +1,7 @@
-{
+﻿{
     "schema_version":  1,
     "name":  "MoviePilot Neo Go 插件",
-    "updated_at":  "2026-12-28T13:35:16Z",
+    "updated_at":  "2026-12-28T14:54:51Z",
     "plugins":  [
                     {
                         "id":  "LibraryScraper",
@@ -174,18 +174,18 @@
                     {
                         "id":  "HardDiskGuard",
                         "name":  "硬盘守卫",
-                        "version":  "0.2.0",
+                        "version":  "0.2.1",
                         "api_version":  1,
                         "runtime":  "binary",
                         "min_core_version":  "2.0.0",
-                        "description":  "保种到期后将本地源文件受控移动到115上传监控目录；支持媒体类型匹配、配置备份恢复、整理历史联动清理与安全删任务，默认预演。需要 Neo 2.0.0+。",
+                        "description":  "保种到期后将本地源文件受控移动到115上传监控目录；支持旧配置迁移、媒体类型匹配、配置备份恢复、严格整理历史联动清理、安全删任务和宿主空源任务目录清理，默认预演。需要 Neo 2.0.0+。",
                         "author":  "DONG-Web-G",
                         "author_url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins",
                         "artifacts":  {
                                           "linux/amd64":  {
                                                               "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz",
-                                                              "size":  3413149,
-                                                              "sha256":  "5816bd603c743bf8d6894addf7ea3ed8c1c78229eff9681264239d377385a011"
+                                                              "size":  3431759,
+                                                              "sha256":  "18c10c6828d25884dd6f133b250b2077b6c42e616461b23ef1c6aec000f28105"
                                                           }
                                       },
                         "permissions":  [
@@ -198,6 +198,7 @@
                                             "notify:send",
                                             "transfer:read",
                                             "transfer:write",
+                                            "storage:read",
                                             "storage:delete",
                                             "storage:move"
                                         ]

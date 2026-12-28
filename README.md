@@ -1,4 +1,4 @@
-# MoviePilot Neo Go 插件
+﻿# MoviePilot Neo Go 插件
 
 本仓库维护面向 **MoviePilot Neo（binary 插件 API v1）** 的插件源码、发布包与插件源索引。
 
@@ -22,7 +22,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | IYUU自动辅种 | `IYUUAutoSeed` | `1.0.34` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
 | 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.25` | 订阅全生命周期自动化管理 | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
 | 栖影自动签到 | `HDHavenSignIn` | `1.2.3` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
-| 硬盘守卫 | `HardDiskGuard` | `0.2.0` | 保种到期后将本地源文件受控移动到 115 上传监控目录（需 Neo 2.0.0+，默认预演） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
+| 硬盘守卫 | `HardDiskGuard` | `0.2.1` | 保种到期后将本地源文件受控移动到 115 上传监控目录（需 Neo 2.0.0+，默认预演） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
 
 > 旧版 `subscribe-assistant-enhanced`（0.1.0）已废弃并从仓库与索引中移除；请使用 `SubscribeAssistantEnhanced`。
 
@@ -134,7 +134,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 硬盘守卫（HardDiskGuard）
 
-- 版本：`0.2.0`
+- 版本：`0.2.1`
 - 最低宿主：Neo `2.0.0+`
 - 来源：CineCircuit `seed-upload-after-seed` 1.7.3（保种到期移到 115 上传目录）
 - 类型：Neo binary 插件（原生 JSON Schema UI，无 iframe）
@@ -197,7 +197,7 @@ go test -mod=mod -count=1 ./...
 │   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.34
 │   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.25
 │   ├── hdhaven-signin/                 HDHavenSignIn 1.2.3
-│   └── harddiskguard/                  HardDiskGuard 0.2.0
+│   └── harddiskguard/                  HardDiskGuard 0.2.1
 ├── main.go / manifest.yaml             早期 MeowNotify 1.0.0 示例（非当前发布插件）
 └── vendor/                             Plugin SDK 依赖
 ```
@@ -209,9 +209,16 @@ go test -mod=mod -count=1 ./...
 - 安装包文件名固定为 `*-linux-amd64.tar.gz`，与 `registry.json` 中 URL 一致
 - 提交信息建议使用 `fix:` / `feat:` / `chore:` 前缀，并注明涉及插件与版本
 
+### 2026-12-28（HardDiskGuard 0.2.1：再次对齐上游安全与升级逻辑）
+
+- 仅针对 HardDiskGuard 与上游 1.7.3 重新对比：补齐旧 path_mappings / seed_paths / upload_paths 配置迁移、原始路径穿越/NUL/非有限数防护、启用时目录白名单校验、任务 added_on 严格解析、状态错误持久化、整理历史分页 fail-closed 与严格 source/hash 匹配。
+- 接入宿主受控空任务目录清理：只读确认目录为空后使用非递归删除，保护保种根与任务保存目录；清理失败只留 warning，不影响已完成移动。
+- 未获得明确的宿主历史读取/删除能力时，预演和真实清理均不执行；源文件/STRM 历史清理范围继续 fail-closed，待宿主提供带代际校验的联动契约。
+- 新增输入安全、清理安全、配置备份、白名单校验、源残留、能力门禁回归测试；本插件测试/vet/无 CGO 构建通过。
+
 ## 版本更新记录
 
-### 2026-12-28（HardDiskGuard 0.2.0：对齐上游核心逻辑并接入 Neo 2.0.0 宿主能力）
+### 2026-12-28（HardDiskGuard 0.2.1：对齐上游核心逻辑并接入 Neo 2.0.0 宿主能力）
 
 - 完成上游核心逻辑对比补齐：保种时间/完成时间回退、最长前缀与类型选行、媒体类型不匹配记录、移动前源/目标包含关系校验、相对目录层级保留、任务状态 GC、配置备份/恢复、运行状态快照、整理历史联动清理、失败重试与已处理历史去重、移动后安全删任务、空任务文件夹清理能力位。
 - 接入宿主 2.0.0 真实能力：#469 的 `storage.move.v1`/`storage:move` 与 #470 的 `downloader.delete_guard.v1`/`added_on` 已合入；实际移动使用受控 `MoveStorage`（`TargetPath` 父目录 + 单级 `Name`，保留相对保种根层级），删任务仅在 `added_on>0` 且代际校验能力就绪时调用，绝不 hash-only 降级；预演在能力就绪时调用只读 `dry_run` 校验。
@@ -364,3 +371,5 @@ go test -mod=mod -count=1 ./...
 - MeoW 1.0.16：兼容 `subscribe.added`、`subscribe.complete` 事件，兼容订阅/下载事件字段别名，卡片新增「种子」「站点」字段
 - MeoW 1.0.1：按上游 2.13.0 裁剪，移除每日统计报告/定时任务、宿主渠道回退、工作流/MCP/导出入口、去重等；保留推送、富文本模板、HTTPS 图片、消息类型过滤、历史统计与 413 分档降级
 - 修正 `registry.json` 权限声明，三个插件均可从最新索引正常安装
+
+
