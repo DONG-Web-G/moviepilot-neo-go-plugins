@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	pluginVersion = "1.0.37"
+	pluginVersion = "1.0.38"
 	iyuuVersion   = "8.2.0"
 	kvHistoryKey  = "history"
 	kvLastRunKey  = "last_run_stats"
@@ -920,7 +920,7 @@ func (p *Plugin) buildPanelState(ctx context.Context) webui.PanelState {
 			{Key: "size", Label: "辅种体积大于(GB)", Type: "text", Placeholder: "0", Span: 4},
 			{Key: "host_sites", Label: "辅种站点", Type: "multiselect", Full: true, Span: 12, Options: siteOptions},
 			{Key: "site_rate_limit", Label: "单站取种限频", Type: "textarea", Full: true, Span: 12,
-				Hint: "每行：站点ID或* 最小间隔秒数 每轮上限 滚动24小时上限。留空沿用原策略。达限跳过，规则错误暂停取种，详见 README。"},
+				Hint: "每行：站点ID或* 最小间隔秒数 每轮上限 滚动24小时上限。留空沿用原策略。达限跳过，规则错误暂停取种。宿主 v1.0.16+ 站点访问频率流控（limit_interval/count/seconds）会自动叠加执行，详见 README。"},
 			{Key: "nolabels", Label: "不辅种标签", Type: "text", Span: 4},
 			{Key: "labelsafterseed", Label: "辅种后增加标签", Type: "text", Default: "已整理,辅种", Span: 4},
 			{Key: "categoryafterseed", Label: "辅种后增加分类", Type: "text", Span: 4},
@@ -1751,10 +1751,12 @@ func (p *Plugin) collectDiag(ctx context.Context) (map[string]any, error) {
 				"total": len(sites), "enabled": enabled,
 				"with_cookie": cookie, "with_apikey": apiKey,
 				"with_rss": rss, "supports_api": supportsAPI,
+				"with_rate_limit": len(buildHostSiteRateRules(sites)),
 			}
 			info["host_features"] = map[string]any{
 				"site_fetch_torrent": p.hostFeature(pluginsdk.HostFeatureSiteFetchTorrent),
 				"site_fetch_api":     p.hostFeature(pluginsdk.HostFeatureSiteFetchAPI),
+				"site_rate_limit":    p.hostFeature(pluginsdk.HostFeatureSiteRateLimit),
 			}
 		}
 	}
@@ -2269,10 +2271,15 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 		p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: "宿主站点", Torrent: "-", InfoHash: "", Status: msg})
 		return "", errors.New(msg)
 	}
-	// Neo v1.0.15 的 SiteSummary 仅返回站点脱敏能力与凭据状态，不暴露站点访问
-	// 频率配置字段（limit_interval/limit_count/limit_seconds）。因此这里不再从
-	// SiteSummary 读取不存在的字段；插件自有 site_rate_limit 规则仍在下方生效，
-	// 宿主 SiteFetch/SiteFetchTorrent 本身继续负责宿主侧安全策略与请求限制。
+	// 宿主 v1.0.16+ 的 SiteSummary 暴露站点访问频率流控字段（limit_interval/limit_count/limit_seconds），
+	// 且宿主 SiteFetch/FetchSiteTorrent 自身也会执行共享限流；插件在每轮读取这些字段，在每次站点请求前
+	// 按同一窗口/最小间隔等待（直连回退同样受约束），与插件自有 site_rate_limit 叠加，较严格者生效。
+	// 旧宿主不返回这些字段（全为 0）时规则为空，自动跳过，行为与之前一致。
+	if limiter := p.initHostSiteRateLimiter(ctx, host, hostSites); limiter != nil {
+		pluginsdk.LogInfo("IYUUAutoSeed 已启用宿主站点限流", map[string]any{"site_rules": len(limiter.rules)})
+		// 每次请求记录后都会保存；这里兜底保存一次，避免本轮最终状态未落盘。
+		defer limiter.save(context.WithoutCancel(ctx))
+	}
 
 	// Query in batches of 50（对齐上游 V3.2.37：降低高峰期 IYUU 读超时风险）。
 	// 宿主下载器 ControlTorrents 仍使用独立的 200 条硬上限；这里是 IYUU API 批次。
@@ -3011,6 +3018,27 @@ type siteHostRateLimiter struct {
 	nowFn  func() time.Time
 }
 
+// buildHostSiteRateRules 从宿主 SiteSummary 提取站点访问频率流控规则：
+// limit_interval 秒内最多 limit_count 次，且相邻两次请求至少间隔 limit_seconds 秒。
+// 仅处理已启用站点；字段缺失（旧宿主）或未配置限流的站点不生成规则。
+func buildHostSiteRateRules(sites []pluginsdk.SiteSummary) map[int64]siteHostRateRule {
+	rules := map[int64]siteHostRateRule{}
+	for _, s := range sites {
+		if s.ID <= 0 || !s.Enabled {
+			continue
+		}
+		rule := siteHostRateRule{
+			Interval: max(0, s.LimitInterval),
+			Count:    max(0, s.LimitCount),
+			Seconds:  max(0, s.LimitSeconds),
+		}
+		if (rule.Interval > 0 && rule.Count > 0) || rule.Seconds > 0 {
+			rules[s.ID] = rule
+		}
+	}
+	return rules
+}
+
 func newSiteHostRateLimiter(rules map[int64]siteHostRateRule, saved map[int64][]int64, now int64) *siteHostRateLimiter {
 	l := &siteHostRateLimiter{rules: rules, times: map[int64][]int64{}}
 	for id, arr := range saved {
@@ -3612,8 +3640,45 @@ const statusTorrentTooLarge = -1001
 
 // hostTorrentFetchCapable 判断宿主是否同时具备站点匹配与 v1.0.15 FetchSiteTorrent 能力。
 
+// initHostSiteRateLimiter 在每轮辅种开始时读取宿主站点访问频率流控配置并初始化前置限流器，
+// 从 KV 恢复上一轮的窗口记录。宿主 v1.0.16+ 通过 SiteSummary 暴露 limit_interval/count/seconds；
+// 旧宿主或未配置限流时返回 nil（waitHostSiteRate 直接放行）。
+func (p *Plugin) initHostSiteRateLimiter(ctx context.Context, host *pluginsdk.HostClient, sites []pluginsdk.SiteSummary) *siteHostRateLimiter {
+	p.mu.Lock()
+	p.hostRate = nil
+	p.mu.Unlock()
+	if host == nil {
+		return nil
+	}
+	rules := buildHostSiteRateRules(sites)
+	if len(rules) == 0 {
+		return nil
+	}
+	saved := map[int64][]int64{}
+	kvCtx, kvCancel := hostCallDeadline(ctx, 15*time.Second)
+	found, kerr := host.KVGet(kvCtx, kvHostRateKey, &saved)
+	kvCancel()
+	if kerr != nil || !found {
+		saved = nil
+	}
+	l := newSiteHostRateLimiter(rules, saved, time.Now().Unix())
+	l.setSaveFn(func(saveCtx context.Context, snap map[int64][]int64) {
+		if saveCtx == nil {
+			saveCtx = context.Background()
+		}
+		writeCtx, writeCancel := hostCallDeadline(context.WithoutCancel(saveCtx), 15*time.Second)
+		defer writeCancel()
+		_ = host.KVSet(writeCtx, kvHostRateKey, snap)
+	})
+	p.mu.Lock()
+	p.hostRate = l
+	p.mu.Unlock()
+	return l
+}
+
 // waitHostSiteRate 在向宿主站点发出受控请求前应用宿主站点访问频率流控（limit_interval/count/seconds）。
-// 若宿主 SiteSummary 未提供限流字段（当前宿主版本），规则为空时直接放行。
+// 宿主 v1.0.16+ 的 SiteSummary 提供这些字段；旧宿主或未配置限流时规则为空，直接放行。
+// 宿主 SiteFetch/FetchSiteTorrent 自身也会执行共享限流，这里的前置等待同时覆盖插件直连回退路径。
 func (p *Plugin) waitHostSiteRate(ctx context.Context, hs *hostSiteInfo) error {
 	if p == nil || hs == nil || hs.ID <= 0 {
 		return nil

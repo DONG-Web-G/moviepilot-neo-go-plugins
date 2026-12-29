@@ -556,7 +556,7 @@ func prepareIYUUIntegrationGlobals(t *testing.T) {
 
 // startIYUUReseedRun 构造带宿主 mock 与脚本化 IYUU API 的单下载器运行环境，并执行一轮 runReseed。
 // pausedHash 非空时，该种子在宿主快照中为暂停且已完成，并预先登记到待校验队列。
-func startIYUUReseedRun(t *testing.T, hashes []string, behaviors map[int][]string, pausedHash string) *iyuuReseedRun {
+func startIYUUReseedRun(t *testing.T, hashes []string, behaviors map[int][]string, pausedHash string, hostSites ...pluginsdk.SiteSummary) *iyuuReseedRun {
 	t.Helper()
 	prepareIYUUIntegrationGlobals(t)
 
@@ -575,6 +575,7 @@ func startIYUUReseedRun(t *testing.T, hashes []string, behaviors map[int][]strin
 	cliHost, mock := newMockHostClient(t)
 	mock.mu.Lock()
 	mock.snaps = []pluginsdk.DownloaderSnapshot{{Name: "qb", Type: "qbittorrent", Torrents: torrents}}
+	mock.sites = hostSites
 	mock.mu.Unlock()
 
 	server := newScriptedIYUUServer(t, hashes, behaviors)

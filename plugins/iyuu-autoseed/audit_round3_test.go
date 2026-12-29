@@ -31,6 +31,7 @@ type mockHostBridge struct {
 	configSaves      []map[string]any
 	failConfigN      int // 接下来前 N 次 ConfigSave 返回 500
 	snaps            []pluginsdk.DownloaderSnapshot
+	sites            []pluginsdk.SiteSummary
 	addReqs          []pluginsdk.AddTorrentRequest
 	controlReqs      []pluginsdk.ControlTorrentsRequest
 	deleteReqs       []pluginsdk.DeleteTorrentRequest
@@ -166,7 +167,11 @@ func (m *mockHostBridge) handler() http.Handler {
 			writeJSON(w, 200, pluginsdk.SiteFetchResponse{StatusCode: 200, Body: "<html>ok</html>"})
 			return
 		case r.URL.Path == "/host/v1/sites" && r.Method == http.MethodGet:
-			writeJSON(w, 200, map[string]any{"sites": []pluginsdk.SiteSummary{}})
+			sites := m.sites
+			if sites == nil {
+				sites = []pluginsdk.SiteSummary{}
+			}
+			writeJSON(w, 200, map[string]any{"sites": sites})
 			return
 		case r.URL.Path == "/host/v1/notify/send":
 			var req pluginsdk.NotifyMessageRequest

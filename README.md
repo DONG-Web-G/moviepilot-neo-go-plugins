@@ -19,7 +19,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | 媒体库刮削 | `LibraryScraper` | `3.1.3` | 定时刮削媒体库，补齐元数据与图片 | `library-scraper/LibraryScraper-3.1.3-linux-amd64.tar.gz` |
 | 自动转移做种 | `TorrentTransfer` | `1.0.36` | qBittorrent 做种转移到其他下载器 | `plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz` |
 | MeoW消息通知 | `MeowMsg` | `1.0.29` | MeoW 推送、富文本卡片、事件通知（需 Neo 1.0.16+） | `plugins/meowmsg/meowmsg-linux-amd64.tar.gz` |
-| IYUU自动辅种 | `IYUUAutoSeed` | `1.0.37` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
+| IYUU自动辅种 | `IYUUAutoSeed` | `1.0.38` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
 | 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.27` | 订阅全生命周期自动化管理（需 Neo 1.0.16+） | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
 | 栖影自动签到 | `HDHavenSignIn` | `1.2.7` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计；需 Neo 1.0.16+） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
 | 硬盘守卫 | `HardDiskGuard` | `0.4.0` | 保种到期后将本地源文件受控移动到 115 上传监控目录（自定义配置/数据统计界面与宿主目录选择；需 Neo 1.0.16+，默认预演） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
@@ -79,7 +79,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### IYUU自动辅种（IYUUAutoSeed）
 
-- 版本：`1.0.37`
+- 版本：`1.0.38`
 - 来源：基于 `jxxghp/MoviePilot-Plugins` V3 `iyuuautoseed` 逻辑移植（原作者 jxxghp / CKun / ShowMak3r19）
 - 作者：`DONG-Web-G`
 
@@ -93,6 +93,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 - 支持 CookieCloud 与站点 Passkey（精确/子域匹配）
 - 支持 `https=1` 特殊站点参数与 M-Team / Monika / GPW / 详情页抓取等专用下载链接
 - 对齐 V3 的校验完成检查（`check_recheck`，每 3 分钟一次）与成功/临时失败/永久失败缓存
+- 宿主站点限流：读取宿主 v1.0.16+ `SiteSummary` 的 `limit_interval/limit_count/limit_seconds`，在每次站点请求（含直连回退）前执行窗口/最小间隔等待；宿主 `SiteFetch`/`FetchSiteTorrent` 自身也执行共享限流，与插件「单站取种限频」叠加
 - IYUU 接口容错：读超时/连接重置等待 2 秒补打一次，频控按 10/20/30 秒退避；同一轮抖动容忍 2 次，第 3 次中止剩余批次并跳过本轮校验检查
 - 自定义 iframe 配置页（`ui.mode: hybrid`），「配置」「运行记录」两个独立页签
 
@@ -201,7 +202,7 @@ go test -mod=mod -count=1 ./...
 ├── plugins/
 │   ├── torrent-transfer/               TorrentTransfer 1.0.36
 │   ├── meowmsg/                        MeowMsg 1.0.29
-│   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.37
+│   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.38
 │   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.27
 │   ├── hdhaven-signin/                 HDHavenSignIn 1.2.7
 │   └── harddiskguard/                  HardDiskGuard 0.4.0
@@ -217,6 +218,13 @@ go test -mod=mod -count=1 ./...
 - 提交信息建议使用 `fix:` / `feat:` / `chore:` 前缀，并注明涉及插件与版本
 
 ## 版本更新记录
+
+### 2026-12-29（IYUUAutoSeed 1.0.38：启用宿主站点访问频率流控）
+
+- **背景**：宿主 v1.0.16 已按 #454 / PR #455 在 `SiteFetch`/`FetchSiteTorrent` 层执行共享站点限流，并通过 `SiteSummary` 暴露 `limit_interval`、`limit_count`、`limit_seconds` 与 `site.rate_limit.v1` 能力；插件 1.0.31 曾因 v1.0.15 不返回这些字段而移除客户端依赖。
+- **插件侧启用**：每轮辅种读取宿主站点限流字段并初始化 `siteHostRateLimiter`，从 KV 恢复上一轮窗口记录；在每次站点请求前（宿主代发与直连回退均覆盖）按相同窗口/最小间隔等待，与插件自有「单站取种限频」叠加生效。旧宿主字段为空或站点未配置限流时自动跳过。
+- **可观测性**：`/diag` 增加 `host_sites.with_rate_limit` 与 `host_features.site_rate_limit`；启动日志输出生效规则数。
+- **验证**：新增规则解析、限流器初始化/等待/持久化与 `runReseed` 接线测试；IYUU 全量单测与 `go vet` 通过；重建 Linux amd64 安装包并同步 `registry.json` 版本/大小/sha256。
 
 ### 2026-12-29（IYUUAutoSeed 1.0.37：IYUU 接口超时/连接重置容错）
 

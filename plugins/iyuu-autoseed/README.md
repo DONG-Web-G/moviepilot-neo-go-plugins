@@ -1,6 +1,6 @@
 # IYUU自动辅种（IYUUAutoSeed）
 
-MoviePilot Neo binary 插件，版本 `1.0.37`。
+MoviePilot Neo binary 插件，版本 `1.0.38`。
 
 对接 `2025.iyuu.cn` API，自动查询下载器中已完成种子的可辅站点并执行跨站辅种。
 
@@ -13,7 +13,8 @@ MoviePilot Neo binary 插件，版本 `1.0.37`。
 - 支持 CookieCloud 与站点 Passkey（精确 / 子域匹配）
 - 支持 `https=1` 特殊站点参数与 M-Team / Monika / GPW / 详情页抓取等专用下载链接
 - 对齐 V3 的校验完成检查（`check_recheck`，每 3 分钟一次）、成功 / 临时失败 / 永久失败缓存
-- 宿主站点限流与分页查询支持；`sid_sha1` 过期自动重试；源种子失败缓存跳过
+- 宿主站点限流：读取宿主 v1.0.16+ `SiteSummary` 的 `limit_interval/limit_count/limit_seconds`，在每次站点请求（宿主代发与直连回退）前按窗口/最小间隔等待；宿主 `SiteFetch`/`FetchSiteTorrent` 自身也执行共享限流；与插件「单站取种限频」叠加，较严格者生效
+- 分页查询支持；`sid_sha1` 过期自动重试；源种子失败缓存跳过
 - IYUU 接口容错：未响应（读超时/连接重置）等待 2 秒补打一次，频控按 10/20/30 秒退避；同一轮抖动累计超过 2 次即中止剩余批次，中止时跳过本轮校验检查
 - 定时任务：
   - `IYUUAutoSeedJob`（默认 `23 4 * * *`）定时自动辅种
@@ -52,6 +53,13 @@ plugins/iyuu-autoseed/
 ## 来源
 
 基于 `jxxghp/MoviePilot-Plugins` V3 `iyuuautoseed` 逻辑移植（原作者 jxxghp / CKun / ShowMak3r19）。
+
+### 1.0.38 启用宿主站点访问频率流控
+
+- 宿主 v1.0.16 起在 `SiteFetch`/`FetchSiteTorrent` 层执行共享站点限流（#454 / PR #455），并在 `SiteSummary` 暴露 `limit_interval`、`limit_count`、`limit_seconds` 与 `site.rate_limit.v1` 能力；此前因 v1.0.15 不暴露这些字段，插件侧依赖被移除。
+- 本版每轮辅种开始时读取上述字段并初始化 `siteHostRateLimiter`，从 KV 恢复上一轮窗口记录；在每次站点请求前（宿主代发与直连回退均覆盖）按相同窗口/最小间隔等待，与插件自有「单站取种限频」叠加生效。旧宿主字段为空或站点未配置限流时自动跳过，不影响现有行为。
+- `/diag` 增加 `host_sites.with_rate_limit` 与 `host_features.site_rate_limit`；启动日志输出生效规则数，便于确认宿主限流是否被识别。
+- 新增规则解析、限流器初始化/等待/持久化与 `runReseed` 接线测试；全量单测与 vet 通过；重建 Linux amd64 安装包并同步 registry。
 
 ### 1.0.37 IYUU 接口超时/连接重置容错
 
