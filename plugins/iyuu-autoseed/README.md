@@ -1,6 +1,6 @@
 # IYUU自动辅种（IYUUAutoSeed）
 
-MoviePilot Neo binary 插件，版本 `1.0.36`。
+MoviePilot Neo binary 插件，版本 `1.0.37`。
 
 对接 `2025.iyuu.cn` API，自动查询下载器中已完成种子的可辅站点并执行跨站辅种。
 
@@ -14,6 +14,7 @@ MoviePilot Neo binary 插件，版本 `1.0.36`。
 - 支持 `https=1` 特殊站点参数与 M-Team / Monika / GPW / 详情页抓取等专用下载链接
 - 对齐 V3 的校验完成检查（`check_recheck`，每 3 分钟一次）、成功 / 临时失败 / 永久失败缓存
 - 宿主站点限流与分页查询支持；`sid_sha1` 过期自动重试；源种子失败缓存跳过
+- IYUU 接口容错：未响应（读超时/连接重置）等待 2 秒补打一次，频控按 10/20/30 秒退避；同一轮抖动累计超过 2 次即中止剩余批次，中止时跳过本轮校验检查
 - 定时任务：
   - `IYUUAutoSeedJob`（默认 `23 4 * * *`）定时自动辅种
   - `IYUUAutoSeedRecheckJob`（默认 `*/3 * * * *`）校验完成检查
@@ -51,6 +52,15 @@ plugins/iyuu-autoseed/
 ## 来源
 
 基于 `jxxghp/MoviePilot-Plugins` V3 `iyuuautoseed` 逻辑移植（原作者 jxxghp / CKun / ShowMak3r19）。
+
+### 1.0.37 IYUU 接口超时/连接重置容错
+
+- 针对高峰期 IYUU API 批次查询出现 `context deadline exceeded (Client.Timeout exceeded while awaiting headers)` 与 `connection reset by peer`：
+  - 请求未获取到响应（读超时、连接重置/拒绝、响应体读取中断）时等待 2 秒补打一次；时间戳过期刷新后补打一次；频控（HTTP/业务 429 或“访问频率过快”）按 10/20/30 秒退避且不占用常规重试次数。
+  - 批次查询的 404 / “未查询到可辅种数据”按空批次跳过，不再记为接口失败，也不消耗抖动容忍次数；运行摘要额外统计空批次数，便于识别端点异常返回 404 的情况。
+  - 同一轮对读超时/时间戳过期等可恢复抖动累计容忍 2 次（跳过对应批次继续）；第 3 次仍失败时中止本轮剩余批次，避免 IYUU 整体不可用时每批都空等 60 秒。鉴权失败（401/403/缺少 token）或其他 API 错误立即中止本轮。
+  - 中止本轮时跳过 `check_recheck`，留待下一轮补发；运行摘要与通知区分“完成/中止”及原因（鉴权失败/连续抖动/接口异常），并显示失败批次与剩余跳过批次。
+- 单批 50 条、60 秒显式超时与既有辅种、过滤、缓存逻辑保持不变。
 
 ### 1.0.36 宿主 Bridge v2/v1 自动协商
 

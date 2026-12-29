@@ -36,6 +36,7 @@ type mockHostBridge struct {
 	deleteReqs       []pluginsdk.DeleteTorrentRequest
 	siteFetchReq     []pluginsdk.SiteFetchRequest
 	torrentReqs      []pluginsdk.SiteFetchTorrentRequest
+	notifyReqs       []pluginsdk.NotifyMessageRequest
 	downloadersCalls int
 
 	onControl      func(req pluginsdk.ControlTorrentsRequest) (int, any)
@@ -164,7 +165,13 @@ func (m *mockHostBridge) handler() http.Handler {
 			}
 			writeJSON(w, 200, pluginsdk.SiteFetchResponse{StatusCode: 200, Body: "<html>ok</html>"})
 			return
+		case r.URL.Path == "/host/v1/sites" && r.Method == http.MethodGet:
+			writeJSON(w, 200, map[string]any{"sites": []pluginsdk.SiteSummary{}})
+			return
 		case r.URL.Path == "/host/v1/notify/send":
+			var req pluginsdk.NotifyMessageRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			m.notifyReqs = append(m.notifyReqs, req)
 			writeJSON(w, 200, map[string]any{"success": true})
 			return
 		}

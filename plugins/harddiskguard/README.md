@@ -78,7 +78,7 @@
 1. 宿主需为 **Neo 1.0.16+**，并具备 `storage.move.v1`、`storage.bridge.v1`、`storage.delete.v1`、`history.read.v1`、`transfer.history_delete.v1`、`transfer.history_delete_guard.v1`、`download.context.v1`、`downloader.delete_guard.v1`、`ui.dashboard_widgets.v1`（主仪表盘组件；插件逐项探测并降级）。`v1.0.15` 及更早宿主不含 `storage.move.v1`/`storage:move`，Manifest 校验会拒绝旧宿主不认识的权限，因此无法安装 0.2.0+，只能留在 0.1.0（仅预演）或先升级宿主。
 2. **Neo「目录配置」**中必须登记保种目录与上传目录所在的本地根目录：
    - 插件以宿主 `/host/v1/directories` 返回的本地 `DownloadPath` / `LibraryPath` / `StrmPath` 作为保存校验与目录选择器白名单；
-   - 只在下载器 `save_path` 出现、未登记到 `Directories` 的目录当前不会被该接口返回，也无法在目录选择器中列出（宿主 Issue #510），请先将其登记为本地下载/监控目录；
+   - 只在下载器 `save_path` 出现、未登记到 `Directories` 的目录：宿主 #510（PR #513）已把已启用下载器的本地根纳入 `/host/v1/storage/list` 白名单，并同步补充到 `/host/v1/directories`，因此现在可由选择器列出并保存/启用；危险根仍由宿主过滤；
    - 目录对应左侧（保种根）和右侧（上传根）必须位于这些根内，否则保存/启用会被拒绝；宿主 `storage/move` 另有更宽的根校验，但插件不会绕过自身白名单；
    - 插件会把目标父目录传给宿主，宿主负责在通过白名单/符号链接校验后创建缺失目录。
 3. 安装时授权插件声明的权限（见下表）。拒绝 `storage:move` 时仍可预演但不能真实移动；拒绝历史清理所需权限时联动清理会明确失败；拒绝 `downloader:write` 时删任务会降级拒绝；拒绝 `ui:esm` 时自定义前端不会加载，宿主回退原生声明式 UI，配置/统计页功能不完整但插件仍可通过旧 UI/动作使用。插件自身声明 `http_proxy`（宿主需支持 HTTP 透明代理；v1.0.16 已支持），无需额外用户授权。
@@ -144,8 +144,8 @@ tar -czf harddiskguard-linux-amd64.tar.gz manifest.yaml harddiskguard ui/index.h
 - **配置页**（布局对照上游截图）：目录配置卡片默认折叠；展开后支持逐行编辑「名称 / 媒体类型过滤 / 本地保种目录 / 115 上传目录」，以及添加、复制、上移、下移、删除；目录选择器通过宿主 `/host/v1/directories` + `/host/v1/storage/list` 只浏览宿主白名单本地根及其子目录；联动删除卡片、下载器多选与其余字段按上游布局；保存为整份配置。
 - **数据统计页**：替换原“概览”，展示状态卡（运行中/仅预演/联动删除/服务时间）、4 指标（已移动/保种等待中/已跟踪任务/巡检间隔）、立即检查、策略设置、目录对应、保种等待中与移动记录（逐任务）；清除记录为两步确认，仅清运行记录/移动记录，保留任务跟踪与清理待办。
 - 后端新增：`GET /meta`（下载器候选，读取失败降级 `warning`）、`GET|POST /browse_dirs`（别名 `/local-folders`，仅宿主白名单根/目录，1000 条截断，越界回退根视图）、`/state` 新增 `move_records` 与等待/移动列表的 `downloader_name`/时间/路径字段、`/clear_history` 的 `cleared` 改为实际清除的移动记录数（另返 `runs`）、`ServeProxyHTTP` 统一代理分发；扫描、移动、删任务、联动清理、GC 等核心逻辑不变。
-- **宿主目录选择器优先 + 回退**：目录选择依赖宿主 `storage.bridge.v1` + `storage:read`（v1.0.16 已具备）。宿主已确认在 Bridge v2 中新增 `pickDirectory`（Issue #509，复用 `StoragePathPickerDialog`，`scope=configured_roots`，范围含配置目录根与已启用下载器本地保存根，待 #510 合入后实现）；本插件已提前在目录按钮上优先调用 `pickDirectory`，对当前 main（`7328cd9` 尚未实现）或 v1.0.16 自动回退自绘选择器（`/browse_dirs` + 宿主 `/host/v1/directories` / `/host/v1/storage/list`）。
-- **保存/启用白名单兼容 #510**：除 `/host/v1/directories` 白名单外，对不在其中的目录以宿主 `/host/v1/storage/list` 的实际授权结果作为补充判据。这样宿主 #510 合入后（`storage/list` 纳入已启用下载器本地根），`pickDirectory` 可选择的下载器保种目录也能直接保存/启用，无需再次改插件；白名单外的路径仍被宿主拒绝并 fail-closed。仅存在于下载器 `save_path`、未登记到 `Directories` 的目录在 #510 前仍需先登记（`/browse_dirs` 无法列出）。
+- **宿主目录选择器优先 + 回退**：目录选择依赖宿主 `storage.bridge.v1` + `storage:read`（v1.0.16 已具备）。宿主已确认在 Bridge v2 中新增 `pickDirectory`（Issue #509，复用 `StoragePathPickerDialog`，`scope=configured_roots`，范围含配置目录根与已启用下载器本地保存根，待排期实现）；本插件已提前在目录按钮上优先调用 `pickDirectory`，对当前宿主 main（`7ea40b94`，已含 #510、尚未实现 #509）或 v1.0.16 自动回退自绘选择器（`/browse_dirs` + 宿主 `/host/v1/directories` / `/host/v1/storage/list`）。
+- **保存/启用白名单兼容 #510**：除 `/host/v1/directories` 白名单外，对不在其中的目录以宿主 `/host/v1/storage/list` 的实际授权结果作为补充判据。宿主 #510 已由 PR #513 修复并合入 main（`7ea40b94`）：`storage/list` 纳入已启用下载器本地根，下载器保种目录可直接保存/启用；白名单外的路径仍被宿主拒绝并 fail-closed。
 - `cleanup_empty_parents` 在上游参考 UI 中无对应项：自定义配置页不单列该开关，但会保留加载配置中的原值并随保存提交（默认 `true`）；原生回退 UI 仍可修改。
 - 新增离线测试覆盖：目录浏览（根视图/子目录/越界回退/能力缺失/宿主错误/截断）、下载器元数据降级、`move_records`/别名/清除联动、`ServeProxyHTTP` 路由与方法限制、manifest hybrid/`ui:esm`/`http_proxy`。
 
@@ -181,7 +181,7 @@ tar -czf harddiskguard-linux-amd64.tar.gz manifest.yaml harddiskguard ui/index.h
 
 ## 宿主能力与已知限制
 
-- **自定义前端与目录选择**：0.4.0 起使用 `hybrid iframe`（`ui/index.html`）并自动协商 Bridge v2（main/v1.0.17+）与 v1（v1.0.16），需宿主授予 `ui:esm`；未授权时宿主回退原生声明式 UI（旧三页签仍保留）。目录选择优先调用宿主 Bridge v2 `pickDirectory`（Issue #509 方案）；宿主尚未实现时回退自绘选择器，只浏览宿主白名单本地根及其子目录（`storage.bridge.v1` + `storage:read`），不能任意浏览整个文件系统。保存/启用校验额外接受宿主 `storage/list` 实际授权的下载器本地根（Issue #510 对齐后自动生效）；手动输入仍受插件校验与宿主白名单双重约束。
+- **自定义前端与目录选择**：0.4.0 起使用 `hybrid iframe`（`ui/index.html`）并自动协商 Bridge v2（main/v1.0.17+）与 v1（v1.0.16），需宿主授予 `ui:esm`；未授权时宿主回退原生声明式 UI（旧三页签仍保留）。目录选择优先调用宿主 Bridge v2 `pickDirectory`（Issue #509 方案）；宿主尚未实现时回退自绘选择器，只浏览宿主白名单本地根及其子目录（`storage.bridge.v1` + `storage:read`），不能任意浏览整个文件系统。保存/启用校验额外接受宿主 `storage/list` 实际授权的下载器本地根（宿主 #510 / PR #513 已合入 main）；手动输入仍受插件校验与宿主白名单双重约束。
 - **配置字段差异**：上游配置页无 `cleanup_empty_parents`；自定义 UI 不显示该开关，但会保留加载配置中的原值并随保存提交（默认 `true`）。如需关闭，可通过 `/config` API 或原生回退 UI 修改。
 - **清除记录语义**：`/clear_history` 清空运行历史（含 `move_records`），不会清除任务跟踪状态 `tasks`/`moved_tasks`/`cleanup_pending`；这是为了保留清理待办与空目录回收。清除后 `last_run` 可能为空，直到下一次巡检。
 - **主仪表盘组件**：宿主 PR #477 已实现 `ui.dashboard_widget` / `dashboard_widgets` 与 `ui.dashboard_widgets.v1`；本插件 0.3.2 已接入。旧宿主不支持该特性时开关仅保存，不显示组件。

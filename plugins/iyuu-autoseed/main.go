@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	pluginVersion = "1.0.36"
+	pluginVersion = "1.0.37"
 	iyuuVersion   = "8.2.0"
 	kvHistoryKey  = "history"
 	kvLastRunKey  = "last_run_stats"
@@ -49,9 +49,26 @@ const (
 	siteRequestGap = 1200 * time.Millisecond
 	// maxTorrentBytes 单个 .torrent 允许的最大体积（与宿主 /downloaders/add 的 10 MiB 上限一致）。
 	maxTorrentBytes = 10 << 20
+	// iyuuRequestAttempts IYUU API 单次调用的常规尝试次数（含首发），对齐上游 V3 的 attempts=2。
+	iyuuRequestAttempts = 2
 )
 
 var iyuuBaseURL = "https://2025.iyuu.cn"
+
+// IYUU API 容错参数（对齐上游 V3 iyuu_helper）：
+//   - 显式 60 秒超时，避免整点高峰期被宿主默认 20 秒超时误杀；
+//   - 完全无响应（读超时/连接重置）时等待 2 秒补打一次；
+//   - 频控按 10/20/30 秒退避，且不占用常规重试次数；
+//   - 独立成变量便于离线单测注入短超时，生产默认值不变。
+var (
+	iyuuHTTPTimeout      = 60 * time.Second
+	iyuuRetryBackoff     = 2 * time.Second
+	iyuuThrottleBackoffs = []time.Duration{10 * time.Second, 20 * time.Second, 30 * time.Second}
+	iyuuWait             = sleepWithContext
+
+	// errIYUUNoResponse 标记请求完全未拿到响应（超时、连接重置/拒绝、响应体读取中断）。
+	errIYUUNoResponse = errors.New("IYUU 请求未获取到响应")
+)
 
 type Config struct {
 	Enabled         bool   `json:"enabled"`
@@ -1015,24 +1032,91 @@ func (s *iyuuSite) parseHTTPS() (bool, bool) {
 	}
 }
 
+// iyuuReq 发送 IYUU API 请求，并按上游 V3 的容错规则做有界重试：
+//   - 时间戳过期（HTTP/业务 400）：刷新 timestamp 后立即补打一次；
+//   - 完全未拿到响应（读超时、连接重置/拒绝、响应体读取中断）：等待 2 秒后补打一次；
+//   - 频控（HTTP 429 / code=429 / “访问频率过快”）：按 10/20/30 秒退避，且不占用常规尝试次数；
+//   - 鉴权失败与其它业务错误不重试，交给批次循环立即中止本轮。
+//
+// 常规尝试次数与上游 attempts=2 对齐；重试只修改请求体副本并刷新 timestamp，
+// 不影响调用方持有的原始参数。
 func iyuuReq(ctx context.Context, cli *http.Client, token, method, path string, body any, out any) error {
-	// IYUU rejects stale request timestamps with a business error even when the
-	// HTTP status is 200.  V3 refreshes timestamp-bearing requests and retries
-	// once; keep the retry bounded and only mutate a private request copy.
 	var requestBody any = body
-	for attempt := 0; attempt < 2; attempt++ {
-		if attempt > 0 {
-			if m, ok := requestBody.(map[string]any); ok {
-				requestBody = cloneAnyMap(m)
-				requestBody.(map[string]any)["timestamp"] = time.Now().Unix()
-			}
-		}
+	attemptsLeft := iyuuRequestAttempts
+	throttleWaits := append([]time.Duration(nil), iyuuThrottleBackoffs...)
+	for {
 		err := iyuuReqOnce(ctx, cli, token, method, path, requestBody, out)
-		if err == nil || !isIYUUExpiredTimestampError(err) || attempt == 1 {
+		if err == nil {
+			return nil
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return err
+		}
+		// 频控退避不占常规尝试次数；退避耗尽后按普通 API 错误返回。
+		if isIYUUThrottleError(err) && len(throttleWaits) > 0 {
+			wait := throttleWaits[0]
+			throttleWaits = throttleWaits[1:]
+			pluginsdk.LogWarn("IYUU 接口频控，退避后重试", map[string]any{
+				"path": path, "wait": wait.String(), "error": truncateForLog(err.Error(), 160),
+			})
+			if werr := iyuuWait(ctx, wait); werr != nil {
+				return werr
+			}
+			requestBody = refreshIYUUTimestamp(requestBody)
+			continue
+		}
+		attemptsLeft--
+		if attemptsLeft <= 0 {
+			return err
+		}
+		switch {
+		case isIYUUExpiredTimestampError(err):
+			pluginsdk.LogWarn("IYUU 时间戳已过期，刷新后重试一次", map[string]any{"path": path})
+			requestBody = refreshIYUUTimestamp(requestBody)
+		case isIYUURequestNoResponseError(err):
+			pluginsdk.LogWarn("IYUU 请求未获取到响应，补打一次", map[string]any{
+				"path": path, "wait": iyuuRetryBackoff.String(), "error": truncateForLog(err.Error(), 160),
+			})
+			if werr := iyuuWait(ctx, iyuuRetryBackoff); werr != nil {
+				return werr
+			}
+			requestBody = refreshIYUUTimestamp(requestBody)
+		default:
 			return err
 		}
 	}
-	return nil
+}
+
+// refreshIYUUTimestamp 返回带最新 timestamp 的请求体副本；请求体不含 timestamp 时原样返回。
+func refreshIYUUTimestamp(body any) any {
+	m, ok := body.(map[string]any)
+	if !ok {
+		return body
+	}
+	if _, has := m["timestamp"]; !has {
+		return body
+	}
+	clone := cloneAnyMap(m)
+	clone["timestamp"] = time.Now().Unix()
+	return clone
+}
+
+// sleepWithContext 等待指定时长，期间响应上下文取消（便于中止本轮请求）。
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if d <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func iyuuReqOnce(ctx context.Context, cli *http.Client, token, method, path string, body any, out any) error {
@@ -1059,12 +1143,12 @@ func iyuuReqOnce(ctx context.Context, cli *http.Client, token, method, path stri
 	apiCli.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := apiCli.Do(req)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errIYUUNoResponse, err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errIYUUNoResponse, err)
 	}
 	// HTTP 状态码先判：5xx/4xx 直接返回，避免把网关卡页当 JSON 解析报误导性错误。
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -1101,6 +1185,87 @@ func isIYUUExpiredTimestampError(err error) bool {
 	}
 	s := strings.ToLower(err.Error())
 	return strings.Contains(s, "时间戳") || strings.Contains(s, "timestamp") || strings.Contains(s, "timestamp expired")
+}
+
+// isIYUURequestNoResponseError 判断请求是否完全未拿到响应（读超时、连接重置、响应体中断等）。
+func isIYUURequestNoResponseError(err error) bool {
+	return err != nil && errors.Is(err, errIYUUNoResponse)
+}
+
+// isIYUUThrottleError 判断是否为 IYUU 频控（HTTP 429、业务码 429 或“访问频率过快”）。
+func isIYUUThrottleError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	if strings.Contains(s, "访问频率过快") || strings.Contains(s, "too many requests") {
+		return true
+	}
+	return strings.Contains(s, "http 429") || strings.Contains(s, "code=429")
+}
+
+// isIYUUAuthError 判断是否为 IYUU 鉴权/令牌失败（应中止本轮而非继续请求）。
+func isIYUUAuthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	for _, p := range []string{
+		"http 401", "http 403", "code=401", "code=403",
+		"缺少token", "缺少 token", "token无效", "token 无效", "token失效", "token 失效",
+		"token错误", "token 错误", "鉴权失败", "鉴权错误", "未授权", "unauthorized", "forbidden",
+	} {
+		if strings.Contains(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// isIYUUEmptyBatchError 判断是否为“本批没有可辅种数据”（业务 404 或空批次文案）。
+func isIYUUEmptyBatchError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "code=404") || strings.Contains(s, "http 404") || strings.Contains(s, "未查询到可辅种数据")
+}
+
+// isIYUUSiteHashError 判断是否需要刷新 sid_sha1 后重试当前批次。
+func isIYUUSiteHashError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "站点哈希值") || strings.Contains(s, "sid_sha1")
+}
+
+const (
+	iyuuBatchErrorAuth  = "auth"
+	iyuuBatchErrorEmpty = "empty"
+	iyuuBatchErrorSoft  = "soft"
+	iyuuBatchErrorAPI   = "api"
+
+	// iyuuSoftFailTolerance 同一轮可恢复抖动（读超时/时间戳过期）的容忍次数；
+	// 超过该次数即中止剩余批次（对齐上游 fails > 2）。
+	iyuuSoftFailTolerance = 2
+)
+
+// classifyIYUUBatchError 把批次查询错误分为鉴权中止、空批次跳过、可恢复抖动与 API 故障，
+// 对齐上游 V3 的 __seed_torrents 判定顺序。
+func classifyIYUUBatchError(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case isIYUUAuthError(err):
+		return iyuuBatchErrorAuth
+	case isIYUUEmptyBatchError(err):
+		return iyuuBatchErrorEmpty
+	case isIYUUExpiredTimestampError(err) || isIYUURequestNoResponseError(err):
+		return iyuuBatchErrorSoft
+	default:
+		return iyuuBatchErrorAPI
+	}
 }
 
 var (
@@ -2039,7 +2204,7 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 		return "下载器中无满足条件的已完成种子", nil
 	}
 
-	cli := &http.Client{Timeout: 60 * time.Second}
+	cli := &http.Client{Timeout: iyuuHTTPTimeout}
 	var sitesResp struct {
 		Sites []iyuuSite `json:"sites"`
 	}
@@ -2159,6 +2324,14 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 		}()
 	}
 	const batchSize = 50
+	totalBatches := (len(queryHashes) + batchSize - 1) / batchSize
+	// 接口抖动容忍（对齐上游 V3）：同一轮最多容忍 iyuuSoftFailTolerance 次可恢复失败
+	// （时间戳过期/无响应），超过后即中止剩余批次，避免 IYUU 整体不可用时每批都白等一个超时窗口。
+	softFails := 0
+	emptyBatches := 0
+	aborted := false
+	abortReason := ""
+	skippedBatches := 0
 
 	// 对齐 V3：sid_sha1 过期（站点哈希值 require）时重新上报站点并重试一次。
 	refreshSidSHA1 := func() error {
@@ -2175,6 +2348,7 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 	}
 
 	for i := 0; i < len(queryHashes); i += batchSize {
+		batchNo := i/batchSize + 1
 		end := i + batchSize
 		if end > len(queryHashes) {
 			end = len(queryHashes)
@@ -2197,18 +2371,65 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 			}, &reseedData)
 		}
 		err := queryBatch()
-		if err != nil && (strings.Contains(err.Error(), "站点哈希值") || strings.Contains(strings.ToLower(err.Error()), "sid_sha1")) {
+		if err != nil && isIYUUSiteHashError(err) {
 			if rerr := refreshSidSHA1(); rerr == nil {
 				err = queryBatch()
+			} else {
+				// 重报站点失败时沿用其真实原因（读超时/鉴权失败等），交给下方统一归类。
+				err = rerr
 			}
 		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return "", ctx.Err()
 			}
+			errKind := classifyIYUUBatchError(err)
+			if errKind == iyuuBatchErrorEmpty {
+				// 业务 404 / “未查询到可辅种数据”：按批查询时空批次很常见，跳过该批继续，不记为接口失败。
+				emptyBatches++
+				continue
+			}
 			// 不再静默吞掉：记入 apiFailedCnt 并写入一条历史记录
 			apiFailedCnt++
-			p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: "IYUU API", Torrent: fmt.Sprintf("批次 %d/%d", i/batchSize+1, (len(queryHashes)+batchSize-1)/batchSize), InfoHash: "", Status: "查询失败: " + truncateForLog(err.Error(), 120)})
+			batchLabel := fmt.Sprintf("批次 %d/%d", batchNo, totalBatches)
+			truncatedErr := truncateForLog(err.Error(), 120)
+			switch errKind {
+			case iyuuBatchErrorAuth:
+				aborted = true
+				abortReason = iyuuBatchErrorAuth
+				skippedBatches = totalBatches - batchNo
+				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: "IYUU API", Torrent: batchLabel, InfoHash: "", Status: "IYUU 鉴权失败，中止本轮: " + truncatedErr})
+				pluginsdk.LogWarn("IYUU 鉴权失败，本轮辅种中止", map[string]any{
+					"batch": batchNo, "total_batches": totalBatches, "error": truncateForLog(err.Error(), 160),
+				})
+			case iyuuBatchErrorSoft:
+				softFails++
+				if softFails > iyuuSoftFailTolerance {
+					aborted = true
+					abortReason = iyuuBatchErrorSoft
+					skippedBatches = totalBatches - batchNo
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: "IYUU API", Torrent: batchLabel, InfoHash: "", Status: fmt.Sprintf("接口连续抖动超过容忍次数（%d 次），中止本轮: %s", iyuuSoftFailTolerance, truncatedErr)})
+					pluginsdk.LogWarn("IYUU 接口连续抖动超过容忍次数，中止本轮", map[string]any{
+						"batch": batchNo, "total_batches": totalBatches, "soft_fails": softFails, "error": truncateForLog(err.Error(), 160),
+					})
+				} else {
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: "IYUU API", Torrent: batchLabel, InfoHash: "", Status: fmt.Sprintf("查询失败（接口抖动 %d/%d，已跳过该批）: %s", softFails, iyuuSoftFailTolerance, truncatedErr)})
+					pluginsdk.LogWarn("IYUU 接口临时失败，本批跳过，下一批继续", map[string]any{
+						"batch": batchNo, "total_batches": totalBatches, "soft_fails": softFails, "error": truncateForLog(err.Error(), 160),
+					})
+				}
+			default:
+				aborted = true
+				abortReason = iyuuBatchErrorAPI
+				skippedBatches = totalBatches - batchNo
+				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: "IYUU API", Torrent: batchLabel, InfoHash: "", Status: "查询失败，中止本轮: " + truncatedErr})
+				pluginsdk.LogWarn("IYUU 接口异常，中止本轮剩余批次", map[string]any{
+					"batch": batchNo, "total_batches": totalBatches, "error": truncateForLog(err.Error(), 160),
+				})
+			}
+			if aborted {
+				break
+			}
 			continue
 		}
 		for srcHash, item := range reseedData {
@@ -2604,8 +2825,11 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 		p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: "宿主站点", Torrent: "-", InfoHash: "", Status: "读取宿主站点失败: " + truncateForLog(hostSiteErr, 120)})
 	}
 
-	// V3: auto_seed 结束前触发一次校验检查（补发 recheck / 校验完成自动开始）
-	if cerr := p.checkRecheck(ctx); cerr != nil {
+	// V3: auto_seed 结束前触发一次校验检查（补发 recheck / 校验完成自动开始）。
+	// 接口异常中止时不再补发校验，交给下一轮，避免在 IYUU 不可用时继续触发下载器操作。
+	if aborted {
+		p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: "校验检查", Torrent: "-", InfoHash: "", Status: "IYUU 接口异常中止，本轮跳过校验检查，下一轮重试"})
+	} else if cerr := p.checkRecheck(ctx); cerr != nil {
 		p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: "下载器", Torrent: "-", InfoHash: "", Status: "校验检查失败: " + truncateForLog(cerr.Error(), 120)})
 	}
 
@@ -2622,22 +2846,48 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 	}
 	p.mu.Unlock()
 
-	msg := fmt.Sprintf("IYUU 辅种完成：扫描 %d 种子，返回可辅种 %d 条，实际辅种 %d 条，成功 %d 条，失败 %d 条", len(queryHashes), totalCnt, matchedCnt, addedCnt, failedCnt)
-	sumFields := map[string]any{
-		"scanned": len(queryHashes), "total": totalCnt, "matched": matchedCnt,
-		"added": addedCnt, "failed": failedCnt, "exist": existCnt,
-		"api_failed": apiFailedCnt, "cached": cachedCnt, "message": msg,
+	resultLabel := "完成"
+	if aborted {
+		resultLabel = "中止"
 	}
-	if failedCnt > 0 || apiFailedCnt > 0 {
-		pluginsdk.LogWarn("IYUUAutoSeed 本轮辅种完成", sumFields)
-	} else {
-		pluginsdk.LogInfo("IYUUAutoSeed 本轮辅种完成", sumFields)
-	}
+	msg := fmt.Sprintf("IYUU 辅种%s：扫描 %d 种子，返回可辅种 %d 条，实际辅种 %d 条，成功 %d 条，失败 %d 条", resultLabel, len(queryHashes), totalCnt, matchedCnt, addedCnt, failedCnt)
 	if existCnt > 0 {
 		msg += fmt.Sprintf("，已存在 %d 条", existCnt)
 	}
 	if apiFailedCnt > 0 {
 		msg += fmt.Sprintf("，接口失败 %d 批", apiFailedCnt)
+	}
+	if emptyBatches > 0 {
+		msg += fmt.Sprintf("，空批次 %d 批", emptyBatches)
+	}
+	if aborted {
+		switch abortReason {
+		case iyuuBatchErrorAuth:
+			msg += "，因 IYUU 鉴权失败中止（请检查 Token）"
+		case iyuuBatchErrorSoft:
+			msg += "，因 IYUU 接口连续抖动超过容忍次数中止，下一轮将重试"
+		default:
+			msg += "，因 IYUU 接口异常中止，下一轮将重试"
+		}
+		if skippedBatches > 0 {
+			msg += fmt.Sprintf("，剩余 %d 批本轮跳过", skippedBatches)
+		}
+	} else if softFails > 0 {
+		msg += fmt.Sprintf("，接口抖动 %d 次已跳过对应批次", softFails)
+	}
+	sumFields := map[string]any{
+		"scanned": len(queryHashes), "total": totalCnt, "matched": matchedCnt,
+		"added": addedCnt, "failed": failedCnt, "exist": existCnt,
+		"api_failed": apiFailedCnt, "cached": cachedCnt, "message": msg,
+		"soft_fails": softFails, "aborted": aborted, "abort_reason": abortReason,
+		"skipped_batches": skippedBatches, "empty_batches": emptyBatches,
+	}
+	if aborted {
+		pluginsdk.LogWarn("IYUUAutoSeed 本轮辅种中止", sumFields)
+	} else if failedCnt > 0 || apiFailedCnt > 0 {
+		pluginsdk.LogWarn("IYUUAutoSeed 本轮辅种完成", sumFields)
+	} else {
+		pluginsdk.LogInfo("IYUUAutoSeed 本轮辅种完成", sumFields)
 	}
 	// 单次运行明细行上限，避免大库时内存堆积
 	if len(detailRows) > maxDetail {
@@ -2668,8 +2918,26 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 		if cachedCnt > 0 {
 			sb.WriteString(fmt.Sprintf("\n%d 条失败记录已加入缓存", cachedCnt))
 		}
-		if apiFailedCnt > 0 {
+		if aborted {
+			if skippedBatches > 0 {
+				sb.WriteString(fmt.Sprintf("\n⚠️ IYUU 接口请求失败 **%d** 批（剩余 **%d** 批本轮跳过）", apiFailedCnt, skippedBatches))
+			} else {
+				sb.WriteString(fmt.Sprintf("\n⚠️ IYUU 接口请求失败 **%d** 批", apiFailedCnt))
+			}
+		} else if apiFailedCnt > 0 {
 			sb.WriteString(fmt.Sprintf("\n⚠️ IYUU 接口请求失败 **%d** 批（已跳过该批）", apiFailedCnt))
+		}
+		if aborted {
+			switch abortReason {
+			case iyuuBatchErrorAuth:
+				sb.WriteString("\n❌ 本轮因 IYUU 鉴权失败中止，请检查插件内的 IYUU 令牌")
+			case iyuuBatchErrorSoft:
+				sb.WriteString(fmt.Sprintf("\n❌ 本轮因 IYUU 接口连续抖动超过容忍次数（%d 次）中止，下一轮会重试", iyuuSoftFailTolerance))
+			default:
+				sb.WriteString("\n❌ 本轮因 IYUU 接口异常中止，下一轮会重试")
+			}
+		} else if softFails > 0 {
+			sb.WriteString(fmt.Sprintf("\n⚠️ IYUU 接口抖动 %d 次，已跳过对应批次，本轮其余批次继续", softFails))
 		}
 		if ccErrMsg != "" {
 			sb.WriteString(fmt.Sprintf("\n⚠️ CookieCloud 获取失败：%s", webui.MDCell(ccErrMsg, 120)))
@@ -2686,9 +2954,13 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 			}
 		}
 		sb.WriteString(fmt.Sprintf("\n⏰ %s · 下载器 `%s`", nowStr, dlLabel))
+		title := "🌱 IYUU 自动辅种完成"
+		if aborted {
+			title = "⚠️ IYUU 自动辅种中止"
+		}
 		res, nerr := host.SendMessage(ctx, pluginsdk.NotifyMessageRequest{
 			MType: "站点",
-			Title: "🌱 IYUU 自动辅种完成",
+			Title: title,
 			Text:  sb.String(),
 		})
 		if nerr != nil || res == nil || !res.Success {
