@@ -3,7 +3,7 @@ runtime: binary
 id: SubscribeAssistantEnhanced
 storage_namespace: SubscribeAssistantEnhanced
 name: 订阅助手（增强版）
-version: 0.9.29
+version: 0.9.30
 min_core_version: "1.0.16"
 description: 多场景管理订阅，实现订阅全生命周期管理：覆盖订阅待定、自动暂停、暂停低频补搜、无下载处理、下载超时/Tracker/手动删种与补搜、跳过近期删除、自动洗版与分集转全集、整理记录两阶段清理、完结守卫多信号引擎、站点集数探测、完成前观察、完成后增集自动纠错、识别增强及远程切换状态（Go 移植自 InfinityPacer/MoviePilot-Plugins V3 0.8.2）。
 author: ShowMak3r19 (port of InfinityPacer)
@@ -42,6 +42,41 @@ events:
   - transfer.complete
   - message.action
   - plugin.action
+# 动作路由策略：全部运维动作均为管理员动作（未声明时宿主也 Fail-Closed 默认 admin）；
+# 显式声明 timeout_seconds 以匹配 ui/index.html 的客户端超时，避免被宿主默认 60s 截断。
+# 宿主内置 10m 白名单仅覆盖 /run、/backfill 等；/meta-check、/download-check、
+# /best-version-check、/verify-check、/common-check、/reset-pending、/reset-tasks 必须在此声明。
+action_routes:
+  - prefix: /run
+    min_role: admin
+    timeout_seconds: 600
+  - prefix: /meta-check
+    min_role: admin
+    timeout_seconds: 180
+  - prefix: /download-check
+    min_role: admin
+    timeout_seconds: 180
+  - prefix: /best-version-check
+    min_role: admin
+    timeout_seconds: 180
+  - prefix: /verify-check
+    min_role: admin
+    timeout_seconds: 180
+  - prefix: /common-check
+    min_role: admin
+    timeout_seconds: 300
+  - prefix: /backfill
+    min_role: admin
+    timeout_seconds: 300
+  - prefix: /reset-pending
+    min_role: admin
+    timeout_seconds: 180
+  - prefix: /reset-tasks
+    min_role: admin
+    timeout_seconds: 180
+  - prefix: /config
+    min_role: admin
+    timeout_seconds: 300
 commands:
   - cmd: /subscribe_toggle
     action: subscribe_toggle

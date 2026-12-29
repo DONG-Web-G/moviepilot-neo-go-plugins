@@ -46,7 +46,7 @@ func panelFields() []panelField {
 			{Label: "赌狗签到", Value: "gambler"},
 		}},
 		{Key: "cron", Label: "签到时间（Cron）", Type: "text", Placeholder: "30 8 * * *", Default: DefaultCron,
-			Hint: "5 段 Cron 表达式（分 时 日 月 周，支持 *、列表、范围与步长，如 30 8 * * *），留空关闭定时签到。"},
+			Hint: "5 段 Vixie Cron（分 时 日 月 周，支持 *、列表、范围、步长及 jan..dec / sun..sat 缩写，如 30 8 * * *、0 8 * * mon-fri；步长不得超过字段跨度），留空关闭定时签到。"},
 		{Key: "retry_count", Label: "失败重试次数", Type: "number", Default: 1,
 			Hint: "0 表示失败后不自动重试（最多 5 次）。"},
 		{Key: "retry_interval_hours", Label: "重试间隔（小时）", Type: "number", Default: 2,

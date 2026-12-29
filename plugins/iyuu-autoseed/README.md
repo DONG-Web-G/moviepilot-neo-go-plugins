@@ -1,8 +1,17 @@
 # IYUU自动辅种（IYUUAutoSeed）
 
-MoviePilot Neo binary 插件，版本 `1.0.42`。
+MoviePilot Neo binary 插件，版本 `1.0.43`。
 
 对接 `2025.iyuu.cn` API，自动查询下载器中已完成种子的可辅站点并执行跨站辅种。
+
+### 1.0.43 宿主 v1.0.17 / 最新 main 契约核对
+
+- **onlyonce/clearcache 与宿主第二次收敛 Init**：本插件不使用“3 秒后执行”的 pending 定时器，而是在 `Init` 内同步消费 `onlyonce`/`clearcache`、写回 false 并立即启动异步运行。宿主 v1.0.17 在 `Init` 内插件回写配置后会补发一次收敛 `Init`（只带回写后的最新配置），本插件在该次 `Init` 中两个开关均为 false，不会再次消费、不会重复 `ConfigSave`，也不会重复启动运行；`runReseed` 入口的 `consumeOneShot` 在 Init 已消费时为幂等 no-op，仅保证 iframe/手动 `/run` 路径也能消费未处理的开关。Init 消费持久化失败时不消费开关、不启动运行，保留 `onlyonce`/`clearcache` 供下次 `Init` 或手动运行重试；`saveConfig` 持久化失败时回滚内存配置。
+- **动作与 UI 超时**：宿主默认动作预算 60s，`/run` 命中内置 10 分钟白名单。`manifest.action_routes` 显式声明 `/recheck` 600s（与每 3 分钟校验检查 cron 共享 10 分钟预算）、`/diag` 180s（下载器快照 ≤90s + 站点列表 ≤30s）、`/config` 180s（配置保存 + 可选 4 个缓存 KV 写）、`/clear` 120s（2 个 KV 写）；`min_role` 保持 `admin`。iframe 侧 `/recheck` 等待 600s、`/state` 90s（下载器 ≤45s + 站点 ≤30s）、`/config` 180s、`/clear` 120s、`/run` 保持 600s。
+- **Cron 校验**：改用宿主 v1.0.17 `pluginsdk.ValidateCronExpr`（标准 5 段 Vixie），与宿主一致支持 `jan..dec` / `sun..sat` 大小写不敏感缩写、`0`/`7` 均为周日、严格步长上界与区间跨度、禁止名称与数字混用；此前插件会接受 `*/60 * * * *` 并拒绝宿主可调度的 `0 2 * * mon`。仍不支持 APScheduler 的 `last`、`?`、`L`、`W` 等非标准语法。
+- **trackers（#537/#560）**：本插件按 IYUU API 返回的站点/域名与宿主站点列表匹配，不做基于种子 tracker 的站点识别/过滤；宿主快照的 `trackers []string` 与旧单条 `tracker` 均未被本插件读取（上游 IYUU 同样不使用 tracker）。宿主 main 已由 PR #564 修复 #560（qB 使用 `includeTrackers=true` 返回全量 tracker，旧版 qB 回退单条；TR/rTorrent 原本即全量），本插件既不依赖 v1.0.17 的单条快照，也不依赖 main 的全量快照，故无需接入且行为不变。
+- **通知与 Bridge v2**：通知 `MType=站点`（v1.0.17 内置分类）并检查投递回执；iframe 已按 Bridge v2 自动协商（nonce + MessagePort + pagehide unload，保留 v1.0.16 兼容），本轮回归核对未发现协议缺口。
+- **NetFetch**：IYUU API 请求使用插件直连 `http.Client`（显式 60 秒超时 + 无响应补打/频控退避），超出宿主 NetFetch 30 秒单次上限且不是站点代发语义，故未迁移；站点取种仍优先走宿主 `SiteFetch`/`FetchSiteTorrent`，仅在宿主不可用时按上游语义直连回退。
 
 ### 1.0.42 运行记录一屏内嵌滚动
 

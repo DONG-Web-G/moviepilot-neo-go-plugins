@@ -28,8 +28,9 @@ var RenderModes = []string{"auto", "rich", "html", "text"}
 // LayoutModes 是可选的图片布局模式。
 var LayoutModes = []string{"auto", "portrait", "landscape"}
 
-// MessageCategories 是 Neo 通知中心的规范分类（与宿主 NormalizeNotificationCategory 输出一致）。
-var MessageCategories = []string{"资源下载", "整理入库", "订阅", "站点", "115风控", "媒体服务器", "手动处理", "插件", "系统"}
+// MessageCategories 是 Neo 通知中心的规范分类（与宿主 v1.0.17 NormalizeNotificationCategory
+// 的输出及 isKnownNotificationCategory 集合一致，含 #535 新增的「智能体」）。
+var MessageCategories = []string{"资源下载", "整理入库", "订阅", "站点", "115风控", "媒体服务器", "手动处理", "插件", "智能体", "系统"}
 
 // Config 是插件的强类型配置；KV 与宿主配置均以 toMap() 的键集合持久化。
 type Config struct {
@@ -336,7 +337,8 @@ func isKnownCategory(cat string) bool {
 	return false
 }
 
-// normalizeCategory 与 Neo 宿主通知中心的分类归一化保持一致，并兼容 V3/英文枚举写法。
+// normalizeCategory 与 Neo 宿主 v1.0.17 通知中心的 NormalizeNotificationCategory 保持一致
+// （internal/notify/queue.go），兼容 V3/英文枚举写法；未知自定义分类原样返回。
 func normalizeCategory(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -351,7 +353,7 @@ func normalizeCategory(raw string) string {
 		return "订阅"
 	case "站点", "站点与签到", "站点签到", "site", "sitemessage":
 		return "站点"
-	case "115风控", "115 风控", "115", "cloudguard", "cloud115", "u115", "cloud139", "u139":
+	case "115风控", "115 风控", "115", "cloudguard", "cloud115", "u115", "cloud139", "u139", "cloudguangya", "guangya":
 		return "115风控"
 	case "媒体服务器", "媒体库", "媒体库通知", "媒体播放", "媒体入库", "mediaserver", "media_server", "emby", "jellyfin", "plex":
 		return "媒体服务器"
@@ -359,6 +361,8 @@ func normalizeCategory(raw string) string {
 		return "手动处理"
 	case "插件", "插件消息", "plugin":
 		return "插件"
+	case "智能体", "agent", "aiagent", "ai_agent":
+		return "智能体"
 	case "系统", "系统通知", "系统与插件", "system", "其它", "其他", "other", "工作流", "workflow", "告警", "alert":
 		return "系统"
 	default:

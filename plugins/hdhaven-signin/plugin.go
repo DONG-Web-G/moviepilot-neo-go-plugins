@@ -23,7 +23,7 @@ import (
 const (
 	pluginID   = "HDHavenSignIn"
 	pluginName = "栖影自动签到"
-	pluginVer  = "1.2.10"
+	pluginVer  = "1.2.11"
 	// cookieMask is returned to the community iframe instead of the real session
 	// cookie.  The backend still accepts an omitted cookie field for partial saves.
 	cookieMask = "••••••••"
@@ -45,6 +45,14 @@ const (
 	retryCronExp    = "*/10 * * * *"
 	retryMaxOverdue = 24 * time.Hour
 )
+
+// onceConvergeGrace 是 Init 内复位 onlyonce 后等待宿主收敛 Init 的最长时间。
+// 宿主 SavePluginConfigWithCondition 在 Init 飞行期间检测到插件通过 /host/v1/config
+// 回写了不同配置（onlyonce true→false）后，会立即用最新配置再次调用 Init；该 Init
+// 调用默认超时 30s。一次性签到任务必须先让收敛 Init 拿到 runMu，否则第二次 Init 会
+// 阻塞在正在执行的签到上（签到 20s + 账号 20s + 通知 15s，叠加 KV 落盘最坏约 70s）
+// 并导致宿主保存报错。
+var onceConvergeGrace = 2 * time.Second
 
 // errConfigChanged 表示签到/刷新请求在途期间 Cookie 或站点已被更换，旧账号响应不得写回新配置。
 var errConfigChanged = errors.New("账号配置已变更（Cookie 或站点已更换），本次结果已丢弃")
@@ -135,6 +143,12 @@ type Plugin struct {
 	runMu    sync.Mutex
 	// ioMu 串行化插件状态持久化（flush / clearHistory），避免旧快照覆盖新记录。
 	ioMu sync.Mutex
+	// onceMu 保护一次性任务的待执行状态与「等待宿主收敛 Init」闸门。
+	// 宿主在 Init 飞行期间检测到插件回写配置后会立刻再次调用 Init 收敛运行态；
+	// 一次性任务必须先让收敛 Init 拿到 runMu，避免反向阻塞宿主 30s 的 Init 调用。
+	onceMu      sync.Mutex
+	oncePending bool
+	onceGate    chan struct{}
 
 	manifestOnce sync.Once
 	manifest     pluginsdk.Manifest
@@ -175,6 +189,11 @@ func builtinManifest() pluginsdk.Manifest {
 			pluginsdk.PermKVRead, pluginsdk.PermKVWrite,
 			pluginsdk.PermConfigRead, pluginsdk.PermConfigWrite,
 			pluginsdk.PermNotifySend, pluginsdk.PermNetFetch, pluginsdk.PermUIESM,
+		},
+		// /recheck 最坏约 55s 网络（签到 20s + 账号 20s + 通知 15s）并叠加 KV 落盘（每次上限 8s），
+		// 需显式声明超过宿主默认 60s 的预算。
+		ActionRoutes: []pluginsdk.ActionRouteSpec{
+			{Prefix: "/recheck", MinRole: "admin", TimeoutSeconds: 120},
 		},
 		UI:        pluginsdk.UISpec{Mode: pluginsdk.RenderModeHybrid, IframeEntry: "ui/index.html", MountProtocol: "iframe"},
 		HTTPProxy: pluginsdk.HTTPProxySpec{Enabled: true, MaxBodyMB: 4, MaxConcurrency: 4},
@@ -222,6 +241,10 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 	defer p.configMu.Unlock()
 	p.runMu.Lock()
 	defer p.runMu.Unlock()
+	// 若上一轮 Init 已安排一次性签到并正在等待宿主收敛 Init，在本次 Init 已持有
+	// runMu 后再放行该任务：它会在 runMu 上等待本次 Init 返回，不会抢先执行并
+	// 反向阻塞本次 Init。
+	p.releaseOnceGate()
 	cfg, warnings := parseConfigMap(req.Config)
 	for _, w := range warnings {
 		pluginsdk.LogWarn("HDHavenSignIn 配置项无效，已回退默认值", map[string]any{"warning": w})
@@ -290,7 +313,9 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 			}
 		}
 		if startOnce {
-			go p.runOnceAsync("once")
+			// 有宿主时等待紧随其后的收敛 Init（最多 onceConvergeGrace）后再执行，
+			// 避免一次性签到占住 runMu 导致宿主收敛 Init 超过 30s 超时。
+			p.scheduleOnceRun("once", api != nil)
 		}
 	}
 
@@ -744,7 +769,7 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	if _, ok := body["cron"]; ok {
 		c := strings.TrimSpace(mapString(body, "cron", ""))
 		if c != "" && !isValidCronExpr(c) {
-			return errors.New("签到时间需要合法的 5 段 Cron 表达式（分 时 日 月 周，支持 *、列表、范围与步长，例如 30 8 * * *），留空可关闭定时签到")
+			return errors.New("签到时间需要合法的 5 段 Vixie Cron 表达式（分 时 日 月 周，支持 *、列表、范围、步长及 jan..dec/sun..sat 缩写，例如 30 8 * * * 或 0 8 * * mon-fri；步长不得超过字段跨度，留空可关闭定时签到）")
 		}
 		merged["cron"] = c
 	}
@@ -828,9 +853,52 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 		"configured": strings.TrimSpace(cfg.Cookie) != "", "only_once": onlyOnce,
 	})
 	if onlyOnce {
-		go p.runOnceAsync("once")
+		// iframe 保存走 ConfigSave 桥（不会触发宿主再次 Init），无需等待收敛闸门。
+		p.scheduleOnceRun("once", false)
 	}
 	return nil
+}
+
+// releaseOnceGate 放行等待宿主收敛 Init 的一次性任务；首次 Init 尚无闸门时为空操作。
+func (p *Plugin) releaseOnceGate() {
+	p.onceMu.Lock()
+	gate := p.onceGate
+	p.onceGate = nil
+	p.onceMu.Unlock()
+	if gate != nil {
+		close(gate)
+	}
+}
+
+// scheduleOnceRun 安排一次后台签到任务；waitConverge=true 时先等待宿主收敛 Init 完成
+// （最多 onceConvergeGrace）。已有待执行任务时不重复排队，避免重复签到请求。
+func (p *Plugin) scheduleOnceRun(trigger string, waitConverge bool) {
+	p.onceMu.Lock()
+	if p.oncePending {
+		p.onceMu.Unlock()
+		return
+	}
+	p.oncePending = true
+	gate := make(chan struct{})
+	p.onceGate = gate
+	p.onceMu.Unlock()
+	go func() {
+		if waitConverge {
+			timer := time.NewTimer(onceConvergeGrace)
+			select {
+			case <-gate:
+				timer.Stop()
+			case <-timer.C:
+			}
+		}
+		p.onceMu.Lock()
+		if p.onceGate == gate {
+			p.onceGate = nil
+		}
+		p.oncePending = false
+		p.onceMu.Unlock()
+		p.runOnceAsync(trigger)
+	}()
 }
 
 func (p *Plugin) runOnceAsync(trigger string) {

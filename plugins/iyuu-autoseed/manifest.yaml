@@ -3,7 +3,7 @@ runtime: binary
 id: IYUUAutoSeed
 storage_namespace: IYUUAutoSeed
 name: IYUU自动辅种
-version: 1.0.42
+version: 1.0.43
 min_core_version: "1.0.0"
 description: 对接 2025.iyuu.cn API 自动辅种：批量查询可辅站点、复用宿主下载器与站点 Cookie/API Key（无需填写下载器/站点凭据）、校验重检、路径与体积过滤、M-Team 等特殊站点适配及运行通知。
 author: ShowMak3r19 (port of jxxghp, CKun)
@@ -40,6 +40,23 @@ cron_jobs:
     expr: "*/3 * * * *"
     action: /recheck
     description: 检查待校验种子，校验完成后自动开始做种（对齐 V3 check_recheck）
+# 手动动作超时：宿主默认 60s；/run 已命中宿主内置 10 分钟长动作白名单。
+# /recheck 与 cron 校验检查共享最多 10 分钟预算（多下载器快照 + 批量启动/重检）；
+# /config 在「清除缓存后运行」时可能执行配置保存 + 多次 KV 清理写；
+# /diag 需串行读取下载器快照与站点列表；/clear 需写回历史与最近统计两个 KV 键。
+action_routes:
+  - prefix: /recheck
+    min_role: admin
+    timeout_seconds: 600
+  - prefix: /config
+    min_role: admin
+    timeout_seconds: 180
+  - prefix: /clear
+    min_role: admin
+    timeout_seconds: 120
+  - prefix: /diag
+    min_role: admin
+    timeout_seconds: 180
 sidebar_nav:
   - nav_key: main
     title: IYUU自动辅种

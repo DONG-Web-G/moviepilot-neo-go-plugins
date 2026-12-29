@@ -302,7 +302,7 @@ button,input,select,textarea{font-family:inherit}
 <script>
 (function(){
   'use strict';
-  // 宿主 v1.0.16 起校验 iframe→宿主消息中的 per-document nonce（来自 URL hash 的 mp_bridge_nonce）。
+  // 宿主 v1.0.17 起强制 Bridge v2：校验 iframe→宿主消息中的 per-document nonce（来自 URL hash 的 mp_bridge_nonce）。
   // 仅在脚本启动时解析一次并保存在闭包中：后续 history.replaceState 切换 tab 会改写 hash。
   var bridgeNonce = (function(){
     try {

@@ -3,7 +3,7 @@ runtime: binary
 id: MeowMsg
 storage_namespace: MeowMsg
 name: MeoW消息通知
-version: 1.0.31
+version: 1.0.32
 min_core_version: "1.0.16"
 description: 参考 MeoW 2.13.0 功能在 Neo SDK 上重新设计的 MeoW 通知插件：富文本/HTTPS 图片卡片、413 分档降级、历史统计、消息类型过滤与测试发送。
 author: DONG-Web-G
@@ -21,6 +21,17 @@ permissions:
   - metadata:read
   - net:fetch
   - ui:esm
+# 动作超时：/send 与 /config（保存后测试）最坏会经历 full → mini_html → compact 三档、
+# 每档 request_timeout 上限 30s（最坏约 90s），超过宿主默认 60s；此处声明 180s。
+# 仅声明 timeout_seconds 时 min_role 仍默认 admin；宿主 v1.0.17+ 生效，
+# 未实现 action_routes 的旧宿主按原有默认/内置兜底处理。
+action_routes:
+  - prefix: /send
+    min_role: admin
+    timeout_seconds: 180
+  - prefix: /config
+    min_role: admin
+    timeout_seconds: 180
 events:
   - notice.message
   - transfer.complete

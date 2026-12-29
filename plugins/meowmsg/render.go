@@ -164,9 +164,15 @@ func buildCard(cfg Config, in RenderInput) *Card {
 		title = "MoviePilot"
 	}
 	title = clipRunes(title, 120)
-	category := cleanCategory(in.Category)
+	// 统一按宿主 v1.0.17 分类归一化：手动发送的 "下载"/"Agent"/"cloudguangya" 等别名
+	// 先落到规范分类，再按 10 字上限清洗；"其它" 归入「系统」，未识别的自定义分类保持原样。
+	category := normalizeCategory(in.Category)
 	if category == "" {
-		category = "其它"
+		category = "系统"
+	}
+	category = cleanCategory(category)
+	if category == "" {
+		category = "系统"
 	}
 	text := cleanText(in.Text)
 	link, _ := safeURL(in.Link, false)

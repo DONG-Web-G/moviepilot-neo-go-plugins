@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	pluginVersion     = "1.0.39"
+	pluginVersion     = "1.0.40"
 	kvHistoryKey      = "history"
 	kvPendingRemovals = "pending_removals"
 	kvHashAliases     = "hash_aliases"
@@ -273,56 +273,12 @@ func (p *Plugin) publicConfigMapLocked() map[string]any {
 	return m
 }
 
-// isValidCronExpr 校验 5 段标准 cron（分 时 日 月 周），范围/步长语义与宿主 internal/pluginhost/cron.go
-// 的 parseCronExpr 保持一致，避免保存宿主无法解析的表达式后调度被静默跳过。
+// isValidCronExpr 校验 5 段标准 Vixie cron（分 时 日 月 周）。
+// 宿主 v1.0.17 起统一使用 pluginsdk.ValidateCronExpr（支持 jan..dec / sun..sat 英文缩写、
+// 0/7=周日、严格步长 1..字段跨度、禁止名称与数字混用）；插件直接复用同一校验器，
+// 避免保存宿主无法调度或与宿主语义不一致的表达式。
 func isValidCronExpr(expr string) bool {
-	fields := strings.Fields(strings.TrimSpace(expr))
-	if len(fields) != 5 {
-		return false
-	}
-	limits := [5][2]int{{0, 59}, {0, 23}, {1, 31}, {1, 12}, {0, 7}}
-	for i, raw := range fields {
-		if !validCronField(raw, limits[i][0], limits[i][1]) {
-			return false
-		}
-	}
-	return true
-}
-
-func validCronField(raw string, minVal, maxVal int) bool {
-	for _, part := range strings.Split(raw, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			return false
-		}
-		rangePart := part
-		if idx := strings.IndexByte(part, '/'); idx >= 0 {
-			if idx == 0 || idx == len(part)-1 {
-				return false
-			}
-			rangePart = part[:idx]
-			st, err := strconv.Atoi(part[idx+1:])
-			if err != nil || st <= 0 {
-				return false
-			}
-		}
-		if rangePart == "*" {
-			continue
-		}
-		if idx := strings.IndexByte(rangePart, '-'); idx >= 0 {
-			a, err1 := strconv.Atoi(rangePart[:idx])
-			b, err2 := strconv.Atoi(rangePart[idx+1:])
-			if err1 != nil || err2 != nil || a < minVal || b > maxVal || a > b {
-				return false
-			}
-			continue
-		}
-		v, err := strconv.Atoi(rangePart)
-		if err != nil || v < minVal || v > maxVal {
-			return false
-		}
-	}
-	return true
+	return pluginsdk.ValidateCronExpr(expr) == nil
 }
 
 func (p *Plugin) cronJobsLocked() []pluginsdk.CronJobSpec {
@@ -1494,6 +1450,10 @@ func mergeTags(a, b []string) []string {
 	return out
 }
 
+// torrentsFromSnapshot 将宿主下载器快照转换为内部 Torrent 结构。
+// 快照 trackers 为脱敏 scheme://host[:port]（#537；qB 全量见宿主 main #560/PR #564），不含 announce
+// 路径/passkey，无法用于重建 .torrent announce；转移以宿主 TransferTorrent 优先、本地 .torrent +
+// .fastresume 兜底（与上游一致），故这里不解析 tracker/trackers。
 func torrentsFromSnapshot(snap pluginsdk.DownloaderSnapshot) []downloader.Torrent {
 	out := make([]downloader.Torrent, 0, len(snap.Torrents))
 	for _, m := range snap.Torrents {

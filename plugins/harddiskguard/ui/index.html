@@ -1496,7 +1496,8 @@ svg{display:block}
     if (META.loading) return META.promise || Promise.resolve(null);
     if (META.loaded && !force) return Promise.resolve(null);
     META.loading = true;
-    META.promise = api('/meta', 'GET', undefined, 30000).then(function (res) {
+    // 宿主下载器列表属长操作（SDK 默认上限 3 分钟），客户端等待留足 240s 以拿到插件的 warning 结果。
+    META.promise = api('/meta', 'GET', undefined, 240000).then(function (res) {
       var d = (res && res.data) || {};
       var raw = d.downloader_options;
       if (!Array.isArray(raw)) raw = Array.isArray(d.downloaders) ? d.downloaders : [];
@@ -1835,7 +1836,8 @@ svg{display:block}
     ST.confirmClear = false;
     renderStats({ force: true });
     updateRefreshButton();
-    api('/run', 'POST', {}, 180000).then(function (res) {
+    // 宿主对 /run 内置 10 分钟动作预算；真实移动可能包含多次受控 storage.move，客户端等待预算与之对齐。
+    api('/run', 'POST', {}, 600000).then(function (res) {
       ST.scanResult = (res && res.data) || {};
       return loadState({});
     }, function (err) {
@@ -1864,7 +1866,8 @@ svg{display:block}
     ST.actionError = '';
     renderStats({ force: true });
     updateRefreshButton();
-    api('/clear_history', 'POST', {}, 60000).then(function (res) {
+    // 清空记录会 flush 任务状态/历史/最近运行/配置备份/已处理历史等多个 KV 键（宿主单次 RPC 默认 35s 上限）。
+    api('/clear_history', 'POST', {}, 180000).then(function (res) {
       var n = Number((res && res.data && res.data.cleared) || 0);
       showToast('已清除 ' + n + ' 条记录', 'ok');
       return loadState({});
@@ -2006,7 +2009,8 @@ svg{display:block}
     PICKER.error = '';
     var my = ++PICKER.seq;
     renderPicker(false);
-    api('/browse_dirs?path=' + encodeURIComponent(target), 'GET', undefined, 30000).then(function (res) {
+    // 能力探测 + 目录映射 + 存储列目录串行执行，每步宿主 RPC 默认 35s，客户端等待留足 120s。
+    api('/browse_dirs?path=' + encodeURIComponent(target), 'GET', undefined, 120000).then(function (res) {
       if (!PICKER.open || my !== PICKER.seq) return;
       var d = (res && res.data) || {};
       PICKER.data = normalizeBrowse(d, target);
@@ -2922,7 +2926,8 @@ svg{display:block}
     setSaveBusy(true);
     updateDirtyUi();
     updateRefreshButton();
-    api('/config', 'POST', payload, 60000).then(function () {
+    // 保存配置可能包含目录白名单校验（宿主目录/存储列表）+ ConfigSave + 多键 KV flush。
+    api('/config', 'POST', payload, 180000).then(function () {
       CFG.dirty = false;
       CFG.switches.run_once = false;
       syncSwitch('run_once');

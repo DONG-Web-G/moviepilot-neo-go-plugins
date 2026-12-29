@@ -1,11 +1,18 @@
 # 硬盘守卫（HardDiskGuard）
 
 - 插件 ID：`HardDiskGuard`
-- 版本：`0.4.3`
+- 版本：`0.4.4`
 - 类型：Neo binary 插件，`ui.mode: hybrid`（自定义 iframe 配置页与数据统计页，需 `ui:esm` 权限与插件 `http_proxy`；`ui:esm` 未授权时宿主回退原生声明式 UI）
 - 来源：迁移自 CineCircuit `seed-upload-after-seed` 1.7.3（保种到期移到 115 上传目录）
 - 最低宿主：Neo `1.0.16+`（需包含 `storage.move.v1`、`transfer.history_delete_guard.v1` 等能力；`v1.0.15` 及更早不支持本版本）
 - 作者：`DONG-Web-G`
+
+### 0.4.4 宿主 v1.0.17 / 最新 main 契约核对
+
+- **storage.move 新字段**：本插件已按宿主 `storage.move` 契约接入且保留更严格的插件侧防线：真实移动请求设置 `cleanup_empty_parents=true`、`preserve_dirs=[保种根, 任务保存目录]`；响应的 `cleaned_empty_dirs` 计入运行摘要，`cleanup_warnings` 保留为待重试告警；宿主确认清理成功（`cleaned_empty_dirs>0` 且无告警）后不再走插件侧历史清理路径；仅当宿主未清理、返回清理告警或目录仍非空时，才由受控目录列表 + 非递归删除补齐，且插件自身仍校验保种根、`save_path`、非空目录与路径穿越。宿主未返回这些字段时 `cleaned_empty_dirs=0`，自动回退到同一历史清理路径。`storage/list`/`storage/move` 白名单已纳入已启用下载器本地根（#513），插件的保存/启用校验通过 `/host/v1/directories` + `/host/v1/storage/list` 实际授权结果接受这些根，不绕过宿主白名单。
+- **GetDownloadContext 新字段**：v1.0.17 新增 `media_source`/`media_id`/`torrent_name`/`trackers`；本插件仅用 `type` 重新选目录行，其余字段不参与匹配/跳过/回退（媒体类型仍以快照字段与 `type` 为准；未知且无上下文时保持保守放行）。`trackers` 不用于识别站点或匹配；宿主 main 已由 PR #564 修复 #560（qB 全量 trackers，旧版 qB 回退单条），本插件既不读取旧单条 `tracker` 也不读取 `trackers`，故不受影响。`media_category` 当前宿主未投影，本插件不依赖。
+- **动作与 UI 超时**：宿主默认 60s；`/run`、`/scan`、`/cleanup_history` 已命中内置 10 分钟白名单。原生声明式 UI 回退会直接调用 `/config`、`/clear_history`、`/force_cleanup`、`/restore_config`，这些动作会执行 ConfigSave 与多键 KV flush（单次宿主 RPC 默认 35s 上限），已在 `manifest.action_routes` 声明 180s（`min_role: admin`）；别名 `/clear`、`/cleanup_force` 同样声明 180s，便于外部动作调用。只读动作 `/meta` 会读取宿主下载器列表（SDK 长操作上限 3 分钟），声明 240s；`/browse_dirs`（别名 `/local-folders`）会串行执行能力探测、目录映射与存储列目录（每步默认 35s），声明 120s；`/state` 仍用默认 60s（仅能力探测）。iframe 侧 `/run` 等待 600s（与宿主 10 分钟预算对齐，真实移动可能含多次大文件 `storage.move`）、`/clear_history` 与 `/config` 180s、`/meta` 240s、`/browse_dirs` 120s。
+- **manifest / 仪表盘 / 通知 / Bridge / cron**：`ui.dashboard_widget` 通过 v1.0.17 校验（`data_action=/state`、`enabled_config_key=dashboard_widget`、声明式卡片）；通知 `MType=资源下载`（内置分类）；Bridge v2 自动协商已核对（nonce + MessagePort + unload）；Cron 固定 `*/1 * * * *` 为标准 Vixie。`run_once` 仍仅由插件保存路径（`/config` 动作或 iframe 保存）消费；通过宿主配置 API 直接写入 `run_once=true` 时 `Init` 不消费该自定义字段，本轮未改动。
 
 ### 0.4.3 页头精简与统计页铺满
 
@@ -35,7 +42,7 @@
 2. **目录映射与媒体类型**
    - 每行 `名称 | movie/tv | 保种目录 => 上传目录`，旧格式 `名称 | 保种目录 => 上传目录`、`保种目录 => 上传目录` 以及 `->` / `=` 分隔符兼容。
    - 最长保种目录前缀优先；任务类型已知时优先同行类型，其次不限类型行。
-   - 任务媒体类型优先取任务字段；缺失时通过宿主 `GetDownloadContext`（`download.context.v1`）按 hash 读取脱敏下载上下文的 `type`，再按类型选行；仍未知时按目录能否唯一推断，否则按上游规则保守放行。
+   - 任务媒体类型优先取任务字段；缺失时通过宿主 `GetDownloadContext`（`download.context.v1`）按 hash 读取脱敏下载上下文的 `type`，再按类型选行；v1.0.17 新增的 `media_source`/`media_id`/`torrent_name`/`trackers` 不参与匹配/跳过/回退；仍未知时按目录能否唯一推断，否则按上游规则保守放行。
    - 不匹配的已完成任务记录为 `skipped`，不会移动；不覆盖已 moved 的状态。
 3. **移动前安全规划**
    - 源必须位于保种根与任务保存目录内，且不能是二者本身。
@@ -76,8 +83,9 @@
    - `ui/index.html` 提供「数据统计」「配置」两个页签，布局对齐上游 `seed-upload-after-seed`：
      - **数据统计**：状态卡（运行中/仅预演/联动删除/服务时间）、4 指标（已移动/保种等待中/已跟踪任务/巡检间隔）、立即检查、策略设置、目录对应、保种等待中、移动记录（逐任务，由运行历史中的 `stage=moved` 记录展开；`/clear_history` 清空记录但保留任务跟踪与待清理状态）；支持告警、空态、15 秒轮询与移动端布局。
      - **配置**：目录配置卡片默认折叠，可添加/复制/上移/下移/删除多行（名称、媒体类型过滤、本地保种目录、115 上传目录）；展开后的行布局与上游一致。目录选择器通过宿主 `/host/v1/directories` + `/host/v1/storage/list` 只浏览宿主白名单本地根及其子目录，不直接读取插件进程文件系统；联动删除卡片、下载器多选、其余字段与保存按钮按上游布局。保存调用 `POST /config`（整份配置，未在 UI 展示的 `cleanup_empty_parents` 保留原值并随保存提交）。
-   - 动作新增：`GET /meta`（下载器候选，读取失败返回 `warning` 不阻断配置页）、`GET|POST /browse_dirs`（别名 `/local-folders`，宿主受控目录浏览）、`/state` 增加 `move_records` 及等待/移动列表的 `downloader_name`/时间/路径字段；`ServeProxyHTTP` 仅放行 UI 所需读写动作（写动作强制 POST），`/run` 的“立即检查”保持原有语义（`dry_run` 开启时即预演）。
-   - 原生 UI 与动作保留：`/state`、`/page`、`/status`、`/config`、`/run`、`/scan`、`/cleanup_history`、`/force_cleanup`、`/clear_history`、`/restore_config`；`ui:esm` 未授权时宿主回退原生 `UISchema`（旧概览/配置/运行记录仍可用）。
+- 动作新增：`GET /meta`（下载器候选，读取失败返回 `warning` 不阻断配置页）、`GET|POST /browse_dirs`（别名 `/local-folders`，宿主受控目录浏览）、`/state` 增加 `move_records` 及等待/移动列表的 `downloader_name`/时间/路径字段；`ServeProxyHTTP` 仅放行 UI 所需读写动作（写动作强制 POST），`/run` 的“立即检查”保持原有语义（`dry_run` 开启时即预演）。
+- 原生 UI 与动作保留：`/state`、`/page`、`/status`、`/config`、`/run`、`/scan`、`/cleanup_history`、`/force_cleanup`、`/clear_history`、`/restore_config`；`ui:esm` 未授权时宿主回退原生 `UISchema`（旧概览/配置/运行记录仍可用）。
+- 写状态动作（`/config`、`/clear`、`/clear_history`、`/force_cleanup`、`/cleanup_force`、`/restore_config`）在 `manifest.action_routes` 声明 180s，避免原生 UI 回退下被宿主默认 60s 截断多键 KV flush；iframe 的 `/run`、`/clear_history`、`/config` 等待预算分别对齐为 600s、180s、180s。
 10. **主仪表盘组件**
     - manifest 声明 `ui.dashboard_widget`，联动持久化配置 `dashboard_widget`；开启且宿主宣告 `ui.dashboard_widgets.v1` 时，在主仪表盘显示：
       - 等待保种 / 已移动到上传目录 / 待联动清理 / 源文件残留指标；
@@ -147,9 +155,9 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=mod -trimpath -ldflags "-s -
 tar -czf harddiskguard-linux-amd64.tar.gz manifest.yaml harddiskguard ui/index.html
 ```
 
-- `go.mod` 通过 `replace` 使用本仓库 `vendor/github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk`；vendor 已同步宿主 v1.0.16 SDK（含 `storage_move.go`、`downloader_torrent.go`、`hostclient_capability.go`、`dashboard_widget.go`、`transfer.history_delete_guard.v1` 与 `DeleteTransferHistoryRequest.DeleteSTRM` 等）。构建时需与本仓库 vendor 一起使用；独立构建插件源码会缺少该替换。
+- `go.mod` 通过 `replace` 使用本仓库 `vendor/github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk`；vendor 已同步宿主 v1.0.17 SDK（含 `storage_move.go` 的 `cleanup_empty_parents`/`preserve_dirs`/`cleaned_empty_dirs`/`cleanup_warnings`、`downloader_torrent.go`、`hostclient_capability.go`、`dashboard_widget.go`、`transfer.history_delete_guard.v1` 与 `DeleteTransferHistoryRequest.DeleteSTRM` 等）。构建时需与本仓库 vendor 一起使用；独立构建插件源码会缺少该替换。
 - 安装包包含 `manifest.yaml`、`harddiskguard` 二进制与 `ui/index.html`。
-- 单元测试均为离线测试，覆盖路径规划/完成与保种回退/媒体类型选行/状态 GC/配置备份恢复/宿主能力降级/移动成功与源残留/删任务代际校验/整理历史清理及游标回退/通知/动作/UI 契约，以及 `move_records`、`/meta`、`/browse_dirs`（宿主白名单/越界回退/能力缺失/截断）、`ServeProxyHTTP` 路由与方法限制。
+- 单元测试均为离线测试，覆盖路径规划/完成与保种回退/媒体类型选行/状态 GC/配置备份恢复/宿主能力降级/移动成功与源残留/删任务代际校验/整理历史清理及游标回退/通知/动作/UI 契约，以及 `move_records`、`/meta`、`/browse_dirs`（宿主白名单/越界回退/能力缺失/截断）、`ServeProxyHTTP` 路由与方法限制、`action_routes` 与 UI 超时预算（含 `/meta` 240s、`/browse_dirs` 120s）、`storage.move` 原生空目录清理契约（`preserve_dirs`/`cleaned_empty_dirs`/`cleanup_warnings`）。
 
 ## 0.4.0 自定义配置/数据统计 UI 与宿主目录选择联动
 

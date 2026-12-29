@@ -41,7 +41,7 @@ func configFieldSpecs() []pluginsdk.UIFormField {
 		{Key: "notice_enabled", Label: "转发宿主通知（notice.message）", Type: "boolean", Default: d.NoticeEnabled,
 			Help: "把宿主发往其他渠道的通知同步推送到 MeoW；定向通知默认跳过"},
 		{Key: "msgtypes", Label: "接收的通知类型（留空接收全部）", Type: "multiselect", Default: []string{}, Options: categoryOptions(),
-			Help: "同时作用于宿主通知与插件直连业务事件；未标明类型的通知按「系统」筛选"},
+			Help: "同时作用于宿主通知与插件直连业务事件；未标明类型的通知按「系统」筛选。与宿主 v1.0.17 一致：仅勾选「系统」时兼容放行插件/智能体/手动处理/115风控，仅勾选「插件」时兼容放行自定义分类"},
 		{Key: "include_directed", Label: "同时转发定向通知", Type: "boolean", Default: d.IncludeDirected,
 			Help: "默认跳过带 userid/username 的定向或仅管理员通知，私聊消息留在原渠道"},
 		{Key: "event_transfer", Label: "整理完成事件（transfer.complete）", Type: "boolean", Default: d.EventTransfer,
@@ -192,7 +192,8 @@ func sendFields() []pluginsdk.UIFormField {
 			Help: "主图；TMDB 海报可用 https://image.tmdb.org/t/p/w500/…"},
 		{Key: "send_link", Label: "点击跳转链接（可选）", Type: "text", Default: "", Placeholder: "https://…", ColSpan: 2,
 			Help: "仅支持 http/https"},
-		{Key: "send_category", Label: "分类（可选）", Type: "text", Default: "", Placeholder: "留空默认为「插件」；最多 10 个字"},
+		{Key: "send_category", Label: "分类（可选）", Type: "text", Default: "", Placeholder: "留空默认为「插件」；支持标准分类或自定义分类（最多 10 个字）",
+			Help: "标准分类：资源下载 / 整理入库 / 订阅 / 站点 / 115风控 / 媒体服务器 / 手动处理 / 插件 / 智能体 / 系统；别名（如「下载」「Agent」「其它」）按宿主规则归一化；自定义分类原样发送"},
 		{Key: "send_render_mode", Label: "排版模式覆盖", Type: "select", Default: "follow",
 			Options: []pluginsdk.UIOption{
 				{Label: "跟随插件配置", Value: "follow"}, {Label: "智能适配", Value: "auto"}, {Label: "富文本优先", Value: "rich"},
@@ -293,7 +294,7 @@ func (p *Plugin) UISchema(_ context.Context) (*pluginsdk.UISchema, error) {
 		},
 		{
 			ID: "send_help", Kind: pluginsdk.SectionKindAlert, Tone: "info", Title: "接口说明",
-			Description: "POST /send 接受 JSON：title、text、rich_message、rich_message_format（markdown|html）、image/poster、link、category、render_mode（auto|rich|html|text）、layout_mode（auto|portrait|landscape）。未指定 category 时使用「插件」。",
+			Description: "POST /send 接受 JSON：title、text、rich_message、rich_message_format（markdown|html）、image/poster、link、category、render_mode（auto|rich|html|text）、layout_mode（auto|portrait|landscape）。未指定 category 时使用「插件」；标准分类与宿主 v1.0.17 通知中心一致（资源下载/整理入库/订阅/站点/115风控/媒体服务器/手动处理/插件/智能体/系统），别名按宿主规则归一化。",
 		},
 	}
 	sendTab := pluginsdk.UITab{ID: "send", Label: "手动发送", Sections: sendSections}

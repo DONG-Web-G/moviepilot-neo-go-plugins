@@ -3,7 +3,7 @@ runtime: binary
 id: HardDiskGuard
 storage_namespace: HardDiskGuard
 name: 硬盘守卫
-version: 0.4.3
+version: 0.4.4
 min_core_version: "1.0.16"
 description: 保种到期后将本地下载器源文件受控移动到已配置的 115 上传监控目录；支持媒体类型匹配、配置备份恢复、整理历史联动清理、安全删任务、空源目录清理、自定义配置/数据统计界面与主仪表盘组件，默认仅预演。需要 Neo 1.0.16+（含 storage.move.v1、transfer.history_delete_guard.v1 等能力；v1.0.15 及更早不支持）。
 author: DONG-Web-G
@@ -38,6 +38,39 @@ cron_jobs:
     expr: "*/1 * * * *"
     action: /run
     description: 按配置检查已完成任务的保种时长并执行预演或受控移动
+# 手动动作超时：宿主默认 60s；/run、/scan、/cleanup_history 已命中宿主内置 10 分钟长动作白名单。
+# 其余写状态动作会执行宿主配置保存 + 多键 KV flush（state/history/lastRun/lastScheduled/backup/handled），
+# 或先校验宿主目录白名单；原生声明式 UI（ui:esm 未授权时的回退）会直接调用这些动作，统一声明 180s。
+# 只读动作 /meta 会读取宿主下载器列表（SDK 长操作上限 3 分钟），/browse_dirs 会串行做能力探测、
+# 目录映射与存储列目录（各自默认 35s），据此声明 240s / 120s，避免宿主默认 60s 提前截断。
+action_routes:
+  - prefix: /config
+    min_role: admin
+    timeout_seconds: 180
+  - prefix: /clear
+    min_role: admin
+    timeout_seconds: 180
+  - prefix: /clear_history
+    min_role: admin
+    timeout_seconds: 180
+  - prefix: /force_cleanup
+    min_role: admin
+    timeout_seconds: 180
+  - prefix: /cleanup_force
+    min_role: admin
+    timeout_seconds: 180
+  - prefix: /restore_config
+    min_role: admin
+    timeout_seconds: 180
+  - prefix: /meta
+    min_role: admin
+    timeout_seconds: 240
+  - prefix: /browse_dirs
+    min_role: admin
+    timeout_seconds: 120
+  - prefix: /local-folders
+    min_role: admin
+    timeout_seconds: 120
 sidebar_nav:
   - nav_key: main
     title: 硬盘守卫

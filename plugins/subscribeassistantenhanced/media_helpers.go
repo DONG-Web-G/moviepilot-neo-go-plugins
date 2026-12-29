@@ -23,6 +23,39 @@ func normalizeMediaType(raw string) string {
 	}
 }
 
+// normalizeMediaSourceKey 将插件/宿主常见来源别名归一化，用于跨订阅、下载历史与
+// 事件载荷比较媒体身份。仅做格式归一化，不改变来源语义。
+func normalizeMediaSourceKey(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "tmdb", "themoviedb", "tmdb_id":
+		return "tmdb"
+	case "imdb", "imdb_id":
+		return "imdb"
+	case "douban", "douban_id":
+		return "douban"
+	case "bangumi", "bangumi_id":
+		return "bangumi"
+	case "anilist", "anilist_id":
+		return "anilist"
+	case "tvdb", "tvdb_id":
+		return "tvdb"
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
+// hostMediaTypeValue 返回宿主元数据接口使用的媒体类型值。
+func hostMediaTypeValue(mediaType string) string {
+	switch normalizeMediaType(mediaType) {
+	case MediaTypeTV:
+		return "tv"
+	case MediaTypeMovie:
+		return "movie"
+	default:
+		return ""
+	}
+}
+
 func resolveSubscribeMediaType(sub *SubscribeRecord) string {
 	if sub == nil {
 		return MediaTypeUnknown

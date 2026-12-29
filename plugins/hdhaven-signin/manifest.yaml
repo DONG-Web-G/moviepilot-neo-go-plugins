@@ -3,7 +3,7 @@ runtime: binary
 id: HDHavenSignIn
 storage_namespace: HDHavenSignIn
 name: 栖影自动签到
-version: 1.2.10
+version: 1.2.11
 min_core_version: "1.0.16"
 description: 栖影 HDHaven（hdhaven.com）每日自动签到：Cookie 鉴权、普通/赌狗签到、失败重试、账号信息、签到记录与数据统计；支持复用宿主代理通过 Cloudflare 校验。
 author: DONG-Web-G
@@ -20,6 +20,14 @@ permissions:
   - notify:send
   - net:fetch
   - ui:esm
+# /recheck 到点重试时最坏执行一次签到（NetFetch 20s）+ 刷新账号（20s）+ 结果通知（15s）≈55s，
+# 叠加两次 KV 落盘（每次上限 8s）最坏约 70s，超过宿主默认 60s 动作超时；
+# 显式声明 120s 留余量（min_role 仍为 admin）。
+# /run 与 /refresh 已由宿主内置 10m 长动作兜底；宿主 v1.0.17+ 生效，旧宿主按原默认规则处理。
+action_routes:
+  - prefix: /recheck
+    min_role: admin
+    timeout_seconds: 120
 resources:
   max_memory_mb: 128
 http_proxy:

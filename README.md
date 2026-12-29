@@ -16,40 +16,42 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 | 插件 | ID | 版本 | 说明 | 安装包 |
 | --- | --- | --- | --- | --- |
-| 媒体库刮削 | `LibraryScraper` | `3.1.3` | 定时刮削媒体库，补齐元数据与图片 | `library-scraper/LibraryScraper-3.1.3-linux-amd64.tar.gz` |
-| 自动转移做种 | `TorrentTransfer` | `1.0.39` | qBittorrent 做种转移到其他下载器 | `plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz` |
-| MeoW消息通知 | `MeowMsg` | `1.0.31` | MeoW 推送、富文本卡片、事件通知（需 Neo 1.0.16+） | `plugins/meowmsg/meowmsg-linux-amd64.tar.gz` |
-| IYUU自动辅种 | `IYUUAutoSeed` | `1.0.42` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
-| 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.29` | 订阅全生命周期自动化管理（需 Neo 1.0.16+） | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
-| 栖影自动签到 | `HDHavenSignIn` | `1.2.10` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计；需 Neo 1.0.16+） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
-| 硬盘守卫 | `HardDiskGuard` | `0.4.3` | 保种到期后将本地源文件受控移动到 115 上传监控目录（自定义配置/数据统计界面与宿主目录选择；需 Neo 1.0.16+，默认预演） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
+| 媒体库刮削 | `LibraryScraper` | `3.2.0` | 定时刮削媒体库，补齐元数据与图片（动态 Cron、NFO 身份、本地刮削 REST；需 Neo 1.0.17+） | `library-scraper/LibraryScraper-3.2.0-linux-amd64.tar.gz` |
+| 自动转移做种 | `TorrentTransfer` | `1.0.40` | qBittorrent 做种转移到其他下载器 | `plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz` |
+| MeoW消息通知 | `MeowMsg` | `1.0.32` | MeoW 推送、富文本卡片、事件通知（需 Neo 1.0.16+） | `plugins/meowmsg/meowmsg-linux-amd64.tar.gz` |
+| IYUU自动辅种 | `IYUUAutoSeed` | `1.0.43` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
+| 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.30` | 订阅全生命周期自动化管理（需 Neo 1.0.16+） | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
+| 栖影自动签到 | `HDHavenSignIn` | `1.2.11` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计；需 Neo 1.0.16+） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
+| 硬盘守卫 | `HardDiskGuard` | `0.4.4` | 保种到期后将本地源文件受控移动到 115 上传监控目录（自定义配置/数据统计界面与宿主目录选择；需 Neo 1.0.16+，默认预演） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
 | 蜂巢论坛签到 | `FengchaoSignin` | `1.1.1` | 蜂巢论坛每日签到、PT 人生快照同步、论坛通知与身份/勋章/签到统计（配置/数据双页签；需 Neo 1.0.17+） | `plugins/fengchao-signin/fengchao-signin-linux-amd64.tar.gz` |
 | 下载任务分类与标签 | `DownloadSiteTag` | `1.1.1` | 自动给下载任务分类与打站点/剧名标签（历史补全、事件即时打标、qB 未使用标签清理；需 Neo 1.0.17+） | `plugins/download-site-tag/download-site-tag-linux-amd64.tar.gz` |
 | 订阅提醒 | `SubscribeReminder` | `1.1.1` | 推送当天订阅电视剧/电影更新（8 项分批、9 类消息类型；需 Neo 1.0.17+） | `plugins/subscribe-reminder/subscribe-reminder-linux-amd64.tar.gz` |
 
 > 旧版 `subscribe-assistant-enhanced`（0.1.0）已废弃并从仓库与索引中移除；请使用 `SubscribeAssistantEnhanced`。
+>
+> **宿主最新状态（2026-12-30）**：正式版仍为 `v1.0.17`；`main`（`5184758e83`）已合入 #558/#559、#560/PR #564、#561/PR #565（#562/#563 仍 open，正式下一版本待发布）。LibraryScraper 3.2.0 与三款 1.1.1 插件要求 Neo `1.0.17+`；其余插件保持原最低宿主（`1.0.16`/`1.0.0`），新增 `action_routes` 等 v1.0.17 能力在旧宿主按默认/降级行为处理（详见各插件 README）。
 
 ### 媒体库刮削（LibraryScraper）
 
-- 版本：`3.1.3`
+- 版本：`3.2.0`
+- 最低宿主：Neo `1.0.17+`（使用动态 Cron、`ConvertMediaIdentity` 与宿主本地刮削 REST；`metadata:read` 用于 NFO 身份转换）
 - 来源：基于 `jxxghp/MoviePilot-Plugins` V3 `libraryscraper` 功能移植
 - 作者：`DONG-Web-G`
 
 功能：
 
-- 定时执行媒体库刮削，支持立即运行一次（`onlyonce`）
-- 支持自定义 5 位 cron 表达式与多目录扫描（每行一个目录）
-- 支持 `#电影` / `#电视剧` 强制指定媒体类型，支持排除目录
-- 自动跳过 Jellyfin `.trickplay` 预览缓存目录
-- 自动识别电影和电视剧目录/文件
-- 自动读取 NFO 中的 TMDB / IMDb / TVDB 媒体身份，过滤空值、占位文本与非法 TMDB ID
-- 调用 Neo 内置 `/api/v1/media/scrape/local` 执行真实刮削
-- 覆盖模式：空值不覆盖已有元数据；`force_all` 覆盖所有元数据与图片
-- 提供配置页、保存配置、扫描目标、立即运行和状态查询动作
+- 动态 5 段 Vixie Cron 定时刮削（`cron` 留空默认 `0 0 */7 * *`，保存时严格校验、Init 非法值回退默认；禁用时清空动态任务）+ `onlyonce` 约 3 秒后运行一次并持久化复位；宿主收敛第二次 Init 下不重复、不取消
+- 多目录扫描（`scraper_paths` 每行一个）、`#电影` / `#电视剧` 强制类型、`exclude_paths` 排除、跳过 Jellyfin `.trickplay`、按「目标 + 类型」去重
+- NFO 身份：读取 `movie.nfo`/`<目录>.nfo`/`tvshow.nfo` 的 `uniqueid` 与旧式标签，按 `tmdb > imdb > tvdb > douban > bangumi > anilist` 取第一个合法身份；TMDB/Douban/Bangumi/AniList 直接提交本地刮削，IMDb/TVDB 经 v1.0.17 `ConvertMediaIdentity` 转 TMDB（失败回退路径识别并记录 WARN）
+- 调用宿主 `POST {api_url}/api/v1/media/scrape/local`：新增显式 `api_url`（默认 `http://127.0.0.1:3001`，Neo 默认 `PORT=3001`）与 `api_token`（宿主全局 `API_TOKEN`，`X-API-KEY`；留空回退 `API_TOKEN` 环境变量）；修复旧版依赖宿主不再注入的 `API_TOKEN`/`MP_PUBLIC_URL` 与错误默认 3000 端口导致刮削失败的问题
+- 按宿主 `{success,message,data}` 判定结果：`HTTP 200 + success:false` 视为失败；401/5xx/非 JSON 响应逐项记录失败原因；单实例运行保护
+- 动作：`/config`（GET 加载当前配置 / POST 校验并保存；声明式表单以 `data_action=/config` 加载当前值，含已保存 Token）、`/scan`（仅本地扫描）、`/run`（扫描并刮削）、`/status`（不输出 Token 原值）
+- 权限：`config:read`、`config:write`、`kv:read`、`kv:write`、`metadata:read`；移除未使用的 `transfer.complete`/`media.scraped` 事件订阅与缺失图标引用；安装包修正二进制权限为 `0755`
+- 已知限制：`mode=force_all` 暂不生效（宿主本地刮削按系统「刮削开关」执行，宿主 Issue #567）；季级剧集组沿用待整理历史桥暴露 `episode_group`/媒体身份（宿主 Issue #568）；需保存全局 API Token（宿主 Issue #567）；多季剧集根目录只提交剧集身份；串行刮削受宿主 10 分钟预算约束
 
 ### 自动转移做种（TorrentTransfer）
 
-- 版本：`1.0.39`
+- 版本：`1.0.40`
 - 来源：移植自 `jxxghp/MoviePilot-Plugins` 的 TorrentTransfer（原作者 ShowMak3r19）
 - 作者：`DONG-Web-G`
 
@@ -62,10 +64,11 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 - 复用宿主下载器与通知能力
 - 自定义 iframe 配置页（`ui.mode: hybrid`），适配宿主亮/暗色与自定义主题令牌
 - 「配置」与「运行记录」拆分为独立页签，支持 `#history` 深链定位
+- 宿主 v1.0.17/最新 main 适配（1.0.40）：新增 `action_routes`（`/recheck` 600s，与 cron 10 分钟预算对齐；iframe 等待同步 600s）；Cron 校验改用 SDK `ValidateCronExpr`（支持 `jan..dec`/`sun..sat`、`0`/`7` 周日、严格步长/跨度）；onlyonce 第二次收敛 Init 已核对不重复/不取消并补测试；通知 `MType=资源下载`、Bridge v2、不接入种子 trackers（与上游一致）
 
 ### MeoW消息通知（MeowMsg）
 
-- 版本：`1.0.31`
+- 版本：`1.0.32`
 - 来源：参考 MeoW 消息通知 2.13.0 的 Neo 重新设计实现
 - 作者：`DONG-Web-G`
 
@@ -79,10 +82,12 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 - 已移除「系统代理 / 宿主全局代理」配置项，请求固定直连
 - 整理入库事件按媒体类型展示季集（电影不显示 `S00`），多集包按宿主 `episodes` 展示区间
 - 宿主热更新重发 Init 时停止旧事件 worker 并取消在途事件；命中授权门禁时重查宿主权限，运行期补授立即生效
+- 宿主 v1.0.17/最新 main 适配（1.0.32）：通知分类补齐宿主 10 类（含「智能体」）及全部别名，`msgtypes` 过滤按宿主「系统/插件」回退矩阵；新增 `action_routes`（`/send`、`/config` 180s）；`download.added` 卡片读取 `site_name`/`title_year`/`media_type`/`season_episode`/`download_episodes`/`torrent_title`/`tmdbid` 等新字段；`genre_ids` 三态不消费（卡片类型来自 TMDB 补全）；Bridge v2 核对
+- 上游说明：工作区可见 `plugins.v2/meowmsg` 为 1.0.1（作者 Licardo），非 README 所述 XIGUA 2.13.0；分类语义以宿主 v1.0.17 #535 与 V3 `MessageType` 为准
 
 ### IYUU自动辅种（IYUUAutoSeed）
 
-- 版本：`1.0.42`
+- 版本：`1.0.43`
 - 来源：基于 `jxxghp/MoviePilot-Plugins` V3 `iyuuautoseed` 逻辑移植（原作者 jxxghp / CKun / ShowMak3r19）
 - 作者：`DONG-Web-G`
 
@@ -99,10 +104,11 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 - 宿主站点限流：读取宿主 v1.0.16+ `SiteSummary` 的 `limit_interval/limit_count/limit_seconds`，在每次站点请求（含直连回退）前执行窗口/最小间隔等待；宿主 `SiteFetch`/`FetchSiteTorrent` 自身也执行共享限流，与插件「单站取种限频」叠加
 - IYUU 接口容错：读超时/连接重置等待 2 秒补打一次，频控按 10/20/30 秒退避；同一轮抖动容忍 2 次，第 3 次中止剩余批次并跳过本轮校验检查
 - 自定义 iframe 配置页（`ui.mode: hybrid`），「配置」「运行记录」两个独立页签
+- 宿主 v1.0.17/最新 main 适配（1.0.43）：新增 `action_routes`（`/recheck` 600s、`/diag` 180s、`/config` 180s、`/clear` 120s）；Cron 校验改用 SDK `ValidateCronExpr`；onlyonce/clearcache 第二次收敛 Init 已核对不重复/不取消并补测试；不读取种子 trackers（与上游一致）；通知/Bridge v2 核对
 
 ### 订阅助手（增强版）（SubscribeAssistantEnhanced）
 
-- 版本：`0.9.29`
+- 版本：`0.9.30`
 - 来源：Go 移植自 `InfinityPacer/MoviePilot-Plugins` V3 0.8.2（原作者 InfinityPacer）
 - 作者：`DONG-Web-G`
 
@@ -116,10 +122,12 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 - 声明自定义通知类型（待定、暂停/恢复、无下载、洗版、下载异常、清理、完成前观察/纠错、识别增强、维护巡检）
 - 命令 `/subscribe_toggle`，事件与 hooks 接入宿主生命周期
 - 自定义 iframe 配置页（`ui.mode: hybrid`）
+- 宿主 v1.0.17/最新 main 适配（0.9.30）：manifest 新增 10 条 `action_routes`（`/run` 600s；`/meta-check`/`/download-check`/`/best-version-check`/`/verify-check`/`/reset-pending`/`/reset-tasks` 180s；`/common-check`/`/backfill`/`/config` 300s）与 UI 超时对齐；`best_version_cron` 严格 Vixie 校验并回退/告警；订阅媒体识别优先 `ConvertMediaIdentity`（含显式季号），回退名称/豆瓣；`GetTMDBMetadata` 消费 `ReleaseDate`/`Seasons`、`GetTMDBTVEpisodesWithOptions` 支持 `episode_group` 回退；`RecognizeMedia` 消费 `Recognized`/`Degraded`/`ErrorCode` 且 Degraded 不写二次缓存；`download.added`/历史区分标题/种子名并按规范身份匹配订阅；通知/Bridge/NetFetch 核对
+- 已知限制：宿主回退缺 `Status`/`NextEpisodeToAir`/`LastEpisodeToAir`/`episode_type`（宿主 Issue #570）；未配置插件 TMDB Key 时完结守卫相关信号为空
 
 ### 栖影自动签到（HDHavenSignIn）
 
-- 版本：`1.2.10`
+- 版本：`1.2.11`
 - 类型：Neo binary 插件（hybrid iframe 配置页）
 - 站点：栖影 HDHaven（`https://hdhaven.com`）
 - 作者：`DONG-Web-G`
@@ -135,10 +143,11 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 - 结果通知（宿主 `notify:send`，分类「站点」）、账号信息（昵称/等级/积分/保号期限）与签到记录/运行记录展示
 - 经宿主 `net/fetch` 代发请求并附加类浏览器请求头（`sec-ch-ua` / `sec-fetch-*`），支持复用宿主全局代理通过 Cloudflare 校验
 - 自定义 iframe 配置页，「配置」与「运行记录」拆分为独立页签
+- 宿主 v1.0.17/最新 main 适配（1.2.11）：onlyonce 路径增加 2 秒收敛闸门，避免第二次收敛 Init 被刚启动的签到阻塞；`/recheck` 声明 120s（最坏约 70s）；Cron 校验改用 SDK `ValidateCronExpr`（支持名称/`0`/`7`/严格步长）；iframe `/run` 等待 120s；通知 `MType=站点`、Bridge v2、NetFetch 核对；手动/定时 `/run` 与热更新 Init 的锁竞争记录宿主 Issue #569
 
 ### 硬盘守卫（HardDiskGuard）
 
-- 版本：`0.4.3`
+- 版本：`0.4.4`
 - 最低宿主：Neo `1.0.16+`（需包含 `storage.move.v1`、`transfer.history_delete_guard.v1` 等能力；`v1.0.15` 及更早不支持本版本）
 - 来源：CineCircuit `seed-upload-after-seed` 1.7.3（保种到期移到 115 上传目录）
 - 类型：Neo binary 插件（`hybrid iframe` 配置/数据统计 UI，需 `ui:esm`；未授权时宿主回退原生 JSON Schema UI）
@@ -169,6 +178,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 - #478 → PR #479：`DeleteTransferHistory` 安全删除守卫（`transfer.history_delete_guard.v1`、`delete_strm` 显式控制 STRM）；v1.0.16 已包含，本插件 0.3.3 起据此启用源文件/STRM 范围。
 - #509（open，功能）：社区插件 iframe 无法调用宿主目录选择器；维护者已确认采用 `pickDirectory` + `configured_roots` 方案，待排期实现；本插件 0.4.0 已优先调用并保留自绘选择器回退。
 - #510（已修复，PR #513 合入 main）：`/host/v1/storage/list|read` 本地根白名单与 `storage/move` 对齐，纳入已启用下载器本地 `save_path` 根并过滤危险根；插件 0.4.0 的保存/启用校验已兼容该行为。
+- 宿主 v1.0.17/最新 main 适配（0.4.4）：动作超时 `action_routes` 与 iframe 等待对齐（`/config`、`/clear*`、`/force_cleanup`、`/restore_config` 180s；`/meta` 240s；`/browse_dirs` 120s）；`storage.move` 的 `cleanup_empty_parents`/`preserve_dirs`/`cleaned_empty_dirs`/`cleanup_warnings` 已接入且保留更严格插件侧清理；`GetDownloadContext` 新字段不参与匹配；dashboard/cron/通知/Bridge 核对。
 
 ### 蜂巢论坛签到（FengchaoSignin）
 
@@ -263,14 +273,14 @@ go test -mod=mod -count=1 ./...
 .
 ├── registry.json                       插件源索引
 ├── README.md
-├── library-scraper/                    LibraryScraper 3.1.3
+├── library-scraper/                    LibraryScraper 3.2.0
 ├── plugins/
-│   ├── torrent-transfer/               TorrentTransfer 1.0.39
-│   ├── meowmsg/                        MeowMsg 1.0.31
-│   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.42
-│   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.29
-│   ├── hdhaven-signin/                 HDHavenSignIn 1.2.10
-│   ├── harddiskguard/                  HardDiskGuard 0.4.3
+│   ├── torrent-transfer/               TorrentTransfer 1.0.40
+│   ├── meowmsg/                        MeowMsg 1.0.32
+│   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.43
+│   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.30
+│   ├── hdhaven-signin/                 HDHavenSignIn 1.2.11
+│   ├── harddiskguard/                  HardDiskGuard 0.4.4
 │   ├── fengchao-signin/                FengchaoSignin 1.1.1
 │   ├── download-site-tag/              DownloadSiteTag 1.1.1
 │   └── subscribe-reminder/             SubscribeReminder 1.1.1
@@ -287,6 +297,21 @@ go test -mod=mod -count=1 ./...
 
 ## 版本更新记录
 
+### 2026-12-30（宿主 v1.0.17 / 最新 main 能力补齐：七款插件升级）
+
+在 1.1.1 之后，基于宿主 **v1.0.17 正式版**与 **main `5184758e83`**（含 #558/#559、#560/PR #564、#561/PR #565；#562/#563 仍 open，正式下一版本待发布）审计其余七款插件并补齐确认缺口；本轮仅这七款插件升版，其余三款保持 1.1.1（DownloadSiteTag 1.1.1 仅更新 README 中 #560/#561 下一版本说明，无代码/版本变更）：
+
+- **SubscribeAssistantEnhanced 0.9.30**：manifest 新增 10 条 `action_routes`（修复 5 个运维动作等只能走宿主默认 60s/被截断的问题）；`best_version_cron` 严格 Vixie 校验（非法回退/告警，不再输出宿主会拒绝的表达式）；`FetchMediaInfo` 优先 `ConvertMediaIdentity`（含显式季号/动态来源），回退名称/豆瓣；`GetTMDBMetadata` 消费 `ReleaseDate`/`Seasons`、分集回退 `GetTMDBTVEpisodesWithOptions`（`episode_group`）；`RecognizeMedia` 消费 `Recognized`/`Degraded`/`ErrorCode` 且 Degraded 不写二次缓存；`download.added`/历史区分 `title`/`torrent_title` 并按规范身份匹配订阅；补齐 onlyonce/`Stop`/reset 取消语义与收敛测试。验证：156 顶层 / 35 子用例 / 191 项 PASS。
+- **MeowMsg 1.0.32**：通知分类补齐宿主 v1.0.17 的 10 类（含「智能体」）与全部别名，`msgtypes` 过滤按宿主「系统/插件」回退矩阵；新增 `action_routes`（`/send`、`/config` 180s）；`download.added` 卡片读取 `site_name`/`title_year`/`media_type`/`season_episode`/`download_episodes`/`torrent_title`/`tmdbid` 等新字段；`genre_ids` 三态不消费；Bridge v2 核对。验证：53 顶层 / 168 子用例 / 220 项 PASS、1 SKIP（Windows 平台用例）。
+- **HDHavenSignIn 1.2.11**：onlyonce 路径增加 2 秒收敛闸门，避免宿主第二次收敛 Init 被刚启动的签到反压超时；`/recheck` 声明 120s（最坏约 70s）；Cron 校验改用 SDK `ValidateCronExpr`（支持名称/`0`/`7`/严格步长）；iframe `/run` 等待 120s；残余“在途 `/run` × 热更新 Init 30s 预算”记录宿主 Issue #569。验证：58 顶层 / 4 子用例 / 62 项 PASS。
+- **IYUUAutoSeed 1.0.43**：`action_routes`（`/recheck` 600s、`/diag` 180s、`/config` 180s、`/clear` 120s）与 UI 超时对齐；Cron 校验改用 SDK `ValidateCronExpr`；onlyonce/clearcache 第二次收敛 Init 核对并补测试；不读取种子 trackers（与上游一致）。验证：108 顶层 / 32 子用例 / 140 项 PASS。
+- **TorrentTransfer 1.0.40**：`/recheck` 声明 600s 并与 UI 对齐；Cron 校验改用 SDK `ValidateCronExpr`；onlyonce 收敛/失败回滚核对并补测试；不读取种子 trackers（与上游一致）。验证：60 顶层 / 60 项 PASS。
+- **HardDiskGuard 0.4.4**：动作超时 `action_routes`（`/config`、`/clear*`、`/force_cleanup`、`/restore_config` 180s；`/meta` 240s；`/browse_dirs` 120s）与 UI 对齐；`storage.move` 新字段继续按更严格插件侧清理接入；`GetDownloadContext` 新字段不参与匹配；dashboard/cron/通知/Bridge 核对。验证：91 顶层 / 38 子用例 / 129 项 PASS。
+- **LibraryScraper 3.2.0**：修复 cron/onlyonce 未实现、`runScrape` 依赖宿主不再注入的 `API_TOKEN`/`MP_PUBLIC_URL` 且默认端口错误（3000→Neo 默认 3001）、`200+success:false` 被误判成功、NFO 身份仅 TMDB 且忽略 IMDb/TVDB、manifest 权限/事件/图标与二进制权限（0644→0755）等问题；改为显式 `api_url`/`api_token` 配置，接入动态 Cron、`ConvertMediaIdentity`、`media_source`/`media_id` 提交与声明式表单 `data_action=/config`；补 14 顶层 / 5 子用例 / 19 项测试。验证：19 项 PASS。
+- **宿主下一版本与新建 Issue**：v1.0.17 仍为最新正式版；main 已修 #560/#561（下一版本生效，DownloadSiteTag 1.1.1 自动受益）；#562/#563 仍 open。本轮新建宿主 Issue：[#567](https://github.com/4Nest/moviepilot-neo-go/issues/567) 本地刮削插件能力与请求级 `force_all`、[#568](https://github.com/4Nest/moviepilot-neo-go/issues/568) 整理历史暴露 `episode_group`/媒体身份、[#569](https://github.com/4Nest/moviepilot-neo-go/issues/569) 热更新 Init 30s 预算与长动作锁、[#570](https://github.com/4Nest/moviepilot-neo-go/issues/570) TMDB 元数据 DTO 补齐。
+- **验证与发布**：全量 10 款插件 `go test` 合计 **1558 PASS / 1 SKIP（MeowMsg Windows 平台用例）/ 0 FAIL**；`go vet`、`gofmt` 无差异；重建 7 款 Linux amd64 二进制与安装包，更新 `registry.json`、根 README、插件 README 与 `_port-upstream` 文档。
+- 版本：SubscribeAssistantEnhanced 0.9.30、MeowMsg 1.0.32、HDHavenSignIn 1.2.11、IYUUAutoSeed 1.0.43、TorrentTransfer 1.0.40、HardDiskGuard 0.4.4、LibraryScraper 3.2.0。
+
 ### 2026-12-30（第二轮上游对比与宿主下一版本核对：三款插件 1.1.1）
 
 三款插件再次独立对比上游源码与 MoviePilot V3 框架语义，并核对宿主 v1.0.17 与下一版本 #558 修复（PR #559 已合入 main、正式版本待发布）。本轮仅三款插件升 1.1.1，`min_core_version` 保持 `1.0.17`；其余插件与 LibraryScraper 未变：
@@ -298,6 +323,7 @@ go test -mod=mod -count=1 ./...
 - **新宿主 Issue**：`#560` qB 快照/无历史辅种全量 trackers；`#561` 订阅 `download.added` 缺 `genre_ids` 且空列表被 `omitempty` 丢弃；`#562` 下载历史/事件 title 回退种子名与 Web 标题不回填；`#563` Init 收敛重发无法与用户取消区分（建议 `InitRequest` 暴露原因/修订）。
 - **验证与发布**：三插件全量 `go test` 合计 737 项 PASS（0 FAIL/SKIP），`go vet`、`gofmt` 无差异；重建三款 Linux amd64 二进制与安装包，`registry.json`、根 README 与插件 README 同步；`_port-upstream/issues/RESOLUTIONS-v111-round2.md` 汇总本轮审计/修复/宿主跟进。
 - 版本：FengchaoSignin 1.1.1、DownloadSiteTag 1.1.1、SubscribeReminder 1.1.1。
+- **后续宿主进展（2026-12-30）**：#560 已由 PR #564（`b9d9b02d40` / merge `bef355e297`）修复、#561 已由 PR #565（`17e011038e` / merge `5184758e83`）修复并关闭，正式下一版本待发布；#562/#563 仍 open；当前 main 为 `5184758e83`。DownloadSiteTag 1.1.1 已按快照 `trackers []string` 与 `genre_ids` 三态（键存在含空数组）处理，下一版本宿主上线后自动受益，无需改动；SubscribeReminder 与 #558/#559 的兼容说明保持不变。
 
 ### 2026-12-29（宿主 v1.0.17 能力接入：FengchaoSignin / DownloadSiteTag / SubscribeReminder 1.1.0）
 

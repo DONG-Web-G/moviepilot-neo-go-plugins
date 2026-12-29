@@ -1,8 +1,16 @@
 # 自动转移做种（TorrentTransfer）
 
-MoviePilot Neo binary 插件，版本 `1.0.39`。
+MoviePilot Neo binary 插件，版本 `1.0.40`。
 
 将源下载器（qBittorrent）中已完成做种的种子，转移到宿主已配置的其他下载器（支持 Transmission / rTorrent 等），并复用宿主下载器与通知能力。
+
+### 1.0.40 宿主 v1.0.17 / 最新 main 契约核对
+
+- **onlyonce 与宿主第二次收敛 Init**：`Init` 在 `ConfigSave` 前复位 `onlyonce=false` 并启动异步运行一次；不登记可被后续 `Init` 取消的 pending 定时任务。宿主 v1.0.17 在 `Init` 内回写配置后补发收敛第二次 `Init`（只带 `onlyonce=false` 的最新配置）时，不会再次消费、重复持久化或重复启动运行。`ConfigSave` 失败时 `Init` 返回错误并恢复内存 `onlyonce=true`；`saveConfig` 失败回滚内存配置且不运行。
+- **动作与 UI 超时**：宿主默认动作预算 60s，`/run` 命中内置 10 分钟白名单；`manifest.action_routes` 追加 `/recheck` 600s（与每 2 分钟校验检查 cron 共享 10 分钟预算，涉及多下载器快照 + 目标状态对账 + 启动/删源），`min_role` 保持 `admin`；iframe 侧 `/recheck` 等待 600s。
+- **Cron 校验**：改用宿主 v1.0.17 `pluginsdk.ValidateCronExpr`（标准 5 段 Vixie），与宿主一致支持 `jan..dec` / `sun..sat` 大小写不敏感缩写、`0`/`7` 均为周日、严格步长上界与区间跨度、禁止名称与数字混用；此前插件会接受 `*/60 * * * *` 并拒绝宿主可调度的 `0 2 * * mon`。
+- **trackers（#537/#560）**：转移由宿主 `TransferTorrent` 导出并写入原始 `.torrent`；本插件仅在宿主导出失败时回退本地 `.torrent`（缺失 `announce` 时按 qB `.fastresume` 恢复 tracker，与上游一致）。快照 `trackers` 为脱敏后的 `scheme://host[:port]`，不含 announce 路径/passkey，不能用于重建可用 tracker；本插件不读取快照 `trackers`（也不读取旧单条 `tracker`）。宿主 main 已由 PR #564 修复 #560（qB 全量 tracker、旧版 qB 回退单条），对「宿主导出优先、`.fastresume` 兜底」的转移路径无行为影响。
+- **通知与 Bridge v2**：通知 `MType=资源下载`（v1.0.17 内置分类）并检查投递回执；iframe 已按 Bridge v2 自动协商（nonce + MessagePort + pagehide unload，保留 v1.0.16 兼容），本轮回归核对未发现协议缺口。
 
 ### 1.0.39 运行记录页铺满可用高度
 
@@ -63,7 +71,7 @@ plugins/torrent-transfer/
 
 ## 说明
 
-Neo `HostClient` 未提供统一的跨下载器删除源任务、种子文件导出、Tracker 细节和实时进度字段，因此源任务默认保留，避免不可逆操作；复杂过滤、重复检测、历史和通知按宿主能力补齐。
+Neo `HostClient` 未提供统一的跨下载器删除源任务、种子文件导出和实时进度字段，因此源任务默认保留，避免不可逆操作；v1.0.17 起快照提供脱敏 `trackers`（main 已由 PR #564 修复为 qB 全量），但不含 announce 路径/passkey，不能用于重建可用 tracker，本插件仍以宿主 `TransferTorrent` 与 `.fastresume` 回退为准；复杂过滤、重复检测、历史和通知按宿主能力补齐。
 
 ### 1.0.36 宿主 Bridge v2/v1 自动协商
 

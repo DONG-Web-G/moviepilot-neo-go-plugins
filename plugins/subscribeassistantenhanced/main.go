@@ -52,6 +52,18 @@ type Plugin struct {
 
 	nowFunc     func() time.Time
 	testNoDelay bool
+	// onlyOnceDelay 是 Init 路径一次性全量巡检的延迟（上游 date 触发器为 +3 秒），
+	// 独立字段便于测试缩短等待；非正值回退 3 秒。
+	onlyOnceDelay time.Duration
+	// onlyOnceMu 保护 Init 路径一次性全量巡检的取消句柄。该句柄只在插件 Stop 与
+	// plugin.data.reset 时取消；宿主配置追赶触发的重复 Init 绝不取消它（避免 #563 回归）。
+	onlyOnceMu   sync.Mutex
+	onlyOnceRuns map[*onlyOnceRun]struct{}
+}
+
+// onlyOnceRun 是一次性全量巡检的取消令牌；用指针身份区分不同 Init 登记的巡检。
+type onlyOnceRun struct {
+	cancel context.CancelFunc
 }
 
 var (
@@ -74,6 +86,7 @@ func NewPlugin() *Plugin {
 		knownSubs:           map[int64]subWatchSnapshot{},
 		recentPluginActions: map[string]int64{},
 		nowFunc:             time.Now,
+		onlyOnceDelay:       3 * time.Second,
 	}
 	mp := NewMPClient(nil, p.currentConfig)
 	mp.SetTaskIDsProvider(func(ctx context.Context) []int64 {
@@ -215,10 +228,27 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 	}
 
 	if runOnce && nextCfg.Enabled {
+		delay := p.onlyOnceDelay
+		if delay <= 0 {
+			delay = 3 * time.Second
+		}
+		bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute+delay)
+		run := p.armOnlyOnceRun(cancel)
 		go func() {
-			time.Sleep(3 * time.Second)
-			bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-			defer cancel()
+			defer func() {
+				p.disarmOnlyOnceRun(run)
+				cancel()
+			}()
+			timer := time.NewTimer(delay)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+				if bgCtx.Err() != nil {
+					return
+				}
+			case <-bgCtx.Done():
+				return
+			}
 			_, _ = p.runAllChecks(bgCtx)
 		}()
 	}
@@ -242,10 +272,42 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 }
 
 func (p *Plugin) Stop(_ context.Context) error {
+	p.cancelOnlyOnceRun()
 	p.timers.StopAll()
 	p.stopWatcherLoop()
 	pluginsdk.LogInfo("SubscribeAssistantEnhanced 插件已停止", nil)
 	return nil
+}
+
+// armOnlyOnceRun 登记本次 Init 启动的一次性全量巡检取消句柄。
+func (p *Plugin) armOnlyOnceRun(cancel context.CancelFunc) *onlyOnceRun {
+	run := &onlyOnceRun{cancel: cancel}
+	p.onlyOnceMu.Lock()
+	if p.onlyOnceRuns == nil {
+		p.onlyOnceRuns = map[*onlyOnceRun]struct{}{}
+	}
+	p.onlyOnceRuns[run] = struct{}{}
+	p.onlyOnceMu.Unlock()
+	return run
+}
+
+// disarmOnlyOnceRun 清理已完成巡检的句柄，不影响后续 Init 登记的其它巡检。
+func (p *Plugin) disarmOnlyOnceRun(run *onlyOnceRun) {
+	p.onlyOnceMu.Lock()
+	delete(p.onlyOnceRuns, run)
+	p.onlyOnceMu.Unlock()
+}
+
+// cancelOnlyOnceRun 取消所有尚未开始或正在执行的一次性全量巡检。
+// 只在插件 Stop 与 plugin.data.reset 时调用；重复 Init（配置追加重入）不调用。
+func (p *Plugin) cancelOnlyOnceRun() {
+	p.onlyOnceMu.Lock()
+	runs := p.onlyOnceRuns
+	p.onlyOnceRuns = nil
+	p.onlyOnceMu.Unlock()
+	for run := range runs {
+		run.cancel()
+	}
 }
 
 // OnPluginDataReset 实现 Neo v1.0.15 plugin.data.reset 同步前置 Hook：
@@ -253,6 +315,9 @@ func (p *Plugin) Stop(_ context.Context) error {
 // 避免宿主级“重置插件数据”在订阅侧遗留 locked total_episode / [待定] 备注 / 暂停状态。
 func (p *Plugin) OnPluginDataReset(ctx context.Context, req pluginsdk.PluginDataResetRequest) (pluginsdk.PluginDataResetResponse, error) {
 	cfg := p.currentConfig()
+	// 宿主会在本钩子返回后终止插件子进程；先取消仍在等待/执行的一次性全量巡检，
+	// 避免重置窗口内巡检再次改写订阅状态，与下方恢复逻辑相互干扰。
+	p.cancelOnlyOnceRun()
 	p.timers.StopAll()
 	pendingRestored, pauseRestored := p.restoreOwnedStatesBeforeReset(ctx, cfg)
 	msg := fmt.Sprintf("已恢复待定保护 %d 个、自动暂停 %d 个", pendingRestored, pauseRestored)
@@ -769,7 +834,7 @@ func (p *Plugin) syncRecentDownloads(ctx context.Context, cfg Config, activeSubs
 					matchedSub = activeSubs[r.SubscribeID]
 				} else {
 					for _, s := range activeSubs {
-						if (s.TMDBID > 0 && r.TMDBID == s.TMDBID) || strings.EqualFold(strings.TrimSpace(r.Title), strings.TrimSpace(s.Name)) {
+						if downloadHistoryMatchesSubscribe(&r, s) {
 							matchedSub = s
 							break
 						}
@@ -800,6 +865,32 @@ func (p *Plugin) syncRecentDownloads(ctx context.Context, cfg Config, activeSubs
 			}
 		}
 	}
+}
+
+// downloadHistoryMatchesSubscribe 优先用宿主 #537 投影的规范媒体身份匹配订阅，
+// 再回退旧版 TMDBID/标题匹配。显式非 TMDB 身份存在时不再用 TMDBID 跨源猜测，
+// 避免旧历史记录或遗留 tmdbid 字段把非 TMDB 订阅错配到其它条目。
+func downloadHistoryMatchesSubscribe(row *DownloadHistoryRow, sub *SubscribeRecord) bool {
+	if row == nil || sub == nil {
+		return false
+	}
+	rsrc := normalizeMediaSourceKey(row.MediaSource)
+	rid := strings.TrimSpace(row.MediaID)
+	if rsrc != "" && rid != "" {
+		ssrc, sid := subscribeMediaIdentity(sub)
+		if strings.TrimSpace(ssrc) != "" && strings.TrimSpace(sid) != "" {
+			// 宿主 #537 的显式身份是权威值：双方都有身份时以身份比较为准，
+			// 身份不一致不得再用 TMDBID/标题兜底，避免跨媒体错配。
+			return normalizeMediaSourceKey(ssrc) == rsrc && strings.TrimSpace(sid) == rid
+		}
+	}
+	if rsrc == "" || rsrc == "tmdb" {
+		if stid := subscribeTMDBID(sub); stid > 0 && row.TMDBID == stid {
+			return true
+		}
+	}
+	name := strings.TrimSpace(sub.Name)
+	return name != "" && strings.EqualFold(strings.TrimSpace(row.Title), name)
 }
 
 // lookupDownloadHistoryForEvent 按下载哈希（若事件携带）或订阅+标题，从下载历史补齐
@@ -842,6 +933,55 @@ func (p *Plugin) lookupDownloadHistoryForEvent(ctx context.Context, subID int64,
 	return nil
 }
 
+// resolveDownloadEventSubscribe 解析 download.added 事件所属订阅。
+// 宿主订阅自动下载会在载荷中给出权威 subscribe_id；缺失时再消费 #537 新增的
+// media_source/media_id（及 tmdbid）按规范媒体身份匹配。仅在唯一命中时返回，
+// 同名/同媒体多订阅歧义场景回退到秒级监听轮询，绝不猜测归属。
+func (p *Plugin) resolveDownloadEventSubscribe(ctx context.Context, subID int64, mediaSource, mediaID, mediaType string, tmdbID int) *SubscribeRecord {
+	if p == nil || p.api == nil {
+		return nil
+	}
+	if subID > 0 {
+		sub, err := p.api.GetSubscribe(ctx, subID)
+		if err != nil || sub == nil {
+			return nil
+		}
+		return sub
+	}
+	srcKey := normalizeMediaSourceKey(mediaSource)
+	mid := strings.TrimSpace(mediaID)
+	if mid == "" && tmdbID > 0 && (srcKey == "" || srcKey == "tmdb") {
+		srcKey = "tmdb"
+		mid = strconv.FormatInt(int64(tmdbID), 10)
+	}
+	if srcKey == "" || mid == "" {
+		return nil
+	}
+	wantType := normalizeMediaType(mediaType)
+	subs, err := p.api.ListAllSubscribes(ctx)
+	if err != nil {
+		return nil
+	}
+	var matched *SubscribeRecord
+	for _, s := range subs {
+		if s == nil {
+			continue
+		}
+		if wantType != MediaTypeUnknown && resolveSubscribeMediaType(s) != wantType {
+			continue
+		}
+		ssrc, sid := subscribeMediaIdentity(s)
+		if normalizeMediaSourceKey(ssrc) != srcKey || strings.TrimSpace(sid) != mid {
+			continue
+		}
+		if matched != nil {
+			return nil
+		}
+		matched = s
+	}
+	return matched
+}
+
 // ==================== Events & Remote Commands ====================
 
 // payloadText returns the first non-empty string value for the given payload keys.
@@ -871,55 +1011,70 @@ func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 	case pluginsdk.EventDownloadAdded:
 		hash := strings.ToLower(payloadText(ev.Payload, "download_hash", "hash"))
 		dlName := payloadText(ev.Payload, "downloader")
-		title := payloadText(ev.Payload, "title", "torrent_title", "original_name")
+		// 宿主 DTO（#537/#562）同时给出媒体标题 title 与种子名 torrent_title：
+		// 种子监控/清理沿用上游 torrent_info.title 语义（种子名），媒体标题仅作元数据/回退，
+		// 避免宿主 title 回退种子名或使用媒体名时把两者混用。
+		mediaTitle := payloadText(ev.Payload, "title", "original_name", "torrent_title")
+		torrentTitle := payloadText(ev.Payload, "torrent_title", "original_name", "title")
 		desc := payloadText(ev.Payload, "description", "torrent_description")
 		siteName := payloadText(ev.Payload, "site_name", "site", "torrent_site")
 		pageURL := payloadText(ev.Payload, "page_url")
 		enclosure := payloadText(ev.Payload, "enclosure")
+		evMediaSource := payloadText(ev.Payload, "media_source")
+		evMediaID := payloadText(ev.Payload, "media_id", "mediaid")
+		evMediaType := payloadText(ev.Payload, "media_type", "type")
+		evTMDBID := int(toInt64Any(ev.Payload["tmdbid"]))
 		evEps := parseHistoryEpisodes(payloadText(ev.Payload, "download_episodes", "episodes"))
 		if len(evEps) == 0 {
-			evEps = parseTitleEpisodes(title)
+			evEps = parseTitleEpisodes(torrentTitle)
+		}
+		if len(evEps) == 0 {
+			evEps = parseTitleEpisodes(mediaTitle)
 		}
 		subID := toInt64Any(ev.Payload["subscribe_id"])
 		go func() {
 			defer func() { _ = recover() }()
 			bgCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
-			if subID > 0 {
-				if sub, err := p.api.GetSubscribe(bgCtx, subID); err == nil && sub != nil {
-					regTitle, regDesc, regSite := title, desc, siteName
-					versionRuleID := ""
-					eps := evEps
-					// Neo download.added DTO 不含 episodes/description/site（issue #393），
-					// 下载历史已落库时按 hash（无 hash 时按订阅+标题）补齐，避免清理覆盖校验与登记丢集数。
-					if hist := p.lookupDownloadHistoryForEvent(bgCtx, sub.ID, hash, regTitle); hist != nil {
-						if len(eps) == 0 {
-							eps = parseHistoryEpisodes(hist.Episodes)
-						}
-						if regDesc == "" {
-							regDesc = hist.TorrentDesc
-						}
-						if regSite == "" {
-							regSite = hist.TorrentSite
-						}
-						if regTitle == "" {
-							regTitle = firstNonEmpty(hist.TorrentName, hist.Title)
-						}
-						versionRuleID = hist.VersionRuleID
-					}
-					if len(eps) == 0 {
-						eps = parseTitleEpisodes(regTitle + " " + regDesc)
-					}
-					if cfg.PendingDownloadEnabled || cfg.DownloadMonitorEnabled {
-						p.registerDownloadAdded(bgCtx, cfg, sub, hash, dlName, regTitle, regDesc, enclosure, pageURL, regSite, eps, versionRuleID)
-					}
-					p.handleDownloadAddedResume(bgCtx, cfg, sub)
-					p.handleDownloadStageHistoryCleanup(bgCtx, cfg, sub, regTitle, eps)
-					if task, ok := p.store.ReadTorrents(bgCtx)[hash]; ok && !task.PostCheckEvaluated {
-						p.postCheckNewDownload(bgCtx, cfg, sub, task)
-					}
-					return
+			sub := p.resolveDownloadEventSubscribe(bgCtx, subID, evMediaSource, evMediaID, evMediaType, evTMDBID)
+			if sub != nil {
+				regTitle, regDesc, regSite := torrentTitle, desc, siteName
+				versionRuleID := ""
+				eps := evEps
+				// Neo download.added DTO 不含 episodes/description/site（issue #393），
+				// 下载历史已落库时按 hash（无 hash 时按订阅+标题）补齐，避免清理覆盖校验与登记丢集数。
+				hist := p.lookupDownloadHistoryForEvent(bgCtx, sub.ID, hash, regTitle)
+				if hist == nil && hash == "" && mediaTitle != "" && mediaTitle != regTitle {
+					// #562：事件 title 可能是媒体名或回退的种子名；两个候选都尝试匹配历史记录。
+					hist = p.lookupDownloadHistoryForEvent(bgCtx, sub.ID, "", mediaTitle)
 				}
+				if hist != nil {
+					if len(eps) == 0 {
+						eps = parseHistoryEpisodes(hist.Episodes)
+					}
+					if regDesc == "" {
+						regDesc = hist.TorrentDesc
+					}
+					if regSite == "" {
+						regSite = hist.TorrentSite
+					}
+					if regTitle == "" {
+						regTitle = firstNonEmpty(hist.TorrentName, hist.Title)
+					}
+					versionRuleID = hist.VersionRuleID
+				}
+				if len(eps) == 0 {
+					eps = parseTitleEpisodes(firstNonEmpty(regTitle, mediaTitle) + " " + regDesc)
+				}
+				if cfg.PendingDownloadEnabled || cfg.DownloadMonitorEnabled {
+					p.registerDownloadAdded(bgCtx, cfg, sub, hash, dlName, regTitle, regDesc, enclosure, pageURL, regSite, eps, versionRuleID)
+				}
+				p.handleDownloadAddedResume(bgCtx, cfg, sub)
+				p.handleDownloadStageHistoryCleanup(bgCtx, cfg, sub, regTitle, eps)
+				if task, ok := p.store.ReadTorrents(bgCtx)[hash]; ok && !task.PostCheckEvaluated {
+					p.postCheckNewDownload(bgCtx, cfg, sub, task)
+				}
+				return
 			}
 			p.triggerWatchWake()
 		}()

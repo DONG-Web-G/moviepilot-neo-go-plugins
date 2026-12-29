@@ -150,18 +150,22 @@ func TestRound8CheckRecheckReissuesForRTorrent(t *testing.T) {
 	}
 }
 
-// cron 校验需与宿主 parseCronExpr 的范围/步长语义一致；非法 5 段表达式必须在保存时拒绝，
-// 不能写入后由宿主静默跳过调度。
+// cron 校验需与宿主 v1.0.17 的 pluginsdk.ValidateCronExpr（标准 5 段 Vixie）一致：
+// 支持 jan..dec / sun..sat 大小写不敏感英文缩写与 0/7=周日，严格校验步长上界/区间跨度，
+// 禁止名称与数字混用；非法 5 段表达式必须在保存时拒绝，不能写入后由宿主拒绝/跳过调度。
 func TestRound8CronValidationMatchesHost(t *testing.T) {
 	for _, ok := range []string{
 		"* * * * *", "*/5 * * * *", "23 4 * * *", "0 0 1-31/2 * 1,7", "30 4 1,15 * 1-5", "0 12 * * 7",
+		"0 2 * * mon", "0 2 * * MON", "0 2 * jan-mar *", "0 2 * * sat-sun", "0 2 * * fri-sun",
 	} {
 		if !isValidCronExpr(ok) {
 			t.Fatalf("valid cron %q rejected", ok)
 		}
 	}
 	for _, bad := range []string{
-		"0 25 * * *", "60 * * * *", "0 2 * * 8", "0 2 * * MON", "* * *", "*/0 * * * *", "0 0 0 * *", "0 0 * 13 *", "0 2 5-1 * *",
+		"0 25 * * *", "60 * * * *", "0 2 * * 8", "* * *", "*/0 * * * *", "0 0 0 * *", "0 0 * 13 *", "0 2 5-1 * *",
+		"*/60 * * * *", "0 */24 * * *", "0 0 */31 * *", "0 0 * */12 *", "0 2 * * */7",
+		"0 2 * * 7/2", "0 2 1-5/9 * *", "0 2 * * mon-5", "0 2 * jan-3 *",
 	} {
 		if isValidCronExpr(bad) {
 			t.Fatalf("invalid cron %q accepted", bad)
@@ -171,12 +175,18 @@ func TestRound8CronValidationMatchesHost(t *testing.T) {
 	if err := p.saveConfig(context.Background(), map[string]any{"cron": "0 25 * * *"}); err == nil {
 		t.Fatal("saveConfig must reject host-unparseable cron expression")
 	}
+	if err := p.saveConfig(context.Background(), map[string]any{"cron": "*/60 * * * *"}); err == nil {
+		t.Fatal("saveConfig must reject host-invalid step expression")
+	}
 	if err := p.saveConfig(context.Background(), map[string]any{"cron": "0 3 * * *"}); err != nil {
 		t.Fatalf("valid cron should save: %v", err)
 	}
+	if err := p.saveConfig(context.Background(), map[string]any{"cron": "0 2 * * MON"}); err != nil {
+		t.Fatalf("host-valid weekday alias should save: %v", err)
+	}
 	// Init/热更新收到非法 cron 时保留当前值，不写入无法调度的表达式。
 	p.applyConfigMap(map[string]any{"cron": "0 25 * * *"})
-	if p.cfg.Cron != "0 3 * * *" {
+	if p.cfg.Cron != "0 2 * * MON" {
 		t.Fatalf("invalid cron from Init must be ignored, got %q", p.cfg.Cron)
 	}
 }

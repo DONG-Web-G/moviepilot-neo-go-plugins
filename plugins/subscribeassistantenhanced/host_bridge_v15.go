@@ -488,6 +488,8 @@ func downloadHistoryRowsFromHost(items []pluginsdk.DownloadHistoryItem) []Downlo
 			Title:         it.Title,
 			Year:          it.Year,
 			TMDBID:        it.TMDBID,
+			MediaSource:   strings.TrimSpace(it.MediaSource),
+			MediaID:       strings.TrimSpace(it.MediaID),
 			Seasons:       it.Seasons,
 			Episodes:      it.Episodes,
 			Date:          it.Date,

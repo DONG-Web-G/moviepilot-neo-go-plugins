@@ -175,4 +175,10 @@ func TestInitOnlyOnceSaveFailureDoesNotRun(t *testing.T) {
 	if !onlyOnce {
 		t.Fatal("in-memory OnlyOnce must be restored to match persisted state after save failure")
 	}
+	p.onceMu.Lock()
+	pending, gate := p.oncePending, p.onceGate
+	p.onceMu.Unlock()
+	if pending || gate != nil {
+		t.Fatalf("ConfigSave 失败时不得排队一次性任务: pending=%v gate=%v", pending, gate != nil)
+	}
 }

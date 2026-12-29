@@ -51,6 +51,48 @@ type EpisodeRemapPlugin interface {
 	OnEpisodeRemap(ctx context.Context, req EpisodeRemapRequest) (EpisodeRemapResponse, error)
 }
 
+// SubscribeCompletionCheckPlugin 可选实现：在订阅即将标记完成并归档前进行同步链式完成否决检查。
+type SubscribeCompletionCheckPlugin interface {
+	OnSubscribeCompletionCheck(ctx context.Context, req SubscribeCompletionCheckRequest) (SubscribeCompletionCheckResponse, error)
+}
+
+// SubscribeEpisodesRefreshPlugin 可选实现：在宿主刷新订阅总集数时参与同步链式总集数覆写。
+type SubscribeEpisodesRefreshPlugin interface {
+	OnSubscribeEpisodesRefresh(ctx context.Context, req SubscribeEpisodesRefreshRequest) (SubscribeEpisodesRefreshResponse, error)
+}
+
+// ResourceSelectionPlugin 可选实现：在订阅候选资源准入阶段进行同步链式过滤与重排。
+type ResourceSelectionPlugin interface {
+	OnResourceSelection(ctx context.Context, req ResourceSelectionRequest) (ResourceSelectionResponse, error)
+}
+
+// ResourceSubmitPlugin 可选实现：在向下载器实际提交单个种子之前进行同步链式提交拦截。
+type ResourceSubmitPlugin interface {
+	OnResourceSubmit(ctx context.Context, req ResourceSubmitRequest) (ResourceSubmitResponse, error)
+}
+
+// ResourceDownloadPlugin 可选实现：在下载提交通过 resource.submit 后、正式触发下载前执行同步链式回调。
+type ResourceDownloadPlugin interface {
+	OnResourceDownload(ctx context.Context, req ResourceDownloadRequest) (ResourceDownloadResponse, error)
+}
+
+// TransferInterceptPlugin 可选实现：在执行实际本地/云盘/STRM 转移之前执行同步链式整理拦截或旧目标预清理。
+type TransferInterceptPlugin interface {
+	OnTransferIntercept(ctx context.Context, req TransferInterceptRequest) (TransferInterceptResponse, error)
+}
+
+// PluginDataResetPlugin 可选实现：在宿主清空本插件数据前接收同步前置回调以恢复托管状态或收尾。
+type PluginDataResetPlugin interface {
+	OnPluginDataReset(ctx context.Context, req PluginDataResetRequest) (PluginDataResetResponse, error)
+}
+
+// MediaRecognizeConvertPlugin 可选实现：同步响应宿主派发的插件动态 MediaSource 跨源身份转换请求（对齐 V3 MediaRecognizeConvert）。
+// 插件在 manifest.yaml 的 hooks 中声明 media.recognize_convert 后，宿主按确定性顺序派发非内置来源转换请求；
+// 宿主内置来源（tmdb/imdb/douban/tvdb/bangumi/anilist 等）严禁被插件覆盖或劫持。
+type MediaRecognizeConvertPlugin interface {
+	OnMediaRecognizeConvert(ctx context.Context, req MediaRecognizeConvertRequest) (MediaRecognizeConvertResponse, error)
+}
+
 // EventPlugin 可选实现：处理宿主派发的异步事件（如 transfer.complete、message.action）。
 type EventPlugin interface {
 	OnEvent(ctx context.Context, ev PluginEvent) error
@@ -70,6 +112,30 @@ type RuntimeStatusPlugin interface {
 // 宿主已剥离 /_proxy 前缀并完成身份头清洗与响应安全头加固。
 type HTTPProxyPlugin interface {
 	ServeProxyHTTP(w http.ResponseWriter, r *http.Request)
+}
+
+// PublicRoutePlugin 可选实现：接管宿主 UDS /_public/{path} 透传的公开 Webhook 回调请求。
+// 与 HTTPProxyPlugin（/_proxy/*）和 HandleAction（/action/*）严格路径隔离，防止受保护管理接口误暴露给公网；
+// 宿主已完成敏感头剥离、自定义 allowed_headers 透传、X-MP-Public-Route/X-MP-Client-IP/X-MP-Plugin-ID 覆写、请求体上限与限流校验，
+// 插件须在此处理器中自行校验自定义鉴权头或签名与查询参数。
+type PublicRoutePlugin interface {
+	ServePublicHTTP(w http.ResponseWriter, r *http.Request)
+}
+
+// IsPublicRouteRequest 判断当前入站请求是否来自宿主公开回调路由入口（X-MP-Public-Route: true）。
+func IsPublicRouteRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(r.Header.Get(HeaderPublicRoute)), "true")
+}
+
+// PublicRouteClientIP 提取宿主注入的公开回调来源客户端 IP（X-MP-Client-IP）。
+func PublicRouteClientIP(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	return strings.TrimSpace(r.Header.Get(HeaderClientIP))
 }
 
 type callDepthCtxKey struct{}
@@ -414,6 +480,159 @@ func ServeWithOptions(parentCtx context.Context, opts ServeOptions, p Plugin) er
 		writeJSON(w, http.StatusOK, EpisodeRemapResponse{})
 	}))
 
+	mux.HandleFunc("/_internal/hook/subscribe-completion-check", requireToken(func(w http.ResponseWriter, r *http.Request) {
+		var req SubscribeCompletionCheckRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, APIResponse{Success: false, Message: err.Error()})
+			return
+		}
+		if hp, ok := p.(SubscribeCompletionCheckPlugin); ok {
+			res, err := hp.OnSubscribeCompletionCheck(r.Context(), req)
+			if err != nil {
+				writeJSON(w, http.StatusOK, SubscribeCompletionCheckResponse{Cancel: false})
+				return
+			}
+			writeJSON(w, http.StatusOK, res)
+			return
+		}
+		writeJSON(w, http.StatusOK, SubscribeCompletionCheckResponse{Cancel: false})
+	}))
+
+	mux.HandleFunc("/_internal/hook/subscribe-episodes-refresh", requireToken(func(w http.ResponseWriter, r *http.Request) {
+		var req SubscribeEpisodesRefreshRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, APIResponse{Success: false, Message: err.Error()})
+			return
+		}
+		if hp, ok := p.(SubscribeEpisodesRefreshPlugin); ok {
+			res, err := hp.OnSubscribeEpisodesRefresh(r.Context(), req)
+			if err != nil {
+				writeJSON(w, http.StatusOK, SubscribeEpisodesRefreshResponse{})
+				return
+			}
+			writeJSON(w, http.StatusOK, res)
+			return
+		}
+		writeJSON(w, http.StatusOK, SubscribeEpisodesRefreshResponse{})
+	}))
+
+	mux.HandleFunc("/_internal/hook/resource-selection", requireToken(func(w http.ResponseWriter, r *http.Request) {
+		var req ResourceSelectionRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, APIResponse{Success: false, Message: err.Error()})
+			return
+		}
+		if hp, ok := p.(ResourceSelectionPlugin); ok {
+			res, err := hp.OnResourceSelection(r.Context(), req)
+			if err != nil {
+				writeJSON(w, http.StatusOK, ResourceSelectionResponse{})
+				return
+			}
+			writeJSON(w, http.StatusOK, res)
+			return
+		}
+		writeJSON(w, http.StatusOK, ResourceSelectionResponse{})
+	}))
+
+	mux.HandleFunc("/_internal/hook/resource-submit", requireToken(func(w http.ResponseWriter, r *http.Request) {
+		var req ResourceSubmitRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, APIResponse{Success: false, Message: err.Error()})
+			return
+		}
+		if hp, ok := p.(ResourceSubmitPlugin); ok {
+			res, err := hp.OnResourceSubmit(r.Context(), req)
+			if err != nil {
+				writeJSON(w, http.StatusOK, ResourceSubmitResponse{Cancel: false})
+				return
+			}
+			writeJSON(w, http.StatusOK, res)
+			return
+		}
+		writeJSON(w, http.StatusOK, ResourceSubmitResponse{Cancel: false})
+	}))
+
+	mux.HandleFunc("/_internal/hook/resource-download", requireToken(func(w http.ResponseWriter, r *http.Request) {
+		var req ResourceDownloadRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, APIResponse{Success: false, Message: err.Error()})
+			return
+		}
+		if hp, ok := p.(ResourceDownloadPlugin); ok {
+			res, err := hp.OnResourceDownload(r.Context(), req)
+			if err != nil {
+				writeJSON(w, http.StatusOK, ResourceDownloadResponse{Cancel: false})
+				return
+			}
+			writeJSON(w, http.StatusOK, res)
+			return
+		}
+		writeJSON(w, http.StatusOK, ResourceDownloadResponse{Cancel: false})
+	}))
+
+	mux.HandleFunc("/_internal/hook/transfer-intercept", requireToken(func(w http.ResponseWriter, r *http.Request) {
+		var req TransferInterceptRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, APIResponse{Success: false, Message: err.Error()})
+			return
+		}
+		if hp, ok := p.(TransferInterceptPlugin); ok {
+			res, err := hp.OnTransferIntercept(r.Context(), req)
+			if err != nil {
+				writeJSON(w, http.StatusOK, TransferInterceptResponse{Cancel: false})
+				return
+			}
+			writeJSON(w, http.StatusOK, res)
+			return
+		}
+		writeJSON(w, http.StatusOK, TransferInterceptResponse{Cancel: false})
+	}))
+
+	mux.HandleFunc("/_internal/hook/plugin-data-reset", requireToken(func(w http.ResponseWriter, r *http.Request) {
+		var req PluginDataResetRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, APIResponse{Success: false, Message: err.Error()})
+			return
+		}
+		if hp, ok := p.(PluginDataResetPlugin); ok {
+			res, err := hp.OnPluginDataReset(r.Context(), req)
+			if err != nil {
+				writeJSON(w, http.StatusOK, PluginDataResetResponse{OK: false, Message: err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, res)
+			return
+		}
+		writeJSON(w, http.StatusOK, PluginDataResetResponse{OK: true})
+	}))
+
+	mux.HandleFunc("/_internal/hook/media-recognize-convert", requireToken(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, APIResponse{Success: false, Message: "method not allowed"})
+			return
+		}
+		var req MediaRecognizeConvertRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, APIResponse{Success: false, Message: err.Error()})
+			return
+		}
+		hookCtx := r.Context()
+		trace := ParseMediaConvertTraceHeaders(r.Header.Get(HeaderMediaConvertDepth), r.Header.Get(HeaderMediaConvertTrail))
+		if trace.Depth > 0 || len(trace.VisitedSources) > 0 || len(trace.VisitedPlugins) > 0 {
+			hookCtx = WithMediaConvertTrace(hookCtx, trace)
+		}
+		if hp, ok := p.(MediaRecognizeConvertPlugin); ok {
+			res, err := hp.OnMediaRecognizeConvert(hookCtx, req)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, APIResponse{Success: false, Message: err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, res)
+			return
+		}
+		writeJSON(w, http.StatusOK, MediaRecognizeConvertResponse{Matched: false})
+	}))
+
 	mux.HandleFunc("/_internal/event", requireToken(func(w http.ResponseWriter, r *http.Request) {
 		var ev PluginEvent
 		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&ev); err != nil {
@@ -464,6 +683,30 @@ func ServeWithOptions(parentCtx context.Context, opts ServeOptions, p Plugin) er
 	})
 	mux.HandleFunc("/_proxy", proxyHandler)
 	mux.HandleFunc("/_proxy/", proxyHandler)
+
+	// 公开 Webhook 回调入口（/_public/{path}，与 /_proxy/* 和 /action/* 彻底隔离）
+	publicHandler := requireToken(func(w http.ResponseWriter, r *http.Request) {
+		pp, ok := p.(PublicRoutePlugin)
+		if !ok {
+			writeJSON(w, http.StatusNotFound, APIResponse{Success: false, Message: "插件未实现公开回调路由处理器"})
+			return
+		}
+		reqCopy := r.Clone(r.Context())
+		trimmed := strings.TrimPrefix(r.URL.Path, "/_public")
+		if trimmed == "" || !strings.HasPrefix(trimmed, "/") {
+			trimmed = "/" + strings.TrimPrefix(trimmed, "/")
+		}
+		reqCopy.URL.Path = trimmed
+		if reqCopy.URL.RawPath != "" {
+			rawTrimmed := strings.TrimPrefix(reqCopy.URL.RawPath, "/_public")
+			if rawTrimmed == "" || !strings.HasPrefix(rawTrimmed, "/") {
+				rawTrimmed = "/" + strings.TrimPrefix(rawTrimmed, "/")
+			}
+			reqCopy.URL.RawPath = rawTrimmed
+		}
+		pp.ServePublicHTTP(w, reqCopy)
+	})
+	mux.HandleFunc("/_public/", publicHandler)
 
 	mux.HandleFunc("/action/", requireToken(func(w http.ResponseWriter, r *http.Request) {
 		rawEscaped := r.URL.EscapedPath()

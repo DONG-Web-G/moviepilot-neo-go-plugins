@@ -804,7 +804,8 @@ html.history-fit #hist thead th { position: sticky; top: 0; z-index: 1; backgrou
   function load(force) {
     if (stateLoading || (!force && formDirty)) return Promise.resolve(false);
     stateLoading = true;
-    return api('/state', 'GET').then(function (res) {
+    // 状态接口会串行读取宿主下载器（≤45s）与站点列表（≤30s），客户端等待预算留足 90s。
+    return api('/state', 'GET', undefined, 90000).then(function (res) {
       state = res.data || res;
       renderAll();
       formDirty = false;
@@ -851,7 +852,8 @@ html.history-fit #hist thead th { position: sticky; top: 0; z-index: 1; backgrou
     var btn = this;
     if (btn.disabled) return;
     btn.disabled = true;
-    api('/recheck', 'POST', {}, 120000).then(function (r) {
+    // 与 manifest.action_routes / 宿主 cron 的 10 分钟校验预算对齐。
+    api('/recheck', 'POST', {}, 600000).then(function (r) {
       showToast((r && r.message) || '已检查待校验任务');
       return load(true);
     }).catch(function (e) {
@@ -869,7 +871,8 @@ html.history-fit #hist thead th { position: sticky; top: 0; z-index: 1; backgrou
   document.getElementById('btn-save').addEventListener('click', function () {
     var btn = document.getElementById('btn-save');
     btn.disabled = true; btn.textContent = '保存中…';
-    api('/config', 'POST', collectConfig(), 60000).then(function () {
+    // 保存配置在「清除缓存后运行」时还可能写回多个 KV 缓存键，留足 180s。
+    api('/config', 'POST', collectConfig(), 180000).then(function () {
       showToast('配置已保存');
       return load(true);
     }).catch(function (e) {
@@ -899,7 +902,7 @@ html.history-fit #hist thead th { position: sticky; top: 0; z-index: 1; backgrou
     if (btn.disabled) return;
     askConfirm('清空运行记录', '确定清空全部运行记录？\n仅清空历史展示记录，不影响辅种缓存、待校验任务与配置。', function () {
       btn.disabled = true;
-      api('/clear', 'POST', {}, 60000).then(function () {
+      api('/clear', 'POST', {}, 120000).then(function () {
         showToast('已清空记录');
         return load(true);
       }).catch(function (e) { showToast('清空失败: ' + e.message, true); })

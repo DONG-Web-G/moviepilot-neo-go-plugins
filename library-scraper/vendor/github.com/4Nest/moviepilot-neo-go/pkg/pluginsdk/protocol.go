@@ -1,6 +1,10 @@
 package pluginsdk
 
-import "strings"
+import (
+	"encoding/base64"
+	"errors"
+	"strings"
+)
 
 // 宿主向插件子进程注入的标准环境变量。
 const (
@@ -12,7 +16,7 @@ const (
 	EnvParentWatch   = "MP_PARENT_WATCH"   // 宿主设为 "stdin" 时，SDK 监听 stdin EOF 自动优雅退出
 	EnvPluginDataDir = "MP_PLUGIN_DATA_DIR" // 插件持久化私有目录 <CONFIG_DIR>/plugin_data/<id>
 	EnvPluginTempDir = "MP_PLUGIN_TEMP_DIR" // 插件临时工作目录 <CONFIG_DIR>/plugin_tmp/<id>（启动时清 24h 前文件）
-	EnvCoreVersion   = "MP_CORE_VERSION"    // 当前宿主核心版本号（如 v2.0.0-go）
+	EnvCoreVersion   = "MP_CORE_VERSION"    // 当前宿主核心版本号（如 v1.0.16、v1.0.16-dev.<sha> 或 dev）
 	EnvPluginBinPref = "MP_PLUGIN_BIN_"     // 探测到的外部依赖二进制路径环境变量前缀（如 MP_PLUGIN_BIN_FFMPEG）
 )
 
@@ -20,13 +24,21 @@ const (
 const (
 	HeaderPluginToken   = "X-Plugin-Token"
 	HeaderMPPluginToken = "X-MP-Plugin-Token"
-	HeaderActor         = "X-MP-Actor"
-	HeaderRole          = "X-MP-Role" // admin | user
-	HeaderIsSuperuser   = "X-MP-Is-Superuser"
-	HeaderTraceID       = "X-MP-Trace-ID"
-	HeaderCallerPlugin     = "X-MP-Caller-Plugin"
-	HeaderCallDepth        = "X-MP-Call-Depth"
-	HeaderHostRejectReason = "X-MP-Host-Reject-Reason" // 区分宿主 403 拒绝类型：auth（权限/令牌）| policy（SSRF/安全策略）
+	HeaderActor             = "X-MP-Actor"
+	HeaderRole              = "X-MP-Role" // admin | user
+	HeaderIsSuperuser       = "X-MP-Is-Superuser"
+	HeaderTraceID           = "X-MP-Trace-ID"
+	HeaderPublicRoute       = "X-MP-Public-Route" // 公开回调路由来源标记（宿主强制覆写为 "true"）
+	HeaderClientIP          = "X-MP-Client-IP"    // 公开回调路由经宿主可信代理解析后的客户端真实 IP
+	HeaderPluginID          = "X-MP-Plugin-ID"    // 公开回调路由命中的规范插件 ID
+	HeaderCallerPlugin      = "X-MP-Caller-Plugin"
+	HeaderCallDepth         = "X-MP-Call-Depth"
+	HeaderMediaConvertDepth = "X-MP-Media-Convert-Depth" // 动态媒体来源跨源转换递归深度（防重入死循环）
+	HeaderMediaConvertTrail = "X-MP-Media-Convert-Trail" // 动态媒体来源跨源转换已访问来源/插件链路标记
+	HeaderHostRejectReason  = "X-MP-Host-Reject-Reason"  // 区分宿主 403 拒绝类型：auth（权限/令牌）| policy（SSRF/安全策略）
+	HeaderConfigRevision   = "X-Config-Revision"       // 插件配置单调递增修订版本号（十进制无符号整数）
+	HeaderETag             = "ETag"                    // 插件配置乐观锁实体标签（如 "cfg-rev-1"）
+	HeaderIfMatch          = "If-Match"                // 插件配置条件写入乐观锁请求头
 )
 
 // 宿主能力桥 403 拒绝原因标准枚举（写入 HeaderHostRejectReason）。
@@ -35,11 +47,29 @@ const (
 	HostRejectReasonPolicy = "policy"
 )
 
+// 宿主能力桥结构化错误码枚举。
+const (
+	HostErrorCodeRateLimited      = "rate_limited"
+	HostErrorCodeResponseTooLarge = "response_too_large"
+)
+
+// MaxNetFetchResponseBytes 为宿主 /host/v1/net/fetch 单次允许读取的上游响应体最大字节数（8 MiB）。
+const MaxNetFetchResponseBytes int64 = 8 << 20
+
 // APIResponse 是 MoviePilot 插件动作标准响应信封。
 type APIResponse struct {
 	Success bool   `json:"success"`
+	Code    string `json:"code,omitempty"`
 	Message string `json:"message,omitempty"`
 	Data    any    `json:"data,omitempty"`
+}
+
+// HostRateLimitErrorResponse 是宿主能力桥返回 HTTP 429 限流拒绝时的结构化错误载荷（向后兼容 APIResponse）。
+type HostRateLimitErrorResponse struct {
+	Success    bool   `json:"success"`
+	Code       string `json:"code"`
+	Message    string `json:"message,omitempty"`
+	RetryAfter int    `json:"retry_after,omitempty"`
 }
 
 // 宿主运行时能力特性标识（通过 InitRequest.HostFeatures 与 GET /host/v1/capabilities 暴露，
@@ -48,22 +78,84 @@ const (
 	HostFeatureCapabilitiesEndpoint = "host.capabilities.v1"
 	HostFeatureSiteFetch            = "site.fetch.v1"
 	HostFeatureSiteFetchAPI         = "site.fetch.api.v1"
-	HostFeatureSubscribeSkipNotify  = "subscribe.skip_notify.v1"
-	HostFeatureSubscribeControl     = "subscribe.control.v1"
-	HostFeatureLibraryLite          = "library.lite.v1"
-	HostFeatureTransferSafetyPaging = "transfer.safety_index.paging.v1"
-	HostFeatureTransferRenameHook   = "hook.transfer_rename.v1"
-	HostFeatureEpisodeRemapHook     = "hook.episode_remap.v1"
-	HostFeatureTMDBTVEpisodes       = "metadata.tmdb_episodes.v1"
-	HostFeatureDownloadContext      = "download.context.v1"
-	HostFeatureNetFetch             = "net.fetch.v1"
-	HostFeatureStorageBridge        = "storage.bridge.v1"
-	HostFeatureMediaRecognize       = "media.recognize.v1"
+	HostFeatureSiteFetchTorrent     = "site.fetch_torrent.v1"
+	HostFeatureSiteRateLimit        = "site.rate_limit.v1"
+	// HostFeatureSiteUserData 表示宿主支持 GET /host/v1/sites/user-data 脱敏只读每站点最新用户统计接口（需独立只读权限 site:userdata:read）。
+	HostFeatureSiteUserData         = "site.userdata.v1"
+	HostFeatureSubscribeSkipNotify        = "subscribe.skip_notify.v1"
+	HostFeatureSubscribeControl           = "subscribe.control.v1"
+	HostFeatureSubscribeMutation          = "subscribe.mutation.v1"
+	HostFeatureSubscribeRollbackEpisodes  = "subscribe.rollback_episodes.v1"
+	HostFeatureSubscribeResolveMissing    = "subscribe.resolve_missing.v1"
+	HostFeatureSubscribeCRUD              = "subscribe.crud.v1"
+	HostFeatureSubscribeCandidateEvidence = "subscribe.candidate_evidence.v1"
+	HostFeatureLibraryLite                = "library.lite.v1"
+	HostFeatureTransferSafetyPaging       = "transfer.safety_index.paging.v1"
+	HostFeatureTransferHistoryDelete      = "transfer.history_delete.v1"
+	// HostFeatureTransferHistoryDeleteGuard 表示插件桥 POST /host/v1/transfer/history/delete 遵循安全删除契约：
+	// delete_src=true 仅删除源文件本身而不隐式联动删种，并支持显式 delete_strm 独立控制关联 STRM 删除。
+	HostFeatureTransferHistoryDeleteGuard = "transfer.history_delete_guard.v1"
+	HostFeatureHistoryRead                = "history.read.v1"
+	HostFeatureTransferRenameHook           = "hook.transfer_rename.v1"
+	HostFeatureEpisodeRemapHook             = "hook.episode_remap.v1"
+	HostFeatureSubscribeCompletionCheckHook = "hook.subscribe_completion_check.v1"
+	HostFeatureSubscribeEpisodesRefreshHook = "hook.subscribe_episodes_refresh.v1"
+	HostFeatureResourcePipelineHooks        = "hook.resource_pipeline.v1"
+	HostFeatureTransferInterceptHook        = "hook.transfer_intercept.v1"
+	HostFeaturePluginDataResetHook          = "hook.plugin_data_reset.v1"
+	HostFeatureTMDBTVEpisodes             = "metadata.tmdb_episodes.v1"
+	// HostFeatureMetadataSearchIMDB 表示宿主 SearchMedia / GetDetail 支持 imdb 源及 imdb_id 字段转换并返回标准化影视详情（含 TMDB ID）。
+	HostFeatureMetadataSearchIMDB = "metadata.search.imdb.v1"
+	// HostFeatureTMDBEpisodeGroup 表示宿主支持在 GET /host/v1/metadata/tmdb/tv/{id}/episodes 上传入可选 episode_group 参数获取剧集分组季集列表。
+	HostFeatureTMDBEpisodeGroup = "metadata.tmdb_episode_group.v1"
+	// HostFeatureMetadataReleaseDate 表示宿主在 TMDBMetadataResponse 与 MediaRecognizeResponse 中投影规范化的 release_date（YYYY-MM-DD）字段。
+	HostFeatureMetadataReleaseDate = "metadata.release_date.v1"
+	// HostFeatureMetadataIdentityConvertSeason 表示宿主 SearchMedia 支持可选 Season 参数并在非 TMDB 身份转换与兜底匹配中按季匹配 TMDB 条目。
+	HostFeatureMetadataIdentityConvertSeason = "metadata.identity_convert.season.v1"
+	// HostFeatureMetadataIdentityConvertDynamic 表示宿主支持通过 media.recognize_convert 同步钩子执行受控的插件动态 MediaSource 跨源身份转换。
+	HostFeatureMetadataIdentityConvertDynamic = "metadata.identity_convert.dynamic.v1"
+	HostFeatureDownloadContext            = "download.context.v1"
+	HostFeatureNetFetch                   = "net.fetch.v1"
+	// HostFeatureNetFetchPut 表示宿主 /host/v1/net/fetch 支持 PUT 方法及请求体。
+	HostFeatureNetFetchPut = "net.fetch.put.v1"
+	// HostFeatureNetFetchNoRedirect 表示宿主 /host/v1/net/fetch 支持 NetFetchRequest.FollowRedirects=false 禁用重定向跟随。
+	HostFeatureNetFetchNoRedirect = "net.fetch.no_redirect.v1"
+	// HostFeatureNetFetchResponseHeaders 表示宿主 /host/v1/net/fetch 响应头白名单包含安全诊断头（X-Request-Id、X-Trace-Id、CF-Ray）。
+	HostFeatureNetFetchResponseHeaders = "net.fetch.response_headers.v1"
+	HostFeatureStorageBridge           = "storage.bridge.v1"
+	HostFeatureStorageDelete              = "storage.delete.v1"
+	// HostFeatureStorageMove 表示宿主支持 POST /host/v1/storage/move 受控本地文件/目录移动（需独立高危权限 storage:move）。
+	HostFeatureStorageMove                = "storage.move.v1"
+	HostFeatureMediaRecognize = "media.recognize.v1"
+	// HostFeatureMediaRecognizeIdentity 表示宿主 /host/v1/media/recognize 响应显式区分「元数据识别成功」与「仅本地解析」，
+	// 提供 recognized、规范化 media_source / media_id，以及元数据查询瞬时异常降级信号 degraded / error_code。
+	HostFeatureMediaRecognizeIdentity = "media.recognize.identity.v1"
 	HostFeatureMediaServerRefresh   = "mediaserver.refresh.v1"
 	HostFeatureCrossPluginRPC       = "plugin.call.v1"
+	// HostFeatureActionMinRole 表示宿主支持 manifest.action_routes 动作级 min_role 白名单，
+	// 并在转发至插件 UDS /action/* 时剥离伪造入站头、注入宿主权威的 X-MP-Actor 与 X-MP-Role。
+	HostFeatureActionMinRole        = "plugin.action_min_role.v1"
+	// HostFeatureActionTimeout 表示宿主支持 manifest.action_routes[].timeout_seconds 动作级声明式超时（上限 600s）。
+	HostFeatureActionTimeout        = "plugin.action_timeout.v1"
+	// HostFeaturePublicRoutes 表示宿主支持 manifest.http_proxy.public_routes（需 public:route 高危权限授权）的公开 Webhook 回调路由。
+	HostFeaturePublicRoutes         = "plugin.public_routes.v1"
 	HostFeatureUIESMCSS             = "ui.esm_css.v1"
+	// HostFeatureDashboardWidgets 表示宿主支持插件通过 manifest.ui.dashboard_widget(s) 注册声明式或自定义 ESM 仪表盘组件。
+	HostFeatureDashboardWidgets     = "ui.dashboard_widgets.v1"
 	HostFeatureAnnualStats          = "stats.annual.v1"
 	HostFeatureDownloaderControl    = "downloader.control.v1"
+	// HostFeatureDownloaderDeleteGuard 表示宿主会按 DeleteTorrentRequest.AddedOn 执行删种代际校验（不匹配即拒绝删除）。
+	HostFeatureDownloaderDeleteGuard = "downloader.delete_guard.v1"
+	// HostFeatureDownloaderTrackers 表示下载器快照（及按需单种上下文）暴露严格脱敏的 trackers 列表（仅保留 scheme://host[:port]，去重保序，全量快照零 N+1 放大）。
+	HostFeatureDownloaderTrackers = "downloader.trackers.v1"
+	// HostFeatureEventDownloadAddedContext 表示 download.added 事件携带脱敏站点名、媒体类型、题材 ID 及规范媒体身份上下文（零额外阻塞 IO）。
+	HostFeatureEventDownloadAddedContext = "event.download_added.context.v1"
+	// HostFeatureHistoryMediaIdentity 表示 DownloadHistoryItem 暴露只读规范媒体身份投影（media_source / media_id）。
+	HostFeatureHistoryMediaIdentity = "history.media_identity.v1"
+	// HostFeatureDownloaderTagInventory 表示宿主支持受控下载器标签清册查询与标签定义删除（仅 qBittorrent 支持）。
+	HostFeatureDownloaderTagInventory = "downloader.tag_inventory.v1"
+	// HostFeatureDownloaderSyncChanges 表示宿主支持受控下载器删种/增量变更游标查询（仅 qBittorrent 支持，严格脱敏投影）。
+	HostFeatureDownloaderSyncChanges = "downloader.sync_changes.v1"
 )
 
 // InitRequest 由宿主在握手后下发给插件，包含当前持久化配置与运行环境上下文。
@@ -89,6 +181,7 @@ type HostCapabilitiesResponse struct {
 	APIVersion         int      `json:"api_version"`
 	Features           []string `json:"features"`
 	GrantedPermissions []string `json:"granted_permissions,omitempty"`
+	PublicRoutePrefix  string   `json:"public_route_prefix,omitempty"`
 }
 
 // HasFeature 判断当前宿主是否支持指定能力特性（大小写不敏感）。
@@ -97,6 +190,23 @@ func (c *HostCapabilitiesResponse) HasFeature(feature string) bool {
 		return false
 	}
 	return containsFeature(c.Features, feature)
+}
+
+// HasGrantedPermission 判断当前插件是否已获得指定权限授权。
+func (c *HostCapabilitiesResponse) HasGrantedPermission(perm string) bool {
+	if c == nil {
+		return false
+	}
+	want := strings.TrimSpace(perm)
+	if want == "" {
+		return false
+	}
+	for _, p := range c.GrantedPermissions {
+		if strings.TrimSpace(p) == want {
+			return true
+		}
+	}
+	return false
 }
 
 func containsFeature(features []string, target string) bool {
@@ -115,16 +225,20 @@ func containsFeature(features []string, target string) bool {
 // InitResponse 是插件初始化响应。
 // 语义约定：
 //   - OK=false 表示初始化失败（宿主将中止启动并清理进程，或回滚热更新配置），Message 用于说明失败原因；
-//   - OK=true 且 Enabled=false 表示初始化成功但插件处于合法禁用态（不执行自动 Hook/事件/Cron，保留配置管理接口以便重新启用）。
+//   - OK=true 且 Enabled=false 表示初始化成功但插件处于合法禁用态（不执行自动 Hook/事件/Cron，保留配置管理接口以便重新启用）；
+//   - CronJobs 支持三态语义：nil（或旧插件缺省 cron_jobs 字段）保留宿主现有/manifest 动态 cron；
+//     非 nil 空切片 []CronJobSpec{} 显式清空动态 cron；非空切片正常覆盖（宿主按标准 5 段 Vixie Cron 严格校验，包含空/非法表达式时直接返回错误并拒绝覆盖）。
 type InitResponse struct {
 	OK         bool             `json:"ok"`
 	Enabled    bool             `json:"enabled"`
 	Message    string           `json:"message,omitempty"`
 	SidebarNav []SidebarNavItem `json:"sidebar_nav,omitempty"`
-	CronJobs   []CronJobSpec    `json:"cron_jobs,omitempty"`
+	CronJobs   []CronJobSpec    `json:"cron_jobs"`
 }
 
 // HealthResponse 是插件健康心跳响应。
+// CronJobs 支持与 InitResponse 一致的三态语义：nil（或旧插件缺省 cron_jobs 字段）不覆盖宿主现有动态 cron；
+// 非 nil 空切片 []CronJobSpec{} 显式清空动态 cron；非空切片经标准 5 段 Vixie Cron 校验通过后覆盖（包含非法非空表达式时宿主拒绝覆盖并记录去重告警）。
 type HealthResponse struct {
 	OK         bool             `json:"ok"`
 	PluginID   string           `json:"plugin_id"`
@@ -133,7 +247,7 @@ type HealthResponse struct {
 	Enabled    bool             `json:"enabled"`
 	UptimeSec  int64            `json:"uptime_sec"`
 	SidebarNav []SidebarNavItem `json:"sidebar_nav,omitempty"`
-	CronJobs   []CronJobSpec    `json:"cron_jobs,omitempty"`
+	CronJobs   []CronJobSpec    `json:"cron_jobs"`
 }
 
 // AuthInterceptRequest 是宿主派发给插件的同步登录拦截入参（超管已由宿主无条件豁免）。
@@ -264,10 +378,32 @@ type KVEntry struct {
 	Found bool   `json:"found"`
 }
 
-// DownloaderSnapshot 表示单个下载器实例的实时种子与磁盘空间快照。
+// DownloaderSnapshot 表示单个下载器实例的实时种子与磁盘空间快照（GET /host/v1/downloaders）。
+//
+// Torrents 中每个元素为非敏感运行态字典（也可反序列化为 DownloaderTorrent），标准字段包含：
+//   - hash (string): 下载器实例的主索引 hash（保留向后兼容；qBittorrent 5.x 对 BEP-52 Hybrid 种子返回 40 位 v2 截断 hash）
+//   - infohash_v1 (string, 可选): 规范化小写 40 位 BitTorrent v1 InfoHash（空值省略）
+//   - infohash_v2 (string, 可选): 规范化小写 64 位 BitTorrent v2 SHA-256 InfoHash（空值省略）
+//   - name (string), size (int64), progress (float64, 0~100), ratio (float64)
+//   - state (string): 兼容归一化状态（downloading | seeding | paused | stalled；历史兼容下 qB stalledUP 仍映射为 stalled）
+//   - raw_state (string): 下载器原始状态字符串（如 qBittorrent 的 queuedDL/stalledUP/stalledDL/pausedDL/uploading，
+//     Transmission 的 download_pending/downloading/seed_pending/seeding/stopped，rTorrent 的 started/complete/stopped）
+//   - completed (bool): 宿主统一判定的下载完成/做种态标记（未完成下载即便已有部分已下载字节仍为 false，stalledUP 稳定为 true）
+//   - queue_waiting (bool): 宿主统一判定的下载排队等待标记（覆盖 qBittorrent queuedDL、Transmission download_pending/download pending
+//     及未完成任务的通用 queued；做种排队 queuedUP/seed_pending 恒为 false）
+//   - save_path (string), content_path (string), tags ([]string), category (string)
+//   - added_on (int64), completion_on (int64), seeding_time (int64), upspeed (int64), dlspeed (int64)
+//   - tracker (string, 已脱敏仅保留协议与主机端口), trackers ([]string, 可选, 已脱敏去重保序仅保留协议与主机端口), tracker_msg (string), error_string (string)
+//
+// BEP-52 Hybrid 跨下载器对账：建议使用 DownloaderTorrent.HashCandidates / MatchesHash / MatchesTorrent
+// 或 TorrentMapHashCandidates / TorrentMapMatchesHash 按全部候选（hash、infohash_v1、infohash_v2 及 64->40 截断）比对；
+// 向宿主发起删种/控制/转种等写操作时仍应优先传入主索引 hash。
+//
+// 向后兼容：若连接旧版宿主未返回 infohash_v1 / infohash_v2 或 raw_state / completed / queue_waiting，
+// 插件可在缺失字段时安全退化至 hash 及 state / progress / completion_on 兜底。
 type DownloaderSnapshot struct {
 	Name          string           `json:"name"`
-	Type          string           `json:"type"` // qbittorrent | transmission
+	Type          string           `json:"type"` // qbittorrent | transmission | rtorrent
 	FreeSpace     *float64         `json:"free_space,omitempty"`
 	TotalSpace    *float64         `json:"total_space,omitempty"`
 	DownloadSpeed float64          `json:"download_speed"`
@@ -277,9 +413,21 @@ type DownloaderSnapshot struct {
 }
 
 // DeleteTorrentRequest 表示请求宿主通过下载器删除单个种子。
+//
+// AddedOn 为可选代际校验（能力标识 HostFeatureDownloaderDeleteGuard），用于避免扫描后同 hash 任务被删除重加时误删新任务：
+//   - nil：沿用仅按 downloader + hash 删除的既有语义；
+//   - 非 nil：须传入 ListDownloaders 快照中的 added_on 原值（Unix 秒，必须 > 0），宿主在删除前重新读取当前任务并精确比对，
+//     不一致或下载器未提供 added_on 时拒绝删除（Deleted=false，Message 给出原因）。
+//
+// 快照中 added_on 缺失或为 0 时，自动化插件应放弃删除，切勿退化为不带 AddedOn 的 hash-only 删除。
+// rTorrent 的 added_on 是任务载入当前进程的时间，重启后会变化；因此不匹配时应重新获取快照并确认任务，勿持久化旧值反复重试。
+// 校验与删除是两次下载器调用（下载器均无条件删除接口），只能缩小竞态窗口，无法完全消除。
+//
+// DeleteFiles=false 仅移除下载器任务，不删除任何磁盘文件（含已被移动到其他目录的文件）。
 type DeleteTorrentRequest struct {
 	Downloader  string `json:"downloader"`
 	Hash        string `json:"hash"`
+	AddedOn     *int64 `json:"added_on,omitempty"`
 	DeleteFiles bool   `json:"delete_files"`
 }
 
@@ -333,6 +481,52 @@ type SetTorrentTagsResponse struct {
 	Downloader string `json:"downloader,omitempty"`
 	Affected   int    `json:"affected"`
 	Message    string `json:"message,omitempty"`
+}
+
+// ListDownloaderTagsResponse 表示 GET /host/v1/downloaders/tags/list 返回的下载器全局标签定义清册。
+type ListDownloaderTagsResponse struct {
+	Downloader string   `json:"downloader"`
+	Type       string   `json:"type,omitempty"`
+	Tags       []string `json:"tags"`
+	Total      int      `json:"total"`
+	Truncated  bool     `json:"truncated,omitempty"`
+}
+
+// DeleteDownloaderTagsRequest 请求宿主删除指定下载器的标签定义（POST /host/v1/downloaders/tags/delete，需 downloader:write）。
+// UnusedOnly 为 true 时，宿主会先核验当前种子占用集合，跳过仍在使用的标签，仅删除真正未被引用的标签定义。
+type DeleteDownloaderTagsRequest struct {
+	Downloader string   `json:"downloader"`
+	Tags       []string `json:"tags"`
+	UnusedOnly bool     `json:"unused_only,omitempty"`
+}
+
+// DeleteDownloaderTagsResponse 是删除下载器标签定义的结果摘要。
+type DeleteDownloaderTagsResponse struct {
+	Success    bool     `json:"success"`
+	Downloader string   `json:"downloader,omitempty"`
+	Deleted    []string `json:"deleted"`
+	Skipped    []string `json:"skipped,omitempty"`
+	Message    string   `json:"message,omitempty"`
+}
+
+// SyncDownloaderChangesRequest 请求宿主基于隔离游标增量拉取指定下载器的种子删除与变更摘要（GET /host/v1/downloaders/changes，需 downloader:read）。
+// Cursor 默认为 0（建立基线并触发 full_update=true），严禁传入负数；Limit 可选，超出宿主上限将被拒绝。
+type SyncDownloaderChangesRequest struct {
+	Downloader string `json:"downloader"`
+	Cursor     int64  `json:"cursor,omitempty"`
+	Limit      int    `json:"limit,omitempty"`
+}
+
+// SyncDownloaderChangesResponse 是受控脱敏后的下载器增量变更摘要。
+// 仅白名单投影游标、全量重置标记及规范化小写种子 hash 列表，严禁包含 server_state、preferences、路径、tracker 或任何凭据。
+type SyncDownloaderChangesResponse struct {
+	Downloader    string   `json:"downloader"`
+	Type          string   `json:"type,omitempty"`
+	NextCursor    int64    `json:"next_cursor"`
+	FullUpdate    bool     `json:"full_update"`
+	RemovedHashes []string `json:"removed_hashes"`
+	UpdatedHashes []string `json:"updated_hashes,omitempty"`
+	Truncated     bool     `json:"truncated,omitempty"`
 }
 
 // AddTorrentRequest 请求宿主向指定下载器添加种子（torrent_base64 / magnet / url 三选一）。
@@ -505,30 +699,86 @@ type DeleteMPUserRequest struct {
 	Username string `json:"username"`
 }
 
+// SubscribeVersionProgress 表示多版本订阅下单个版本的只读运行态优先级与集数进度摘要。
+// 字段命名与 REST GET /api/v1/subscribe 的 version_progress 对齐，严格仅投影非敏感只读摘要，
+// 绝不包含 existing_rel_paths 等本机路径或任何凭据信息；写入仍须走受控 mutation 接口。
+type SubscribeVersionProgress struct {
+	CurrentPriority              int            `json:"current_priority,omitempty"`
+	EpisodePriority              map[string]int `json:"episode_priority,omitempty"`
+	CompletedEpisodes            []int          `json:"completed_episodes,omitempty"`
+	MissingEpisodes              []int          `json:"missing_episodes,omitempty"`
+	LackEpisode                  int            `json:"lack_episode,omitempty"`
+	Completed                    bool           `json:"completed,omitempty"`
+	State                        string         `json:"state,omitempty"`
+	BestVersionSatisfied         bool           `json:"best_version_satisfied,omitempty"`
+	BestVersionSatisfiedEpisodes []int          `json:"best_version_satisfied_episodes,omitempty"`
+}
+
 // SubscribeItem 表示订阅记录摘要。
 type SubscribeItem struct {
-	ID                  int64   `json:"id"`
-	Name                string  `json:"name"`
-	Year                string  `json:"year,omitempty"`
-	Type                string  `json:"type"` // 电影 | 电视剧
-	TMDBID              int     `json:"tmdbid,omitempty"`
-	DoubanID            string  `json:"doubanid,omitempty"`
-	BangumiID           int     `json:"bangumiid,omitempty"`
-	Season              *int    `json:"season,omitempty"`
-	EpisodeGroup        string  `json:"episode_group,omitempty"`
-	Poster              string  `json:"poster,omitempty"`
-	Vote                float64 `json:"vote,omitempty"`
-	State               string  `json:"state,omitempty"`
-	TotalEpisode        *int    `json:"total_episode,omitempty"`
-	LackEpisode         *int    `json:"lack_episode,omitempty"`
-	BestVersion         bool    `json:"best_version,omitempty"`
-	BestVersionFull     bool    `json:"best_version_full,omitempty"`
-	ReplaceOldOnUpgrade bool    `json:"replace_old_on_upgrade,omitempty"`
-	HoldForBestVersion  bool    `json:"hold_for_best_version,omitempty"`
-	UserNote            string  `json:"user_note,omitempty"`
-	Date                string  `json:"date,omitempty"`
-	LastUpdate          string  `json:"last_update,omitempty"`
-	Username            string  `json:"username,omitempty"`
+	ID                           int64    `json:"id"`
+	Name                         string   `json:"name"`
+	Year                         string   `json:"year,omitempty"`
+	Type                         string   `json:"type"` // 电影 | 电视剧
+	Keyword                      string   `json:"keyword,omitempty"`
+	TMDBID                       int      `json:"tmdbid,omitempty"`
+	IMDBID                       string   `json:"imdbid,omitempty"`
+	DoubanID                     string   `json:"doubanid,omitempty"`
+	BangumiID                    int      `json:"bangumiid,omitempty"`
+	MediaSource                  string   `json:"media_source,omitempty"`
+	MediaID                      string   `json:"media_id,omitempty"`
+	// Season 为与宿主 subscribeSeasonKey 对齐的有效季号：
+	//   - 电影订阅恒为 nil（JSON 省略）；
+	//   - 电视剧显式第 0 季 / 特别篇（S00）返回 &0；
+	//   - 电视剧常规季返回对应正整数季号（&1、&2...）；
+	//   - 电视剧未显式指定季号（DB 默认 0 且非显式 S00）按宿主默认语义归一化返回 &1。
+	Season                       *int     `json:"season,omitempty"`
+	EpisodeGroup                 string   `json:"episode_group,omitempty"`
+	Poster                       string   `json:"poster,omitempty"`
+	Backdrop                     string   `json:"backdrop,omitempty"`
+	Description                  string   `json:"description,omitempty"`
+	Vote                         float64  `json:"vote,omitempty"`
+	State                        string   `json:"state,omitempty"`
+	TotalEpisode                 *int     `json:"total_episode,omitempty"`
+	ManualTotalEpisode           bool     `json:"manual_total_episode,omitempty"`
+	StartEpisode                 *int     `json:"start_episode,omitempty"`
+	LackEpisode                  *int     `json:"lack_episode,omitempty"`
+	CompletedEpisodes            []int    `json:"completed_episodes,omitempty"`
+	Sites                        []int64  `json:"sites,omitempty"`
+	Downloader                   string   `json:"downloader,omitempty"`
+	SavePath                     string   `json:"save_path,omitempty"`
+	TargetStorage                string   `json:"target_storage,omitempty"`
+	Filter                       string   `json:"filter,omitempty"`
+	FilterGroups                 []string `json:"filter_groups,omitempty"`
+	Include                      string   `json:"include,omitempty"`
+	Exclude                      string   `json:"exclude,omitempty"`
+	Quality                      string   `json:"quality,omitempty"`
+	Resolution                   string   `json:"resolution,omitempty"`
+	Effect                       string   `json:"effect,omitempty"`
+	ReleaseGroup                 string   `json:"release_group,omitempty"`
+	EpisodeOffset                string   `json:"episode_offset,omitempty"`
+	CustomWords                  string   `json:"custom_words,omitempty"`
+	UpgradeMinDelta              int      `json:"upgrade_min_delta,omitempty"`
+	BestVersion                  bool     `json:"best_version,omitempty"`
+	BestVersionFull              bool     `json:"best_version_full,omitempty"`
+	BestVersionSatisfied         bool     `json:"best_version_satisfied"`
+	BestVersionSatisfiedEpisodes []int    `json:"best_version_satisfied_episodes,omitempty"`
+	// 以下 3 个运行态字段为只读投影（对齐 REST GET /api/v1/subscribe），写入须经宿主受控 mutation 接口。
+	CurrentPriority              int                                 `json:"current_priority,omitempty"`
+	EpisodePriority              map[string]int                      `json:"episode_priority,omitempty"`
+	VersionProgress              map[string]SubscribeVersionProgress `json:"version_progress,omitempty"`
+	ReplaceOldOnUpgrade          bool     `json:"replace_old_on_upgrade,omitempty"`
+	HoldForBestVersion           bool     `json:"hold_for_best_version,omitempty"`
+	SkipLibraryCheck             bool     `json:"skip_library_check,omitempty"`
+	SearchIMDBID                 bool     `json:"search_imdbid,omitempty"`
+	MediaCategory                string   `json:"media_category,omitempty"`
+	IncludeVariants              bool     `json:"include_variants,omitempty"`
+	IncludeVariantTypes          []string `json:"include_variant_types,omitempty"`
+	VersionMode                  string   `json:"version_mode,omitempty"`
+	UserNote                     string   `json:"user_note,omitempty"`
+	Date                         string   `json:"date,omitempty"`
+	LastUpdate                   string   `json:"last_update,omitempty"`
+	Username                     string   `json:"username,omitempty"`
 }
 
 // SubscribeHistoryItem 表示已归档完成的订阅历史摘要（含海报/背景图与订阅用户）。
@@ -583,8 +833,10 @@ type AddSubscribeRequest struct {
 	Vote                *float64 `json:"vote,omitempty"`
 	Description         string   `json:"description,omitempty"`
 	TotalEpisode        *int     `json:"total_episode,omitempty"`
+	ManualTotalEpisode  *bool    `json:"manual_total_episode,omitempty"`
 	StartEpisode        *int     `json:"start_episode,omitempty"`
 	Sites               []int64  `json:"sites,omitempty"`
+	Filter              string   `json:"filter,omitempty"`
 	FilterGroups        []string `json:"filter_groups,omitempty"`
 	Downloader          string   `json:"downloader,omitempty"`
 	SavePath            string   `json:"save_path,omitempty"`
@@ -593,15 +845,22 @@ type AddSubscribeRequest struct {
 	Resolution          string   `json:"resolution,omitempty"`
 	Effect              string   `json:"effect,omitempty"`
 	ReleaseGroup        string   `json:"release_group,omitempty"`
+	EpisodeOffset       string   `json:"episode_offset,omitempty"`
 	Include             string   `json:"include,omitempty"`
 	Exclude             string   `json:"exclude,omitempty"`
 	CustomWords         string   `json:"custom_words,omitempty"`
+	UpgradeMinDelta     int      `json:"upgrade_min_delta,omitempty"`
 	BestVersion         int      `json:"best_version,omitempty"`
 	BestVersionFull     bool     `json:"best_version_full,omitempty"`
 	HoldForBestVersion  bool     `json:"hold_for_best_version,omitempty"`
 	ReplaceOldOnUpgrade bool     `json:"replace_old_on_upgrade,omitempty"`
 	SearchIMDBID        bool     `json:"search_imdbid,omitempty"`
 	SkipLibraryCheck    bool     `json:"skip_library_check,omitempty"`
+	MediaCategory       string   `json:"media_category,omitempty"`
+	IncludeVariants     bool     `json:"include_variants,omitempty"`
+	IncludeVariantTypes []string `json:"include_variant_types,omitempty"`
+	VersionMode         string   `json:"version_mode,omitempty"`
+	State               string   `json:"state,omitempty"`
 	UserNote            string   `json:"user_note,omitempty"`
 	Username            string   `json:"username"`
 	ExistOK             bool     `json:"exist_ok"`
@@ -631,6 +890,58 @@ type RemoveSubscribesRequest struct {
 type RemoveSubscribesResponse struct {
 	DeletedIDs []int64          `json:"deleted_ids,omitempty"`
 	FailedIDs  map[int64]string `json:"failed_ids,omitempty"`
+}
+
+// 宿主受控订阅洗版语义动作枚举（由宿主统一维护内部 EncodePriority 编码与状态机一致性）。
+const (
+	SubscribeBestVersionActionMarkSatisfied = "mark_satisfied" // 标记整部或指定分集已洗版达标（写入宿主顶档优先级）
+	SubscribeBestVersionActionRollback      = "rollback"       // 回滚整部或指定分集洗版优先级以恢复重洗
+)
+
+// RefreshSubscribeProgressRequest 请求宿主重算指定订阅进度（复用宿主媒体库核验、元数据季集数与整理历史逻辑）。
+type RefreshSubscribeProgressRequest struct {
+	SubscribeID int64 `json:"subscribe_id"`
+}
+
+// BackfillSubscribeEpisodesRequest 请求宿主受控回填指定订阅的已入库集数（绝不由插件直接裸拼运行态字段）。
+type BackfillSubscribeEpisodesRequest struct {
+	SubscribeID       int64  `json:"subscribe_id"`
+	Episodes          []int  `json:"episodes,omitempty"`            // 电视剧必填（正整数集号）；电影可留空或传 [0]
+	VersionID         string `json:"version_id,omitempty"`          // 可选：多版本订阅目标版本 ID
+	MarkBestSatisfied bool   `json:"mark_best_satisfied,omitempty"` // 可选：回填同时将目标集标记为洗版达标（仅启用洗版时生效）
+}
+
+// RollbackSubscribeEpisodesRequest 请求宿主受控回退指定订阅的已完成集数并同步清理受影响集洗版态（绝不由插件直接裸写 completed_episodes）。
+type RollbackSubscribeEpisodesRequest struct {
+	SubscribeID int64  `json:"subscribe_id"`
+	Episodes    []int  `json:"episodes,omitempty"`   // 电视剧必填（正整数集号）；电影可留空或传 [0]
+	VersionID   string `json:"version_id,omitempty"` // 可选：多版本订阅目标版本 ID
+}
+
+// RollbackSubscribeEpisodesResponse 是受控回退订阅已完成集数的响应。
+type RollbackSubscribeEpisodesResponse struct {
+	Success         bool           `json:"success"`
+	Message         string         `json:"message,omitempty"`
+	Changed         bool           `json:"changed"`
+	RemovedEpisodes []int          `json:"removed_episodes,omitempty"`
+	Subscribe       *SubscribeItem `json:"subscribe,omitempty"`
+}
+
+// MutateSubscribeBestVersionRequest 请求宿主执行受控洗版达标或优先级回滚动作。
+type MutateSubscribeBestVersionRequest struct {
+	SubscribeID       int64  `json:"subscribe_id"`
+	Action            string `json:"action"`                        // mark_satisfied | rollback
+	Episodes          []int  `json:"episodes,omitempty"`            // 电视剧可选指定分集（为空表示整部）；电影可留空或传 [0]
+	VersionID         string `json:"version_id,omitempty"`          // 可选：多版本订阅目标版本 ID
+	ArchiveIfComplete bool   `json:"archive_if_complete,omitempty"` // 仅 mark_satisfied 生效：整部集齐且洗版达标时由宿主自动归档
+}
+
+// SubscribeMutationResponse 是受控订阅进度/洗版变更的统一响应。
+type SubscribeMutationResponse struct {
+	Success   bool           `json:"success"`
+	Message   string         `json:"message,omitempty"`
+	Archived  bool           `json:"archived,omitempty"`
+	Subscribe *SubscribeItem `json:"subscribe,omitempty"`
 }
 
 // MediaLibraryExistsRequest 请求宿主核验某影视或指定季是否已在媒体库存在。
@@ -667,14 +978,18 @@ type MetadataOptionsResponse struct {
 	MediaServerCount int      `json:"media_server_count"`
 }
 
-// MediaSearchRequest 请求宿主复用内置元数据通道搜索或按外部 ID 解析详情。
+// MediaSearchRequest 请求宿主复用内置元数据通道搜索或按外部 ID 解析详情；
+// 当 Source 为合法插件动态来源（^[a-z][a-z0-9._-]{0,63}$ 且非内置源）且提供 MediaID 时，
+// 宿主将按受控安全护栏派发 media.recognize_convert 同步钩子完成跨源转换。
 type MediaSearchRequest struct {
-	Source    string `json:"source,omitempty"` // ""(自动) | tmdb | douban | bangumi
+	Source    string `json:"source,omitempty"` // ""(自动) | tmdb | imdb | douban | tvdb | bangumi | anilist | 插件动态来源
 	MediaID   string `json:"media_id,omitempty"`
 	Keyword   string `json:"keyword,omitempty"`
 	Type      string `json:"type,omitempty"` // 电影 | 电视剧
 	Year      string `json:"year,omitempty"`
+	Season    *int   `json:"season,omitempty"` // 可选：剧集季号（>= 0），用于非 TMDB 剧集按季匹配 TMDB 条目及动态来源转换
 	TMDBID    int    `json:"tmdb_id,omitempty"`
+	IMDBID    string `json:"imdb_id,omitempty"`
 	DoubanID  string `json:"douban_id,omitempty"`
 	BangumiID int    `json:"bangumi_id,omitempty"`
 	Limit     int    `json:"limit,omitempty"`
@@ -704,14 +1019,20 @@ type MediaSearchResponse struct {
 	Items []MediaCandidate `json:"items"`
 }
 
-// NetFetchRequest 请求宿主代发受控外网 HTTP 请求（SSRF 护栏，可选复用宿主全局代理，凭据不出宿主）。
+// NetFetchRequest 请求宿主代发受控外网 HTTP 请求（SSRF 护栏，可选复用宿主全局代理，不携带站点 Cookie，需 net:fetch 权限）。
 type NetFetchRequest struct {
-	Method         string            `json:"method,omitempty"` // GET | POST
-	URL            string            `json:"url"`
-	Headers        map[string]string `json:"headers,omitempty"`
-	Body           string            `json:"body,omitempty"`
-	UseProxy       bool              `json:"use_proxy,omitempty"`
-	TimeoutSeconds int               `json:"timeout_seconds,omitempty"`
+	Method          string            `json:"method,omitempty"` // GET | POST | PUT（缺省为 GET）
+	URL             string            `json:"url"`
+	Headers         map[string]string `json:"headers,omitempty"`
+	Body            string            `json:"body,omitempty"`
+	UseProxy        bool              `json:"use_proxy,omitempty"`
+	TimeoutSeconds  int               `json:"timeout_seconds,omitempty"`
+	FollowRedirects *bool             `json:"follow_redirects,omitempty"` // nil 或 true 时跟随最多 5 次重定向；false 时不跟随并直接返回 3xx 响应
+}
+
+// ShouldFollowRedirects 返回本次外网代发请求是否跟随 HTTP 重定向（缺省或显式为 true 时跟随）。
+func (r NetFetchRequest) ShouldFollowRedirects() bool {
+	return r.FollowRedirects == nil || *r.FollowRedirects
 }
 
 // NetFetchResponse 返回外网代发响应。
@@ -749,20 +1070,23 @@ type NotifyButton struct {
 
 // NotifyMessageRequest 发送或原地编辑通知请求。
 type NotifyMessageRequest struct {
-	Channel    string           `json:"channel,omitempty"` // telegram | wechat | apppush | webhook
-	Source     string           `json:"source,omitempty"`
-	MType      string           `json:"mtype,omitempty"`
-	Title      string           `json:"title"`
-	Text       string           `json:"text"`
-	Image      string           `json:"image,omitempty"`
-	ImageData  []byte           `json:"image_data,omitempty"` // 可选：直接上传的二进制图片字节（PNG/JPEG/WebP），无需外网 URL
-	ImageName  string           `json:"image_name,omitempty"` // 可选：图片文件名，如 annual-report.png
-	ForcePlain bool             `json:"force_plain,omitempty"`
-	Link       string           `json:"link,omitempty"`
-	UserID     string           `json:"userid,omitempty"`
-	ChatID     string           `json:"chat_id,omitempty"`
-	MessageID  string           `json:"message_id,omitempty"`
-	Buttons    [][]NotifyButton `json:"buttons,omitempty"`
+	Channel      string               `json:"channel,omitempty"` // telegram | wechat | apppush | webhook
+	Source       string               `json:"source,omitempty"`
+	MType        string               `json:"mtype,omitempty"`
+	Title        string               `json:"title"`
+	Text         string               `json:"text"`
+	Content      *NotificationContent `json:"content,omitempty"`       // 可选：结构化通知内容（字段/块/折叠明细/链接/页脚/图片策略）
+	NoticeType   string               `json:"notice_type,omitempty"`   // 可选：插件自定义通知类型（短名或 plugin:<id>:<type>）
+	TemplateVars map[string]any       `json:"template_vars,omitempty"` // 可选：模板渲染变量（由宿主按基础 JSON 类型白名单清洗）
+	Image        string               `json:"image,omitempty"`
+	ImageData    []byte               `json:"image_data,omitempty"` // 可选：直接上传的二进制图片字节（PNG/JPEG/WebP），无需外网 URL
+	ImageName    string               `json:"image_name,omitempty"` // 可选：图片文件名，如 annual-report.png
+	ForcePlain   bool                 `json:"force_plain,omitempty"`
+	Link         string               `json:"link,omitempty"`
+	UserID       string               `json:"userid,omitempty"`
+	ChatID       string               `json:"chat_id,omitempty"`
+	MessageID    string               `json:"message_id,omitempty"`
+	Buttons      [][]NotifyButton     `json:"buttons,omitempty"`
 }
 
 // NotifySendResponse 返回发信渠道与用于后续原地编辑的 message_id。
@@ -864,12 +1188,32 @@ type MediaRecognizeRequest struct {
 	Season    *int     `json:"season,omitempty"`
 }
 
+// MediaRecognize 降级错误码枚举（仅在 Recognized=false 且 Degraded=true 时填充，严禁透出原始 URL/IP/凭据等敏感细节）。
+const (
+	MediaRecognizeErrTimeout       = "timeout"
+	MediaRecognizeErrCanceled      = "canceled"
+	MediaRecognizeErrRateLimited   = "rate_limited"
+	MediaRecognizeErrUpstreamError = "upstream_error"
+	MediaRecognizeErrUnavailable   = "unavailable"
+)
+
 // MediaRecognizeResponse 返回 NeoLex v2 识别后的结构化媒体信息。
+//
+// 识别语义（能力标识 HostFeatureMediaRecognizeIdentity）：
+//   - 元数据命中有效身份：Recognized=true，同时填充规范化 MediaSource 与 MediaID，Degraded=false、ErrorCode=""；
+//   - 仅本地解析且确认无匹配：Recognized=false、Degraded=false、ErrorCode=""，仍返回本地解析字段（Title/Year/Type/Season/Episode 等）；
+//   - 未命中元数据且元数据查询发生瞬时异常或不可用：Recognized=false、Degraded=true，并填充脱敏 ErrorCode 枚举。
 type MediaRecognizeResponse struct {
+	Recognized      bool             `json:"recognized"`
+	MediaSource     string           `json:"media_source,omitempty"`
+	MediaID         string           `json:"media_id,omitempty"`
+	Degraded        bool             `json:"degraded,omitempty"`
+	ErrorCode       string           `json:"error_code,omitempty"`
 	Title           string           `json:"title,omitempty"`
 	EnTitle         string           `json:"en_title,omitempty"`
 	OriginalTitle   string           `json:"original_title,omitempty"`
 	Year            string           `json:"year,omitempty"`
+	ReleaseDate     string           `json:"release_date,omitempty"`
 	Type            string           `json:"type,omitempty"` // 电影 | 电视剧
 	Season          *int             `json:"season,omitempty"`
 	Episode         *int             `json:"episode,omitempty"`
@@ -900,6 +1244,7 @@ type TMDBMetadataResponse struct {
 	Title           string           `json:"title"`
 	OriginalTitle   string           `json:"original_title,omitempty"`
 	Year            string           `json:"year,omitempty"`
+	ReleaseDate     string           `json:"release_date,omitempty"`
 	Overview        string           `json:"overview,omitempty"`
 	PosterPath      string           `json:"poster_path,omitempty"`
 	BackdropPath    string           `json:"backdrop_path,omitempty"`
@@ -936,12 +1281,48 @@ type TMDBSeasonEpisodes struct {
 	Episodes     []TMDBEpisodeItem `json:"episodes"`
 }
 
+// TMDBTVEpisodesOptions 定义 GET /host/v1/metadata/tmdb/tv/{id}/episodes 的可选查询参数。
+type TMDBTVEpisodesOptions struct {
+	Season       *int   `json:"season,omitempty"`
+	Language     string `json:"language,omitempty"`
+	EpisodeGroup string `json:"episode_group,omitempty"`
+}
+
+const maxTMDBEpisodeGroupLen = 64
+
+// ValidateTMDBEpisodeGroup 校验并规范化可选 TMDB episode_group ID：
+// 空串表示未指定分组（沿用默认分组逻辑）；非空仅允许 1..64 位以字母或数字开头的 [A-Za-z0-9_-]，防止路径穿越与注入。
+func ValidateTMDBEpisodeGroup(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	if len(s) > maxTMDBEpisodeGroupLen {
+		return "", errors.New("episode_group 长度不能超过 64 字符")
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		isAlphaNum := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+		if i == 0 {
+			if !isAlphaNum {
+				return "", errors.New("episode_group 仅允许字母或数字开头，且仅包含字母、数字、下划线与连字符")
+			}
+			continue
+		}
+		if !isAlphaNum && ch != '_' && ch != '-' {
+			return "", errors.New("episode_group 包含非法字符，仅允许字母、数字、下划线与连字符")
+		}
+	}
+	return s, nil
+}
+
 // TMDBTVEpisodesResponse 是 GET /host/v1/metadata/tmdb/tv/{id}/episodes 的脱敏只读响应。
 type TMDBTVEpisodesResponse struct {
 	TMDBID        int                  `json:"tmdb_id"`
 	Name          string               `json:"name,omitempty"`
 	OriginalName  string               `json:"original_name,omitempty"`
 	Season        *int                 `json:"season,omitempty"`
+	EpisodeGroup  string               `json:"episode_group,omitempty"`
 	TotalSeasons  int                  `json:"total_seasons,omitempty"`
 	Truncated     bool                 `json:"truncated,omitempty"`
 	Seasons       []TMDBSeasonEpisodes `json:"seasons"`
@@ -952,35 +1333,41 @@ type TMDBTVEpisodesResponse struct {
 // DownloadContextResponse 是 GET /host/v1/download/context?hash=... 的严格脱敏只读下载上下文响应。
 // 仅白名单返回安全上下文，严禁暴露宿主机本地路径、下载器信息、私有站点域名/URL、种子下载链接及任何凭据明文。
 type DownloadContextResponse struct {
-	DownloadHash       string `json:"download_hash"`
-	Title              string `json:"title,omitempty"`
-	Year               string `json:"year,omitempty"`
-	Type               string `json:"type,omitempty"`
-	TMDBID             int    `json:"tmdbid,omitempty"`
-	Seasons            string `json:"seasons,omitempty"`
-	Episodes           string `json:"episodes,omitempty"`
-	TorrentName        string `json:"torrent_name,omitempty"`
-	TorrentDescription string `json:"torrent_description,omitempty"`
-	Date               string `json:"date,omitempty"`
-	CreatedAt          string `json:"created_at,omitempty"`
-	MediaCategory      string `json:"media_category,omitempty"`
+	DownloadHash       string   `json:"download_hash"`
+	Title              string   `json:"title,omitempty"`
+	Year               string   `json:"year,omitempty"`
+	Type               string   `json:"type,omitempty"`
+	TMDBID             int      `json:"tmdbid,omitempty"`
+	MediaSource        string   `json:"media_source,omitempty"`
+	MediaID            string   `json:"media_id,omitempty"`
+	Seasons            string   `json:"seasons,omitempty"`
+	Episodes           string   `json:"episodes,omitempty"`
+	TorrentName        string   `json:"torrent_name,omitempty"`
+	TorrentDescription string   `json:"torrent_description,omitempty"`
+	Date               string   `json:"date,omitempty"`
+	CreatedAt          string   `json:"created_at,omitempty"`
+	MediaCategory      string   `json:"media_category,omitempty"`
+	Trackers           []string `json:"trackers,omitempty"`
 }
 
 // MediaExistsRequest 查询媒体库（Emby/Jellyfin/本地快照/近期整理）是否已存在影片或缺失集数。
 type MediaExistsRequest struct {
-	Type   string `json:"type"` // 电影 | 电视剧 | movie | tv
-	Title  string `json:"title,omitempty"`
-	Year   string `json:"year,omitempty"`
-	TMDBID int    `json:"tmdb_id,omitempty"`
-	IMDBID string `json:"imdb_id,omitempty"`
-	Season *int   `json:"season,omitempty"`
+	Type                string `json:"type"` // 电影 | 电视剧 | movie | tv
+	Title               string `json:"title,omitempty"`
+	Year                string `json:"year,omitempty"`
+	TMDBID              int    `json:"tmdb_id,omitempty"`
+	IMDBID              string `json:"imdb_id,omitempty"`
+	Season              *int   `json:"season,omitempty"`
+	RaiseOnQueryFailure bool   `json:"raise_on_query_failure,omitempty"` // 为 true 且媒体库查询失败时由宿主返回明确 502/503 错误
 }
 
-// MediaExistsResponse 返回媒体库存在性快照（电影存在标识及剧集每季已有集号列表）。
+// MediaExistsResponse 返回媒体库存在性快照（电影存在标识、剧集每季已有集号列表及查询健康状态）。
 type MediaExistsResponse struct {
 	MovieExists    bool          `json:"movie_exists"`
 	SeasonEpisodes map[int][]int `json:"season_episodes,omitempty"`
 	QueriedLive    bool          `json:"queried_live,omitempty"`
+	QueryFailed    bool          `json:"query_failed,omitempty"` // 明确区分「媒体库查询失败」与「未找到」
+	QueryError     string        `json:"query_error,omitempty"`
 }
 
 // DoubanMetadataResponse 返回复用宿主 DoubanClient 查得的豆瓣条目详情与限流信号。
@@ -989,6 +1376,7 @@ type DoubanMetadataResponse struct {
 	Title         string   `json:"title,omitempty"`
 	OriginalTitle string   `json:"original_title,omitempty"`
 	Year          string   `json:"year,omitempty"`
+	ReleaseDate   string   `json:"release_date,omitempty"`
 	MediaType     string   `json:"media_type,omitempty"` // movie | tv
 	PosterPath    string   `json:"poster_path,omitempty"`
 	Overview      string   `json:"overview,omitempty"`
@@ -1045,24 +1433,64 @@ type TransferHistoryEntry struct {
 	CloudUploaded bool   `json:"cloud_uploaded,omitempty"`
 }
 
-// TransferHistoryPage 是 GET /host/v1/transfer/history?since_id= 的分页响应。
+// TransferHistoryPage 是 GET /host/v1/transfer/history 的分页/游标响应。
 type TransferHistoryPage struct {
 	Items   []TransferHistoryEntry `json:"items"`
 	LastID  int64                  `json:"last_id"`
 	HasMore bool                   `json:"has_more"`
+	Total   int                    `json:"total,omitempty"`
+	Page    int                    `json:"page,omitempty"`
+	Count   int                    `json:"count,omitempty"`
 }
 
-// SiteSummary 是脱敏后的站点摘要（强类型白名单投影：严禁包含 Cookie、UA、Token、APIKey、Proxy、Passkey）。
+// SiteSummary 是脱敏后的站点摘要（强类型白名单投影：严禁包含 Cookie、UA、Token、APIKey、Proxy、Passkey、RSS URL）。
 type SiteSummary struct {
-	ID        int64  `json:"id"`
-	Name      string `json:"name"`
-	Domain    string `json:"domain"`
-	Enabled   bool   `json:"enabled"`
-	Public    bool   `json:"public,omitempty"`
-	RSS       bool   `json:"rss,omitempty"`
-	Schema    string `json:"schema,omitempty"`      // 站点协议架构标识（如 NexusPhp / SunnyPT / MTorrent），脱敏非凭据
-	HasAPIKey bool   `json:"has_api_key,omitempty"` // 宿主是否已为该站点配置 API Key（仅布尔状态，绝不暴露凭据）
-	HasCookie bool   `json:"has_cookie,omitempty"`  // 宿主是否已为该站点配置 Cookie（仅布尔状态，绝不暴露凭据）
+	ID            int64  `json:"id"`
+	Name          string `json:"name"`
+	Domain        string `json:"domain"`
+	Enabled       bool   `json:"enabled"`
+	Public        bool   `json:"public,omitempty"`
+	RSS           bool   `json:"rss,omitempty"`
+	Schema        string `json:"schema,omitempty"`         // 站点协议架构标识（如 NexusPhp / SunnyPT / MTorrent），脱敏非凭据
+	SupportsAPI   bool   `json:"supports_api"`             // 站点 Schema 是否支持 SiteFetch(TargetAPI) 通道（与宿主 resolveSiteAPIAuth 单一数据源一致）
+	APIURLHost    string `json:"api_url_host,omitempty"`   // 脱敏后的站点 API 主机名（仅 host，绝不含 path/query/userinfo）
+	HasAPIKey     bool   `json:"has_api_key,omitempty"`    // 宿主是否已为该站点配置 API Key（仅布尔状态，绝不暴露凭据）
+	HasCookie     bool   `json:"has_cookie,omitempty"`     // 宿主是否已为该站点配置 Cookie（仅布尔状态，绝不暴露凭据）
+	LimitInterval int    `json:"limit_interval,omitempty"` // 站点访问频率流控周期（秒，非敏感整数配置）
+	LimitCount    int    `json:"limit_count,omitempty"`    // 站点访问频率单位周期最大请求次数（非敏感整数配置）
+	LimitSeconds  int    `json:"limit_seconds,omitempty"`  // 站点单次请求最小间隔（秒，非敏感整数配置）
+}
+
+// SiteUserDataItem 是脱敏后的单站点最新用户统计快照（强类型白名单投影：
+// 严禁包含 Cookie、Passkey、Token、APIKey、UA、Proxy、URL 凭据、站内信正文或原始错误）。
+// 其中 SiteID 对应当前受管站点主键 site.id，SiteUserID 对应宿主 SiteUserData.UserID（siteuserdata.userid）。
+type SiteUserDataItem struct {
+	SiteID        int64   `json:"site_id"`
+	Name          string  `json:"name"`
+	Domain        string  `json:"domain"`
+	SiteUserID    string  `json:"site_user_id"`
+	Username      string  `json:"username"`
+	UserLevel     string  `json:"user_level"`
+	JoinAt        string  `json:"join_at"`
+	Bonus         float64 `json:"bonus"`
+	Upload        int64   `json:"upload"`
+	Download      int64   `json:"download"`
+	Ratio         float64 `json:"ratio"`
+	Seeding       int     `json:"seeding"`
+	SeedingSize   int64   `json:"seeding_size"`
+	Leeching      int     `json:"leeching"`
+	LeechingSize  int64   `json:"leeching_size"`
+	MessageUnread int     `json:"message_unread"`
+	UpdatedDay    string  `json:"updated_day,omitempty"`
+	UpdatedTime   string  `json:"updated_time,omitempty"`
+	UpdatedAt     string  `json:"updated_at,omitempty"`
+}
+
+// SiteUserDataResponse 是 GET /host/v1/sites/user-data 的只读脱敏响应。
+// 当尚未采集到任何当前受管站点的用户统计时，返回 Ready=false 与空切片 Items=[]（绝不序列化为 null）。
+type SiteUserDataResponse struct {
+	Ready bool               `json:"ready"`
+	Items []SiteUserDataItem `json:"items"`
 }
 
 // SiteFetch 目标通道常量。
@@ -1082,13 +1510,52 @@ type SiteFetchRequest struct {
 	TimeoutSeconds int               `json:"timeout_seconds,omitempty"`
 }
 
+// SiteFetch 响应体编码标识常量。
+const (
+	SiteFetchBodyEncodingText   = "text"   // 合法 UTF-8 文本响应，正文在 Body 字段
+	SiteFetchBodyEncodingBase64 = "base64" // 二进制或非 UTF-8 响应，原始字节经标准 Base64 编码后在 BodyBase64 字段
+)
+
 // SiteFetchResponse 返回站点代发响应（已剥离 Set-Cookie 等敏感响应头；FinalURL 仅含脱敏后的 scheme://host/path）。
 type SiteFetchResponse struct {
-	StatusCode  int               `json:"status_code"`
-	FinalURL    string            `json:"final_url,omitempty"`
-	ContentType string            `json:"content_type,omitempty"`
-	Headers     map[string]string `json:"headers,omitempty"`
-	Body        string            `json:"body"`
+	StatusCode   int               `json:"status_code"`
+	FinalURL     string            `json:"final_url,omitempty"`
+	ContentType  string            `json:"content_type,omitempty"`
+	Headers      map[string]string `json:"headers,omitempty"`
+	Body         string            `json:"body,omitempty"`
+	BodyBase64   string            `json:"body_base64,omitempty"`
+	BodyEncoding string            `json:"body_encoding,omitempty"` // text | base64
+}
+
+// RawBody 返回原始响应体字节：当 BodyEncoding 为 "base64" 或 BodyBase64 非空时按标准 Base64 解码，
+// 否则返回 []byte(r.Body)。
+func (r *SiteFetchResponse) RawBody() ([]byte, error) {
+	if r == nil {
+		return nil, nil
+	}
+	if strings.EqualFold(strings.TrimSpace(r.BodyEncoding), SiteFetchBodyEncodingBase64) || r.BodyBase64 != "" {
+		return base64.StdEncoding.DecodeString(r.BodyBase64)
+	}
+	return []byte(r.Body), nil
+}
+
+// SiteFetchTorrentRequest 请求宿主代表指定站点安全抓取 .torrent 种子文件字节（凭据、passkey、rsskey 与一次性换票 URL 永不出宿主）。
+// TorrentID 与 DownloadURL 至少提供一个。
+type SiteFetchTorrentRequest struct {
+	SiteID         int64  `json:"site_id"`
+	TorrentID      string `json:"torrent_id,omitempty"`      // 站点种子 ID（可选；API 换票 / UNIT3D 等通用模板站点适用）
+	DownloadURL    string `json:"download_url,omitempty"`    // 插件解析出的相对路径或同站下载 URL（可选；严格同站校验）
+	TimeoutSeconds int    `json:"timeout_seconds,omitempty"` // 单次抓取超时（秒，可选；同时尊重 ctx deadline）
+}
+
+// SiteFetchTorrentResponse 返回宿主校验通过的 .torrent 原始字节。
+// HTTP JSON 传输层以标准 Base64 编码在 DataBase64 中传输，HostClient.FetchSiteTorrent 会自动解码填充 Data。
+type SiteFetchTorrentResponse struct {
+	Data        []byte `json:"-"`                      // 解码后的完整无损 .torrent 原始字节
+	DataBase64  string `json:"data_base64,omitempty"`  // HTTP JSON 传输层标准 Base64 编码的 .torrent 字节
+	Filename    string `json:"filename,omitempty"`     // 安全脱敏后的文件名（不含路径分隔符或凭据）
+	ContentType string `json:"content_type,omitempty"` // 上游响应 Content-Type
+	StatusCode  int    `json:"status_code"`            // 上游响应 HTTP 状态码
 }
 
 // 媒体服刷新模式常量。

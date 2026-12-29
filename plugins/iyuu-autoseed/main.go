@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	pluginVersion = "1.0.42"
+	pluginVersion = "1.0.43"
 	iyuuVersion   = "8.2.0"
 	kvHistoryKey  = "history"
 	kvLastRunKey  = "last_run_stats"
@@ -219,56 +219,12 @@ func hostCallDeadline(ctx context.Context, fallback time.Duration) (context.Cont
 	return context.WithTimeout(ctx, fallback)
 }
 
-// isValidCronExpr 校验 5 段标准 cron（分 时 日 月 周），范围/步长语义与宿主 internal/pluginhost/cron.go
-// 的 parseCronExpr 保持一致，避免保存宿主无法解析的表达式后调度被静默跳过。
+// isValidCronExpr 校验 5 段标准 Vixie cron（分 时 日 月 周）。
+// 宿主 v1.0.17 起统一使用 pluginsdk.ValidateCronExpr（支持 jan..dec / sun..sat 英文缩写、
+// 0/7=周日、严格步长 1..字段跨度、禁止名称与数字混用）；插件直接复用同一校验器，
+// 避免保存宿主无法调度或与宿主语义不一致的表达式。
 func isValidCronExpr(expr string) bool {
-	fields := strings.Fields(strings.TrimSpace(expr))
-	if len(fields) != 5 {
-		return false
-	}
-	limits := [5][2]int{{0, 59}, {0, 23}, {1, 31}, {1, 12}, {0, 7}}
-	for i, raw := range fields {
-		if !validCronField(raw, limits[i][0], limits[i][1]) {
-			return false
-		}
-	}
-	return true
-}
-
-func validCronField(raw string, minVal, maxVal int) bool {
-	for _, part := range strings.Split(raw, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			return false
-		}
-		rangePart := part
-		if idx := strings.IndexByte(part, '/'); idx >= 0 {
-			if idx == 0 || idx == len(part)-1 {
-				return false
-			}
-			rangePart = part[:idx]
-			st, err := strconv.Atoi(part[idx+1:])
-			if err != nil || st <= 0 {
-				return false
-			}
-		}
-		if rangePart == "*" {
-			continue
-		}
-		if idx := strings.IndexByte(rangePart, '-'); idx >= 0 {
-			a, err1 := strconv.Atoi(rangePart[:idx])
-			b, err2 := strconv.Atoi(rangePart[idx+1:])
-			if err1 != nil || err2 != nil || a < minVal || b > maxVal || a > b {
-				return false
-			}
-			continue
-		}
-		v, err := strconv.Atoi(rangePart)
-		if err != nil || v < minVal || v > maxVal {
-			return false
-		}
-	}
-	return true
+	return pluginsdk.ValidateCronExpr(expr) == nil
 }
 
 func (p *Plugin) Manifest() pluginsdk.Manifest {
@@ -1610,6 +1566,9 @@ func anyToInt64(v any) int64 {
 // 不能再按 >1 猜测比例，否则 0.5%/1% 会被误判为 50%/100% 已完成种子。
 // 同时优先使用 raw_state（qBittorrent checkingUP/pausedUP/error/missingFiles 等原始状态），
 // 宿主归一化后的 state 会丢失 checking/error 语义。
+// 宿主快照的 tracker/trackers 不参与本站点匹配：目标站点由 IYUU API 返回的站点域名与宿主站点列表匹配
+// （上游同样不使用 tracker）；#537 快照 trackers（qB 全量见宿主 main #560/PR #564）仅为脱敏
+// scheme://host[:port]，因此这里不解析 tracker 字段。
 func hostTorrentFromMap(m map[string]any) (downloader.Torrent, bool) {
 	if m == nil {
 		return downloader.Torrent{}, false

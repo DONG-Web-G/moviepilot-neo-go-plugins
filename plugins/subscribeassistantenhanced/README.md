@@ -1,8 +1,19 @@
 # 订阅助手（增强版）（SubscribeAssistantEnhanced）
 
-MoviePilot Neo binary 插件，版本 `0.9.29`。
+MoviePilot Neo binary 插件，版本 `0.9.30`。
 
 Go 移植自 `InfinityPacer/MoviePilot-Plugins` V3 0.8.2（原作者 InfinityPacer），在 Neo SDK 上实现订阅全生命周期管理。
+
+### 0.9.30 宿主 v1.0.17 / 最新 main 审计修复
+
+- **动作超时**：`manifest.yaml` 新增 `action_routes`（全部 `admin`）：`/run` 600s、`/meta-check` / `/download-check` / `/best-version-check` / `/verify-check` / `/reset-pending` / `/reset-tasks` 180s、`/common-check` / `/backfill` / `/config` 300s，与 `ui/index.html` 客户端超时对齐。修复此前 5 个运维动作（以及待定/任务重置、配置保存）只能走宿主默认 60s、被直接截断的问题；`/run` 与 `/backfill` 原本命中宿主内置 10m 白名单，现同时显式声明。
+- **洗版 Cron 校验**：`best_version_cron` 改为与宿主一致的严格 5 段 Vixie 校验。空值仍表示不注册洗版任务；非法值回退到当前有效值（或默认 `0 15 * * *`），记录 `invalid_best_version_cron` 配置告警并持久化修正；`BuildCronJobs` 不再输出非法表达式，避免 v1.0.17 在 Init/热更新时因 `validateCronJobs` 拒绝启动或拒绝保存。
+- **订阅媒体识别**：`FetchMediaInfo` 优先按 `media_source/media_id` 调宿主 `ConvertMediaIdentity`（携带显式季号，支持动态 `media_source`）；非 TMDB 主身份不再使用订阅上遗留的 `tmdbid` 跨源猜测。转换能力不可用或未命中时保留名称匹配与豆瓣兜底；`GetTMDBMetadata` 回退消费结构化 `ReleaseDate`/`Seasons`，剧集回退 `FirstAirDate`。404/明确未命中按无结果处理；503、真实 5xx、超时、连接失败返回错误；v1.0.17 的“500 + 明确未找到文本”与豆瓣“200 + Error”仍按未命中处理。
+- **分集查询**：未配置插件 TMDB Key 时，`FetchTMDBEpisodes` 回退宿主 `GetTMDBTVEpisodesWithOptions`（v1.0.17 支持 `episode_group`）；配置 Key 时仍优先直连 TMDB 以保留 `episode_type`（`mid_season`/`finale`）。宿主逐集 DTO 不含 `episode_type`（以及 `TMDBMetadataResponse` 不含 `Status`/`NextEpisodeToAir`/`LastEpisodeToAir`，已提交宿主 Issue [#570](https://github.com/4Nest/moviepilot-neo-go/issues/570)），走宿主回退时这些信号为空，依赖这些信号的用户可在“兼容连接设置”配置插件 TMDB Key 继续使用直连路径。
+- **识别增强**：`RecognizeTitle` 消费 `Recognized/MediaSource/MediaID/Degraded/ErrorCode`。`Degraded=true` 返回可识别的降级错误，识别增强按 `failed` fail-open 处理且**不写入二次识别缓存**（下次评估会重试），不再把瞬时故障缓存成“无结果”或误用本地解析标题；确认无匹配时不返回本地解析标题；其他识别失败与确认无匹配仍按上游语义缓存。未宣告 `media.recognize.identity.v1` 的旧宿主保持原语义。
+- **下载事件与历史**：`download.added` 以 `torrent_title` 作为种子名（`title` 仅作媒体标题/回退），`download_episodes` 缺失时依次按种子名、媒体标题解析集数；缺失 `subscribe_id` 时按 `media_source/media_id`（或 `tmdbid`）匹配唯一订阅，歧义时不猜测并回退轮询。`DownloadHistoryRow` 透传宿主 #537 的 `media_source/media_id`，优先按规范身份匹配订阅（非 TMDB 历史记录不再用 TMDBID 跨源匹配），保留 TMDBID/标题回退。宿主 #564 的种子 trackers 列表与 #565 的 `genre_ids` 三态当前不被本插件消费（本插件只读 tracker 响应关键字，不使用种子 tracker URL 或题材 ID）。
+- **一次性任务收敛**：`onlyonce`/`reset_task`/`backfill_best_version_now` 在 Init 内复位并持久化；宿主随后补发的收敛 Init 不会取消或重复执行一次性任务。一次性全量巡检仅在插件 `Stop` 与 `plugin.data.reset`（宿主随后会终止并重启插件进程）时取消，避免重置窗口内与订阅状态恢复相互干扰（新增回归测试）。
+- **协议核对**：通知 `MType`（`订阅`/`资源下载`/`整理入库`）均为宿主 #535 归一化分类；Bridge v2 的 nonce/MessagePort/unload/theme 握手完整；NetFetch 仅使用 GET，8MiB 超限按真实故障处理。
 
 ### 0.9.29 待定解锁失败补偿
 
@@ -37,7 +48,7 @@ Go 移植自 `InfinityPacer/MoviePilot-Plugins` V3 0.8.2（原作者 InfinityPac
 
 `kv:read`、`kv:write`、`config:read`、`config:write`、`metadata:read`、`net:fetch`、`downloader:read`、`downloader:write`、`mediaserver:read`、`transfer:read`、`transfer:write`、`subscribe:read`、`subscribe:write`、`media:recognize`、`site:read`、`notify:send`、`storage:read`、`storage:delete`、`ui:esm`
 
-最低宿主：Neo `1.0.16+`（`net:fetch` 权限自 v1.0.16 起可用；`metadata:read` 仅用于 TMDB 元数据）。
+最低宿主：Neo `1.0.16+`（`net:fetch` 权限自 v1.0.16 起可用；`metadata:read` 仅用于 TMDB 元数据）。`1.0.16` 缺少身份转换/识别信号能力时自动降级为名称匹配与旧识别语义；完整能力（`ConvertMediaIdentity`、`media.recognize.identity.v1`、`episode_group`、结构化 `ReleaseDate`）需 `1.0.17+`，建议实际部署使用 `1.0.17+`。
 
 ## 动作接口
 
@@ -57,6 +68,8 @@ Go 移植自 `InfinityPacer/MoviePilot-Plugins` V3 0.8.2（原作者 InfinityPac
 | `/toggle` | 切换订阅状态 |
 | `/clear` | 清空记录 |
 | `/config` | 读取 / 保存配置 |
+
+动作超时以 `manifest.yaml` 的 `action_routes` 为准（均为 `admin`）：`/run` 600s、`/meta-check` / `/download-check` / `/best-version-check` / `/verify-check` / `/reset-pending` / `/reset-tasks` 180s、`/common-check` / `/backfill` / `/config` 300s，其余动作沿用宿主默认 60s。
 
 ## 目录
 

@@ -13,7 +13,7 @@ import (
 const (
 	pluginID            = "SubscribeAssistantEnhanced"
 	pluginName          = "订阅助手（增强版）"
-	pluginVersion       = "0.9.29"
+	pluginVersion       = "0.9.30"
 	defaultMPAPIURL     = "http://127.0.0.1:3000"
 	defaultTMDBDomain   = "api.themoviedb.org"
 	pendingTagPrefix    = "[待定]"
@@ -691,7 +691,14 @@ func ParseConfig(base Config, raw map[string]any) (Config, bool) {
 	cfg.DownloadCheckIntervalMinutes = clampInt(parseFlexInt(raw, "download_check_interval_minutes", cfg.DownloadCheckIntervalMinutes), 1, 720)
 	cfg.MetaCheckIntervalHours = clampInt(parseFlexInt(raw, "meta_check_interval_hours", cfg.MetaCheckIntervalHours), 1, 24)
 	if v, ok := raw["best_version_cron"]; ok && v != nil {
-		cfg.BestVersionCron = strings.TrimSpace(fmt.Sprint(v))
+		expr, invalid := normalizeBestVersionCron(fmt.Sprint(v), cfg.BestVersionCron)
+		if invalid {
+			// v1.0.17 起宿主对 Init/热更新返回的动态 cron 执行严格 5 段 Vixie 校验，
+			// 非法表达式会导致整个插件启动/保存被拒绝；这里回退到可用值并保留告警。
+			cfg.RecognitionConfigWarnings = appendUnique(cfg.RecognitionConfigWarnings, "invalid_best_version_cron")
+			changed = true
+		}
+		cfg.BestVersionCron = expr
 	}
 
 	// Cleanup & Download monitor
@@ -972,14 +979,19 @@ func (c Config) BuildCronJobs() []pluginsdk.CronJobSpec {
 			Description: "定时检查下载进度、超时、Tracker 关键字、手动删种与下载待定状态",
 		})
 	}
-	if c.BestVersionType != "no" && strings.TrimSpace(c.BestVersionCron) != "" {
-		jobs = append(jobs, pluginsdk.CronJobSpec{
-			ID:          "SubscribeAssistantEnhanced_best_version",
-			Name:        "洗版订阅检查",
-			Expr:        strings.TrimSpace(c.BestVersionCron),
-			Action:      "/best-version-check",
-			Description: "定时巡检洗版时限与分集转全集转换",
-		})
+	if c.BestVersionType != "no" {
+		expr := strings.TrimSpace(c.BestVersionCron)
+		// 空表达式保持上游“不注册洗版任务”的语义；非空但非法时跳过该任务，
+		// 保证 InitResponse.CronJobs 永远不会触发宿主 validateCronJobs 拒绝启动。
+		if expr != "" && pluginsdk.ValidateCronExpr(expr) == nil {
+			jobs = append(jobs, pluginsdk.CronJobSpec{
+				ID:          "SubscribeAssistantEnhanced_best_version",
+				Name:        "洗版订阅检查",
+				Expr:        expr,
+				Action:      "/best-version-check",
+				Description: "定时巡检洗版时限与分集转全集转换",
+			})
+		}
 	}
 	if c.VerifyEnabled {
 		jobs = append(jobs, pluginsdk.CronJobSpec{
@@ -1015,6 +1027,25 @@ func minutesToCron(mins, fallback int) string {
 		return "0 4 * * *"
 	}
 	return fmt.Sprintf("0 */%d * * *", hours)
+}
+
+// normalizeBestVersionCron 校验用户输入的 5 段 Vixie Cron 表达式。
+// 空串沿用上游语义（不注册洗版定时任务）；非法表达式回退到 base（或默认表达式）并返回
+// invalid=true，由 ParseConfig 记录配置告警，避免宿主 v1.0.17 在 Init/热更新时因严格
+// Cron 校验直接拒绝插件启动或保存。
+func normalizeBestVersionCron(raw, base string) (expr string, invalid bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false
+	}
+	if pluginsdk.ValidateCronExpr(trimmed) == nil {
+		return trimmed, false
+	}
+	fallback := strings.TrimSpace(base)
+	if fallback == "" || pluginsdk.ValidateCronExpr(fallback) != nil {
+		fallback = DefaultConfig().BestVersionCron
+	}
+	return fallback, true
 }
 
 func hoursToCron(hours, fallback int) string {

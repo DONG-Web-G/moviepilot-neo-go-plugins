@@ -6,12 +6,23 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 )
 
 const (
-	maxJinjaASTCacheSize = 4096
-	maxZfillWidth        = 128
+	maxJinjaASTCacheSize   = 4096
+	maxZfillWidth          = 128
+	maxJinjaTemplateBytes  = 64 * 1024
+	maxJinjaBlockDepth     = 32
+	maxJinjaExprDepth      = 64
+	maxJinjaDictEntries    = 256
+	maxJinjaDictDepth      = 8
+	maxJinjaLoopIterations = 10000
+	maxJinjaEvalSteps      = 50000
+	maxJinjaOutputBytes    = 64 * 1024
+	maxJinjaStringBytes    = 64 * 1024
+	maxJinjaRenderDuration = 500 * time.Millisecond
 )
 
 type compiledJinjaAST struct {
@@ -38,17 +49,21 @@ func getOrCompileJinjaAST(templateStr string) compiledJinjaAST {
 	}
 
 	cleaned := UnescapeLegacyTemplateQuotes(templateStr)
-	tokens, err := tokenizeJinjaTemplate(cleaned)
 	var entry compiledJinjaAST
-	if err != nil {
-		entry = compiledJinjaAST{err: err}
+	if len(cleaned) > maxJinjaTemplateBytes {
+		entry = compiledJinjaAST{err: fmt.Errorf("模板长度超过安全上限(%d 字节)", maxJinjaTemplateBytes)}
 	} else {
-		p := &jinjaBlockParser{tokens: tokens}
-		nodes, perr := p.parseBlock(nil)
-		if perr != nil {
-			entry = compiledJinjaAST{err: perr}
+		tokens, err := tokenizeJinjaTemplate(cleaned)
+		if err != nil {
+			entry = compiledJinjaAST{err: err}
 		} else {
-			entry = compiledJinjaAST{nodes: nodes, outCapHint: len(cleaned)}
+			p := &jinjaBlockParser{tokens: tokens}
+			nodes, perr := p.parseBlock(nil)
+			if perr != nil {
+				entry = compiledJinjaAST{err: perr}
+			} else {
+				entry = compiledJinjaAST{nodes: nodes, outCapHint: len(cleaned)}
+			}
 		}
 	}
 
@@ -78,7 +93,7 @@ func getOrCompileJinjaAST(templateStr string) compiledJinjaAST {
 //   - {{ expr }}
 //   - 三元条件表达式: thenExpr if condExpr else elseExpr
 //   - 逻辑/比较/拼接运算: or, and, not, ==, !=, <, <=, >, >=, in, not in, ~, +, -
-//   - 列表字面量 [a, b, c]、安全方法调用 (.zfill, .isdigit, .lower, .upper, .strip, .replace, .startswith, .endswith)
+//   - 列表字面量 [a, b, c]、字典字面量 {'k': 'v'}、安全方法调用 (.get, .zfill, .isdigit, .lower, .upper, .strip, .replace, .startswith, .endswith)
 //   - 管道过滤器（同时兼容 Jinja2 括号与 Pongo2 冒号写法）: replace, select, reject, join, string, int, lower, upper, title, trim, default, length, first, last, zfill
 // - 严格沙盒安全：禁止 include/extends/import/macro/from/ssi 标签、禁止访问 "_" 开头内部属性、零反射执行任意函数。
 // - 已编译 AST 缓存（sync.Map 零锁读取 + 环形有界淘汰），消除重命名批处理重复词法切分与语法解析开销。
@@ -99,12 +114,19 @@ func RenderJinjaTemplate(templateStr string, ctx map[string]any) (string, error)
 		}
 		env[k] = v
 	}
-	var out strings.Builder
-	out.Grow(compiled.outCapHint)
-	if err := evalJinjaNodes(compiled.nodes, env, &out); err != nil {
+	st := &jinjaEvalState{
+		env:      env,
+		deadline: time.Now().Add(maxJinjaRenderDuration),
+	}
+	capHint := compiled.outCapHint
+	if capHint > maxJinjaOutputBytes {
+		capHint = maxJinjaOutputBytes
+	}
+	st.out.Grow(capHint)
+	if err := evalJinjaNodes(compiled.nodes, st); err != nil {
 		return "", err
 	}
-	return out.String(), nil
+	return st.out.String(), nil
 }
 
 // UnescapeLegacyTemplateQuotes 兼容早期 app.env 单引号读取遗留的 `\'` 转义，避免破坏 Jinja2 字符串字面量。
@@ -226,10 +248,12 @@ func tokenizeJinjaTemplate(src string) ([]jtToken, error) {
 	return out, nil
 }
 
-// findTagClose 查找标签结束符（跳过单/双引号内的字符串字面量）。
+// findTagClose 查找标签结束符（跳过单/双引号内的字符串字面量，并在 {{ ... }} 内追踪字典花括号嵌套深度）。
 func findTagClose(src string, start int, closeSeq string) int {
 	inQuote := byte(0)
 	escaped := false
+	braceDepth := 0
+	trackBraces := closeSeq == "}}"
 	for i := start; i+1 < len(src); i++ {
 		c := src[i]
 		if inQuote != 0 {
@@ -249,6 +273,16 @@ func findTagClose(src string, start int, closeSeq string) int {
 		if c == '\'' || c == '"' {
 			inQuote = c
 			continue
+		}
+		if trackBraces {
+			if c == '{' {
+				braceDepth++
+				continue
+			}
+			if c == '}' && braceDepth > 0 {
+				braceDepth--
+				continue
+			}
 		}
 		if src[i] == closeSeq[0] && src[i+1] == closeSeq[1] {
 			return i
@@ -289,6 +323,7 @@ func (jinjaForNode) isJinjaNode()  {}
 type jinjaBlockParser struct {
 	tokens []jtToken
 	pos    int
+	depth  int
 }
 
 var bannedJinjaTags = map[string]bool{
@@ -296,6 +331,11 @@ var bannedJinjaTags = map[string]bool{
 }
 
 func (p *jinjaBlockParser) parseBlock(stopWords map[string]bool) ([]jinjaNode, error) {
+	p.depth++
+	if p.depth > maxJinjaBlockDepth {
+		return nil, fmt.Errorf("模板块嵌套深度超过安全上限(%d)", maxJinjaBlockDepth)
+	}
+	defer func() { p.depth-- }()
 	var nodes []jinjaNode
 	for p.pos < len(p.tokens) {
 		tok := p.tokens[p.pos]
@@ -551,7 +591,7 @@ func tokenizeExpr(src string) ([]exTok, error) {
 				continue
 			}
 		}
-		if strings.IndexByte("()[],.:|~+-<>", c) >= 0 {
+		if strings.IndexByte("()[]{},.:|~+-<>", c) >= 0 {
 			out = append(out, exTok{kind: exPunct, text: string(c)})
 			i++
 			continue
@@ -562,13 +602,96 @@ func tokenizeExpr(src string) ([]exTok, error) {
 	return out, nil
 }
 
+type jinjaEvalState struct {
+	env       map[string]any
+	out       strings.Builder
+	steps     int
+	loopIters int
+	depth     int
+	deadline  time.Time
+}
+
+func (s *jinjaEvalState) step() error {
+	s.steps++
+	if s.steps > maxJinjaEvalSteps {
+		return fmt.Errorf("模板求值步数超过安全上限(%d)", maxJinjaEvalSteps)
+	}
+	if s.steps&0xff == 0 && !s.deadline.IsZero() && time.Now().After(s.deadline) {
+		return fmt.Errorf("模板渲染超时（超过安全上限 %s）", maxJinjaRenderDuration)
+	}
+	return nil
+}
+
+func (s *jinjaEvalState) iter() error {
+	s.loopIters++
+	if s.loopIters > maxJinjaLoopIterations {
+		return fmt.Errorf("模板循环总迭代次数超过安全上限(%d)", maxJinjaLoopIterations)
+	}
+	return s.step()
+}
+
+func (s *jinjaEvalState) enter() error {
+	s.depth++
+	if s.depth > maxJinjaExprDepth+maxJinjaBlockDepth {
+		return fmt.Errorf("模板求值嵌套深度超过安全上限(%d)", maxJinjaExprDepth+maxJinjaBlockDepth)
+	}
+	return nil
+}
+
+func (s *jinjaEvalState) leave() {
+	if s.depth > 0 {
+		s.depth--
+	}
+}
+
+func (s *jinjaEvalState) writeOutput(str string) error {
+	if s.out.Len()+len(str) > maxJinjaOutputBytes {
+		return fmt.Errorf("模板渲染输出超过安全上限(%d 字节)", maxJinjaOutputBytes)
+	}
+	s.out.WriteString(str)
+	return nil
+}
+
+func checkJinjaStringSize(n int) error {
+	if n > maxJinjaStringBytes {
+		return fmt.Errorf("模板字符串结果超过安全上限(%d 字节)", maxJinjaStringBytes)
+	}
+	return nil
+}
+
+func safeJinjaReplace(s, oldStr, newStr string) (string, error) {
+	if oldStr == "" {
+		// strings.ReplaceAll(s, "", newStr) 会在每个 UTF-8 字符边界插入 newStr
+		cnt := strings.Count(s, "")
+		if len(newStr) > 0 && (cnt > maxJinjaStringBytes || len(s)+cnt*len(newStr) > maxJinjaStringBytes) {
+			return "", fmt.Errorf("模板字符串替换结果超过安全上限(%d 字节)", maxJinjaStringBytes)
+		}
+	} else if len(newStr) > len(oldStr) {
+		cnt := strings.Count(s, oldStr)
+		delta := len(newStr) - len(oldStr)
+		if cnt > 0 && (delta > maxJinjaStringBytes || len(s)+cnt*delta > maxJinjaStringBytes) {
+			return "", fmt.Errorf("模板字符串替换结果超过安全上限(%d 字节)", maxJinjaStringBytes)
+		}
+	}
+	res := strings.ReplaceAll(s, oldStr, newStr)
+	if err := checkJinjaStringSize(len(res)); err != nil {
+		return "", err
+	}
+	return res, nil
+}
+
 type jExpr interface {
-	eval(env map[string]any) (any, error)
+	eval(st *jinjaEvalState) (any, error)
 }
 
 type jLiteralExpr struct{ val any }
 type jIdentExpr struct{ name string }
 type jListExpr struct{ items []jExpr }
+type jDictEntry struct {
+	key jExpr
+	val jExpr
+}
+type jDictExpr struct{ entries []jDictEntry }
 type jUnaryNotExpr struct{ inner jExpr }
 type jBinaryExpr struct {
 	op    string
@@ -600,8 +723,24 @@ type jIndexExpr struct {
 }
 
 type exprParser struct {
-	toks []exTok
-	pos  int
+	toks      []exTok
+	pos       int
+	depth     int
+	dictDepth int
+}
+
+func (p *exprParser) enter() error {
+	p.depth++
+	if p.depth > maxJinjaExprDepth {
+		return fmt.Errorf("模板表达式嵌套深度超过安全上限(%d)", maxJinjaExprDepth)
+	}
+	return nil
+}
+
+func (p *exprParser) leave() {
+	if p.depth > 0 {
+		p.depth--
+	}
 }
 
 func parseJinjaExpr(src string) (jExpr, error) {
@@ -655,6 +794,10 @@ func (p *exprParser) matchPunct(sym string) bool {
 
 // parseTernary: or_expr [ 'if' or_expr [ 'else' ternary ] ]
 func (p *exprParser) parseTernary() (jExpr, error) {
+	if err := p.enter(); err != nil {
+		return nil, err
+	}
+	defer p.leave()
 	expr, err := p.parseOr()
 	if err != nil {
 		return nil, err
@@ -708,6 +851,10 @@ func (p *exprParser) parseAnd() (jExpr, error) {
 
 func (p *exprParser) parseNot() (jExpr, error) {
 	if p.matchIdent("not") {
+		if err := p.enter(); err != nil {
+			return nil, err
+		}
+		defer p.leave()
 		inner, err := p.parseNot()
 		if err != nil {
 			return nil, err
@@ -878,6 +1025,10 @@ func (p *exprParser) parsePostfix() (jExpr, error) {
 }
 
 func (p *exprParser) parsePrimary() (jExpr, error) {
+	if err := p.enter(); err != nil {
+		return nil, err
+	}
+	defer p.leave()
 	t := p.next()
 	switch t.kind {
 	case exString:
@@ -941,6 +1092,44 @@ func (p *exprParser) parsePrimary() (jExpr, error) {
 			}
 			return jListExpr{items: items}, nil
 		}
+		if t.text == "{" {
+			p.dictDepth++
+			if p.dictDepth > maxJinjaDictDepth {
+				p.dictDepth--
+				return nil, fmt.Errorf("字典字面量嵌套深度超过安全上限(%d)", maxJinjaDictDepth)
+			}
+			defer func() { p.dictDepth-- }()
+			var entries []jDictEntry
+			if !p.matchPunct("}") {
+				for {
+					if len(entries) >= maxJinjaDictEntries {
+						return nil, fmt.Errorf("字典字面量条目数超过安全上限(%d)", maxJinjaDictEntries)
+					}
+					kExpr, err := p.parseTernary()
+					if err != nil {
+						return nil, err
+					}
+					if !p.matchPunct(":") {
+						return nil, fmt.Errorf("字典字面量键值之间缺少冒号 ':'")
+					}
+					vExpr, err := p.parseTernary()
+					if err != nil {
+						return nil, err
+					}
+					entries = append(entries, jDictEntry{key: kExpr, val: vExpr})
+					if p.matchPunct("}") {
+						break
+					}
+					if !p.matchPunct(",") {
+						return nil, fmt.Errorf("字典字面量缺少逗号或右花括号 '}'")
+					}
+					if p.matchPunct("}") {
+						break // 允许尾逗号
+					}
+				}
+			}
+			return jDictExpr{entries: entries}, nil
+		}
 		if t.text == "-" {
 			inner, err := p.parsePrimary()
 			if err != nil {
@@ -954,75 +1143,106 @@ func (p *exprParser) parsePrimary() (jExpr, error) {
 
 // ==================== 4. 节点与表达式求值 ====================
 
-func evalJinjaNodes(nodes []jinjaNode, env map[string]any, out *strings.Builder) error {
+func evalJinjaNodes(nodes []jinjaNode, st *jinjaEvalState) error {
+	if err := st.enter(); err != nil {
+		return err
+	}
+	defer st.leave()
 	for _, n := range nodes {
+		if err := st.step(); err != nil {
+			return err
+		}
 		switch nd := n.(type) {
 		case jinjaTextNode:
-			out.WriteString(nd.text)
+			if err := st.writeOutput(nd.text); err != nil {
+				return err
+			}
 		case jinjaExprNode:
-			v, err := nd.expr.eval(env)
+			v, err := nd.expr.eval(st)
 			if err != nil {
 				return err
 			}
-			out.WriteString(jinjaToString(v))
+			if err := st.writeOutput(jinjaToString(v)); err != nil {
+				return err
+			}
 		case jinjaSetNode:
-			v, err := nd.expr.eval(env)
+			v, err := nd.expr.eval(st)
 			if err != nil {
 				return err
 			}
-			env[nd.name] = v
+			st.env[nd.name] = v
 		case jinjaIfNode:
 			for _, br := range nd.branches {
 				if br.cond == nil {
-					if err := evalJinjaNodes(br.body, env, out); err != nil {
+					if err := evalJinjaNodes(br.body, st); err != nil {
 						return err
 					}
 					break
 				}
-				cv, err := br.cond.eval(env)
+				cv, err := br.cond.eval(st)
 				if err != nil {
 					return err
 				}
 				if jinjaTruthy(cv) {
-					if err := evalJinjaNodes(br.body, env, out); err != nil {
+					if err := evalJinjaNodes(br.body, st); err != nil {
 						return err
 					}
 					break
 				}
 			}
 		case jinjaForNode:
-			iv, err := nd.iter.eval(env)
+			iv, err := nd.iter.eval(st)
 			if err != nil {
 				return err
 			}
 			items := jinjaToSlice(iv)
-			oldVal, hadOld := env[nd.varName]
+			oldVal, hadOld := st.env[nd.varName]
 			for _, item := range items {
-				env[nd.varName] = item
-				if err := evalJinjaNodes(nd.body, env, out); err != nil {
+				if err := st.iter(); err != nil {
+					if hadOld {
+						st.env[nd.varName] = oldVal
+					} else {
+						delete(st.env, nd.varName)
+					}
+					return err
+				}
+				st.env[nd.varName] = item
+				if err := evalJinjaNodes(nd.body, st); err != nil {
+					if hadOld {
+						st.env[nd.varName] = oldVal
+					} else {
+						delete(st.env, nd.varName)
+					}
 					return err
 				}
 			}
 			if hadOld {
-				env[nd.varName] = oldVal
+				st.env[nd.varName] = oldVal
 			} else {
-				delete(env, nd.varName)
+				delete(st.env, nd.varName)
 			}
 		}
 	}
 	return nil
 }
 
-func (e jLiteralExpr) eval(_ map[string]any) (any, error) { return e.val, nil }
+func (e jLiteralExpr) eval(_ *jinjaEvalState) (any, error) { return e.val, nil }
 
-func (e jIdentExpr) eval(env map[string]any) (any, error) {
-	return env[e.name], nil
+func (e jIdentExpr) eval(st *jinjaEvalState) (any, error) {
+	return st.env[e.name], nil
 }
 
-func (e jListExpr) eval(env map[string]any) (any, error) {
+func (e jListExpr) eval(st *jinjaEvalState) (any, error) {
+	if err := st.enter(); err != nil {
+		return nil, err
+	}
+	defer st.leave()
 	out := make([]any, 0, len(e.items))
 	for _, it := range e.items {
-		v, err := it.eval(env)
+		if err := st.step(); err != nil {
+			return nil, err
+		}
+		v, err := it.eval(st)
 		if err != nil {
 			return nil, err
 		}
@@ -1031,64 +1251,116 @@ func (e jListExpr) eval(env map[string]any) (any, error) {
 	return out, nil
 }
 
-func (e jUnaryNotExpr) eval(env map[string]any) (any, error) {
-	v, err := e.inner.eval(env)
+func (e jDictExpr) eval(st *jinjaEvalState) (any, error) {
+	if err := st.enter(); err != nil {
+		return nil, err
+	}
+	defer st.leave()
+	out := make(map[string]any, len(e.entries))
+	for _, ent := range e.entries {
+		if err := st.step(); err != nil {
+			return nil, err
+		}
+		kv, err := ent.key.eval(st)
+		if err != nil {
+			return nil, err
+		}
+		vv, err := ent.val.eval(st)
+		if err != nil {
+			return nil, err
+		}
+		out[jinjaToString(kv)] = vv
+	}
+	return out, nil
+}
+
+func (e jUnaryNotExpr) eval(st *jinjaEvalState) (any, error) {
+	if err := st.enter(); err != nil {
+		return nil, err
+	}
+	defer st.leave()
+	if err := st.step(); err != nil {
+		return nil, err
+	}
+	v, err := e.inner.eval(st)
 	if err != nil {
 		return nil, err
 	}
 	return !jinjaTruthy(v), nil
 }
 
-func (e jTernaryExpr) eval(env map[string]any) (any, error) {
-	cv, err := e.cond.eval(env)
+func (e jTernaryExpr) eval(st *jinjaEvalState) (any, error) {
+	if err := st.enter(); err != nil {
+		return nil, err
+	}
+	defer st.leave()
+	if err := st.step(); err != nil {
+		return nil, err
+	}
+	cv, err := e.cond.eval(st)
 	if err != nil {
 		return nil, err
 	}
 	if jinjaTruthy(cv) {
-		return e.thenExpr.eval(env)
+		return e.thenExpr.eval(st)
 	}
-	return e.elseExpr.eval(env)
+	return e.elseExpr.eval(st)
 }
 
-func (e jBinaryExpr) eval(env map[string]any) (any, error) {
+func (e jBinaryExpr) eval(st *jinjaEvalState) (any, error) {
+	if err := st.enter(); err != nil {
+		return nil, err
+	}
+	defer st.leave()
+	if err := st.step(); err != nil {
+		return nil, err
+	}
 	switch e.op {
 	case "or":
-		lv, err := e.left.eval(env)
+		lv, err := e.left.eval(st)
 		if err != nil {
 			return nil, err
 		}
 		if jinjaTruthy(lv) {
 			return lv, nil
 		}
-		return e.right.eval(env)
+		return e.right.eval(st)
 	case "and":
-		lv, err := e.left.eval(env)
+		lv, err := e.left.eval(st)
 		if err != nil {
 			return nil, err
 		}
 		if !jinjaTruthy(lv) {
 			return lv, nil
 		}
-		return e.right.eval(env)
+		return e.right.eval(st)
 	}
-	lv, err := e.left.eval(env)
+	lv, err := e.left.eval(st)
 	if err != nil {
 		return nil, err
 	}
-	rv, err := e.right.eval(env)
+	rv, err := e.right.eval(st)
 	if err != nil {
 		return nil, err
 	}
 	switch e.op {
 	case "~":
-		return jinjaToString(lv) + jinjaToString(rv), nil
+		ls, rs := jinjaToString(lv), jinjaToString(rv)
+		if err := checkJinjaStringSize(len(ls) + len(rs)); err != nil {
+			return nil, err
+		}
+		return ls + rs, nil
 	case "+":
 		lf, lok := jinjaToFloat(lv)
 		rf, rok := jinjaToFloat(rv)
 		if lok && rok {
 			return formatNumberIfInt(lf + rf), nil
 		}
-		return jinjaToString(lv) + jinjaToString(rv), nil
+		ls, rs := jinjaToString(lv), jinjaToString(rv)
+		if err := checkJinjaStringSize(len(ls) + len(rs)); err != nil {
+			return nil, err
+		}
+		return ls + rs, nil
 	case "-":
 		lf, lok := jinjaToFloat(lv)
 		rf, rok := jinjaToFloat(rv)
@@ -1122,14 +1394,21 @@ func (e jBinaryExpr) eval(env map[string]any) (any, error) {
 	return nil, fmt.Errorf("未知运算符: %s", e.op)
 }
 
-func (e jFilterExpr) eval(env map[string]any) (any, error) {
-	val, err := e.target.eval(env)
+func (e jFilterExpr) eval(st *jinjaEvalState) (any, error) {
+	if err := st.enter(); err != nil {
+		return nil, err
+	}
+	defer st.leave()
+	if err := st.step(); err != nil {
+		return nil, err
+	}
+	val, err := e.target.eval(st)
 	if err != nil {
 		return nil, err
 	}
 	args := make([]any, 0, len(e.args))
 	for _, a := range e.args {
-		av, err := a.eval(env)
+		av, err := a.eval(st)
 		if err != nil {
 			return nil, err
 		}
@@ -1152,6 +1431,12 @@ func (e jFilterExpr) eval(env map[string]any) (any, error) {
 		}
 		return 0, nil
 	case "length", "count":
+		if m, ok := val.(map[string]any); ok {
+			return len(m), nil
+		}
+		if ms, ok := val.(map[string]string); ok {
+			return len(ms), nil
+		}
 		if sl, ok := tryAsSlice(val); ok {
 			return len(sl), nil
 		}
@@ -1169,7 +1454,7 @@ func (e jFilterExpr) eval(env map[string]any) (any, error) {
 	case "replace":
 		s := jinjaToString(val)
 		if len(args) >= 2 {
-			return strings.ReplaceAll(s, jinjaToString(args[0]), jinjaToString(args[1])), nil
+			return safeJinjaReplace(s, jinjaToString(args[0]), jinjaToString(args[1]))
 		}
 		if len(args) == 1 {
 			spec := jinjaToString(args[0])
@@ -1180,7 +1465,7 @@ func (e jFilterExpr) eval(env map[string]any) (any, error) {
 				parts = strings.SplitN(spec, ",", 2)
 			}
 			if len(parts) == 2 {
-				return strings.ReplaceAll(s, parts[0], parts[1]), nil
+				return safeJinjaReplace(s, parts[0], parts[1])
 			}
 		}
 		return s, nil
@@ -1188,6 +1473,9 @@ func (e jFilterExpr) eval(env map[string]any) (any, error) {
 		items := jinjaToSlice(val)
 		out := make([]any, 0, len(items))
 		for _, it := range items {
+			if err := st.step(); err != nil {
+				return nil, err
+			}
 			if jinjaTruthy(it) {
 				out = append(out, it)
 			}
@@ -1197,6 +1485,9 @@ func (e jFilterExpr) eval(env map[string]any) (any, error) {
 		items := jinjaToSlice(val)
 		out := make([]any, 0, len(items))
 		for _, it := range items {
+			if err := st.step(); err != nil {
+				return nil, err
+			}
 			if !jinjaTruthy(it) {
 				out = append(out, it)
 			}
@@ -1209,8 +1500,20 @@ func (e jFilterExpr) eval(env map[string]any) (any, error) {
 		}
 		items := jinjaToSlice(val)
 		strs := make([]string, 0, len(items))
-		for _, it := range items {
-			strs = append(strs, jinjaToString(it))
+		totalLen := 0
+		for i, it := range items {
+			if err := st.step(); err != nil {
+				return nil, err
+			}
+			s := jinjaToString(it)
+			if i > 0 {
+				totalLen += len(sep)
+			}
+			totalLen += len(s)
+			if err := checkJinjaStringSize(totalLen); err != nil {
+				return nil, err
+			}
+			strs = append(strs, s)
 		}
 		return strings.Join(strs, sep), nil
 	case "first":
@@ -1230,18 +1533,57 @@ func (e jFilterExpr) eval(env map[string]any) (any, error) {
 	}
 }
 
-func (e jMethodExpr) eval(env map[string]any) (any, error) {
-	val, err := e.target.eval(env)
+func (e jMethodExpr) eval(st *jinjaEvalState) (any, error) {
+	if err := st.enter(); err != nil {
+		return nil, err
+	}
+	defer st.leave()
+	if err := st.step(); err != nil {
+		return nil, err
+	}
+	val, err := e.target.eval(st)
 	if err != nil {
 		return nil, err
 	}
 	args := make([]any, 0, len(e.args))
 	for _, a := range e.args {
-		av, err := a.eval(env)
+		av, err := a.eval(st)
 		if err != nil {
 			return nil, err
 		}
 		args = append(args, av)
+	}
+	if e.name == "get" {
+		if len(args) < 1 || len(args) > 2 {
+			return nil, fmt.Errorf("方法 .get() 需要 1 或 2 个参数，实际传入 %d 个", len(args))
+		}
+		var defaultVal any
+		if len(args) == 2 {
+			defaultVal = args[1]
+		}
+		if val == nil {
+			return defaultVal, nil
+		}
+		m, ok := val.(map[string]any)
+		if !ok {
+			if ms, okStr := val.(map[string]string); okStr {
+				if args[0] == nil {
+					return defaultVal, nil
+				}
+				if v, exists := ms[jinjaToString(args[0])]; exists {
+					return v, nil
+				}
+				return defaultVal, nil
+			}
+			return nil, fmt.Errorf("安全沙盒仅允许对字典调用 .get()")
+		}
+		if args[0] == nil {
+			return defaultVal, nil
+		}
+		if v, exists := m[jinjaToString(args[0])]; exists {
+			return v, nil
+		}
+		return defaultVal, nil
 	}
 	s := jinjaToString(val)
 	switch e.name {
@@ -1270,7 +1612,7 @@ func (e jMethodExpr) eval(env map[string]any) (any, error) {
 		return strings.TrimRightFunc(s, unicode.IsSpace), nil
 	case "replace":
 		if len(args) >= 2 {
-			return strings.ReplaceAll(s, jinjaToString(args[0]), jinjaToString(args[1])), nil
+			return safeJinjaReplace(s, jinjaToString(args[0]), jinjaToString(args[1]))
 		}
 		return s, nil
 	case "startswith":
@@ -1303,28 +1645,60 @@ func (e jMethodExpr) eval(env map[string]any) (any, error) {
 	}
 }
 
-func (e jAttrExpr) eval(env map[string]any) (any, error) {
-	val, err := e.target.eval(env)
+func (e jAttrExpr) eval(st *jinjaEvalState) (any, error) {
+	if err := st.enter(); err != nil {
+		return nil, err
+	}
+	defer st.leave()
+	if err := st.step(); err != nil {
+		return nil, err
+	}
+	val, err := e.target.eval(st)
 	if err != nil {
 		return nil, err
 	}
 	if m, ok := val.(map[string]any); ok {
 		return m[e.attr], nil
 	}
+	if ms, ok := val.(map[string]string); ok {
+		if v, exists := ms[e.attr]; exists {
+			return v, nil
+		}
+		return nil, nil
+	}
 	return nil, nil
 }
 
-func (e jIndexExpr) eval(env map[string]any) (any, error) {
-	val, err := e.target.eval(env)
+func (e jIndexExpr) eval(st *jinjaEvalState) (any, error) {
+	if err := st.enter(); err != nil {
+		return nil, err
+	}
+	defer st.leave()
+	if err := st.step(); err != nil {
+		return nil, err
+	}
+	val, err := e.target.eval(st)
 	if err != nil {
 		return nil, err
 	}
-	iv, err := e.index.eval(env)
+	iv, err := e.index.eval(st)
 	if err != nil {
 		return nil, err
 	}
 	if m, ok := val.(map[string]any); ok {
+		if iv == nil {
+			return nil, nil
+		}
 		return m[jinjaToString(iv)], nil
+	}
+	if ms, ok := val.(map[string]string); ok {
+		if iv == nil {
+			return nil, nil
+		}
+		if v, exists := ms[jinjaToString(iv)]; exists {
+			return v, nil
+		}
+		return nil, nil
 	}
 	if sl, ok := tryAsSlice(val); ok {
 		if f, fok := jinjaToFloat(iv); fok {
@@ -1426,6 +1800,8 @@ func jinjaTruthy(v any) bool {
 		return len(x) > 0
 	case map[string]any:
 		return len(x) > 0
+	case map[string]string:
+		return len(x) > 0
 	default:
 		return jinjaToString(v) != ""
 	}
@@ -1512,6 +1888,20 @@ func jinjaCompare(a, b any) int {
 }
 
 func jinjaContains(container, elem any) bool {
+	if m, ok := container.(map[string]any); ok {
+		if elem == nil {
+			return false
+		}
+		_, exists := m[jinjaToString(elem)]
+		return exists
+	}
+	if ms, ok := container.(map[string]string); ok {
+		if elem == nil {
+			return false
+		}
+		_, exists := ms[jinjaToString(elem)]
+		return exists
+	}
 	if sl, ok := tryAsSlice(container); ok {
 		for _, it := range sl {
 			if jinjaEqual(it, elem) {

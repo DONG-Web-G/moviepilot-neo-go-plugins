@@ -22,7 +22,7 @@ import (
 const (
 	manifestID  = "MeowMsg"
 	pluginTitle = "MeoW消息通知"
-	pluginVer   = "1.0.31"
+	pluginVer   = "1.0.32"
 )
 
 // hostAPI 是本插件实际使用的 HostClient 能力子集；*pluginsdk.HostClient 天然实现该接口。
@@ -128,6 +128,11 @@ func builtinManifest() pluginsdk.Manifest {
 		Permissions: []string{
 			pluginsdk.PermConfigRead, pluginsdk.PermConfigWrite, pluginsdk.PermKVRead, pluginsdk.PermKVWrite,
 			pluginsdk.PermNotifyRead, pluginsdk.PermMetadataRead, pluginsdk.PermNetFetch, pluginsdk.PermUIESM,
+		},
+		// /send 与 /config（test_on_save）最坏 3 档 × 30s ≈ 90s，需显式声明超过宿主默认 60s 的预算。
+		ActionRoutes: []pluginsdk.ActionRouteSpec{
+			{Prefix: "/send", MinRole: "admin", TimeoutSeconds: 180},
+			{Prefix: "/config", MinRole: "admin", TimeoutSeconds: 180},
 		},
 		UI: pluginsdk.UISpec{Mode: pluginsdk.RenderModeHybrid, IframeEntry: "ui/index.html", MountProtocol: "iframe"},
 		Events: []string{
@@ -712,7 +717,9 @@ func (p *Plugin) handleSend(ctx context.Context, body []byte) *pluginsdk.ActionR
 	if title == "" {
 		title = "MoviePilot"
 	}
-	cat := cleanCategory(req.Category)
+	// 规范分类归一化与 10 字上限统一在 buildCard 中处理（先归一化再截断），
+	// 避免先截断导致 "cloudguangya" 等长别名无法映射到规范分类。
+	cat := strings.TrimSpace(req.Category)
 	if cat == "" {
 		cat = DefaultCategory
 	}
@@ -1064,26 +1071,50 @@ func (p *Plugin) OnEvent(_ context.Context, ev pluginsdk.PluginEvent) error {
 	return nil
 }
 
-// categoryAllowed 判断分类是否在「接收的通知类型」白名单内（留空表示全部接收）。
+// categoryAllowed 判断通知分类是否在「接收的通知类型」白名单内（留空表示全部接收）。
+// 语义对齐宿主 v1.0.17 channelAllowsCategory（internal/notify/queue.go）：
+//   - 命中显式分类即放行；
+//   - 「115风控」「插件」「智能体」「手动处理」未单独勾选时回退「系统」开关；
+//   - 第三方自定义分类未单独配置时回退「插件」或「系统」开关（Fail-Closed，不会默认放行）。
 func categoryAllowed(cfg Config, cat string) bool {
 	if len(cfg.MsgTypes) == 0 {
 		return true
 	}
+	norm := normalizeCategory(cat)
+	if norm == "" {
+		norm = "系统"
+	}
+	allowed := make(map[string]bool, len(cfg.MsgTypes))
 	for _, m := range cfg.MsgTypes {
-		if m == cat {
+		if n := normalizeCategory(m); n != "" {
+			allowed[n] = true
+		}
+	}
+	if allowed[norm] {
+		return true
+	}
+	switch norm {
+	case "115风控", "插件", "智能体", "手动处理":
+		if allowed["系统"] {
 			return true
 		}
+	}
+	// 未知/自定义分类（常见于第三方插件自定义 MType）依次兼容「插件」与「系统」开关。
+	if !isKnownCategory(norm) && (allowed["插件"] || allowed["系统"]) {
+		return true
 	}
 	return false
 }
 
 // noticeCategory 返回通知的规范分类；未标明类型按「系统」筛选（对应 Neo 的「其它」兼容分类）。
+// 未识别的 MType（含宿主内部使用的「交互」）保持原值作为自定义分类，由 categoryAllowed
+// 按「插件/系统」回退策略处理，与宿主 #535 的 Fail-Closed 语义一致。
 func noticeCategory(mtype string) string {
 	cat := normalizeCategory(mtype)
 	if cat == "" {
 		return "系统"
 	}
-	return normalizeMType(cat)
+	return cat
 }
 
 func (p *Plugin) shouldHandleEvent(cfg Config, ev pluginsdk.PluginEvent) bool {
@@ -1254,6 +1285,16 @@ func normalizeMediaType(raw string) string {
 		return "movie"
 	case "tv", "电视剧", "剧集", "series":
 		return "tv"
+	}
+	return ""
+}
+
+func mediaTypeLabel(mediaType string) string {
+	switch mediaType {
+	case "movie":
+		return "电影"
+	case "tv":
+		return "电视剧"
 	}
 	return ""
 }
@@ -1483,29 +1524,41 @@ func (p *Plugin) handleSubscribeLifecycleEvent(ctx context.Context, cfg Config, 
 }
 
 func (p *Plugin) handleDownloadEvent(ctx context.Context, cfg Config, payload map[string]any) error {
-	// 宿主 download.added 的字段与插件 DTO 存在别名（title_year / torrent_title / site_name 等），
-	// 这里做兼容读取；标题字段按 title → name → title_year 取第一个非空值，种子标题单独展示。
-	title := firstString(payload, "title", "name", "title_year")
+	// 宿主 v1.0.17 #537 / main #561 的 download.added 载荷字段（title/title_year/torrent_title/
+	// site_name/media_type/tmdbid/season_episode/download_episodes/genre_ids 等）在这里兼容读取：
+	// 标题优先使用带年份的 title_year（宿主为 title + year），种子标题单独展示；
+	// 旧宿主/旧载荷缺少新字段时保持原行为。genre_ids 不消费（见下方说明）。
+	title := firstString(payload, "title_year", "title", "name")
 	torrentTitle := firstString(payload, "torrent_title", "original_name")
 	if title == "" {
 		title = torrentTitle
 		torrentTitle = ""
 	}
+	mediaType := normalizeMediaType(firstString(payload, "media_type", "type"))
 	d := pluginsdk.DownloadAddedEventData{
-		DownloadHash: firstString(payload, "download_hash", "hash"),
-		Downloader:   firstString(payload, "downloader"),
-		Title:        title,
-		SavePath:     firstString(payload, "save_path", "path"),
-		Size:         toInt64(payload["size"]),
-		SubscribeID:  toInt64(payload["subscribe_id"]),
+		DownloadHash:     firstString(payload, "download_hash", "hash", "info_hash"),
+		Downloader:       firstString(payload, "downloader"),
+		SiteName:         firstString(payload, "site_name", "site"),
+		Title:            title,
+		TitleYear:        firstString(payload, "title_year"),
+		MediaType:        firstString(payload, "media_type", "type"),
+		TorrentTitle:     torrentTitle,
+		SeasonEpisode:    firstString(payload, "season_episode"),
+		DownloadEpisodes: firstString(payload, "download_episodes"),
+		TMDBID:           int(toInt64(firstAny(payload, "tmdbid", "tmdb_id"))),
+		SavePath:         firstString(payload, "save_path", "path"),
+		Size:             toInt64(firstAny(payload, "size", "size_bytes")),
+		SubscribeID:      toInt64(firstAny(payload, "subscribe_id", "sub_id")),
 	}
 	if d.DownloadHash == "" && d.Title == "" {
 		return nil
 	}
 	pairs := [][2]string{}
 	addField(&pairs, "任务", d.Title)
-	addField(&pairs, "种子", torrentTitle)
-	addField(&pairs, "站点", firstString(payload, "site", "site_name"))
+	addField(&pairs, "季集", firstString(payload, "season_episode", "download_episodes"))
+	addField(&pairs, "媒体类型", mediaTypeLabel(mediaType))
+	addField(&pairs, "种子", d.TorrentTitle)
+	addField(&pairs, "站点", d.SiteName)
 	addField(&pairs, "下载器", d.Downloader)
 	addField(&pairs, "大小", formatBytes(d.Size))
 	addField(&pairs, "保存路径", d.SavePath)
@@ -1515,7 +1568,13 @@ func (p *Plugin) handleDownloadEvent(ctx context.Context, cfg Config, payload ma
 	if len(pairs) == 0 {
 		return nil
 	}
-	return p.sendEventWith(ctx, cfg, eventNotice{Title: "已添加下载任务", Category: "资源下载", Pairs: pairs})
+	// 宿主 main #561 的 genre_ids 为三态题材 ID（缺失=未知、显式 []=已判定无题材、非空=题材 ID）。
+	// 本插件不按题材分类，也不直接展示数字题材 ID；卡片「类型」由 TMDB 元数据（tmdbid/media_type）
+	// 补全，因此不消费 genre_ids，三态变化不影响过滤与卡片内容。
+	return p.sendEventWith(ctx, cfg, eventNotice{
+		Title: "已添加下载任务", Category: "资源下载", Pairs: pairs,
+		TMDBID: d.TMDBID, MediaType: mediaType, Link: tmdbLink(mediaType, d.TMDBID),
+	})
 }
 
 func (p *Plugin) handleScrapedEvent(ctx context.Context, cfg Config, payload map[string]any) error {
@@ -1771,20 +1830,6 @@ func toIntSlice(v any) []int {
 		return out
 	}
 	return nil
-}
-
-// normalizeMType 归一化宿主/插件传来的通知类型，兼容空值与 "其它"/"交互" 等别名。
-func normalizeMType(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return "系统"
-	}
-	switch strings.ToLower(s) {
-	case "其它", "其他", "other", "交互", "interaction":
-		return "系统"
-	default:
-		return s
-	}
 }
 
 func toBoolDefault(v any, def bool) bool {

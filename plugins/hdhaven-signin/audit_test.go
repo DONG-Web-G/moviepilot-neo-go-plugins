@@ -46,6 +46,14 @@ func TestBuiltinManifestMatchesYAML(t *testing.T) {
 			t.Errorf("定时任务项不一致: builtin=%+v yaml=%+v", b.CronJobs[i], m.CronJobs[i])
 		}
 	}
+	if len(b.ActionRoutes) != len(m.ActionRoutes) {
+		t.Fatalf("动作路由数量不一致: builtin=%+v yaml=%+v", b.ActionRoutes, m.ActionRoutes)
+	}
+	for i := range b.ActionRoutes {
+		if b.ActionRoutes[i] != m.ActionRoutes[i] {
+			t.Errorf("动作路由项不一致: builtin=%+v yaml=%+v", b.ActionRoutes[i], m.ActionRoutes[i])
+		}
+	}
 	bset := map[string]bool{}
 	for _, p := range b.Permissions {
 		bset[p] = true

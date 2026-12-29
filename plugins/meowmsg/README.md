@@ -1,8 +1,10 @@
 # MeoW消息通知（MeowMsg）— Neo binary 插件
 
-版本 `1.0.31`。参考 **XIGUA 的 MeoW 消息通知 2.13.0**（MoviePilot V3 插件）的功能清单，在 **MoviePilot Neo Plugin API v1（Go binary 插件）** 上重新设计的 MeoW 推送插件。最低宿主：Neo `1.0.16+`（`net:fetch` 权限）。
+版本 `1.0.32`。参考 **XIGUA 的 MeoW 消息通知 2.13.0**（MoviePilot V3 插件）的功能清单，在 **MoviePilot Neo Plugin API v1（Go binary 插件）** 上重新设计的 MeoW 推送插件。最低宿主：Neo `1.0.16+`（`net:fetch` 权限）。
 
 > 这不是 1:1 移植：原插件是 V3 的 Python 插件 + Vue 联邦前端，本插件是 Neo 的 Go binary 插件 + 声明式 JSON UI Schema，并受 Neo 宿主能力（`HostClient`）边界约束。相同点与降级项见下文「与 MeoW 2.13.0 的差异与降级项」。功能设计参考自 MeoW消息通知（作者 XIGUA，`wangtao6616-gif/MoviePilot-Plugins-XIGUA`），未复用其代码或资源文件。
+>
+> 通知分类与消息类型过滤以 **Neo 宿主 v1.0.17** 的 `NormalizeNotificationCategory` / `MessageType` 语义为准；XIGUA MeoW 2.13.0 源码未随本仓库分发，本轮未能逐项复核其分类选项，故不做“与 2.13.0 分类完全一致”的承诺。
 >
 > 范围说明：上游 2.13.0 没有的每日统计报告/定时任务、宿主渠道回退、工作流/MCP/跨插件导出入口、通知去重、默认分类配置、TMDB 图片镜像均已移除，仅保留上游核心能力与 Neo 适配必需项。
 
@@ -12,14 +14,15 @@
 | --- | --- |
 | MeoW 推送 | `HostClient.NetFetch` POST `{server}/{昵称}?msgType=html&htmlHeight=N`（JSON：`title`、`msg`、`imgUrl`、`category`、`url`）。需要宿主 `net.fetch.v1` 特性与 `net:fetch` 授权（Neo v1.0.16+） |
 | 宿主通知转发 | 订阅 `notice.message`（`notify:read`），按 `mtype` 分类过滤、可跳过定向通知、按开关转发 |
-| 业务事件直连卡片 | 订阅 `transfer.complete`、`subscribe.matched`、`subscribe.added`、`subscribe.complete`、`download.added`、`media.scraped`，生成字段表格卡片；带 TMDB ID 时用 `GetTMDBMetadata`（`metadata:read`）补全 HTTPS 海报、评分、类型、简介（10 分钟内存缓存）。整理入库事件仅电视剧展示季集（电影不显示宿主零值 `S00`），多集包按宿主 `episodes` 展示 `S01E01-E02` / 稀疏列表 |
+| 业务事件直连卡片 | 订阅 `transfer.complete`、`subscribe.matched`、`subscribe.added`、`subscribe.complete`、`download.added`、`media.scraped`，生成字段表格卡片；带 TMDB ID 时用 `GetTMDBMetadata`（`metadata:read`）补全 HTTPS 海报、评分、类型、简介（10 分钟内存缓存）。整理入库事件仅电视剧展示季集（电影不显示宿主零值 `S00`），多集包按宿主 `episodes` 展示 `S01E01-E02` / 稀疏列表；`download.added` 使用宿主 v1.0.17+ 的 `title_year`/`media_type`/`season_episode`/`site_name`/`torrent_title`/`tmdbid`（TMDB 补全与链接） |
 | 富文本 / HTTPS 图片 | 白名单 HTML 清洗器 + 基础 Markdown 转换器；`<img>`/主图仅接受 HTTPS，拒绝 `javascript:`、`data:`、`http://`、事件属性、`style`/`class`、`script` 等 |
 | 分档降级 | `full`（完整 HTML 卡片）→ `mini_html`（极简保图，仅在有主图时生成）→ `summary`（纯文本摘要）→ `compact`（560 单元短摘要）。预计超限的档位跳过；仅在 MeoW 明确返回 413（HTTP 状态码或业务码）时切到下一档 |
 | 历史与统计 | KV 持久化：最近 30 条推送记录、累计成功/失败、今日计数（可超过 30，历史被截断时显示 `N+` 下限）、最近推送时间 |
 | 两步清空 | `/history/clear` 登记（60 秒 TTL + 记录总数快照）→ `/history/clear/confirm` 校验期间无新推送后永久清空并重置统计；`/history/clear/cancel` 取消 |
-| 消息类型过滤 | `msgtypes` 多选（资源下载、整理入库、订阅、站点、115风控、媒体服务器、手动处理、插件、系统），留空接收全部；未标明 `mtype` 按「系统」；同时作用于宿主通知与业务事件 |
+| 消息类型过滤 | `msgtypes` 多选（资源下载、整理入库、订阅、站点、115风控、媒体服务器、手动处理、插件、智能体、系统），留空接收全部；未标明 `mtype` 按「系统」；同时作用于宿主通知与业务事件。别名与回退语义对齐宿主 v1.0.17 #535：`agent/aiagent/ai_agent→智能体`、`guangya/cloudguangya→115风控`；仅选「系统」时兼容放行插件/智能体/手动处理/115风控，仅选「插件」时兼容放行自定义分类 |
 | 测试发送 | 顶部「发送测试」动作 `/test`，以及配置项 `test_on_save`（保存后自动推送测试卡片并复位开关）；测试卡片含字段表格 + 折叠详情 + 纯文本回退，计入历史统计 |
 | 手动发送 | 插件动作 `POST /send`（含 UI「手动发送」表单）；`title` 默认 `MoviePilot`，`category` 默认 `插件` |
+| 动作超时 | 宿主默认动作超时 60s；`manifest.yaml` 的 `action_routes` 为 `/send`、`/config`（保存后测试）声明 `timeout_seconds: 180`（`min_role: admin`），iframe 保存配置的桥接等待同为 180s；`/test` 沿用宿主内置 10m 长动作兜底 |
 | 配置界面 | `ui.mode: hybrid`（`mount_protocol: iframe`），`ui/index.html` 提供与 MeoW 截图一致的双列卡片配置页（20 个配置字段 + 底部保存/取消），通过 `http_proxy` 调用 `/state`、`/config` |
 | 推送网络 | 经宿主 `net/fetch` 代发，固定直连（`use_proxy` 已移除；SSRF 校验，仅支持公网地址） |
 
@@ -57,7 +60,7 @@
 | `nickname` | text | 空 | MeoW 昵称；不能含斜杠、`.`/`..`、不可见字符 |
 | `icon_url` | text | 空（Neo 图标） | 通知图标，http/https |
 | `notice_enabled` | boolean | `true` | 转发宿主 `notice.message` |
-| `msgtypes` | multiselect | `[]` | 接收的通知类型，留空全部 |
+| `msgtypes` | multiselect | `[]` | 接收的通知类型，留空全部；可选 10 个宿主规范分类（含「智能体」） |
 | `include_directed` | boolean | `false` | 同时转发带 `userid`/`username` 的定向通知 |
 | `event_transfer` | boolean | `true` | `transfer.complete` → 整理入库卡片 |
 | `event_subscribe` | boolean | `true` | `subscribe.matched` → 订阅卡片 |
@@ -73,7 +76,7 @@
 | `request_timeout` | number | `10` | 3–30 秒（宿主 net/fetch 上限 30 秒） |
 | `test_on_save` | boolean | `false` | 保存后发送图文测试并自动复位 |
 | `image_priority` | select | `poster` | 保留配置项：`poster` / `image` 均被保存与校验，但当前卡片仅使用单张主图，不影响取图与排版 |
-| `agent_enabled` | boolean | `true` | 启用手机可回复（MeoW Agent 兼容项；Neo 当前无 AI 会话接口，仅保存配置） |
+| `agent_enabled` | boolean | `false` | 启用手机可回复（MeoW Agent 兼容项；Neo 当前无 AI 会话接口，仅保存配置） |
 | `auto_notify` | boolean | `true` | CC 通知也走可回复通道（兼容项） |
 | `reply_category` | text | `CC通知` | 可回复消息分类 |
 | `session_id` | text | `meow-agent` | 默认 AI 会话 ID |
@@ -87,14 +90,14 @@
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
 | GET | `/config` | 返回规范化后的完整配置（UI 表单 `data_action`） |
-| POST | `/config` | 校验并保存配置；`test_on_save=true` 时发送测试卡片并复位开关 |
+| POST | `/config` | 校验并保存配置；`test_on_save=true` 时发送测试卡片并复位开关（最坏 3 档推送；宿主 v1.0.17+ 动作超时 180s，旧宿主回退默认 60s） |
 | GET | `/overview` | 就绪状态、今日/累计/成功/失败/受理率/最近推送/图文占比/告警列表 |
 | GET | `/history` | 统计、最近 30 条记录（含 `status` 展示字段）、待确认清空请求 |
 | POST | `/history/clear` | 登记清空请求（60 秒内有效；TTL 内新推送会使确认被拒绝） |
 | POST | `/history/clear/confirm` | 校验后永久删除记录并重置统计 |
 | POST | `/history/clear/cancel` | 取消待确认请求 |
-| POST | `/test` | 发送测试卡片（启用 + 已配置 + 能力满足时才可发送） |
-| POST | `/send` | 手动发送：`title`、`text`、`rich_message`、`rich_message_format`（`markdown`/`html`）、`image`/`poster`、`link`、`category`、`render_mode`、`layout_mode`（另兼容 UI 表单的 `send_*` 键） |
+| POST | `/test` | 发送测试卡片（启用 + 已配置 + 能力满足时才可发送；沿用宿主内置 10m 长动作兜底） |
+| POST | `/send` | 手动发送：`title`、`text`、`rich_message`、`rich_message_format`（`markdown`/`html`）、`image`/`poster`、`link`、`category`、`render_mode`、`layout_mode`（另兼容 UI 表单的 `send_*` 键；最坏 3 档推送，宿主 v1.0.17+ 动作超时 180s） |
 
 手动发送/测试的响应 `data` 为推送结果对象：`{ok, uncertain, tier, mode, height, code, source, detail}`。
 
@@ -157,12 +160,29 @@ tar -czf meowmsg-linux-amd64.tar.gz manifest.yaml meowmsg ui/index.html
 - `history_test.go`：统计、跨天、30 条上限与 `N+` 下限、两步清空（取消/过期/新推送拒绝/仅统计）、持久化失败容错；
 - `meow_test.go`：推送成功、请求形状、413 逐档降级（HTTP 与业务码）、413 耗尽、各类 4xx/5xx/429/408/异常响应/网络与策略错误、未配置不记录、能力门禁；
 - `plugin_test.go`：配置规范化（27 项全覆盖、类型容错、非法值拒绝）、manifest 校验（不再声明导出/工作流/MCP/定时任务/notify:send）、Init/Stop/RuntimeStatus、UI Schema 完整性与动作可达性（已移除的 `/stats*` 与 `/send_notice` 系列动作不可达）、配置保存与 `test_on_save`、`/send`/UI 表单/测试、历史与统计动作、通知过滤（定向/类型）、四类业务事件与 TMDB 补全/缓存、文案辅助；
+- `host_v1017_test.go`：宿主 v1.0.17 #535 分类集合/别名/回退矩阵与 msgtypes 表单选项、`/send` 分类归一化、`action_routes`（`/send`、`/config` 180s）与 iframe 保存超时、`download.added` 新字段/TMDB 补全/`genre_ids` 三态不影响卡片；
 - `integration_test.go`：真实 `*pluginsdk.HostClient` 经 Unix Socket 对模拟宿主桥完成 Init → `/test` → KV → 异步事件 → `/config` → 重启恢复 → 两步清空全链路；
 - `conformance_test.go`：官方一致性套件（Linux/macOS 运行；Windows 跳过，已用临时清单人工验证通过）。
 
 ## 发布状态
 
-- 当前版本 `1.0.31` 已打包为 `meowmsg-linux-amd64.tar.gz` 并登记在 `registry.json`（id `MeowMsg`，含 size / sha256）。
+- 当前版本 `1.0.32` 已打包为 `meowmsg-linux-amd64.tar.gz` 并登记在 `registry.json`（id `MeowMsg`，含 size / sha256）。
+
+### 1.0.32 宿主 v1.0.17 / 最新 main 审计修订
+
+- **通知分类补齐**：`MessageCategories` 增加「智能体」（现为 10 类，与宿主 v1.0.17 `NormalizeNotificationCategory` / `isKnownNotificationCategory` 一致）；`normalizeCategory` 补齐 `agent` / `aiagent` / `ai_agent` → 智能体、`guangya` / `cloudguangya` → 115风控。`msgtypes` 选项、`/send` 手动分类与 UI 选项均随 `MessageCategories` 自动更新。
+- **过滤语义对齐 #535**：`categoryAllowed` 对齐宿主 `channelAllowsCategory`——显式命中放行；「115风控/插件/智能体/手动处理」未单独勾选时回退「系统」开关；自定义/未知分类仅在勾选「插件」或「系统」时放行（Fail-Closed）。未标明 `mtype` 仍按「系统」。
+- **自定义分类与「交互」**：宿主内部使用的 `MType="交互"` 与第三方自定义分类不再被强制归为「系统」，而是按自定义分类回退策略处理（勾选「系统」或「插件」时放行，与宿主一致）。
+- **手动发送分类**：`/send` 的 `category` 与卡片构建统一按宿主规则归一化（如 `下载`→资源下载、`Agent`→智能体、`其它`→系统）；未识别的自定义分类原样保留，`cleanCategory` 仍限 10 字。
+- **动作超时**：`/send` 与 `/config`（`test_on_save`）最坏经历 full → mini_html → compact 三档、每档 `request_timeout` 上限 30s（最坏约 90s），超过宿主默认 60s；manifest 与内置清单新增 `action_routes`（`timeout_seconds: 180`、`min_role: admin`），iframe 保存配置的桥接等待同步放宽到 180s。`/test` 继续使用宿主内置 10m 兜底。旧宿主未实现 `action_routes` 时回退原有默认/内置规则。
+- **宿主通知广播范围（宿主行为，非插件缺陷）**：宿主 `notice.message` 仅对全局范围不是 `admin/off` 的分类广播；默认 `资源下载/整理入库/订阅` 为 `all`，而 `站点/115风控/媒体服务器/系统`（及继承「系统」的 `插件/智能体/手动处理`）默认 `admin`，不会进入插件转发。需要通过 `notice.message` 转发这些分类时，请在宿主通知设置中调整对应分类的投递范围；本插件的 `msgtypes` 过滤只在宿主已广播的事件上生效。
+- **宿主 main `5184758e83`（PR #564/#565）复核**：`download.added` 的 `genre_ids` 改为三态 JSON（键缺失=题材未知、显式 `[]`=已判定无题材、非空=TMDB 题材 ID），订阅自动下载也会透传。MeowMsg 不按题材分类、也不直接展示数字题材 ID（卡片「类型」来自 TMDB 元数据补全），因此**不消费 `genre_ids`**，三态变化不影响过滤与卡片；已用 `genre_ids` 缺失/`[]`/非空三组用例测试。`#560`（qB trackers）与 MeowMsg 无关；`#562`（`download.added` 标题回退）仍 open，卡片同时展示「任务」（优先 `title_year`）与「种子」，可直观区分标题与资源名；`#563`（Init 收敛重发）仍 open，本插件 Init 不写配置，不触发二次收敛。
+- **未改项（核对结论）**：
+  - TMDB 补查不依赖 v1.0.17 新增的 `ReleaseDate`（`EpisodeGroup` 属于订阅事件 DTO，不在 `GetTMDBMetadata` 响应中）；当前卡片所需海报/评分/类型/简介已满足，`download.added` 现在也复用同一补全能力。`GetTMDBMetadata` 的 404（无匹配）与 503/5xx（提供者异常）均按可选补全静默降级，不影响通知送达，仅记录 debug 日志。
+  - 图片是作为 HTTPS URL 交给 MeoW 服务端抓取，插件自身不下载图片；宿主 `net/fetch` 的 8MiB 响应上限、1MiB 桥接请求体上限、PUT、`follow_redirects=false` 与诊断响应头对当前推送/图片流程无影响；重定向保持默认跟随（`http://` 服务器地址可平滑跳到 HTTPS）。
+  - 宿主 `notice.message` 的 `notice_type` 与安全只读 `buttons`（URL 按钮）本轮未消费：render 层已有 URL 按钮（Actions）能力但当前没有输入路径；如需把宿主通知按钮映射为 Meow 卡片按钮（≤6 个），建议作为后续增强单独评估（涉及卡片预算与 413 降级）。
+  - Bridge v2/v1 自动协商与宿主 `docs/plugin-sdk/bridge.js` 握手流程一致，无改动。
+  - 上游参考核对：本仓库工作区可见的 `MoviePilot-Plugins/plugins.v2/meowmsg` 为早期 `1.0.1`（作者 Licardo，仅支持通知转发/测试），不是 README 所述 XIGUA MeoW `2.13.0`；因此本轮分类对齐以宿主 v1.0.17 与 V3 `MessageType` 为准。
 
 ### 1.0.31 初始化窗口与历史加载一致性
 

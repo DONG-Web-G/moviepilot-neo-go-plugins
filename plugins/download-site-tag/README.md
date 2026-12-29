@@ -10,6 +10,8 @@ MoviePilot Neo Go binary 插件，移植自 MoviePilot V3 插件「下载任务�
 | 插件版本 | `1.1.1` |
 | 二进制 | `downloadsitetag`（Linux amd64，静态） |
 | 最低宿主版本 | `1.0.17` |
+
+> **宿主下一版本状态（2026-12-30）**：宿主 main（`5184758e83`）已合入 PR #564/#565 修复 #560/#561，正式版本待发布。**v1.0.17 正式版仍是本 README 所描述的旧行为**（qB 快照仅单 tracker、订阅 `download.added` 缺 `genre_ids`、空列表被 `omitempty` 丢弃）；插件 1.1.1 已读取快照 `trackers []string` 并按“键是否存在（含空数组）”处理 `genre_ids`，下一版本宿主上线后将自动获得 qB 全量 trackers 与订阅事件题材，无需修改插件代码。
 | 插件作者（移植） | `DONG-Web-G` |
 | 上游 | `jxxghp/MoviePilot-Plugins` main `10b38db994dfffc3ad1dc712515448cc475603f3`，`plugins.v3/downloadsitetag/__init__.py`，`plugin_version=3.3.1`，上游作者「叮叮当」（`https://github.com/cikezhu`） |
 

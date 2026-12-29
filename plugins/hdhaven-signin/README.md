@@ -1,12 +1,23 @@
 # 栖影自动签到（HDHavenSignIn）
 
-MoviePilot Neo binary 插件，版本 `1.2.10`。最低宿主：Neo `1.0.16+`（`net:fetch` 权限自 v1.0.16 起可用）。
+MoviePilot Neo binary 插件，版本 `1.2.11`。最低宿主：Neo `1.0.16+`（`net:fetch` 权限自 v1.0.16 起可用）。
 
 栖影 HDHaven（<https://hdhaven.com>）每日自动签到插件：使用浏览器会话 Cookie 鉴权，支持普通签到 / 赌狗签到、失败自动重试、结果通知、账号信息与签到记录展示。
 
 ### 1.2.10 数据统计页默认首屏
 
 - 页签顺序调整为「数据统计 / 配置 / 运行记录」，打开插件默认展示数据统计页；仍支持通过 `#config` / `#history` 定位。
+
+### 1.2.11 宿主 v1.0.17 / 最新 main 审计修订
+
+- **onlyonce 与宿主收敛 Init（Issue #563 同源交互）**：宿主 `SavePluginConfigWithCondition` 在 Init 飞行期间检测到插件回写 `onlyonce=false` 后会立即再次调用 Init 收敛运行态（该 Init 调用默认超时 30s）。此前一次性签到 goroutine 会抢先占住 `runMu`，第二次 Init 需等待整次签到（签到 20s + 账号刷新 20s + 通知 15s，叠加 KV 落盘最坏约 70s），可能导致宿主保存配置报错。现改为：Init 复位 `onlyonce` 并 `ConfigSave` 成功后，一次性任务先等待紧随其后的收敛 Init（由第二次 Init 在持有 `runMu` 后放行；最多等待 `onceConvergeGrace=2s`）再执行；无收敛 Init 时超时后照常执行；已有待执行任务时不重复排队。`ConfigSave` 失败仍不启动任务并把内存开关恢复为 `true`。
+- **残余限制**：若在手动/定时 `/run` 正在执行时通过宿主管理 API（非 iframe）热更新配置，Init 仍需等待 `runMu` 释放，最坏约 70s、可能超过宿主 30s 的 Init 预算并返回保存失败；iframe 保存走 `/config` 代理不触发 Init，不受影响。该限制需宿主侧提供 Init 原因/修订或放宽预算（与 #563 一并评估；已提交宿主 Issue [#569](https://github.com/4Nest/moviepilot-neo-go/issues/569)），本轮仅消除 onlyonce 自身造成的收敛竞争。
+- **Cron 校验对齐宿主严格 Vixie**：`isValidCronExpr` 改为直接复用 `pluginsdk.ValidateCronExpr`（宿主 v1.0.17 / PR #554 单一实现），接受 `jan..dec` / `sun..sat` 名称、`sat-sun` 等范围与 `dow 0/7=周日`，拒绝超字段跨度步长（如 `*/60` 分、`*/24` 时、`*/31` 日、`*/12` 月、`*/7` 周、`1-5/9`）、名称/数字混用（如 `mon-5`）、`+1`、`7/2` 等宿主会拒绝的写法，避免“保存成功但宿主 Init 拒收/跳过”或反向误拒合法表达式。错误提示与 UI hint 同步更新。
+- **动作超时**：`/recheck` 到点重试最坏约 55s 网络（签到 20s + 账号刷新 20s + 通知 15s），叠加两次 KV 落盘（每次上限 8s）最坏约 70s，超过宿主默认 60s；manifest 与内置清单新增 `action_routes`（`/recheck`，`timeout_seconds: 120`，`min_role: admin`）。`/run`、`/refresh` 已在宿主内置 10m 长动作白名单，不重复声明。iframe 的 `/run` 120s、`/refresh` 60s、`/config` 60s 桥接等待可覆盖各自最坏耗时（`/run` 最坏约 70s、`/refresh` 单次 20s、`/config` 仅本地保存）。
+- **NetFetch 新能力核对（不改）**：栖影接口仅用 GET/POST，不需要 `PUT`；保持默认跟随重定向（`http://` 站点地址可平滑跳转 HTTPS）；Cloudflare 校验仍按 HTML 特征识别（`isHTMLBody`），未使用 `CF-Ray` 等诊断头；响应体远小于 8MiB 上限，超限时按网络类错误进入重试判定。`follow_redirects=false`、诊断响应头与 8MiB 上限对当前流程无影响。
+- **通知与 Bridge**：结果通知 `MType="站点"` 与宿主 v1.0.17 分类集一致（默认仅通知管理员，属宿主 Fail-Closed 策略，见文末说明）；Bridge v2/v1 自动协商与宿主 `bridge.js` 一致，无改动。
+- **宿主 main `5184758e83`（PR #564/#565）复核**：`#560`（qB 全量 trackers）与 `#561`（`download.added` `genre_ids` 三态）均不涉及本插件（不消费下载器快照 trackers，也不订阅 `download.added`）；`#562`（下载标题回退）与 `#563`（Init 收敛重发）仍 open，本插件只once 闸门即针对 `#563` 的收敛二次 Init 交互，不依赖宿主修复。
+- **最低宿主**：保持 `1.0.16`；`action_routes` 仅在宿主 v1.0.17+ 生效，旧宿主按默认 60s/内置规则处理。若后续统一提升最低宿主，可同步清理该兼容说明。
 
 ### 1.2.9 错误分类与初始化 fail-closed
 
@@ -20,7 +31,7 @@ MoviePilot Neo binary 插件，版本 `1.2.10`。最低宿主：Neo `1.0.16+`（
 
 ## 功能
 
-- **每日定时签到**：按 5 段 Cron（默认 `30 8 * * *`，每天 08:30）自动执行
+- **每日定时签到**：按 5 段 Vixie Cron（默认 `30 8 * * *`，每天 08:30；支持 `jan..dec` / `sun..sat` 缩写与 `0/7=周日`）自动执行
 - **两种签到模式**：
   - `normal` 普通签到：稳定获得积分
   - `gambler` 赌狗签到：有几率暴击多倍积分，也有几率扣积分（`POST /api/account/checkin/gamble`）
@@ -46,7 +57,7 @@ MoviePilot Neo binary 插件，版本 `1.2.10`。最低宿主：Neo `1.0.16+`（
 | `server` | text | `https://hdhaven.com` | 站点地址（仅 http/https，禁止查询参数/锚点） |
 | `cookie` | password | 空 | 会话 Cookie，浏览器登录后从请求头复制（含 `hdh_session=...`）。保存只修剪首尾空白/换行，不清洗内部 `;`、`=` 或空格；已保存 Cookie 默认只显示 8 个掩码点并显示真实字符数，点击「查看明文」可主动核对完整值（请勿在共享屏幕时查看）；未修改时保存不会覆盖原值，清空后保存才删除 |
 | `mode` | select | `normal` | `normal` 普通签到 / `gambler` 赌狗签到 |
-| `cron` | text | `30 8 * * *` | 每日签到 Cron（合法 5 段，支持 `*`、列表、范围与步长）；留空关闭定时签到 |
+| `cron` | text | `30 8 * * *` | 每日签到 Cron（合法 5 段 Vixie：支持 `*`、列表、范围、步长及 `jan..dec` / `sun..sat` 缩写；步长不得超过字段跨度）；留空关闭定时签到 |
 | `retry_count` | number | `1` | 失败重试次数（0~5，0 = 不重试） |
 | `retry_interval_hours` | number | `2` | 失败后重试间隔小时数（1~24） |
 | `history_days` | number | `30` | 签到记录保留天数（1~365） |
@@ -59,9 +70,9 @@ MoviePilot Neo binary 插件，版本 `1.2.10`。最低宿主：Neo `1.0.16+`（
 | --- | --- | --- |
 | `/state` | GET | 面板状态（KPI、账号、今日状态、重试队列、配置字段、签到记录、运行记录、数据统计） |
 | `/config` | GET / POST | 读取 / 保存配置（POST 仅覆盖提交的字段） |
-| `/run` | POST | 立即签到（手动） |
-| `/recheck` | POST | 检查失败重试队列（到点则重试） |
-| `/refresh` | POST | 仅刷新账号信息（GET `/api/auth/me`），不签到 |
+| `/run` | POST | 立即签到（手动；宿主内置 10m 长动作兜底） |
+| `/recheck` | POST | 检查失败重试队列（到点则重试；manifest 声明 120s 动作超时，admin） |
+| `/refresh` | POST | 仅刷新账号信息（GET `/api/auth/me`），不签到（宿主内置 10m 长动作兜底） |
 | `/clear` | POST | 清空签到记录、运行记录与重试队列 |
 | `/ping` | GET | 探活 |
 
@@ -125,6 +136,7 @@ plugins/hdhaven-signin/
 ├── plugin_test.go   单元测试（假宿主）
 ├── stats_test.go    数据统计聚合测试
 ├── audit_test.go    宿主联动审计回归测试（清单/重试/HTML 校验/持久化串行化）
+├── host_v1017_test.go 宿主 v1.0.17 回归（严格 Vixie Cron、/recheck 动作超时、onlyonce 收敛闸门）
 ├── ui/index.html    hybrid 配置页
 ├── hdhavensignin    Linux amd64 二进制
 └── hdhaven-signin-linux-amd64.tar.gz

@@ -1251,7 +1251,8 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
     btn.disabled = true;
     var oldText = btn.textContent;
     btn.textContent = '签到中…';
-    api('/run', 'POST', {}, 90000).then(function (r) {
+    // 最坏：签到 20s + 账号刷新 20s + 通知 15s + 两次 KV 落盘（各 8s）≈70s；给 120s 余量。
+    api('/run', 'POST', {}, 120000).then(function (r) {
       var msg = (r && (r.message || (r.data && r.data.message))) || '签到完成';
       showToast(msg);
       return load();

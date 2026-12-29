@@ -20,13 +20,17 @@ import (
 
 // DownloadHistoryRow mirrors MP-Go /api/v1/history/download records.
 type DownloadHistoryRow struct {
-	ID            int64  `json:"id"`
-	SubscribeID   int64  `json:"subscribe_id,omitempty"`
-	Path          string `json:"path,omitempty"`
-	Type          string `json:"type,omitempty"`
-	Title         string `json:"title,omitempty"`
-	Year          string `json:"year,omitempty"`
-	TMDBID        int    `json:"tmdbid,omitempty"`
+	ID          int64  `json:"id"`
+	SubscribeID int64  `json:"subscribe_id,omitempty"`
+	Path        string `json:"path,omitempty"`
+	Type        string `json:"type,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Year        string `json:"year,omitempty"`
+	TMDBID      int    `json:"tmdbid,omitempty"`
+	// MediaSource/MediaID 为宿主 #537 (history.media_identity.v1) 投影的只读规范媒体身份；
+	// 兼容旧 REST 载荷时可能为空，匹配逻辑必须保留 TMDBID/标题回退。
+	MediaSource   string `json:"media_source,omitempty"`
+	MediaID       string `json:"media_id,omitempty"`
 	IMDBID        string `json:"imdbid,omitempty"`
 	DoubanID      string `json:"doubanid,omitempty"`
 	Seasons       string `json:"seasons,omitempty"`
@@ -862,6 +866,12 @@ func (c *MPClient) tmdbGetJSON(ctx context.Context, path string, out any) (int, 
 	return 0, errors.New("宿主能力桥未初始化：禁止插件直连 TMDB HTTP")
 }
 
+// FetchMediaInfo 对齐上游 _recognize_mediainfo：优先按订阅的规范媒体身份
+// （media_source/media_id）经宿主 ConvertMediaIdentity 解析 TMDB；只有无法得到
+// 有效 TMDB ID 时才回退到旧的名称匹配与豆瓣信息。
+//
+// 错误语义保持与宿主元数据契约一致：404/明确未匹配按“无结果”处理；503、真实 5xx、
+// 超时、连接失败等按真实故障返回错误，绝不静默降级为无结果。
 func (c *MPClient) FetchMediaInfo(ctx context.Context, sub *SubscribeRecord) (*MediaInfo, error) {
 	if sub == nil {
 		return nil, nil
@@ -870,78 +880,200 @@ func (c *MPClient) FetchMediaInfo(ctx context.Context, sub *SubscribeRecord) (*M
 	if mt == MediaTypeUnknown {
 		return nil, nil
 	}
-	tmdbID := sub.TMDBID
 	h := c.hostClient()
+	source, mediaID := subscribeMediaIdentity(sub)
+	sourceKey := normalizeMediaSourceKey(source)
+	yearHint := extractYearStr(sub.Year)
 
-	// Fallback resolve TMDB ID when subscription has tmdbid=0
-	if tmdbID <= 0 && h != nil && strings.TrimSpace(sub.Name) != "" {
+	var resolveErrs []error
+	tmdbID := 0
+	switch {
+	case sourceKey == "tmdb":
+		if n, err := strconv.Atoi(strings.TrimSpace(mediaID)); err == nil && n > 0 {
+			tmdbID = n
+		}
+		if tmdbID == 0 && sub.TMDBID > 0 {
+			// 规范身份缺失/为 0 的 TMDB 订阅回退旧字段（仅同源回退，不跨源）。
+			tmdbID = sub.TMDBID
+		}
+	case sourceKey == "":
+		// 旧数据没有规范身份时保留 tmdbid 兼容路径。
+		if sub.TMDBID > 0 {
+			tmdbID = sub.TMDBID
+		}
+	default:
+		// 非 TMDB 主身份不得使用订阅上遗留的 tmdbid 字段跨源猜测；与上游一致，
+		// 先通过宿主受控转换（内置来源支持按季匹配，动态来源走 media.recognize_convert）。
+		if h != nil && strings.TrimSpace(mediaID) != "" {
+			req := pluginsdk.MediaIdentityConvertRequest{
+				Source:       strings.TrimSpace(source),
+				MediaID:      strings.TrimSpace(mediaID),
+				TargetSource: "tmdb",
+				Type:         hostMediaTypeValue(mt),
+				Year:         yearHint,
+			}
+			// 仅在订阅显式携带季号时作为转换提示，不擅自补默认季。
+			if sub.Season != nil {
+				sn := *sub.Season
+				req.Season = &sn
+			}
+			cand, cerr := h.ConvertMediaIdentity(ctx, req)
+			if cerr == nil && cand != nil && cand.TMDBID > 0 {
+				tmdbID = cand.TMDBID
+			} else if cerr != nil && !isMetadataNoResultError(cerr) {
+				resolveErrs = append(resolveErrs, fmt.Errorf("订阅媒体身份转换失败: %w", cerr))
+			}
+		}
+	}
+
+	if tmdbID > 0 {
+		mi, err := c.fetchTMDBMediaInfo(ctx, tmdbID, mt, sub, h)
+		if mi != nil || err != nil {
+			return mi, err
+		}
+		// TMDB 侧明确无结果时不再用名称匹配到其他条目；若订阅本身带豆瓣身份，
+		// 仍按上游语义保留豆瓣元数据兜底（例如豆瓣已收录但 TMDB 暂无条目）。
+		if sourceKey == "douban" || strings.TrimSpace(sub.DoubanID) != "" {
+			if mi := c.fetchDoubanFallback(ctx, h, sub, mt, sourceKey, mediaID, &resolveErrs); mi != nil {
+				return mi, nil
+			}
+			if len(resolveErrs) > 0 {
+				return nil, errors.Join(resolveErrs...)
+			}
+		}
+		return nil, nil
+	}
+
+	// 兼容回退：按名称/年份/季号匹配 TMDB（v1.0.16 无身份转换能力或转换未命中时保持旧行为）。
+	if h != nil && strings.TrimSpace(sub.Name) != "" {
 		req := pluginsdk.TMDBMatchRequest{
 			Name:      sub.Name,
-			Year:      extractYearStr(sub.Year),
-			MediaType: "movie",
+			Year:      yearHint,
+			MediaType: hostMediaTypeValue(mt),
 		}
 		if mt == MediaTypeTV {
-			req.MediaType = "tv"
 			sn := subscribeSeasonInt(sub)
 			if sn > 0 {
 				req.Season = &sn
 			}
 		}
-		if matched, err := h.MatchTMDBMetadata(ctx, req); err == nil && matched != nil && matched.TMDBID > 0 {
-			tmdbID = matched.TMDBID
+		matched, err := h.MatchTMDBMetadata(ctx, req)
+		if err == nil && matched != nil && matched.TMDBID > 0 {
+			mi, ferr := c.fetchTMDBMediaInfo(ctx, matched.TMDBID, mt, sub, h)
+			if mi != nil || ferr != nil {
+				return mi, ferr
+			}
+		} else if err != nil && !isMetadataNoResultError(err) {
+			resolveErrs = append(resolveErrs, fmt.Errorf("TMDB 名称匹配失败: %w", err))
 		}
 	}
 
-	if tmdbID > 0 {
-		cacheKey := fmt.Sprintf("tmdb:%s:%d", mt, tmdbID)
-		c.cacheMu.RLock()
-		if ce, ok := c.tmdbCache[cacheKey]; ok && time.Now().Before(ce.expire) {
-			if mi, ok2 := ce.val.(*MediaInfo); ok2 {
-				c.cacheMu.RUnlock()
-				cp := *mi
-				return &cp, nil
-			}
-		}
-		c.cacheMu.RUnlock()
+	if mi := c.fetchDoubanFallback(ctx, h, sub, mt, sourceKey, mediaID, &resolveErrs); mi != nil {
+		return mi, nil
+	}
 
-		var mi *MediaInfo
-		var err error
-		if mt == MediaTypeTV {
-			mi, err = c.fetchTMDBTV(ctx, tmdbID)
-		} else {
-			mi, err = c.fetchTMDBMovie(ctx, tmdbID)
+	if len(resolveErrs) > 0 {
+		return nil, errors.Join(resolveErrs...)
+	}
+	return nil, nil
+}
+
+// fetchDoubanFallback 读取豆瓣元数据用于 release_date / 基础信息兜底。
+// v1.0.17 未命中返回 HTTP 200 + DoubanMetadataResponse.Error，下一版本映射为 404/503；
+// 必须按状态码与 Error 文本区分“无匹配”（静默）与限流/真实故障（返回错误）。
+func (c *MPClient) fetchDoubanFallback(ctx context.Context, h *pluginsdk.HostClient, sub *SubscribeRecord, mt, sourceKey, mediaID string, resolveErrs *[]error) *MediaInfo {
+	doubanID := strings.TrimSpace(sub.DoubanID)
+	if doubanID == "" && sourceKey == "douban" {
+		doubanID = strings.TrimSpace(mediaID)
+	}
+	if doubanID == "" || h == nil {
+		return nil
+	}
+	dm, derr := h.GetDoubanMetadata(ctx, doubanID, hostMediaTypeValue(mt))
+	switch {
+	case derr != nil:
+		if !isMetadataNoResultError(derr) {
+			*resolveErrs = append(*resolveErrs, fmt.Errorf("豆瓣元数据查询失败: %w", derr))
 		}
-		if err == nil && mi != nil {
-			if sub.DoubanID != "" && mi.DoubanID == "" {
-				mi.DoubanID = sub.DoubanID
-			}
-			c.cacheMu.Lock()
-			c.tmdbCache[cacheKey] = cachedEntry{val: mi, expire: time.Now().Add(15 * time.Minute)}
-			c.cacheMu.Unlock()
+	case dm == nil:
+		// 无结果
+	case dm.RateLimited:
+		msg := strings.TrimSpace(dm.Error)
+		if msg == "" {
+			msg = "限流"
+		}
+		*resolveErrs = append(*resolveErrs, fmt.Errorf("豆瓣元数据查询受限: %s", msg))
+	case strings.TrimSpace(dm.Error) != "":
+		if !metadataNoResultErrorText(dm.Error) {
+			*resolveErrs = append(*resolveErrs, fmt.Errorf("豆瓣元数据查询失败: %s", strings.TrimSpace(dm.Error)))
+		}
+	default:
+		if mi := mediaInfoFromDouban(dm, sub, mt); mi != nil &&
+			(strings.TrimSpace(mi.Title) != "" || strings.TrimSpace(mi.ReleaseDate) != "" || strings.TrimSpace(mi.DoubanID) != "") {
+			return mi
+		}
+	}
+	return nil
+}
+
+// fetchTMDBMediaInfo 读取并缓存 TMDB 元数据：优先直连 TMDB（可保留状态/下一集等完整字段），
+// 直连不可用或失败时回退宿主 GetTMDBMetadata（v1.0.17 起提供结构化 ReleaseDate）。
+func (c *MPClient) fetchTMDBMediaInfo(ctx context.Context, tmdbID int, mt string, sub *SubscribeRecord, h *pluginsdk.HostClient) (*MediaInfo, error) {
+	cacheKey := fmt.Sprintf("tmdb:%s:%d", mt, tmdbID)
+	c.cacheMu.RLock()
+	if ce, ok := c.tmdbCache[cacheKey]; ok && time.Now().Before(ce.expire) {
+		if mi, ok2 := ce.val.(*MediaInfo); ok2 {
+			c.cacheMu.RUnlock()
 			cp := *mi
 			return &cp, nil
 		}
-		// Fallback to host cached TMDB metadata
-		if h != nil {
-			apiType := "movie"
-			if mt == MediaTypeTV {
-				apiType = "tv"
-			}
-			if hm, herr := h.GetTMDBMetadata(ctx, apiType, tmdbID, "zh-CN"); herr == nil && hm != nil && hm.TMDBID > 0 {
-				mi = mediaInfoFromHostTMDB(hm, mt)
-				return mi, nil
-			}
+	}
+	c.cacheMu.RUnlock()
+
+	var directErr error
+	if strings.TrimSpace(resolveTMDBAPIKey(c.getCfg())) != "" {
+		var mi *MediaInfo
+		if mt == MediaTypeTV {
+			mi, directErr = c.fetchTMDBTV(ctx, tmdbID)
+		} else {
+			mi, directErr = c.fetchTMDBMovie(ctx, tmdbID)
 		}
-		return nil, err
+		if directErr == nil && mi != nil {
+			return c.cacheTMDBMediaInfo(cacheKey, mi, sub), nil
+		}
 	}
 
-	// Douban fallback for release_date / basic info
-	if strings.TrimSpace(sub.DoubanID) != "" && h != nil {
-		if dm, err := h.GetDoubanMetadata(ctx, sub.DoubanID, mt); err == nil && dm != nil {
-			return mediaInfoFromDouban(dm, sub, mt), nil
+	var hostErr error
+	if h != nil {
+		hm, herr := h.GetTMDBMetadata(ctx, hostMediaTypeValue(mt), tmdbID, "zh-CN")
+		if herr == nil && hm != nil && hm.TMDBID > 0 {
+			return c.cacheTMDBMediaInfo(cacheKey, mediaInfoFromHostTMDB(hm, mt), sub), nil
 		}
+		hostErr = herr
 	}
-	return nil, nil
+
+	switch {
+	case directErr != nil && !isMetadataNoResultError(directErr):
+		return nil, directErr
+	case hostErr != nil && !isMetadataNoResultError(hostErr):
+		return nil, hostErr
+	default:
+		return nil, nil
+	}
+}
+
+func (c *MPClient) cacheTMDBMediaInfo(cacheKey string, mi *MediaInfo, sub *SubscribeRecord) *MediaInfo {
+	if mi == nil {
+		return nil
+	}
+	if sub != nil && sub.DoubanID != "" && mi.DoubanID == "" {
+		mi.DoubanID = sub.DoubanID
+	}
+	c.cacheMu.Lock()
+	c.tmdbCache[cacheKey] = cachedEntry{val: mi, expire: time.Now().Add(15 * time.Minute)}
+	c.cacheMu.Unlock()
+	cp := *mi
+	return &cp
 }
 
 // mediaInfoFromDouban 将宿主豆瓣元数据映射为统一 MediaInfo。
@@ -1139,6 +1271,49 @@ func (c *MPClient) FetchTMDBEpisodes(ctx context.Context, tmdbID int, season int
 	}
 	c.cacheMu.RUnlock()
 
+	h := c.hostClient()
+	var directErr, hostErr error
+
+	// 直连 TMDB 能保留 episode_type（mid_season/finale 信号）等完整字段，仅在显式配置
+	// 插件 TMDB 凭据时优先使用；未配置凭据时改走宿主元数据代理（生产默认路径）。
+	if strings.TrimSpace(resolveTMDBAPIKey(c.getCfg())) != "" {
+		eps, err := c.fetchTMDBEpisodesDirect(ctx, tmdbID, season, epGroup)
+		if err == nil {
+			return c.cacheTMDBEpisodes(cacheKey, eps), nil
+		}
+		directErr = err
+	}
+	// 宿主回退：v1.0.16+ 提供 metadata.tmdb_episodes.v1；v1.0.17 起支持 episode_group。
+	// 宿主的逐集 DTO 不含 episode_type，因此只作为直连不可用时的降级来源。
+	if h != nil {
+		eps, err := c.fetchTMDBEpisodesFromHost(ctx, h, tmdbID, season, epGroup)
+		if err == nil {
+			return c.cacheTMDBEpisodes(cacheKey, eps), nil
+		}
+		hostErr = err
+	}
+	switch {
+	case directErr != nil && !isMetadataNoResultError(directErr):
+		if hostErr != nil && !isMetadataNoResultError(hostErr) && hostErr.Error() != directErr.Error() {
+			return nil, errors.Join(directErr, hostErr)
+		}
+		return nil, directErr
+	case hostErr != nil && !isMetadataNoResultError(hostErr):
+		return nil, hostErr
+	default:
+		// 双方均为明确无结果（如季/剧集组不存在）时按无结果返回，不缓存负结果。
+		return nil, nil
+	}
+}
+
+func (c *MPClient) cacheTMDBEpisodes(cacheKey string, eps []TMDBEpisode) []TMDBEpisode {
+	c.cacheMu.Lock()
+	c.epCache[cacheKey] = cachedEntry{val: eps, expire: time.Now().Add(15 * time.Minute)}
+	c.cacheMu.Unlock()
+	return append([]TMDBEpisode(nil), eps...)
+}
+
+func (c *MPClient) fetchTMDBEpisodesDirect(ctx context.Context, tmdbID int, season int, epGroup string) ([]TMDBEpisode, error) {
 	var eps []TMDBEpisode
 	if epGroup != "" {
 		var grp struct {
@@ -1184,11 +1359,56 @@ func (c *MPClient) FetchTMDBEpisodes(ctx context.Context, tmdbID int, season int
 		}
 		eps = sResp.Episodes
 	}
+	return eps, nil
+}
 
-	c.cacheMu.Lock()
-	c.epCache[cacheKey] = cachedEntry{val: eps, expire: time.Now().Add(15 * time.Minute)}
-	c.cacheMu.Unlock()
-	return append([]TMDBEpisode(nil), eps...), nil
+// fetchTMDBEpisodesFromHost 通过宿主 metadata:read 能力桥读取逐集列表。
+// 仅在宿主支持剧集组能力时才传递 episode_group，否则返回 ErrUnsupportedCapability
+// 让调用方决定是否回退直连。
+func (c *MPClient) fetchTMDBEpisodesFromHost(ctx context.Context, h *pluginsdk.HostClient, tmdbID int, season int, epGroup string) ([]TMDBEpisode, error) {
+	if h == nil {
+		return nil, errors.New("宿主客户端不可用")
+	}
+	opts := pluginsdk.TMDBTVEpisodesOptions{Season: &season, Language: "zh-CN"}
+	if epGroup != "" {
+		if !c.hostFeature(ctx, pluginsdk.HostFeatureTMDBEpisodeGroup) {
+			return nil, fmt.Errorf("%w: 宿主不支持 TMDB 剧集组查询", pluginsdk.ErrUnsupportedCapability)
+		}
+		opts.EpisodeGroup = epGroup
+	}
+	resp, err := h.GetTMDBTVEpisodesWithOptions(ctx, tmdbID, opts)
+	if err != nil {
+		return nil, err
+	}
+	if resp == nil {
+		return nil, nil
+	}
+	items := resp.Episodes
+	if len(items) == 0 {
+		for _, s := range resp.Seasons {
+			if s.SeasonNumber != season {
+				continue
+			}
+			items = append(items, s.Episodes...)
+		}
+	}
+	eps := make([]TMDBEpisode, 0, len(items))
+	for _, it := range items {
+		if it.EpisodeNumber <= 0 {
+			continue
+		}
+		seasonNum := it.SeasonNumber
+		if seasonNum == 0 && season >= 0 {
+			seasonNum = season
+		}
+		eps = append(eps, TMDBEpisode{
+			SeasonNumber:  seasonNum,
+			EpisodeNumber: it.EpisodeNumber,
+			AirDate:       it.AirDate,
+			Name:          it.Name,
+		})
+	}
+	return eps, nil
 }
 
 func (c *MPClient) CheckMediaExists(ctx context.Context, sub *SubscribeRecord) (bool, []int, []int, error) {
@@ -1276,6 +1496,14 @@ func mediaLibraryTVResult(resp *pluginsdk.MediaLibraryExistsResponse, target []i
 	return len(missing) == 0, existing, missing, nil
 }
 
+// errRecognizeDegraded 标识宿主识别元数据降级（#552 Degraded=true）。这种瞬时故障不得写入
+// 二次识别缓存，以便恢复后下一次评估重试；其他识别错误仍沿用上游“failed 入缓存”语义。
+var errRecognizeDegraded = errors.New("宿主媒体识别降级")
+
+func isRecognizeDegradedError(err error) bool {
+	return errors.Is(err, errRecognizeDegraded)
+}
+
 func (c *MPClient) RecognizeTitle(ctx context.Context, title, subtitle, mediaType string) (*MediaInfo, error) {
 	h := c.hostClient()
 	if h == nil {
@@ -1295,17 +1523,44 @@ func (c *MPClient) RecognizeTitle(ctx context.Context, title, subtitle, mediaTyp
 	if err != nil || resp == nil {
 		return nil, err
 	}
-	if resp.TMDBID <= 0 && resp.Title == "" {
+	// v1.0.17 (#552 / media.recognize.identity.v1) 将“元数据瞬时异常”与“确认无匹配”
+	// 分开：Degraded=true 时本地解析结果不可当作有效身份，必须按瞬时故障返回错误，
+	// 让识别增强按 fail-open 处理，而不是把降级结果缓存成“无结果”或误用本地解析标题。
+	if resp.Degraded {
+		code := strings.TrimSpace(resp.ErrorCode)
+		if code == "" {
+			code = "unknown"
+		}
+		return nil, fmt.Errorf("%w（error_code=%s）", errRecognizeDegraded, code)
+	}
+	// 未宣告 media.recognize.identity.v1 的旧宿主不会填充 Recognized，保持旧语义；
+	// 新宿主上 Recognized=false 表示仅本地解析且确认无匹配，不返回本地解析标题。
+	if c.hostFeature(ctx, pluginsdk.HostFeatureMediaRecognizeIdentity) && !resp.Recognized {
+		return nil, nil
+	}
+	tmdbID := resp.TMDBID
+	doubanID := strings.TrimSpace(resp.DoubanID)
+	mediaSource := normalizeMediaSourceKey(resp.MediaSource)
+	mediaID := strings.TrimSpace(resp.MediaID)
+	if tmdbID <= 0 && mediaSource == "tmdb" {
+		if n, err := strconv.Atoi(mediaID); err == nil && n > 0 {
+			tmdbID = n
+		}
+	}
+	if doubanID == "" && mediaSource == "douban" {
+		doubanID = mediaID
+	}
+	if tmdbID <= 0 && doubanID == "" && strings.TrimSpace(resp.Title) == "" {
 		return nil, nil
 	}
 	mi := &MediaInfo{
 		Type:      normalizeMediaType(firstNonEmpty(resp.Type, mediaType)),
-		TMDBID:    resp.TMDBID,
-		DoubanID:  resp.DoubanID,
+		TMDBID:    tmdbID,
+		DoubanID:  doubanID,
 		Title:     resp.Title,
 		Year:      resp.Year,
 		TitleYear: formatTitleYearSimple(resp.Title, resp.Year),
-		TMDBFound: resp.TMDBID > 0,
+		TMDBFound: tmdbID > 0,
 	}
 	if mi.TMDBID > 0 {
 		mi.MediaSource = "themoviedb"
@@ -1313,6 +1568,9 @@ func (c *MPClient) RecognizeTitle(ctx context.Context, title, subtitle, mediaTyp
 	} else if mi.DoubanID != "" {
 		mi.MediaSource = "douban"
 		mi.MediaID = mi.DoubanID
+	} else if strings.TrimSpace(resp.MediaSource) != "" && mediaID != "" {
+		mi.MediaSource = strings.TrimSpace(resp.MediaSource)
+		mi.MediaID = mediaID
 	}
 	return mi, nil
 }
@@ -1841,11 +2099,37 @@ func mediaInfoFromHostTMDB(hm *pluginsdk.TMDBMetadataResponse, mt string) *Media
 		VoteAverage:   hm.VoteAverage,
 		TMDBFound:     true,
 	}
+	// v1.0.17 #534 (metadata.release_date.v1)：优先消费结构化规范日期（YYYY-MM-DD），
+	// 仅在旧宿主未投影时回退 Raw 中的原始字段。
+	if rd := strings.TrimSpace(hm.ReleaseDate); rd != "" {
+		mi.ReleaseDate = rd
+	}
 	if hm.Raw != nil {
 		mi.Status = webui.AsString(hm.Raw, "status", "")
 		mi.FirstAirDate = webui.AsString(hm.Raw, "first_air_date", "")
-		mi.ReleaseDate = webui.AsString(hm.Raw, "release_date", "")
+		if mi.ReleaseDate == "" {
+			mi.ReleaseDate = webui.AsString(hm.Raw, "release_date", "")
+		}
 		mi.NumberOfEpisodes = webui.AsInt(hm.Raw, "number_of_episodes", 0)
+	}
+	if mt == MediaTypeTV && mi.FirstAirDate == "" {
+		// 宿主 TMDBMetadataResponse.Seasons 不含逐季 air_date；结构化 ReleaseDate 对剧集
+		// 即首播日期，可作为 FirstAirDate 的回退，避免预播暂停判定为“开播日期未知”。
+		mi.FirstAirDate = mi.ReleaseDate
+	}
+	for _, season := range hm.Seasons {
+		if season == nil {
+			continue
+		}
+		sn := webui.AsInt(season, "season_number", -1)
+		if sn < 0 {
+			continue
+		}
+		mi.Seasons = append(mi.Seasons, TMDBSeason{
+			SeasonNumber: sn,
+			AirDate:      webui.AsString(season, "air_date", ""),
+			EpisodeCount: webui.AsInt(season, "episode_count", 0),
+		})
 	}
 	return mi
 }

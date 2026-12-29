@@ -538,7 +538,8 @@ func buildTargetAliases(sub *SubscribeRecord, mi *MediaInfo) map[string]string {
 	return aliases
 }
 
-// ==================== 3. Bounded Positive-Only LRU Cache & RecognitionGuard ====================
+// ==================== 3. Bounded Secondary-Route LRU Cache & RecognitionGuard ====================
+// 缓存 recognized、确认无匹配(empty) 与一般 failed（上游语义）；宿主 #552 Degraded 瞬时失败不缓存以便重试。
 
 type secondaryRouteResult struct {
 	Status   string // recognized | empty | failed | skipped
@@ -694,7 +695,12 @@ func (g *RecognitionGuard) runSecondaryDualRoute(ctx context.Context, cfg Config
 		mi, err := g.api.RecognizeTitle(ctx, title, subtitle, mt)
 		if err != nil {
 			res := secondaryRouteResult{Status: "failed", Failure: RedactAuditText(err.Error())}
-			g.cache.Put(ck, res)
+			// 宿主 v1.0.17 (#552) 明确要求元数据瞬时异常（Degraded=true）不得负缓存；
+			// 仅该类降级失败不写入二次识别缓存，下一次评估会重新尝试识别并争取恢复。
+			// 其他识别失败与确认无匹配(empty)继续按上游语义缓存。
+			if !isRecognizeDegradedError(err) {
+				g.cache.Put(ck, res)
+			}
 			return res
 		}
 		if mi == nil || (mi.TMDBID <= 0 && mi.DoubanID == "") {

@@ -36,6 +36,7 @@ type ttMockHost struct {
 	deleteReqs   []pluginsdk.DeleteTorrentRequest
 	transferReqs []pluginsdk.TransferTorrentRequest
 	configSaves  []map[string]any
+	failConfigN  int // 接下来前 N 次 ConfigSave 返回 500
 	notifyReqs   []pluginsdk.NotifyMessageRequest
 	notifyFail   bool
 
@@ -92,6 +93,11 @@ func (m *ttMockHost) handler() http.Handler {
 				writeJSON(w, 200, map[string]any{})
 				return
 			case http.MethodPut:
+				if m.failConfigN > 0 {
+					m.failConfigN--
+					writeJSON(w, 500, map[string]any{"success": false, "message": "mock config save failed"})
+					return
+				}
 				var cfg map[string]any
 				_ = json.NewDecoder(r.Body).Decode(&cfg)
 				m.configSaves = append(m.configSaves, cfg)
