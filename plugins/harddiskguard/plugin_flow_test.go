@@ -32,11 +32,14 @@ type fakeHost struct {
 	messages         []pluginsdk.NotifyMessageRequest
 	histories        []pluginsdk.TransferHistoryEntry
 	historyErr       error
+	downloadersErr   error
 	delHistory       []pluginsdk.DeleteTransferHistoryRequest
 	delHistoryErr    map[int64]error
 	downloadContexts map[string]string
 	directories      []pluginsdk.DirectoryMapping
+	directoriesErr   error
 	storageEntries   map[string][]pluginsdk.StorageEntry
+	storageListErrs  map[string]error
 	storageListErr   error
 	storageDeleteErr error
 	deleteDirs       []pluginsdk.DeleteStorageDirectoryRequest
@@ -81,6 +84,7 @@ func testGrantedPermissions() []string {
 		pluginsdk.PermDownloaderRead, pluginsdk.PermDownloaderWrite, pluginsdk.PermNotifySend,
 		pluginsdk.PermTransferRead, pluginsdk.PermTransferWrite, pluginsdk.PermStorageRead,
 		pluginsdk.PermStorageDelete, pluginsdk.PermStorageMove,
+		pluginsdk.PermUIESM,
 	}
 }
 
@@ -92,6 +96,7 @@ func futureManifest() pluginsdk.Manifest {
 			pluginsdk.PermDownloaderRead, pluginsdk.PermDownloaderWrite, pluginsdk.PermNotifySend,
 			pluginsdk.PermTransferRead, pluginsdk.PermTransferWrite, pluginsdk.PermStorageDelete, pluginsdk.PermStorageMove,
 			pluginsdk.PermStorageRead,
+			pluginsdk.PermUIESM,
 		},
 	}
 }
@@ -168,6 +173,9 @@ func (f *fakeHost) ConfigSave(_ context.Context, cfg map[string]any) error {
 func (f *fakeHost) ListDownloaders(context.Context) ([]pluginsdk.DownloaderSnapshot, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.downloadersErr != nil {
+		return nil, f.downloadersErr
+	}
 	out := make([]pluginsdk.DownloaderSnapshot, len(f.snaps))
 	copy(out, f.snaps)
 	return out, nil
@@ -222,6 +230,9 @@ func (f *fakeHost) GetDownloadContext(_ context.Context, hash string) (*pluginsd
 func (f *fakeHost) ListDirectories(context.Context) ([]pluginsdk.DirectoryMapping, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.directoriesErr != nil {
+		return nil, f.directoriesErr
+	}
 	return append([]pluginsdk.DirectoryMapping(nil), f.directories...), nil
 }
 
@@ -230,6 +241,11 @@ func (f *fakeHost) ListStorageFiles(_ context.Context, storage, dirPath string) 
 	defer f.mu.Unlock()
 	if f.storageListErr != nil {
 		return nil, f.storageListErr
+	}
+	if f.storageListErrs != nil {
+		if err := f.storageListErrs[strings.ToLower(strings.TrimSpace(storage))+"|"+dirPath]; err != nil {
+			return nil, err
+		}
 	}
 	if f.storageEntries == nil {
 		return nil, nil
@@ -1043,6 +1059,8 @@ func TestInitRejectsEnabledConfigOutsideHostRoots(t *testing.T) {
 	h := newFakeHost()
 	h.caps = futureCaps()
 	h.directories = []pluginsdk.DirectoryMapping{{Storage: "local", DownloadPath: "/downloads", LibraryStorage: "local", LibraryPath: "/library", StrmPath: "/strm"}}
+	// 宿主 storage/list 对白名单外路径返回 403；插件不得用 storage/list 探测把越界路径放行。
+	h.storageListErrs = map[string]error{"local|/outside/seed": errors.New("安全拦截：目标路径不在已配置的本地根目录范围之内")}
 	p := NewPlugin()
 	_, err := p.initWithHost(context.Background(), h, pluginsdk.InitRequest{Config: map[string]any{
 		"enabled": true, "dir_pairs": "/outside/seed => /downloads/upload",
@@ -1056,6 +1074,7 @@ func TestInitDoesNotOverwriteBackupBeforeEnabledValidation(t *testing.T) {
 	h := newFakeHost()
 	h.caps = futureCaps()
 	h.directories = []pluginsdk.DirectoryMapping{{Storage: "local", DownloadPath: "/downloads", LibraryStorage: "local", LibraryPath: "/library", StrmPath: "/strm"}}
+	h.storageListErrs = map[string]error{"local|/outside/seed": errors.New("安全拦截：目标路径不在已配置的本地根目录范围之内")}
 	h.putKV(kvConfigBackupKey, ConfigBackup{SavedAt: "known-good", Config: map[string]any{
 		"enabled": true, "dir_pairs": "/downloads/seed => /library/upload", "min_seed_hours": 72,
 	}})
@@ -1082,6 +1101,26 @@ func TestInitAcceptsEnabledConfigInsideHostRoots(t *testing.T) {
 	}})
 	if err != nil || resp == nil || !resp.Enabled {
 		t.Fatalf("expected enabled init, resp=%+v err=%v", resp, err)
+	}
+}
+
+// 宿主 #510 对齐 storage/move 后，/host/v1/storage/list 与目录选择器会接受已启用下载器的
+// 本地保存根，而这些根不一定出现在 /host/v1/directories。插件保存/启用校验以 storage/list
+// 的实际授权结果作为补充判据，避免宿主选择器可选、插件却拒绝保存。
+func TestInitAcceptsDownloaderRootViaStorageList(t *testing.T) {
+	h := newFakeHost()
+	h.caps = futureCaps()
+	h.directories = []pluginsdk.DirectoryMapping{{Storage: "local", DownloadPath: "/downloads", LibraryStorage: "local", LibraryPath: "/library", StrmPath: "/strm"}}
+	h.storageEntries = map[string][]pluginsdk.StorageEntry{
+		"local|/seeding":        {{Name: "show", Path: "/seeding/show", IsDir: true}},
+		"local|/library/upload": {{Name: "movie", Path: "/library/upload/movie", IsDir: true}},
+	}
+	p := NewPlugin()
+	resp, err := p.initWithHost(context.Background(), h, pluginsdk.InitRequest{Config: map[string]any{
+		"enabled": true, "dir_pairs": "/seeding => /library/upload",
+	}})
+	if err != nil || resp == nil || !resp.Enabled {
+		t.Fatalf("downloader root accepted by host storage/list should pass: resp=%+v err=%v", resp, err)
 	}
 }
 
@@ -1336,7 +1375,16 @@ func TestManifestTargetsHostCapabilities(t *testing.T) {
 			t.Fatalf("manifest missing permission %s", perm)
 		}
 	}
-	if m.UI.Mode != pluginsdk.RenderModeJSONSchema {
-		t.Fatalf("ui mode=%q", m.UI.Mode)
+	if m.UI.Mode != pluginsdk.RenderModeHybrid || m.UI.IframeEntry != "ui/index.html" || m.UI.MountProtocol != pluginsdk.MountProtocolIframe {
+		t.Fatalf("hybrid iframe ui mismatch: %+v", m.UI)
+	}
+	if !m.HasPermission(pluginsdk.PermUIESM) {
+		t.Fatal("manifest missing ui:esm permission")
+	}
+	if !m.HTTPProxy.Enabled {
+		t.Fatal("http_proxy must be enabled for iframe bridge fetch")
+	}
+	if m.UI.DashboardWidget == nil || m.UI.DashboardWidget.DataAction != "/state" {
+		t.Fatalf("declarative dashboard widget must remain available: %+v", m.UI.DashboardWidget)
 	}
 }

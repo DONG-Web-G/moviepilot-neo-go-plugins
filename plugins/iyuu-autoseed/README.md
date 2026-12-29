@@ -1,6 +1,6 @@
 # IYUU自动辅种（IYUUAutoSeed）
 
-MoviePilot Neo binary 插件，版本 `1.0.35`。
+MoviePilot Neo binary 插件，版本 `1.0.36`。
 
 对接 `2025.iyuu.cn` API，自动查询下载器中已完成种子的可辅站点并执行跨站辅种。
 
@@ -51,6 +51,11 @@ plugins/iyuu-autoseed/
 ## 来源
 
 基于 `jxxghp/MoviePilot-Plugins` V3 `iyuuautoseed` 逻辑移植（原作者 jxxghp / CKun / ShowMak3r19）。
+
+### 1.0.36 宿主 Bridge v2/v1 自动协商
+
+- 宿主 #501 / PR #511 将社区 iframe bridge 升级为 Bridge v2：main / 下一正式版只接受 `version: 2` + per-document `nonce`，并在 `ready` 时转移 `MessagePort`；`v1.0.16` 仍为 v1（无 nonce、window 通道）。
+- `ui/index.html` 按 URL hash 的 `mp_bridge_nonce` 自动协商：有 nonce 时以 `version: 2` 握手并转移 `MessageChannel` 专属端口、`pagehide` 发送 `unload`；无 nonce 时保持 `version: 1` / `window.postMessage`；兼容两代宿主，无需提高 `min_core_version`。
 
 ### 1.0.35 宿主联动修复
 

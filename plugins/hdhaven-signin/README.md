@@ -1,6 +1,6 @@
 # 栖影自动签到（HDHavenSignIn）
 
-MoviePilot Neo binary 插件，版本 `1.2.6`。最低宿主：Neo `1.0.16+`（`net:fetch` 权限自 v1.0.16 起可用）。
+MoviePilot Neo binary 插件，版本 `1.2.7`。最低宿主：Neo `1.0.16+`（`net:fetch` 权限自 v1.0.16 起可用）。
 
 栖影 HDHaven（<https://hdhaven.com>）每日自动签到插件：使用浏览器会话 Cookie 鉴权，支持普通签到 / 赌狗签到、失败自动重试、结果通知、账号信息与签到记录展示。
 
@@ -127,6 +127,12 @@ tar -czf hdhaven-signin-linux-amd64.tar.gz manifest.yaml hdhavensignin ui/index.
 ```
 
 ## 说明
+
+### 1.2.7 宿主 Bridge v2/v1 自动协商
+
+- 宿主 #501 / PR #511 将社区 iframe bridge 升级为 Bridge v2：main / 下一正式版只接受 `version: 2` + per-document `nonce`，并在 `ready` 时转移 `MessagePort`；`v1.0.16` 仍为 v1（无 nonce、window 通道）。
+- 本版 `ui/index.html` 按 URL hash 的 `mp_bridge_nonce` 自动协商：有 nonce 时以 `version: 2` 握手并转移 `MessageChannel` 专属端口、`pagehide` 发送 `unload`；无 nonce 时保持 `version: 1` / `window.postMessage`；同时保留 nonce 回传，兼容 `v1.0.16` 与 main，无需提高 `min_core_version`。
+- 1.2.6 中“固定 v1 + nonce”的说明已被本版取代（该组合会被 Bridge v2 宿主拒收）。
 
 ### 1.2.6 宿主 v1.0.16 与下一版本联动修复
 

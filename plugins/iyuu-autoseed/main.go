@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	pluginVersion = "1.0.35"
+	pluginVersion = "1.0.36"
 	iyuuVersion   = "8.2.0"
 	kvHistoryKey  = "history"
 	kvLastRunKey  = "last_run_stats"

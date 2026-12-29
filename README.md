@@ -17,12 +17,12 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | 插件 | ID | 版本 | 说明 | 安装包 |
 | --- | --- | --- | --- | --- |
 | 媒体库刮削 | `LibraryScraper` | `3.1.3` | 定时刮削媒体库，补齐元数据与图片 | `library-scraper/LibraryScraper-3.1.3-linux-amd64.tar.gz` |
-| 自动转移做种 | `TorrentTransfer` | `1.0.35` | qBittorrent 做种转移到其他下载器 | `plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz` |
-| MeoW消息通知 | `MeowMsg` | `1.0.28` | MeoW 推送、富文本卡片、事件通知（需 Neo 1.0.16+） | `plugins/meowmsg/meowmsg-linux-amd64.tar.gz` |
-| IYUU自动辅种 | `IYUUAutoSeed` | `1.0.35` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
-| 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.26` | 订阅全生命周期自动化管理（需 Neo 1.0.16+） | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
-| 栖影自动签到 | `HDHavenSignIn` | `1.2.6` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计；需 Neo 1.0.16+） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
-| 硬盘守卫 | `HardDiskGuard` | `0.3.3` | 保种到期后将本地源文件受控移动到 115 上传监控目录（需 Neo 1.0.16+ 且含 `storage.move.v1`，默认预演） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
+| 自动转移做种 | `TorrentTransfer` | `1.0.36` | qBittorrent 做种转移到其他下载器 | `plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz` |
+| MeoW消息通知 | `MeowMsg` | `1.0.29` | MeoW 推送、富文本卡片、事件通知（需 Neo 1.0.16+） | `plugins/meowmsg/meowmsg-linux-amd64.tar.gz` |
+| IYUU自动辅种 | `IYUUAutoSeed` | `1.0.36` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
+| 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.27` | 订阅全生命周期自动化管理（需 Neo 1.0.16+） | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
+| 栖影自动签到 | `HDHavenSignIn` | `1.2.7` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计；需 Neo 1.0.16+） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
+| 硬盘守卫 | `HardDiskGuard` | `0.4.0` | 保种到期后将本地源文件受控移动到 115 上传监控目录（自定义配置/数据统计界面与宿主目录选择；需 Neo 1.0.16+，默认预演） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
 
 > 旧版 `subscribe-assistant-enhanced`（0.1.0）已废弃并从仓库与索引中移除；请使用 `SubscribeAssistantEnhanced`。
 
@@ -46,7 +46,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 自动转移做种（TorrentTransfer）
 
-- 版本：`1.0.35`
+- 版本：`1.0.36`
 - 来源：移植自 `jxxghp/MoviePilot-Plugins` 的 TorrentTransfer（原作者 ShowMak3r19）
 - 作者：`DONG-Web-G`
 
@@ -62,7 +62,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### MeoW消息通知（MeowMsg）
 
-- 版本：`1.0.28`
+- 版本：`1.0.29`
 - 来源：参考 MeoW 消息通知 2.13.0 的 Neo 重新设计实现
 - 作者：`DONG-Web-G`
 
@@ -79,7 +79,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### IYUU自动辅种（IYUUAutoSeed）
 
-- 版本：`1.0.35`
+- 版本：`1.0.36`
 - 来源：基于 `jxxghp/MoviePilot-Plugins` V3 `iyuuautoseed` 逻辑移植（原作者 jxxghp / CKun / ShowMak3r19）
 - 作者：`DONG-Web-G`
 
@@ -98,7 +98,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 订阅助手（增强版）（SubscribeAssistantEnhanced）
 
-- 版本：`0.9.26`
+- 版本：`0.9.27`
 - 来源：Go 移植自 `InfinityPacer/MoviePilot-Plugins` V3 0.8.2（原作者 InfinityPacer）
 - 作者：`DONG-Web-G`
 
@@ -115,7 +115,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 栖影自动签到（HDHavenSignIn）
 
-- 版本：`1.2.6`
+- 版本：`1.2.7`
 - 类型：Neo binary 插件（hybrid iframe 配置页）
 - 站点：栖影 HDHaven（`https://hdhaven.com`）
 - 作者：`DONG-Web-G`
@@ -134,15 +134,16 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 硬盘守卫（HardDiskGuard）
 
-- 版本：`0.3.3`
+- 版本：`0.4.0`
 - 最低宿主：Neo `1.0.16+`（需包含 `storage.move.v1`、`transfer.history_delete_guard.v1` 等能力；`v1.0.15` 及更早不支持本版本）
 - 来源：CineCircuit `seed-upload-after-seed` 1.7.3（保种到期移到 115 上传目录）
-- 类型：Neo binary 插件（原生 JSON Schema UI，无 iframe）
+- 类型：Neo binary 插件（`hybrid iframe` 配置/数据统计 UI，需 `ui:esm`；未授权时宿主回退原生 JSON Schema UI）
 - 作者：`DONG-Web-G`
 
 功能：
 
 - 扫描 qBittorrent / Transmission 本地保种任务，按完成状态、最短保种时长、必须/排除标签与目录对应筛选；完成时间和做种时长带旧快照回退
+- 自定义前端（0.4.0）：数据统计页（状态卡、4 指标、立即检查、策略设置、目录对应、保种等待中、逐任务移动记录与两步确认清除）与配置页（目录配置默认折叠、多行增删/复制/排序、宿主白名单目录选择、联动删除、下载器多选）；入口 `ui/index.html`，动作 `/meta`、`/browse_dirs`（别名 `/local-folders`）、`move_records`；保留原生 `UISchema` 回退
 - 目录映射支持 `名称 | movie/tv | 保种目录 => 上传目录` 与旧格式，最长前缀优先；通过宿主脱敏下载上下文补齐任务媒体类型，按类型选行并记录不匹配 skipped
 - 默认预演；宿主能力就绪时预演调用只读 `storage.move` 做源存在/目标冲突校验，否则明确标注仅本地路径预演
 - 真实移动经宿主 `storage.move.v1`（独立高危 `storage:move`）完成，保留相对保种根路径，宿主负责白名单根校验、缺失目标父目录创建、冲突保护、同盘原子落位及跨盘校验复制替换
@@ -151,7 +152,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 - 声明并接入宿主主仪表盘组件：`ui.dashboard_widget` + `enabled_config_key: dashboard_widget`，展示等待/移动/待清理/源残留指标、移动能力状态和等待任务列表
 - 同一 hash 被重新添加且 `added_on` 变化时重置旧代际状态；源文件缺失按 skipped 处理
 - 可选移动后删除下载器任务（默认关闭）：携带 `added_on` 与 `downloader.delete_guard.v1` 代际校验，`delete_files=false`，不匹配/缺失时 fail-closed
-- 可选整理历史联动清理（默认关闭）：保留 `history` / `history_media` / `history_source_media` / `history_source_media_strm` 四种范围配置；当前连接宿主受控删除的为 `history` 与 `history_media`，后两种因宿主 Issue #478 在能力判断阶段 fail-closed。按下载 hash + 本地硬链接模式 + 源路径/严格名称匹配，支持游标全量回退与失败重试
+- 可选整理历史联动清理（默认关闭）：`history` / `history_media` / `history_source_media` / `history_source_media_strm` 四种范围均接入宿主受控删除；v1.0.16 `transfer.history_delete_guard.v1` 下源文件/STRM 范围显式传 `delete_strm`，缺失守卫时按范围 fail-closed。按下载 hash + 本地硬链接模式 + 源路径/严格名称匹配，支持游标全量回退与失败重试
 - 任务状态 GC（只清理成功读取的下载器；读取失败不误删；moved 未清理始终保留）；配置备份/恢复（恢复后保持未启用）；KV 状态/历史/已处理历史 ID；移动通知与原生状态页
 - 真实移动、删任务和联动清理均有宿主能力探测与清晰降级，插件不读取数据库/配置/Token，不直接操作宿主文件系统
 
@@ -161,7 +162,9 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 - #470 → PR #471/#472：`added_on` 代际校验；
 - #474 → PR #477：插件主仪表盘组件，本插件 0.3.2 已接入；
 - #475 → PR #476：`storage.move` 空源父目录清理，本插件 0.3.2 已接入新字段；
-- #478（当前开放的宿主 Bug）：`DeleteTransferHistory(delete_src=true)` 隐式删种却绕过 `added_on` 代际校验；`history_source_media` / `history_source_media_strm` 在修复前保持 fail-closed。
+- #478 → PR #479：`DeleteTransferHistory` 安全删除守卫（`transfer.history_delete_guard.v1`、`delete_strm` 显式控制 STRM）；v1.0.16 已包含，本插件 0.3.3 起据此启用源文件/STRM 范围。
+- #509（open，功能）：社区插件 iframe 无法调用宿主目录选择器；本插件 0.4.0 以自绘选择器 + 宿主 `/host/v1/directories` / `/storage/list` 过渡。
+- #510（open，缺陷/加固）：`/host/v1/storage/list|read` 本地根白名单与 `storage/move` 不一致（未过滤 `/` 与敏感目录、遗漏下载器本地根）；目录选择器需用户先把保种目录登记到 `Directories`。
 
 ## 构建
 
@@ -196,12 +199,12 @@ go test -mod=mod -count=1 ./...
 ├── README.md
 ├── library-scraper/                    LibraryScraper 3.1.3
 ├── plugins/
-│   ├── torrent-transfer/               TorrentTransfer 1.0.35
-│   ├── meowmsg/                        MeowMsg 1.0.28
-│   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.35
-│   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.26
-│   ├── hdhaven-signin/                 HDHavenSignIn 1.2.6
-│   └── harddiskguard/                  HardDiskGuard 0.3.3
+│   ├── torrent-transfer/               TorrentTransfer 1.0.36
+│   ├── meowmsg/                        MeowMsg 1.0.29
+│   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.36
+│   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.27
+│   ├── hdhaven-signin/                 HDHavenSignIn 1.2.7
+│   └── harddiskguard/                  HardDiskGuard 0.4.0
 ├── main.go / manifest.yaml             早期 MeowNotify 1.0.0 示例（非当前发布插件）
 └── vendor/                             Plugin SDK 依赖
 ```
@@ -215,12 +218,31 @@ go test -mod=mod -count=1 ./...
 
 ## 版本更新记录
 
+### 2026-12-29（HardDiskGuard 0.4.0：自定义配置/数据统计 UI、宿主受控目录选择、move_records 与代理）
+
+- **前端 UI 重构**：`ui.mode` 由 `json_schema` 改为 `hybrid`，新增自包含 `ui/index.html`（`ui:esm` + `http_proxy`），按参考插件截图提供「数据统计」「配置」两个页签；当前“概览”预览页替换为数据统计页（状态卡、已移动/保种等待中/已跟踪任务/巡检间隔、立即检查、策略设置、目录对应、保种等待中、移动记录）。
+- **Bridge v2/v1 自动协商**：宿主 main 已合入 #501 / PR #511（Bridge v2），新宿主只接受 `version: 2` + `nonce` + `MessagePort`，v1.0.16 仍为 v1。`ui/index.html` 按 URL hash 的 `mp_bridge_nonce` 自动选择 v2（转移专属端口）或 v1（window 通道），并监听 `pagehide` 发送 `unload`，两代宿主兼容且无需提高 `min_core_version`。
+- **目录配置**：卡片默认折叠，展开后逐行编辑名称、媒体类型过滤、本地保种目录、115 上传目录，支持添加/复制/上移/下移/删除；目录按钮在 Bridge v2 下优先调用宿主 `pickDirectory`（#509 方案：复用 `StoragePathPickerDialog`，`scope=configured_roots`，待 #510 合入后实现），当前未实现或 v1.0.16 自动回退自绘选择器（`/host/v1/directories` + `/host/v1/storage/list` 白名单根）。
+- **保存/启用白名单前向兼容**：除 `/host/v1/directories` 外，对不在其中的目录以宿主 `/host/v1/storage/list` 实际授权结果补充校验；#510 合入后（storage/list 纳入已启用下载器本地根）宿主选择器可选的下载器保种目录可直接保存/启用，越界路径仍 fail-closed。
+- **后端新增**：`GET /meta`（下载器候选，失败降级 warning）、`GET|POST /browse_dirs`（别名 `/local-folders`，1000 条截断）、`/state` 新增 `move_records` 与等待/移动列表 `downloader_name`/时间/路径字段、`/clear_history` 的 `cleared` 改为实际清除的移动记录数（另返 `runs` 运行次数）、`ServeProxyHTTP` 仅放行 UI 所需动作（写动作强制 POST）；保留原生 `UISchema` 和原有动作作为 `ui:esm` 未授权时的回退，声明式 `dashboard_widget` 保持不变。
+- **清理与清除语义**：`/clear_history` 清空运行历史与 `move_records`，保留 `tasks`/`moved_tasks`/`cleanup_pending` 以继续清理与空目录回收；`cleanup_empty_parents` 未在自定义 UI 单列，但保留配置原值并随整份保存提交。
+- **宿主 Issue**：#509（插件 iframe 缺少一等目录选择器）维护者已确认采用 `pickDirectory` + `configured_roots` 方案，前置 #501 Bridge v2 已合入、待 #510 合入后排期实现，本插件已提前优先调用+回退；#510（`/host/v1/storage/list|read` 白名单与 `storage/move` 不一致、遗漏下载器本地根）仍开放，在修复前仅存在于下载器 `save_path` 的保种目录需先登记到宿主 `Directories`。
+- **验证**：HardDiskGuard 离线单测/vet 通过（新增目录浏览、`/meta`、`move_records`、代理路由与方法限制、manifest hybrid 断言）；重建 Linux amd64 安装包（含 `ui/index.html`），同步 `registry.json` 版本/权限/大小/sha256。
+
+### 2026-12-29（五款 hybrid 插件适配宿主 Bridge v2/v1 自动协商）
+
+宿主 #501 / PR #511 将 community iframe bridge 升级为 Bridge v2：main / 下一正式版只接受 `version: 2` + per-document `nonce`，并在 `ready` 时转移 `MessagePort`；`v1.0.16` 仍为 v1（无 nonce、window 通道）。上一轮交付的五款 hybrid 插件 UI 固定使用 `version: 1` + nonce，会在 Bridge v2 宿主上被拒收，本版统一改为自动协商：
+
+- **HDHavenSignIn 1.2.7**、**IYUUAutoSeed 1.0.36**、**MeowMsg 1.0.29**、**SubscribeAssistantEnhanced 0.9.27**、**TorrentTransfer 1.0.36**：`ui/index.html` 按 URL hash 的 `mp_bridge_nonce` 自动选择 v2（`version: 2` + `nonce`，`ready` 转移 `MessageChannel` 专属端口，请求/主题/高度走端口，`pagehide` 发送 `unload`）或 v1（`version: 1`、无 nonce、window 通道，兼容 `v1.0.16`）。
+- 无需提高 `min_core_version`；manifest 权限、后端逻辑与各插件既有 v1.0.16 适配保持不变；重建五款 Linux amd64 安装包并同步 `registry.json` 版本/大小/sha256。
+- 与 HardDiskGuard 0.4.0 的 Bridge v2 适配一致；宿主 `pickDirectory`、白名单 #510 等新能力仅 HardDiskGuard 目录选择器使用，其余插件不涉及。
+
 ### 2026-12-29（六款插件联动审查：宿主 v1.0.16 / main 兼容、net:fetch、删除代际、iframe nonce）
 
 针对宿主 v1.0.16（已发布）与 main（含 #484/#485/#486/#487/#488/#491 后续修复）完成六款插件前端、后端与宿主联动审查：
 
 - **`net:fetch` 权限与最低宿主**：宿主 v1.0.16 起 `/host/v1/net/fetch` 仅接受独立 `net:fetch` 权限。`HDHavenSignIn`、`MeowMsg`、`SubscribeAssistantEnhanced` 清单由 `metadata:read` 改为/补充 `net:fetch`，并将 `min_core_version` 提升为 `1.0.16`（v1.0.15 SDK 不认识 `net:fetch`，会拒绝加载）；三款插件 registry 权限与 `min_core_version` 同步更新。`MeowMsg` 的 `metadata:read` 仅保留给 TMDB 元数据。
-- **iframe bridge nonce 兼容**：宿主 main 的 community iframe bridge 强制每条消息携带 per-document `mp_bridge_nonce` 完成 `ready` 握手。五款 hybrid 插件（HDHavenSignIn / IYUUAutoSeed / MeowMsg / SubscribeAssistantEnhanced / TorrentTransfer）的 `ui/index.html` 现在从 URL hash 读取 nonce 并随 `ready` / `resize` / `request` 回传；不启用 MessagePort，确保在 v1.0.16（无 nonce）与 main 上均可工作。
+- **iframe bridge nonce 兼容**：宿主 main 的 community iframe bridge 强制每条消息携带 per-document `mp_bridge_nonce` 完成 `ready` 握手。五款 hybrid 插件（HDHavenSignIn / IYUUAutoSeed / MeowMsg / SubscribeAssistantEnhanced / TorrentTransfer）的 `ui/index.html` 当时从 URL hash 读取 nonce 并随 `ready` / `resize` / `request` 回传，采用 `version: 1` + nonce（未启用 MessagePort）。**注意**：宿主 #501 / PR #511 随后将 main 升级为 Bridge v2 并只接受 `version: 2`，该组合会被新宿主拒收；已由上一节五款插件适配条目改为 v2/v1 自动协商。
 - **删除代际与 STRM 契约**：`IYUUAutoSeed` 死辅种清理在宿主宣告 `downloader.delete_guard.v1` 时传递 `added_on`，缺失能力时跳过自动清理并记录原因；`HardDiskGuard` 适配 `transfer.history_delete_guard.v1`：`history_media` 显式传 `delete_dest` + `delete_strm`，`history_source_media` / `_strm` 在具备守卫时放行、缺失时按范围 fail-closed；vendor SDK 补齐 `DeleteSTRM`、`StrmDeleted` 与守卫能力常量。
 - **订阅与事件契约**：`SubscribeAssistantEnhanced` 优先通过宿主 `ListAllSubscribes(include_inactive=true)` 获取暂停/待定订阅，整理历史 Stage 2 显式传 `delete_strm=true`；`MeowMsg` 支持宿主 v1.0.16 结构化 `notice.message`（title/subtitle/summary/fields/blocks/links）回退解析，避免纯结构化通知被丢弃。
 - **健壮性修复**：HDHavenSignIn 收敛空响应误判、错误正文脱敏、账号/站点指纹隔离、KV 失败清理、并发与动作方法限制等（1.2.4–1.2.6 累计）；IYUU 校验 AddedOn 后才清理。

@@ -36,6 +36,7 @@ var _ pluginsdk.Plugin = (*Plugin)(nil)
 var _ pluginsdk.UISchemaPlugin = (*Plugin)(nil)
 var _ pluginsdk.RuntimeStatusPlugin = (*Plugin)(nil)
 var _ pluginsdk.CronPlugin = (*Plugin)(nil)
+var _ pluginsdk.HTTPProxyPlugin = (*Plugin)(nil)
 
 func NewPlugin() *Plugin {
 	return &Plugin{
@@ -135,10 +136,23 @@ func (p *Plugin) validateEnabledConfig(ctx context.Context, cfg Config) error {
 		}
 		roots = append(roots, d.StrmPath)
 	}
+	// 宿主 storage/list 白名单（Issue #510 对齐 storage/move 后）会合并已启用下载器的
+	// 本地根，而这些根不一定出现在 /host/v1/directories。对不在 Directories 内的
+	// 路径，以宿主 storage/list 的实际授权结果作为补充判据，避免宿主目录选择器
+	// （pickDirectory，configured_roots）允许选择、插件却拒绝保存的不一致。
+	browseSupported := p.capabilities(ctx).BrowseDirectories.Supported
 	for _, pair := range dirs {
-		if !anyPathWithin(pair.SeedRoot, roots) || !anyPathWithin(pair.UploadRoot, roots) {
-			return fmt.Errorf("目录对应 %q => %q 不在宿主本地下载/整理/监控根白名单内", pair.SeedRoot, pair.UploadRoot)
+		if anyPathWithin(pair.SeedRoot, roots) && anyPathWithin(pair.UploadRoot, roots) {
+			continue
 		}
+		if browseSupported {
+			_, seedErr := p.host.ListStorageFiles(ctx, "local", pair.SeedRoot)
+			_, uploadErr := p.host.ListStorageFiles(ctx, "local", pair.UploadRoot)
+			if seedErr == nil && uploadErr == nil {
+				continue
+			}
+		}
+		return fmt.Errorf("目录对应 %q => %q 不在宿主本地下载/整理/监控根白名单内", pair.SeedRoot, pair.UploadRoot)
 	}
 	return nil
 }
@@ -396,11 +410,41 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 		return pluginsdk.OK(s, msg)
 	case "/clear", "/clear_history":
 		p.mu.Lock()
-		cleared := len(p.history)
+		runs := len(p.history)
+		cleared := 0
+		for _, h := range p.history {
+			for _, rec := range h.Records {
+				if rec.Stage == stageMoved {
+					cleared++
+				}
+			}
+		}
 		p.history = nil
 		p.mu.Unlock()
 		p.flush(ctx)
-		return pluginsdk.OK(map[string]any{"cleared": cleared, "time": nowText()}, "运行记录已清空")
+		return pluginsdk.OK(map[string]any{"cleared": cleared, "runs": runs, "time": nowText()}, "运行记录已清空")
+	case "/meta":
+		return pluginsdk.OK(p.metaSnapshot(ctx))
+	case "/browse_dirs", "/local-folders":
+		method := strings.ToUpper(strings.TrimSpace(req.Method))
+		if method != "" && method != http.MethodGet && method != http.MethodPost {
+			return pluginsdk.Fail("目录浏览仅支持 GET 或 POST 请求")
+		}
+		raw := strings.TrimSpace(req.Query["path"])
+		if method == http.MethodPost {
+			var m map[string]any
+			if err := req.DecodeJSON(&m); err != nil {
+				return pluginsdk.Fail("参数格式错误")
+			}
+			if v := strings.TrimSpace(mapString(m, "path", "")); v != "" {
+				raw = v
+			}
+		}
+		data, err := p.browseDirectories(ctx, raw)
+		if err != nil {
+			return pluginsdk.Fail(err.Error())
+		}
+		return pluginsdk.OK(data)
 	case "/cleanup_history":
 		var payload map[string]any
 		_ = req.DecodeJSON(&payload)
@@ -544,9 +588,12 @@ func (p *Plugin) buildState(ctx context.Context) map[string]any {
 			cleanupPending++
 		}
 		row := map[string]any{
-			"name": st.Name, "downloader": st.Downloader, "stage": st.Stage,
-			"save_path": st.SavePath, "seed_seconds": st.SeedSeconds,
+			"name": st.Name, "downloader": st.Downloader, "downloader_name": taskDownloaderLabel(st),
+			"stage": st.Stage, "hash": st.Hash, "save_path": st.SavePath,
+			"source_path": st.SourcePath, "seed_seconds": st.SeedSeconds,
 			"seed_text": formatSeedDuration(st.SeedSeconds), "detail": st.Detail,
+			"media_type": st.MediaType, "pair_name": st.PairName,
+			"pair_media_type": st.PairMediaType, "added_on": st.AddedOn, "completed_on": st.CompletedOn,
 		}
 		if st.Stage == stageWaiting {
 			waiting = append(waiting, row)
@@ -559,17 +606,9 @@ func (p *Plugin) buildState(ctx context.Context) map[string]any {
 			row["task_deleted"] = st.TaskDeleted
 			row["task_delete_error"] = st.TaskDeleteError
 			row["cleanup_error"] = st.CleanupError
-			parentText := ""
-			if st.ParentChecked {
-				parentText = "无空目录或无需清理"
-				if st.ParentRemoved {
-					parentText = "已清理空源目录"
-				}
-			}
-			if strings.TrimSpace(st.ParentWarning) != "" {
-				parentText = st.ParentWarning
-			}
-			row["parent_text"] = parentText
+			row["parent_text"] = taskParentText(st)
+			row["time"] = taskMovedTime(st)
+			row["moved_at"] = st.MovedAt
 			if st.SourceRemaining {
 				sourceRemaining++
 			}
@@ -655,6 +694,39 @@ func (p *Plugin) buildState(ctx context.Context) map[string]any {
 		}
 		flatHistory = append(flatHistory, row)
 	}
+	// move_records 是逐任务移动记录（参考统计页“移动记录”），由运行历史里的
+	// stage=moved 记录展开；/clear_history 清空运行历史后该列表同步清空，但保留
+	// tasks/moved_tasks/cleanup_pending 等跟踪状态，避免丢失待清理标记。
+	moveRecords := make([]map[string]any, 0, 16)
+	for _, h := range hist {
+		if len(moveRecords) >= 50 {
+			break
+		}
+		for _, rec := range h.Records {
+			if rec.Stage != stageMoved {
+				continue
+			}
+			moveTime := taskMovedTime(rec)
+			if moveTime == "" {
+				moveTime = h.Time
+			}
+			moveRecords = append(moveRecords, map[string]any{
+				"time": moveTime, "name": rec.Name, "downloader": rec.Downloader,
+				"downloader_name": taskDownloaderLabel(rec), "hash": rec.Hash,
+				"source_path": rec.SourcePath, "save_path": rec.SavePath,
+				"destination": rec.Destination, "stage": rec.Stage, "detail": rec.Detail,
+				"cleanup": rec.Cleanup, "cleanup_error": rec.CleanupError,
+				"source_remaining": rec.SourceRemaining, "task_deleted": rec.TaskDeleted,
+				"task_delete_error": rec.TaskDeleteError, "parent_text": taskParentText(rec),
+				"seed_seconds": rec.SeedSeconds, "moved_at": rec.MovedAt,
+				"pair_name": rec.PairName, "pair_media_type": rec.PairMediaType,
+				"media_type": rec.MediaType,
+			})
+			if len(moveRecords) >= 50 {
+				break
+			}
+		}
+	}
 	snapshot := map[string]any{
 		"enabled": c.Enabled, "dry_run": c.DryRun, "notification_enabled": c.NotificationEnabled,
 		"dashboard_widget": c.DashboardWidget, "downloaders": append([]string(nil), c.Downloaders...),
@@ -663,7 +735,7 @@ func (p *Plugin) buildState(ctx context.Context) map[string]any {
 		"delete_task_after_move": c.DeleteTaskAfterMove,
 		"cleanup_pending":        cleanupPending,
 		"parent_warnings":        parentWarnings,
-		"counts":                 counts, "waiting": waiting, "moved_tasks": movedTasks, "tasks": states,
+		"counts":                 counts, "waiting": waiting, "moved_tasks": movedTasks, "move_records": moveRecords, "tasks": states,
 		"history": flatHistory, "last_run": lastRunSummary, "last_run_at": lastRunText,
 		"last_scheduled_at": lastScheduledText, "server_time": nowText(),
 		"config": c.ToMap(), "config_backup": backupView,
@@ -680,6 +752,37 @@ func capabilityLabel(s CapabilityStatus) string {
 		return "不可用：" + s.Reason
 	}
 	return "待宿主支持"
+}
+
+func taskDownloaderLabel(st TaskState) string {
+	if d := strings.TrimSpace(st.Downloader); d != "" {
+		return d
+	}
+	if i := strings.IndexByte(st.Key, '|'); i > 0 {
+		return st.Key[:i]
+	}
+	return ""
+}
+
+func taskMovedTime(st TaskState) string {
+	if t := strings.TrimSpace(st.MovedAt); t != "" {
+		return t
+	}
+	return strings.TrimSpace(st.UpdatedAt)
+}
+
+func taskParentText(st TaskState) string {
+	parentText := ""
+	if st.ParentChecked {
+		parentText = "无空目录或无需清理"
+		if st.ParentRemoved {
+			parentText = "已清理空源目录"
+		}
+	}
+	if strings.TrimSpace(st.ParentWarning) != "" {
+		parentText = st.ParentWarning
+	}
+	return parentText
 }
 
 // run 执行一次扫描/移动。触发类型：
@@ -1368,6 +1471,45 @@ func downloaderUIOptions(p *Plugin) []pluginsdk.UIOption {
 		options = append(options, pluginsdk.UIOption{Label: name, Value: name, Description: snap.Type})
 	}
 	return options
+}
+
+// metaSnapshot 提供配置页所需的动态元数据（下载器候选）。仅在打开配置页/初始化时
+// 调用一次，避免 /state 轮询每次触发宿主 ListDownloaders。读取失败时保持 success
+// 并给出 warning，不阻断配置页渲染或保存。
+func (p *Plugin) metaSnapshot(ctx context.Context) map[string]any {
+	out := map[string]any{
+		"plugin_id": pluginID, "version": pluginVersion,
+		"downloaders": []map[string]any{}, "downloader_options": []map[string]any{}, "warning": "",
+	}
+	h := p.getHost()
+	if h == nil {
+		out["warning"] = "宿主未初始化，无法读取下载器列表"
+		return out
+	}
+	snaps, err := h.ListDownloaders(ctx)
+	if err != nil {
+		out["warning"] = "读取下载器列表失败: " + err.Error()
+		return out
+	}
+	seen := map[string]bool{}
+	downloaders := make([]map[string]any, 0, len(snaps))
+	options := make([]map[string]any, 0, len(snaps))
+	for _, snap := range snaps {
+		typ := strings.ToLower(strings.TrimSpace(snap.Type))
+		if typ != "qbittorrent" && typ != "transmission" {
+			continue
+		}
+		name := strings.TrimSpace(snap.Name)
+		if name == "" || seen[strings.ToLower(name)] {
+			continue
+		}
+		seen[strings.ToLower(name)] = true
+		downloaders = append(downloaders, map[string]any{"name": name, "type": typ})
+		options = append(options, map[string]any{"label": name, "value": name, "description": typ})
+	}
+	out["downloaders"] = downloaders
+	out["downloader_options"] = options
+	return out
 }
 
 func boolLabel(v bool, yes, no string) string {

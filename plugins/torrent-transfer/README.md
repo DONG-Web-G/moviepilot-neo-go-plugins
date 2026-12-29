@@ -1,6 +1,6 @@
 # 自动转移做种（TorrentTransfer）
 
-MoviePilot Neo binary 插件，版本 `1.0.35`。
+MoviePilot Neo binary 插件，版本 `1.0.36`。
 
 将源下载器（qBittorrent）中已完成做种的种子，转移到宿主已配置的其他下载器（支持 Transmission / rTorrent 等），并复用宿主下载器与通知能力。
 
@@ -49,6 +49,11 @@ plugins/torrent-transfer/
 ## 说明
 
 Neo `HostClient` 未提供统一的跨下载器删除源任务、种子文件导出、Tracker 细节和实时进度字段，因此源任务默认保留，避免不可逆操作；复杂过滤、重复检测、历史和通知按宿主能力补齐。
+
+### 1.0.36 宿主 Bridge v2/v1 自动协商
+
+- 宿主 #501 / PR #511 将社区 iframe bridge 升级为 Bridge v2：main / 下一正式版只接受 `version: 2` + per-document `nonce`，并在 `ready` 时转移 `MessagePort`；`v1.0.16` 仍为 v1（无 nonce、window 通道）。
+- `ui/index.html` 按 URL hash 的 `mp_bridge_nonce` 自动协商：有 nonce 时以 `version: 2` 握手并转移 `MessageChannel` 专属端口、`pagehide` 发送 `unload`；无 nonce 时保持 `version: 1` / `window.postMessage`；兼容两代宿主，无需提高 `min_core_version`。
 
 ### 1.0.35 宿主联动修复
 
