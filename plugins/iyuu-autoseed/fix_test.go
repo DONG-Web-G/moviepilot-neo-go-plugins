@@ -729,7 +729,7 @@ func TestClearCacheSwitchTriggersRun(t *testing.T) {
 	p := NewPlugin()
 	p.cfg.ClearCache = true
 	p.doneSet["h1"] = true
-	if !p.consumeOneShot(context.Background()) {
+	if once, err := p.consumeOneShot(context.Background()); !once || err != nil {
 		t.Fatal("clearcache should request an immediate run")
 	}
 	if p.cfg.ClearCache || len(p.doneSet) != 0 {

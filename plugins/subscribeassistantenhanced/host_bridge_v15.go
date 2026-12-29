@@ -496,6 +496,8 @@ func downloadHistoryRowsFromHost(items []pluginsdk.DownloadHistoryItem) []Downlo
 			TorrentName:   it.TorrentName,
 			TorrentDesc:   it.TorrentDescription,
 			TorrentSite:   it.TorrentSite,
+			EpisodeGroup:  it.EpisodeGroup,
+			Note:          it.Note,
 			VersionRuleID: it.VersionRuleID,
 		}
 		if it.SubscribeID != nil {

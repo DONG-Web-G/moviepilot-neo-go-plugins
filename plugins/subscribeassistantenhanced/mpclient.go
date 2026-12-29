@@ -348,7 +348,9 @@ func (c *MPClient) UpdateSubscribe(ctx context.Context, id int64, patch map[stri
 				}
 				// 白名单配置字段已由宿主受控接口生效；受保护运行态字段（episode_priority/current_priority/
 				// completed_episodes 等）尝试旧 REST 兼容路径，新宿主严格 422 拒绝时保留已成功的配置变更。
-				_ = c.updateSubscribeViaREST(ctx, id, patch)
+				if rerr := c.updateSubscribeViaREST(ctx, id, patch); rerr != nil {
+					return fmt.Errorf("宿主已更新受支持字段，但受保护字段回退失败: %w", rerr)
+				}
 				return nil
 			case herr != nil:
 				hostErr = herr
@@ -1629,15 +1631,37 @@ func (c *MPClient) HostBackfillSubscribeEpisodesVersioned(ctx context.Context, s
 // HostRollbackSubscribeEpisodes 调用宿主受控已完成集数回退（PR #438 / subscribe.rollback_episodes.v1）：
 // 先探测宿主能力，旧宿主返回 Applied=false,nil 交由旧兼容路径；新宿主真实失败保留错误不再回退旧逻辑。
 func (c *MPClient) HostRollbackSubscribeEpisodes(ctx context.Context, subID int64, episodes []int, versionID string) (hostRollbackEpisodesResult, error) {
-	// The v1.0.15 SDK does not expose rollback-episodes DTOs or an endpoint.
-	// Returning Applied=false lets the caller use the documented compatibility
-	// path (completed_episodes PUT or best-version mutation) without guessing a
-	// host API that this SDK cannot authorize.
-	_ = ctx
-	_ = subID
-	_ = episodes
-	_ = versionID
-	return hostRollbackEpisodesResult{}, nil
+	h := c.hostClient()
+	if h == nil || !c.hostFeature(ctx, pluginsdk.HostFeatureSubscribeRollbackEpisodes) {
+		return hostRollbackEpisodesResult{}, nil
+	}
+	res, err := h.RollbackSubscribeEpisodes(ctx, pluginsdk.RollbackSubscribeEpisodesRequest{
+		SubscribeID: subID,
+		Episodes:    append([]int(nil), episodes...),
+		VersionID:   strings.TrimSpace(versionID),
+	})
+	if err != nil {
+		if isHostEndpointUnsupportedError(err) || errors.Is(err, pluginsdk.ErrUnsupportedCapability) {
+			return hostRollbackEpisodesResult{}, nil
+		}
+		return hostRollbackEpisodesResult{}, err
+	}
+	if res == nil {
+		return hostRollbackEpisodesResult{}, errors.New("宿主回退订阅集数响应为空")
+	}
+	if !res.Success {
+		msg := strings.TrimSpace(res.Message)
+		if msg == "" {
+			msg = "未知错误"
+		}
+		return hostRollbackEpisodesResult{}, fmt.Errorf("宿主回退订阅集数失败: %s", msg)
+	}
+	return hostRollbackEpisodesResult{
+		Applied: true,
+		Changed: res.Changed,
+		Removed: append([]int(nil), res.RemovedEpisodes...),
+		Updated: res.Subscribe,
+	}, nil
 }
 
 // HostMutateBestVersion 调用宿主受控洗版达标/回滚能力；旧宿主无此端点时返回 (false,nil) 由调用方回退，

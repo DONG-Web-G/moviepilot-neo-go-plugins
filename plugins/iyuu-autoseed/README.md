@@ -1,8 +1,12 @@
 # IYUU自动辅种（IYUUAutoSeed）
 
-MoviePilot Neo binary 插件，版本 `1.0.38`。
+MoviePilot Neo binary 插件，版本 `1.0.40`。
 
 对接 `2025.iyuu.cn` API，自动查询下载器中已完成种子的可辅站点并执行跨站辅种。
+
+### 1.0.40 宿主契约与逻辑审计修复
+
+- 完成源码、上游 V3 与宿主 main 契约审计；修复状态持久化、能力探测、错误处理与下一版本兼容问题，保持原有业务逻辑不变。
 
 ## 功能
 
@@ -53,6 +57,11 @@ plugins/iyuu-autoseed/
 ## 来源
 
 基于 `jxxghp/MoviePilot-Plugins` V3 `iyuuautoseed` 逻辑移植（原作者 jxxghp / CKun / ShowMak3r19）。
+
+### 1.0.40 运行时能力探测
+
+- Init 阶段除读取握手 `HostFeatures` 外，额外调用一次宿主 `/host/v1/capabilities` 合并运行时能力；探测失败保持原有安全降级，不会臆测放行。
+- 这避免宿主热更新或下一版本只在 capabilities 端点宣告 `downloader.delete_guard.v1` / `site.fetch_torrent.v1` 时，插件长期沿用旧握手快照而错误跳过安全能力。
 
 ### 1.0.38 启用宿主站点访问频率流控
 

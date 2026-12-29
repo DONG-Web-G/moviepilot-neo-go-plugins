@@ -23,7 +23,7 @@ import (
 const (
 	pluginID   = "HDHavenSignIn"
 	pluginName = "栖影自动签到"
-	pluginVer  = "1.2.7"
+	pluginVer  = "1.2.8"
 	// cookieMask is returned to the community iframe instead of the real session
 	// cookie.  The backend still accepts an omitted cookie field for partial saves.
 	cookieMask = "••••••••"
@@ -252,8 +252,12 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 	loaded := p.loadKV(ctx)
 	// 宿主管理 API 热更新配置会再次调用 Init 而不经过 iframe saveConfig；
 	// 这里按 Cookie 指纹识别账号切换，确保旧账号缓存/历史/重试不会迁移到新配置。
-	p.bindAccountFingerprint(ctx, cfg.Cookie, cfg.Server, loaded)
-	p.dropStaleRetry(ctx)
+	if loaded {
+		p.bindAccountFingerprint(ctx, cfg.Cookie, cfg.Server, true)
+		p.dropStaleRetry(ctx)
+	} else {
+		pluginsdk.LogWarn("HDHavenSignIn 暂停账号状态迁移：KV 读取不完整，保留现有状态并等待下一次重试", nil)
+	}
 
 	onlyOnce := cfg.OnlyOnce
 	if onlyOnce {
@@ -1188,8 +1192,65 @@ func (p *Plugin) loadKV(ctx context.Context) bool {
 	if host == nil {
 		return false
 	}
-	// Init 可能在同一进程热更新调用；先清空旧内存快照，避免 KV 缺 key 时
-	// 旧账号状态从上一次 Init 复活。
+	lctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ok := true
+	var hist []HistoryItem
+	var runs []RunItem
+	var acc AccountInfo
+	var retry RetryState
+	var fp, serverFP string
+	var histFound, runsFound, accFound, retryFound, fpFound, serverFPFound bool
+
+	if found, err := host.KVGet(lctx, kvHistoryKey, &hist); err == nil && found {
+		histFound = true
+		if len(hist) > maxHistory {
+			hist = hist[:maxHistory]
+		}
+	} else if err != nil {
+		ok = false
+		pluginsdk.LogWarn("HDHavenSignIn 读取签到记录失败", map[string]any{"error": err.Error()})
+	}
+
+	if found, err := host.KVGet(lctx, kvRunsKey, &runs); err == nil && found {
+		runsFound = true
+		if len(runs) > maxRuns {
+			runs = runs[:maxRuns]
+		}
+	} else if err != nil {
+		ok = false
+		pluginsdk.LogWarn("HDHavenSignIn 读取运行记录失败", map[string]any{"error": err.Error()})
+	}
+
+	if found, err := host.KVGet(lctx, kvAccountKey, &acc); err == nil && found {
+		accFound = true
+	} else if err != nil {
+		ok = false
+	}
+
+	if found, err := host.KVGet(lctx, kvRetryKey, &retry); err == nil && found {
+		retryFound = true
+	} else if err != nil {
+		ok = false
+	}
+
+	if found, err := host.KVGet(lctx, kvCookieFPKey, &fp); err == nil && found {
+		fpFound = true
+	} else if err != nil {
+		ok = false
+		pluginsdk.LogWarn("HDHavenSignIn 读取账号绑定指纹失败", map[string]any{"error": err.Error()})
+	}
+	if found, err := host.KVGet(lctx, kvServerFPKey, &serverFP); err == nil && found {
+		serverFPFound = true
+	} else if err != nil {
+		ok = false
+		pluginsdk.LogWarn("HDHavenSignIn 读取站点绑定指纹失败", map[string]any{"error": err.Error()})
+	}
+	if !ok {
+		// Fail closed: preserve the in-memory snapshot and never write an empty
+		// state back over a potentially recoverable KV read failure.
+		return false
+	}
 	p.mu.Lock()
 	p.history = nil
 	p.runs = nil
@@ -1199,84 +1260,25 @@ func (p *Plugin) loadKV(ctx context.Context) bool {
 	p.cookieFPKnown = false
 	p.serverFP = ""
 	p.serverFPKnown = false
-	p.mu.Unlock()
-	lctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	ok := true
-
-	var hist []HistoryItem
-	if found, err := host.KVGet(lctx, kvHistoryKey, &hist); err == nil && found {
-		if len(hist) > maxHistory {
-			hist = hist[:maxHistory]
-		}
-		p.mu.Lock()
+	if histFound {
 		p.history = hist
-		p.mu.Unlock()
-	} else if err != nil {
-		ok = false
-		pluginsdk.LogWarn("HDHavenSignIn 读取签到记录失败", map[string]any{"error": err.Error()})
 	}
-
-	var runs []RunItem
-	if found, err := host.KVGet(lctx, kvRunsKey, &runs); err == nil && found {
-		if len(runs) > maxRuns {
-			runs = runs[:maxRuns]
-		}
-		p.mu.Lock()
+	if runsFound {
 		p.runs = runs
-		p.mu.Unlock()
-	} else if err != nil {
-		ok = false
-		pluginsdk.LogWarn("HDHavenSignIn 读取运行记录失败", map[string]any{"error": err.Error()})
 	}
-
-	var acc AccountInfo
-	if found, err := host.KVGet(lctx, kvAccountKey, &acc); err == nil && found {
-		p.mu.Lock()
+	if accFound {
 		p.account = acc
-		p.mu.Unlock()
-	} else if err != nil {
-		ok = false
 	}
-
-	var retry RetryState
-	if found, err := host.KVGet(lctx, kvRetryKey, &retry); err == nil && found {
-		p.mu.Lock()
+	if retryFound {
 		p.retry = retry
-		p.mu.Unlock()
-	} else if err != nil {
-		ok = false
 	}
-
-	var fp string
-	if found, err := host.KVGet(lctx, kvCookieFPKey, &fp); err == nil && found {
-		p.mu.Lock()
-		p.cookieFP = fp
-		p.cookieFPKnown = true
-		p.mu.Unlock()
-	} else if err != nil {
-		ok = false
-		pluginsdk.LogWarn("HDHavenSignIn 读取账号绑定指纹失败", map[string]any{"error": err.Error()})
+	if fpFound {
+		p.cookieFP, p.cookieFPKnown = fp, true
 	}
-	var serverFP string
-	if found, err := host.KVGet(lctx, kvServerFPKey, &serverFP); err == nil && found {
-		p.mu.Lock()
-		p.serverFP = serverFP
-		p.serverFPKnown = true
-		p.mu.Unlock()
-	} else if err != nil {
-		ok = false
-		pluginsdk.LogWarn("HDHavenSignIn 读取站点绑定指纹失败", map[string]any{"error": err.Error()})
+	if serverFPFound {
+		p.serverFP, p.serverFPKnown = serverFP, true
 	}
-	if !ok {
-		p.mu.Lock()
-		p.clearAccountScopedStateLocked()
-		p.cookieFP = ""
-		p.cookieFPKnown = false
-		p.serverFP = ""
-		p.serverFPKnown = false
-		p.mu.Unlock()
-	}
+	p.mu.Unlock()
 	return ok
 }
 

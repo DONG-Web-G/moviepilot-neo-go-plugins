@@ -62,7 +62,10 @@ func pickPrimaryPendingSource(sources map[string]PendingSourceEntry) (string, Pe
 }
 
 func (p *Plugin) hasActivePendingSources(ctx context.Context, subID int64) bool {
-	task, ok := p.store.GetSubscribeTask(ctx, subID)
+	task, ok, err := p.store.GetSubscribeTaskErr(ctx, subID)
+	if err != nil {
+		return true // completion guards fail closed on KV uncertainty
+	}
 	if !ok {
 		return false
 	}
@@ -213,7 +216,7 @@ func (p *Plugin) markPendingActive(ctx context.Context, cfg Config, sub *Subscri
 	wasPending := false
 	var origTotal int
 
-	_ = p.store.UpdateSubscribes(ctx, func(m map[string]SubscribeTask) bool {
+	if err := p.store.UpdateSubscribes(ctx, func(m map[string]SubscribeTask) bool {
 		task := m[sid]
 		sources := normalizePendingSources(task)
 		wasPending = task.State == "P" && len(sources) > 0
@@ -259,14 +262,16 @@ func (p *Plugin) markPendingActive(ctx context.Context, cfg Config, sub *Subscri
 		origTotal = task.OrigTotalEpisode
 		m[sid] = task
 		return true
-	})
+	}); err != nil {
+		return false, fmt.Errorf("保存待定订阅状态失败，已跳过宿主锁定: %w", err)
+	}
 
 	lockedTotal, dbChanged, err := p.applyMPGoPendingProtection(ctx, cfg, sub, tmdbEps)
 	if err != nil {
 		return false, err
 	}
 	if lockedTotal > 0 {
-		_ = p.store.UpdateSubscribes(ctx, func(m map[string]SubscribeTask) bool {
+		if err := p.store.UpdateSubscribes(ctx, func(m map[string]SubscribeTask) bool {
 			task := m[sid]
 			if task.LockedTotal == lockedTotal && task.OrigTotalEpisode == origTotal {
 				return false
@@ -274,7 +279,9 @@ func (p *Plugin) markPendingActive(ctx context.Context, cfg Config, sub *Subscri
 			task.LockedTotal = lockedTotal
 			m[sid] = task
 			return true
-		})
+		}); err != nil {
+			return false, fmt.Errorf("保存待定订阅锁定总集数失败: %w", err)
+		}
 	}
 	return !wasPending || dbChanged, nil
 }
@@ -290,7 +297,7 @@ func (p *Plugin) clearPendingActive(ctx context.Context, cfg Config, sub *Subscr
 	var wasPending bool
 	var taskCopy SubscribeTask
 
-	_ = p.store.UpdateSubscribes(ctx, func(m map[string]SubscribeTask) bool {
+	if err := p.store.UpdateSubscribes(ctx, func(m map[string]SubscribeTask) bool {
 		task, ok := m[sid]
 		if !ok {
 			return false
@@ -323,7 +330,9 @@ func (p *Plugin) clearPendingActive(ctx context.Context, cfg Config, sub *Subscr
 		}
 		m[sid] = task
 		return true
-	})
+	}); err != nil {
+		return false, fmt.Errorf("保存待定订阅释放状态失败，已跳过宿主解锁: %w", err)
+	}
 
 	if remaining > 0 {
 		return false, nil

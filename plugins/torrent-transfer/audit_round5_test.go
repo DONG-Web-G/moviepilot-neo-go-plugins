@@ -76,7 +76,7 @@ func TestRound5PendingReadErrorAndDeleteFailureCapped(t *testing.T) {
 	readKey := hRead + "|src|dst"
 	p.mu.Lock()
 	p.pendingRemovals = map[string]pendingRemoval{
-		readKey: {Schema: 2, Hash: hRead, Name: "readerr", SourceDownloader: "src", TargetDownloader: "dst", DeleteSource: true, ReadErrors: maxPendingReadErrors - 1},
+		readKey: {Schema: 3, Hash: hRead, SourceAddedOn: 1700000000, Name: "readerr", SourceDownloader: "src", TargetDownloader: "dst", DeleteSource: true, ReadErrors: maxPendingReadErrors - 1},
 	}
 	p.mu.Unlock()
 	removed, _ := p.reconcilePendingRemovals(context.Background(), host, p.cfg, map[string]targetSnapshot{"dst": {err: "connection refused"}}, nil, nil)
@@ -101,7 +101,7 @@ func TestRound5PendingReadErrorAndDeleteFailureCapped(t *testing.T) {
 	delKey := hDel + "|src|dst"
 	p.mu.Lock()
 	p.pendingRemovals = map[string]pendingRemoval{
-		delKey: {Schema: 2, Hash: hDel, Name: "delfail", SourceDownloader: "src", TargetDownloader: "dst", DeleteSource: true, DeleteFails: maxPendingDeleteFails - 1},
+		delKey: {Schema: 3, Hash: hDel, SourceAddedOn: 1700000000, Name: "delfail", SourceDownloader: "src", TargetDownloader: "dst", DeleteSource: true, DeleteFails: maxPendingDeleteFails - 1},
 	}
 	p.mu.Unlock()
 	mock.onDelete = func(req pluginsdk.DeleteTorrentRequest) (int, any) {

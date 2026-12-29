@@ -22,7 +22,7 @@ import (
 const (
 	manifestID  = "MeowMsg"
 	pluginTitle = "MeoW消息通知"
-	pluginVer   = "1.0.29"
+	pluginVer   = "1.0.30"
 )
 
 // hostAPI 是本插件实际使用的 HostClient 能力子集；*pluginsdk.HostClient 天然实现该接口。
@@ -67,11 +67,13 @@ type Plugin struct {
 	now   func() time.Time
 
 	// 异步事件处理（宿主 /_internal/event 投递硬超时 2s，必须立即返回）
-	queue        chan pluginsdk.PluginEvent
-	stopCh       chan struct{}
-	workerDone   chan struct{}
-	workerCancel context.CancelFunc
-	asyncEvents  bool
+	queue          chan pluginsdk.PluginEvent
+	stopCh         chan struct{}
+	workerDone     chan struct{}
+	workerCancel   context.CancelFunc
+	asyncEvents    bool
+	workerReady    bool // tests/explicit callers may process synchronously; lifecycle stop keeps it false
+	workerStopping bool
 
 	// TMDB 元数据短期缓存
 	metaMu    sync.Mutex
@@ -182,6 +184,7 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 	p.mu.Lock()
 	p.host = api
 	p.cfg = cfg
+	p.workerStopping = false
 	p.mu.Unlock()
 
 	store := newStore(api, p.now)
@@ -309,6 +312,8 @@ func (p *Plugin) stopWorker(grace time.Duration) {
 	p.workerDone = nil
 	p.workerCancel = nil
 	p.asyncEvents = false
+	p.workerReady = false
+	p.workerStopping = true
 	p.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -968,6 +973,8 @@ func (p *Plugin) startWorker() {
 	p.workerDone = done
 	p.workerCancel = cancel
 	p.asyncEvents = true
+	p.workerReady = true
+	p.workerStopping = false
 	p.mu.Unlock()
 	go func() {
 		defer close(done)
@@ -1027,9 +1034,18 @@ func (p *Plugin) OnEvent(_ context.Context, ev pluginsdk.PluginEvent) error {
 		return nil
 	}
 	p.mu.RLock()
-	async := p.asyncEvents && p.queue != nil
+	async := p.asyncEvents && p.queue != nil && p.workerReady
 	p.mu.RUnlock()
 	if !async {
+		// Stop/Init transition: never execute a 45s network operation inline on
+		// the host event RPC (which has a hard ~2s delivery budget).
+		p.mu.RLock()
+		stopping := p.workerStopping
+		p.mu.RUnlock()
+		if stopping {
+			pluginsdk.LogWarn("MeoW 事件 worker 不可用，丢弃事件", map[string]any{"type": ev.Type})
+			return errors.New("MeoW 事件 worker 不可用")
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
 		return p.processEvent(ctx, ev)
@@ -1314,7 +1330,10 @@ func tmdbPoster(posterPath string) string {
 
 // fetchTMDB 调用宿主 TMDB 元数据能力（metadata:read），带 10 分钟内存缓存；失败返回 nil（静默降级）。
 func (p *Plugin) fetchTMDB(ctx context.Context, mediaType string, tmdbID int) *pluginsdk.TMDBMetadataResponse {
-	if p.host == nil {
+	p.mu.RLock()
+	host := p.host
+	p.mu.RUnlock()
+	if host == nil {
 		return nil
 	}
 	key := fmt.Sprintf("%s:%d", mediaType, tmdbID)
@@ -1327,7 +1346,7 @@ func (p *Plugin) fetchTMDB(ctx context.Context, mediaType string, tmdbID int) *p
 	p.metaMu.Unlock()
 
 	cctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	meta, err := p.host.GetTMDBMetadata(cctx, mediaType, tmdbID, "zh-CN")
+	meta, err := host.GetTMDBMetadata(cctx, mediaType, tmdbID, "zh-CN")
 	cancel()
 	if err != nil || meta == nil {
 		if err != nil {

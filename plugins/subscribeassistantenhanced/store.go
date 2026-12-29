@@ -109,6 +109,26 @@ func (s *TaskStore) GetSubscribeTask(ctx context.Context, subID int64) (Subscrib
 	return t, ok
 }
 
+func (s *TaskStore) GetSubscribeTaskErr(ctx context.Context, subID int64) (SubscribeTask, bool, error) {
+	mu := s.lockFor(kvSubscribes)
+	mu.Lock()
+	defer mu.Unlock()
+	b := s.getBackend()
+	if b == nil {
+		return SubscribeTask{}, false, nil
+	}
+	m := map[string]SubscribeTask{}
+	found, err := b.KVGet(ctx, kvSubscribes, &m)
+	if err != nil {
+		return SubscribeTask{}, false, err
+	}
+	if !found || m == nil {
+		return SubscribeTask{}, false, nil
+	}
+	t, ok := m[strconv.FormatInt(subID, 10)]
+	return t, ok, nil
+}
+
 func (s *TaskStore) UpdateSubscribes(ctx context.Context, fn func(m map[string]SubscribeTask) bool) error {
 	return updateBucket[SubscribeTask](ctx, s, kvSubscribes, fn)
 }

@@ -98,9 +98,9 @@ func (p *Plugin) deliverCard(ctx context.Context, cfg Config, card *Card, record
 		outcome.Mode, outcome.Height = tierModeLabel(card, "full")
 		return outcome
 	}
-	if cfg.AgentEnabled && strings.TrimSpace(cfg.APIKey) != "" {
-		return p.deliverCardAtWithAgent(ctx, cfg, card, record, endpoint, newTaskID())
-	}
+	// Agent reply delivery has a distinct management endpoint/session contract.
+	// Do not attach the Agent bearer token to the ordinary MeoW push endpoint:
+	// that leaks credentials to the wrong service and ignores manage_server/session_id.
 	return p.deliverCardAt(ctx, cfg, card, record, endpoint)
 }
 
@@ -118,11 +118,9 @@ func (p *Plugin) deliverAgentCard(ctx context.Context, cfg Config, card *Card, r
 	if _, err := normalizeServer(manage); err != nil {
 		return pushOutcome{Detail: "管理服务地址不合法：" + err.Error()}
 	}
-	endpoint, err := meowEndpoint(cfg.Server, cfg.Nickname)
-	if err != nil {
-		return pushOutcome{Detail: "请检查 MeoW 服务器地址和昵称（" + err.Error() + "）"}
-	}
-	return p.deliverCardAtWithAgent(ctx, cfg, card, record, endpoint, strings.TrimSpace(taskID))
+	// Agent endpoint support is not available in the current Neo bridge contract.
+	// Keep this explicit rather than silently sending the bearer to the normal push URL.
+	return pushOutcome{Detail: "当前版本暂不支持 Agent 回复通道，请关闭手机可回复或等待宿主 Agent 通道适配"}
 }
 
 func newTaskID() string {
@@ -177,7 +175,14 @@ func (p *Plugin) deliverCardAtWithAgent(ctx context.Context, cfg Config, card *C
 			if agentMode {
 				headers["Authorization"] = "Bearer " + cfg.APIKey
 			}
-			res, fErr := p.host.NetFetch(ctx, pluginsdk.NetFetchRequest{
+			p.mu.RLock()
+			host := p.host
+			p.mu.RUnlock()
+			if host == nil {
+				detail = "宿主能力不可用"
+				break
+			}
+			res, fErr := host.NetFetch(ctx, pluginsdk.NetFetchRequest{
 				Method:         http.MethodPost,
 				URL:            target,
 				Headers:        headers,
@@ -190,7 +195,14 @@ func (p *Plugin) deliverCardAtWithAgent(ctx context.Context, cfg Config, card *C
 				case errors.Is(fErr, pluginsdk.ErrPolicyBlocked):
 					detail = "宿主安全策略拒绝访问（请检查服务器地址是否为公网地址）"
 				case errors.Is(fErr, pluginsdk.ErrForbidden):
-					detail = "宿主拒绝访问：请检查 metadata:read 权限授权"
+					detail = "宿主拒绝访问：请检查 net:fetch 权限授权"
+				case errors.Is(fErr, pluginsdk.ErrRateLimited):
+					wait := pluginsdk.RateLimitRetryAfter(fErr)
+					if wait > 0 {
+						detail = fmt.Sprintf("宿主站点限流，请 %d 秒后重试", int(wait.Seconds()+0.5))
+					} else {
+						detail = "宿主站点限流，请稍后重试"
+					}
 				case errors.Is(fErr, pluginsdk.ErrUnsupportedCapability):
 					detail = "当前宿主不支持 net.fetch.v1 能力"
 				default:

@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	pluginVersion = "1.0.38"
+	pluginVersion = "1.0.40"
 	iyuuVersion   = "8.2.0"
 	kvHistoryKey  = "history"
 	kvLastRunKey  = "last_run_stats"
@@ -448,6 +448,22 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 	crons := p.cronJobsLocked()
 	p.mu.Unlock()
 	if host != nil {
+		capCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		if caps, err := host.GetHostCapabilities(capCtx); err == nil && caps != nil {
+			p.mu.Lock()
+			p.hostFeatures = map[string]bool{}
+			for _, f := range caps.Features {
+				if s := strings.ToLower(strings.TrimSpace(f)); s != "" {
+					p.hostFeatures[s] = true
+				}
+			}
+			p.mu.Unlock()
+		} else if err != nil {
+			pluginsdk.LogWarn("IYUUAutoSeed 读取宿主能力失败，继续按握手能力安全降级", map[string]any{"error": err.Error()})
+		}
+		cancel()
+	}
+	if host != nil {
 		var saved []HistoryItem
 		if found, err := host.KVGet(ctx, kvHistoryKey, &saved); err == nil && found {
 			if len(saved) > maxHistory {
@@ -543,7 +559,9 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 			p.mu.Unlock()
 		}
 	}
-	if p.consumeOneShot(ctx) {
+	if runOnce, err := p.consumeOneShot(ctx); err != nil {
+		pluginsdk.LogWarn("IYUUAutoSeed 一次性运行开关消费失败，本轮不启动", map[string]any{"error": err.Error()})
+	} else if runOnce {
 		p.runOnceAsync()
 	}
 	p.mu.RLock()
@@ -1766,7 +1784,7 @@ func (p *Plugin) collectDiag(ctx context.Context) (map[string]any, error) {
 // consumeOneShot 处理一次性开关「清除缓存后运行 / 立即运行一次」：
 // 清除缓存后运行 → 清空成功/临时失败/永久失败缓存；两个开关都会被重置为 false 并写回配置。
 // 返回 true 表示需要立即执行一次辅种。
-func (p *Plugin) consumeOneShot(ctx context.Context) bool {
+func (p *Plugin) consumeOneShot(ctx context.Context) (bool, error) {
 	p.cfgMu.Lock()
 	defer p.cfgMu.Unlock()
 
@@ -1775,7 +1793,7 @@ func (p *Plugin) consumeOneShot(ctx context.Context) bool {
 	once := p.cfg.OnlyOnce
 	if !clear && !once {
 		p.mu.Unlock()
-		return false
+		return false, nil
 	}
 	p.cfg.ClearCache = false
 	p.cfg.OnlyOnce = false
@@ -1791,17 +1809,25 @@ func (p *Plugin) consumeOneShot(ctx context.Context) bool {
 			p.cfg.ClearCache = clear
 			p.cfg.OnlyOnce = once
 			p.mu.Unlock()
-			return false
+			return false, err
 		}
 		if clear {
-			_ = p.clearCachesNow(saveCtx, host)
+			if err := p.clearCachesNow(saveCtx, host); err != nil {
+				p.mu.Lock()
+				p.cfg.ClearCache = clear
+				p.cfg.OnlyOnce = once
+				p.mu.Unlock()
+				return false, fmt.Errorf("清除缓存失败: %w", err)
+			}
 		}
-		return clear || once
+		return clear || once, nil
 	}
 	if clear {
-		_ = p.clearCachesNow(ctx, nil)
+		if err := p.clearCachesNow(ctx, nil); err != nil {
+			return false, err
+		}
 	}
-	return clear || once
+	return clear || once, nil
 }
 
 func (p *Plugin) runOnceAsync() {
@@ -1989,7 +2015,9 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 	}
 
 	// 「清除缓存后运行 / 立即运行一次」为一次性开关，运行时先消费掉。
-	p.consumeOneShot(ctx)
+	if _, err := p.consumeOneShot(ctx); err != nil {
+		return "", fmt.Errorf("一次性运行开关未能持久化，已中止本轮: %w", err)
+	}
 	p.mu.RLock()
 	cfg := p.cfg
 	host := p.host
@@ -2651,7 +2679,7 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 					if werr := p.waitHostSiteRate(ctx, hs); werr == nil {
 						if fbURL, fbErr := mteamDirectURL(ctx, cli, site, siteBaseURL(site), tid); fbErr == nil {
 							if fbBytes, code, ferr := fetchTorrentDirect(ctx, cli, applyHTTPSParam(fbURL), candidateCookie); ferr == nil && len(fbBytes) > 0 && len(fbBytes) <= maxTorrentBytes {
-								if got, ok := torrentInfoHash(fbBytes); ok && strings.EqualFold(got, nh) {
+								if v1, v2, ok := torrentInfoHashes(fbBytes); ok && (strings.EqualFold(v1, nh) || (v2 != "" && strings.EqualFold(v2, nh))) {
 									tBytes, derr = fbBytes, nil
 									if code != 0 {
 										lastStatus = code
@@ -3742,10 +3770,14 @@ func (p *Plugin) downloadTorrentForCandidate(ctx context.Context, cli *http.Clie
 			lastErr = errors.New("种子文件超过宿主 10MB 上限")
 			return false
 		}
-		got, ok := torrentInfoHash(b)
+		v1, v2, ok := torrentInfoHashes(b)
 		if !ok {
 			lastErr = errors.New("下载内容不是合法 bencode 种子（可能为登录页或响应损坏）")
 			return false
+		}
+		got := v1
+		if len(wantHash) == 64 && v2 != "" {
+			got = v2
 		}
 		if !strings.EqualFold(got, wantHash) {
 			lastErr = fmt.Errorf("种子 info_hash 不匹配（期望 %s，实际 %s）", truncateForLog(wantHash, 16), truncateForLog(got, 16))
@@ -4163,11 +4195,22 @@ func torrentInfoHash(data []byte) (string, bool) {
 	if len(data) < 32 {
 		return "", false
 	}
-	h, _, err := bencode.ExtractInfoHash(data)
-	if err != nil || h == "" {
+	v1, _, _, err := bencode.ExtractInfoHashes(data)
+	if err != nil || v1 == "" {
 		return "", false
 	}
-	return strings.ToLower(h), true
+	return strings.ToLower(v1), true
+}
+
+func torrentInfoHashes(data []byte) (string, string, bool) {
+	if len(data) < 32 {
+		return "", "", false
+	}
+	v1, v2, _, err := bencode.ExtractInfoHashes(data)
+	if err != nil || v1 == "" {
+		return "", "", false
+	}
+	return strings.ToLower(v1), strings.ToLower(v2), true
 }
 
 // isValidTorrent 完整校验种子内容：必须能解析出 info 字典且 info_hash 非空（兼容 vendored bencode 包）。

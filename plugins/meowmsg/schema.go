@@ -90,7 +90,7 @@ func configFieldSpecs() []pluginsdk.UIFormField {
 			Help: "保存配置时立即推送一条字段表格测试卡片并自动复位本开关；测试推送计入历史与统计"},
 
 		// ---- 手机可回复 ----
-		{Key: "agent_enabled", Label: "启用手机可回复", Type: "boolean", Default: d.AgentEnabled,
+		{Key: "agent_enabled", Label: "启用手机可回复（当前宿主暂不支持）", Type: "boolean", Default: d.AgentEnabled,
 			Help: "启用后由 MeoW Agent 推送可回复消息；关闭时仅做普通推送（Neo 当前无 AI 会话接口，留作兼容配置）"},
 		{Key: "auto_notify", Label: "CC 通知也走可回复", Type: "boolean", Default: d.AutoNotify,
 			Help: "宿主通知也走手机可回复通道"},

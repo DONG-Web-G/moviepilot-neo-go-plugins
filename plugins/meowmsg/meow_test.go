@@ -295,9 +295,9 @@ func TestDeliverNon413Results(t *testing.T) {
 		{
 			name: "forbidden is definitive",
 			fetch: func(pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error) {
-				return nil, fmt.Errorf("%w: metadata:read", pluginsdk.ErrForbidden)
+				return nil, fmt.Errorf("%w: net:fetch", pluginsdk.ErrForbidden)
 			},
-			wantDetail: []string{"metadata:read"}, wantFetches: 1,
+			wantDetail: []string{"net:fetch"}, wantFetches: 1,
 		},
 		{
 			name: "capability unsupported is definitive",

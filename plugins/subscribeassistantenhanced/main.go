@@ -426,6 +426,11 @@ func (p *Plugin) watcherLoop(ctx context.Context, done chan struct{}) {
 
 // runWatchTick detects subscribe add/modify/complete/delete & new downloader tasks in seconds.
 func (p *Plugin) runWatchTick(ctx context.Context, cfg Config) {
+	// Watcher mutations share the same KV/host state machine as cron checks.
+	// Serialize the whole tick to prevent duplicate searches, pending locks and
+	// host mutations when a timer fires during a manual/cron check.
+	p.runMu.Lock()
+	defer p.runMu.Unlock()
 	subs, err := p.api.ListAllSubscribes(ctx)
 	if err != nil {
 		return

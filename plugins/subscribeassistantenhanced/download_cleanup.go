@@ -267,7 +267,7 @@ func (p *Plugin) hasActiveDownloads(ctx context.Context, subID int64) bool {
 	hasActive := false
 	droppedAll := false
 
-	_ = p.store.UpdateSubscribes(ctx, func(m map[string]SubscribeTask) bool {
+	if err := p.store.UpdateSubscribes(ctx, func(m map[string]SubscribeTask) bool {
 		t, ok := m[sid]
 		if !ok || len(t.DownloadPending) == 0 {
 			return false
@@ -301,7 +301,9 @@ func (p *Plugin) hasActiveDownloads(ctx context.Context, subID int64) bool {
 		}
 		m[sid] = t
 		return true
-	})
+	}); err != nil {
+		return true // KV uncertainty must hold completion rather than fail open
+	}
 
 	if droppedAll {
 		cfg := p.currentConfig()

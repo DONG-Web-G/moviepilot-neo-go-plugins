@@ -16,6 +16,7 @@ import (
 
 type Plugin struct {
 	mu                    sync.RWMutex
+	persistMu             sync.Mutex
 	runMu                 sync.Mutex
 	host                  hostAPI
 	cfg                   Config
@@ -334,6 +335,8 @@ func (p *Plugin) rememberHandled(ids []int64) {
 }
 
 func (p *Plugin) flush(ctx context.Context) {
+	p.persistMu.Lock()
+	defer p.persistMu.Unlock()
 	h := p.getHost()
 	if h == nil {
 		return
@@ -360,12 +363,33 @@ func (p *Plugin) flush(ctx context.Context) {
 	if ls < 0 {
 		ls = 0
 	}
-	_ = h.KVSet(ctx, kvStateKey, st)
-	_ = h.KVSet(ctx, kvHistoryKey, hist)
-	_ = h.KVSet(ctx, kvLastRunKey, lr)
-	_ = h.KVSet(ctx, kvLastScheduledKey, ls)
-	_ = h.KVSet(ctx, kvConfigBackupKey, backup)
-	_ = h.KVSet(ctx, kvHandledHistory, handled)
+	items := []struct {
+		key string
+		val any
+	}{
+		{kvStateKey, st}, {kvHistoryKey, hist}, {kvLastRunKey, lr},
+		{kvLastScheduledKey, ls}, {kvConfigBackupKey, backup}, {kvHandledHistory, handled},
+	}
+	var failed []string
+	for _, item := range items {
+		if err := h.KVSet(ctx, item.key, item.val); err != nil {
+			failed = append(failed, item.key+": "+err.Error())
+		}
+	}
+	if len(failed) > 0 {
+		pluginsdk.LogWarn("HardDiskGuard 状态持久化失败", map[string]any{"errors": strings.Join(failed, "; ")})
+	}
+}
+
+func (p *Plugin) recordRunFailure(ctx context.Context, sum RunSummary) {
+	p.mu.Lock()
+	p.lastRun = time.Now()
+	p.history = append([]RunSummary{sum}, p.history...)
+	if len(p.history) > historyKeepLimit {
+		p.history = p.history[:historyKeepLimit]
+	}
+	p.mu.Unlock()
+	p.flush(ctx)
 }
 
 func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest) *pluginsdk.ActionResponse {
@@ -686,6 +710,7 @@ func (p *Plugin) buildState(ctx context.Context) map[string]any {
 			"empty_dirs_removed": h.EmptyDirsRemoved, "parent_warnings": h.ParentWarnings,
 			"generation_resets": h.GenerationResets,
 			"message":           h.Message,
+			"downloader_errors": h.DownloaderErrors,
 		}
 		if h.Cleanup != nil {
 			row["cleanup_deleted"] = h.Cleanup.Deleted
@@ -807,9 +832,6 @@ func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSum
 		if !lastScheduled.IsZero() && time.Since(lastScheduled) < time.Duration(c.CheckIntervalMin)*time.Minute {
 			return RunSummary{Message: "检查间隔未到"}, nil
 		}
-		p.mu.Lock()
-		p.lastScheduled = time.Now()
-		p.mu.Unlock()
 	}
 	if trigger == "manual" && !c.Enabled {
 		return RunSummary{Message: "插件未启用，请先在配置页开启后执行检查（可先用“预演”验证）"}, nil
@@ -826,7 +848,9 @@ func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSum
 	}
 	snaps, err := h.ListDownloaders(ctx)
 	if err != nil {
-		return RunSummary{}, err
+		sum.Message = "读取下载器失败: " + err.Error()
+		p.recordRunFailure(ctx, sum)
+		return sum, err
 	}
 	now := time.Now()
 	nowUnix := now.Unix()
@@ -846,6 +870,7 @@ func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSum
 		sum.Downloaders = append(sum.Downloaders, snap.Name)
 		if strings.TrimSpace(snap.Error) != "" {
 			sum.DownloaderErrors = append(sum.DownloaderErrors, snap.Name+": "+snap.Error)
+			sum.Failed++
 			continue
 		}
 		readable[strings.ToLower(snap.Name)] = true
@@ -1032,10 +1057,11 @@ func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSum
 					base.Detail = "本地源文件不存在"
 				} else if isMoveConflict(moveErr) {
 					base.Stage = stageSkipped
+					base.Detail = "目标已存在或发生冲突"
 				} else {
 					base.Stage = stageFailed
+					base.Detail = moveErr.Error()
 				}
-				base.Detail = moveErr.Error()
 				sum.SkippedOrFailed(base.Stage)
 			case res == nil:
 				base.Stage = stageFailed

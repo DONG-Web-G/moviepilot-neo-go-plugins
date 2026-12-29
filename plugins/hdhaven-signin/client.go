@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/url"
@@ -54,7 +55,7 @@ func newAPIError(kind signinErrorKind, status int, msg string) *apiError {
 // 会话失效、环境验证、Cloudflare 拦截等需要用户干预的错误不盲目重试。
 func (e *apiError) isRetryable() bool {
 	switch e.Kind {
-	case errKindNetwork, errKindRateLimited, errKindCloudflare:
+	case errKindNetwork, errKindRateLimited:
 		return true
 	case errKindBadResponse:
 		return e.Status >= 500
@@ -161,11 +162,25 @@ func (p *Plugin) netRequest(ctx context.Context, cfg Config, method, path, body 
 	}
 	resp, ferr := host.NetFetch(ctx, req)
 	if ferr != nil {
+		kind := errKindNetwork
 		msg := "请求栖影失败: " + redactSensitiveText(ferr.Error(), cfg.Cookie)
+		switch {
+		case errors.Is(ferr, pluginsdk.ErrForbidden):
+			msg = "宿主拒绝 net:fetch，请在插件授权中授予 net:fetch 后重试"
+		case errors.Is(ferr, pluginsdk.ErrPolicyBlocked):
+			msg = "宿主安全策略拒绝栖影请求，请检查站点地址与 SSRF/代理策略"
+		case errors.Is(ferr, pluginsdk.ErrRateLimited):
+			kind = errKindRateLimited
+			if wait := pluginsdk.RateLimitRetryAfter(ferr); wait > 0 {
+				msg = fmt.Sprintf("宿主站点限流，请 %d 秒后重试", int(math.Ceil(wait.Seconds())))
+			} else {
+				msg = "宿主站点限流，请稍后重试"
+			}
+		}
 		if !cfg.UseProxy {
 			msg += "（宿主直连栖影可能超时或被 Cloudflare 拦截，建议开启「使用宿主系统代理」）"
 		}
-		return 0, "", newAPIError(errKindNetwork, 0, msg)
+		return 0, "", newAPIError(kind, 0, msg)
 	}
 	if resp == nil {
 		return 0, "", newAPIError(errKindNetwork, 0, "请求栖影失败: 宿主返回空响应")

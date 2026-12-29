@@ -105,7 +105,7 @@ func TestRound8PendingSourceIsNotTransferredAgain(t *testing.T) {
 	p.cfg = Config{Enabled: true, FromDownloader: "src", ToDownloader: "tr", AutoStart: true, DeleteSource: true, AddTorrentTags: "转移做种"}
 	p.pendingRemovals = map[string]pendingRemoval{
 		srcHash + "|src|tr": {
-			Schema: 2, Hash: srcHash, TargetHash: dstHash, Name: "n",
+			Schema: 3, Hash: srcHash, SourceAddedOn: 1700000000, TargetHash: dstHash, Name: "n",
 			SourceDownloader: "src", TargetDownloader: "tr", AutoStart: true, DeleteSource: true,
 		},
 	}

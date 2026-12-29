@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	pluginVersion     = "1.0.36"
+	pluginVersion     = "1.0.37"
 	kvHistoryKey      = "history"
 	kvPendingRemovals = "pending_removals"
 	kvHashAliases     = "hash_aliases"
@@ -79,19 +79,21 @@ type Config struct {
 type pendingRemoval struct {
 	// Schema=1 为旧版仅删源记录（无 DeleteSource 字段）；Schema=2 起显式记录 AutoStart/DeleteSource，
 	// 并跟踪等待次数与目标连续缺失次数，以对齐 V3 check_queue 的 waiting/missing/attention 语义。
-	Schema           int    `json:"schema,omitempty"`
-	Hash             string `json:"hash"`                  // 源下载器 hash（用于删除源任务与 source 去重）
-	TargetHash       string `json:"target_hash,omitempty"` // 宿主回执的目标下载器实际索引 hash；空时回退 Hash
-	Name             string `json:"name"`
-	SourceDownloader string `json:"source_downloader"`
-	TargetDownloader string `json:"target_downloader"`
-	AutoStart        bool   `json:"auto_start"`
-	DeleteSource     bool   `json:"delete_source"`
-	CreatedAt        string `json:"created_at"`
-	Waits            int    `json:"waits,omitempty"`
-	MissingChecks    int    `json:"missing_checks,omitempty"`
-	ReadErrors       int    `json:"read_errors,omitempty"`
-	DeleteFails      int    `json:"delete_fails,omitempty"`
+	Schema            int    `json:"schema,omitempty"`
+	Hash              string `json:"hash"`                      // 源下载器 hash（用于删除源任务与 source 去重）
+	SourceAddedOn     int64  `json:"source_added_on,omitempty"` // 源任务代际；缺失时禁止 hash-only 删源
+	GenerationUnknown bool   `json:"generation_unknown,omitempty"`
+	TargetHash        string `json:"target_hash,omitempty"` // 宿主回执的目标下载器实际索引 hash；空时回退 Hash
+	Name              string `json:"name"`
+	SourceDownloader  string `json:"source_downloader"`
+	TargetDownloader  string `json:"target_downloader"`
+	AutoStart         bool   `json:"auto_start"`
+	DeleteSource      bool   `json:"delete_source"`
+	CreatedAt         string `json:"created_at"`
+	Waits             int    `json:"waits,omitempty"`
+	MissingChecks     int    `json:"missing_checks,omitempty"`
+	ReadErrors        int    `json:"read_errors,omitempty"`
+	DeleteFails       int    `json:"delete_fails,omitempty"`
 }
 
 type HistoryItem struct {
@@ -384,7 +386,12 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 	p.mu.Unlock()
 	if host != nil {
 		if onlyOnce {
-			_ = host.ConfigSave(ctx, cfgMap)
+			if err := host.ConfigSave(ctx, cfgMap); err != nil {
+				p.mu.Lock()
+				p.cfg.OnlyOnce = true
+				p.mu.Unlock()
+				return nil, fmt.Errorf("消费立即运行开关失败: %w", err)
+			}
 		}
 		var saved []HistoryItem
 		if found, loaded := kvGetWithRetry(ctx, host, kvHistoryKey, &saved); loaded {
@@ -393,7 +400,7 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 			}
 			p.mu.Lock()
 			// 宿主 ConfigSave 热重载会重新派发 Init：内存中尚未落盘的新记录优先，仅首次启动时用 KV 回填。
-			if len(p.history) == 0 && found {
+			if len(p.history) == 0 && !p.historyDirty && found {
 				p.history = saved
 			}
 			p.mu.Unlock()
@@ -419,6 +426,17 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 					pr.DeleteSource = true
 					pr.Schema = 2
 					migrated = true
+				}
+				if pr.Schema < 3 {
+					// 旧待跟踪记录没有源任务 added_on，不能把当前同 hash 任务
+					// 自动绑定为同一代际；保留记录但后续删源必须 fail-closed。
+					pr.Schema = 3
+					pr.GenerationUnknown = true
+					migrated = true
+				}
+				if pr.GenerationUnknown && !pr.DeleteSource {
+					// AutoStart-only records can still be finalized; no source deletion is involved.
+					pr.GenerationUnknown = false
 				}
 				nk := pendingRemovalKey(pr)
 				if nk != k {
@@ -1048,14 +1066,33 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 			continue
 		}
 		if pendingHashes[hashKey] {
+			// Same hash with a different source added_on is a new task generation.
+			// Supersede the stale pending entry (never delete its source) and let
+			// the new generation transfer normally.
+			p.mu.RLock()
+			var staleKeys []string
+			for k, pr := range p.pendingRemovals {
+				if strings.EqualFold(strings.TrimSpace(pr.Hash), hashKey) && pr.SourceAddedOn > 0 && t.AddedOn > 0 && pr.SourceAddedOn != t.AddedOn {
+					staleKeys = append(staleKeys, k)
+				}
+			}
+			p.mu.RUnlock()
+			if len(staleKeys) > 0 {
+				for _, k := range staleKeys {
+					p.removePendingRemoval(ctx, k)
+				}
+				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "旧代际待跟踪已失效", Detail: "源任务 added_on 已变化，旧队列停止跟踪且不删除源任务"})
+				pendingHashes[hashKey] = false
+			} else {
 			// 已在待跟踪队列中（目标 hash 可能与源 hash 不同，如 BEP-52 Hybrid）：由队列完成校验/开始/删源，
 			// 避免重复转种；即使目标下载器已切换，旧队列仍负责收尾。
 			continue
+			}
 		}
 		if dstHashes[hashKey] {
 			target := dstSeedStates[hashKey]
 			if target.readyToSeed() && cfg.DeleteDuplicate {
-				if derr := p.deleteSourceOrHost(ctx, host, cfg, fromDL, t.Hash); derr == nil {
+				if derr := p.deleteSourceOrHost(ctx, host, cfg, fromDL, t.Hash, t.AddedOn); derr == nil {
 					dupRemoved++
 					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "已去重删除源", Detail: "目标下载器已存在且完整"})
 					detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "♻️ 去重删源", "目标下载器已存在且完整"})
@@ -1206,7 +1243,7 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 					detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "♻️ 已存在未就绪", "暂不删除源任务"})
 					continue
 				}
-				if derr := p.deleteSourceOrHost(ctx, host, cfg, fromDL, t.Hash); derr == nil {
+				if derr := p.deleteSourceOrHost(ctx, host, cfg, fromDL, t.Hash, t.AddedOn); derr == nil {
 					dupRemoved++
 					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "已去重删除源", Detail: "宿主回执目标已存在且启用删除重复种子"})
 					detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "♻️ 去重删源", "目标下载器已存在"})
@@ -1233,7 +1270,7 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 		}
 		dstHashes[hashKey] = true
 		dstHashes[targetHash] = true
-		if cfg.SkipVerify {
+		if cfg.SkipVerify && isQBitType(cfg.ToType) {
 			dstSeedStates[hashKey] = torrentState{progress: 1, state: "seeding"}
 		} else {
 			dstSeedStates[hashKey] = torrentState{progress: 0, state: "checking"}
@@ -1247,8 +1284,9 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 		// V3 queue(): auto_start 与 remove_source 相互独立，任一需要后续处理都必须纳入跟踪队列。
 		if cfg.DeleteSource || cfg.AutoStart {
 			p.addPendingRemoval(ctx, pendingRemoval{
-				Schema:           2,
+				Schema:           3,
 				Hash:             hash,
+				SourceAddedOn:    t.AddedOn,
 				TargetHash:       targetHash,
 				Name:             t.Name,
 				SourceDownloader: cfg.FromDownloader,
@@ -1479,6 +1517,7 @@ func torrentsFromSnapshot(snap pluginsdk.DownloaderSnapshot) []downloader.Torren
 		errored := boolAny(m["errored"]) || strings.Contains(lowState, "error") || strings.Contains(lowState, "missing")
 		out = append(out, downloader.Torrent{
 			Hash:       strings.ToLower(strings.TrimSpace(toStringAny(m["hash"]))),
+			AddedOn:    int64(floatAny(m["added_on"])),
 			Name:       toStringAny(m["name"]),
 			SavePath:   firstString(m, "save_path", "savePath", "download_dir"),
 			State:      state,
@@ -1511,9 +1550,13 @@ func isTorrentMissingMessage(msg string) bool {
 
 func (p *Plugin) deleteSourceOrHost(ctx context.Context, host *pluginsdk.HostClient, cfg Config, fallback interface {
 	DeleteTorrents(context.Context, []string, bool) error
-}, hash string) error {
+}, hash string, addedOn int64) error {
 	if host != nil && cfg.FromDownloader != "" {
-		ok, msg, err := host.DeleteTorrent(ctx, pluginsdk.DeleteTorrentRequest{Downloader: cfg.FromDownloader, Hash: hash, DeleteFiles: false})
+		if addedOn <= 0 {
+			return errors.New("缺少源任务 added_on，拒绝按 hash 删除，避免误删复用任务")
+		}
+		generation := addedOn
+		ok, msg, err := host.DeleteTorrent(ctx, pluginsdk.DeleteTorrentRequest{Downloader: cfg.FromDownloader, Hash: hash, AddedOn: &generation, DeleteFiles: false})
 		if err != nil {
 			return err
 		}
@@ -1532,7 +1575,7 @@ func (p *Plugin) deleteSourceOrHost(ctx context.Context, host *pluginsdk.HostCli
 	if fallback == nil {
 		return errors.New("缺少可用源下载器")
 	}
-	return fallback.DeleteTorrents(ctx, []string{hash}, false)
+	return errors.New("直连模式不支持带 added_on 的安全删源")
 }
 
 func toStringAny(v any) string {
@@ -1717,7 +1760,12 @@ func pendingRemovalKey(pr pendingRemoval) string {
 }
 
 func (p *Plugin) addPendingRemoval(_ context.Context, pr pendingRemoval) {
-	pr.Schema = 2
+	if pr.Schema < 3 {
+		pr.Schema = 3
+	}
+	if pr.DeleteSource && pr.SourceAddedOn <= 0 {
+		pr.GenerationUnknown = true
+	}
 	pr.Hash = strings.ToLower(strings.TrimSpace(pr.Hash))
 	pr.TargetHash = strings.ToLower(strings.TrimSpace(pr.TargetHash))
 	if pr.TargetHash == "" {
@@ -1766,6 +1814,9 @@ func (p *Plugin) pendingSourceHashSet() map[string]bool {
 	out := make(map[string]bool, len(p.pendingRemovals))
 	for _, pr := range p.pendingRemovals {
 		if h := strings.ToLower(strings.TrimSpace(pr.Hash)); h != "" {
+			if pr.GenerationUnknown || (pr.DeleteSource && pr.SourceAddedOn <= 0) {
+				continue
+			}
 			out[h] = true
 		}
 	}
@@ -2036,11 +2087,21 @@ func (p *Plugin) reconcilePendingRemovals(ctx context.Context, host *pluginsdk.H
 			p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: pr.Name, Hash: pr.Hash, Status: "校验完成自动开始", Detail: "目标下载器校验通过并已开始做种"})
 			continue
 		}
+		if pr.GenerationUnknown {
+			p.removePendingRemoval(ctx, key)
+			p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: pr.Name, Hash: pr.Hash, Status: "旧待跟踪记录需人工确认", Detail: "旧记录缺少 source_added_on，已停止自动删源，避免 hash 复用误删"})
+			continue
+		}
 
 		var derr error
 		sourceAlreadyGone := false
 		if host != nil && source != "" {
-			okDel, msg, err := host.DeleteTorrent(ctx, pluginsdk.DeleteTorrentRequest{Downloader: source, Hash: pr.Hash, DeleteFiles: false})
+			if pr.SourceAddedOn <= 0 {
+				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: pr.Name, Hash: pr.Hash, Status: "缺少源任务代际，拒绝删源", Detail: "待跟踪记录没有 source_added_on，已保留队列以避免 hash 复用误删"})
+				continue
+			}
+			generation := pr.SourceAddedOn
+			okDel, msg, err := host.DeleteTorrent(ctx, pluginsdk.DeleteTorrentRequest{Downloader: source, Hash: pr.Hash, AddedOn: &generation, DeleteFiles: false})
 			if err != nil {
 				derr = err
 			} else if !okDel {
@@ -2055,7 +2116,7 @@ func (p *Plugin) reconcilePendingRemovals(ctx context.Context, host *pluginsdk.H
 				}
 			}
 		} else if host == nil && fallback != nil && (source == "" || strings.TrimSpace(cfg.FromDownloader) == "" || strings.EqualFold(source, strings.TrimSpace(cfg.FromDownloader))) {
-			derr = fallback.DeleteTorrents(ctx, []string{pr.Hash}, false)
+			derr = errors.New("直连模式不支持带 added_on 的安全删源")
 		} else {
 			// 无法确定源下载器或缺少删除通道：保留条目下一轮重试，绝不误删。
 			continue

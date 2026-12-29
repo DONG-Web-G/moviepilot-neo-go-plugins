@@ -44,6 +44,18 @@ func (p *Plugin) refreshHostCapabilities(ctx context.Context) *pluginsdk.HostCap
 			p.mu.Unlock()
 			caps.Features = features
 			return caps
+		} else if err != nil && pluginsdk.IsUnsupportedCapability(err) {
+			// Old hosts without a capabilities endpoint may still provide the
+			// handshake feature snapshot; retain that compatibility fallback.
+			return &pluginsdk.HostCapabilitiesResponse{Features: cached, GrantedPermissions: granted}
+		} else {
+			// A failed capability probe must fail closed for high-risk actions;
+			// retaining the old feature list would allow moves/deletes after a
+			// revoked permission or a transient host state change.
+			p.mu.Lock()
+			p.hostCapabilitiesKnown = false
+			p.mu.Unlock()
+			return &pluginsdk.HostCapabilitiesResponse{}
 		}
 	}
 	return &pluginsdk.HostCapabilitiesResponse{Features: cached, GrantedPermissions: granted}

@@ -92,12 +92,14 @@ func defaultConfig() Config {
 		HTMLHeight:      0,
 		RequestTimeout:  10,
 		TestOnSave:      false,
-		AgentEnabled:    true,
-		AutoNotify:      true,
-		ReplyCategory:   "CC通知",
-		SessionID:       "meow-agent",
-		APIKey:          "",
-		ManageServer:    "https://api.chuckfang.com:12500",
+		// Agent reply requires a separate management endpoint contract which
+		// the current Neo bridge does not expose. Keep it opt-in and harmless.
+		AgentEnabled:  false,
+		AutoNotify:    true,
+		ReplyCategory: "CC通知",
+		SessionID:     "meow-agent",
+		APIKey:        "",
+		ManageServer:  "https://api.chuckfang.com:12500",
 	}
 }
 

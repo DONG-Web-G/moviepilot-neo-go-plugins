@@ -543,7 +543,7 @@ func TestRound3SaveConfigSingleAtomicSaveAndRollback(t *testing.T) {
 		}
 		// consumeOneShot 在持久化失败时不得消费一次性开关或清空缓存。
 		p.cfg.ClearCache = true
-		if p.consumeOneShot(context.Background()) {
+		if once, _ := p.consumeOneShot(context.Background()); once {
 			t.Fatal("consumeOneShot must return false when ConfigSave fails")
 		}
 		if !p.cfg.ClearCache || !p.doneSet["keep"] {

@@ -106,6 +106,9 @@ func (m *ttMockHost) handler() http.Handler {
 			}
 			writeJSON(w, 200, map[string]any{"downloaders": snaps})
 			return
+		case r.URL.Path == "/host/v1/capabilities" && r.Method == http.MethodGet:
+			writeJSON(w, 200, pluginsdk.HostCapabilitiesResponse{Features: []string{pluginsdk.HostFeatureDownloaderDeleteGuard}})
+			return
 		case r.URL.Path == "/host/v1/downloaders/add" && r.Method == http.MethodPost:
 			var req pluginsdk.AddTorrentRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
@@ -209,6 +212,7 @@ func ttSeedState(hash, rawState string, progress float64, completed bool) map[st
 		"state":     "seeding",
 		"raw_state": rawState,
 		"completed": completed,
+		"added_on":  1700000000,
 	}
 }
 
@@ -363,14 +367,14 @@ func TestRound3InitMigratesPendingRemovalSchema(t *testing.T) {
 	if !ok1 || !ok2 {
 		t.Fatalf("keys not normalized: %#v", p.pendingRemovals)
 	}
-	if pr1.Schema != 2 || !pr1.DeleteSource || !pr1.AutoStart {
-		t.Fatalf("legacy entry must migrate to Schema=2 DeleteSource=true: %#v", pr1)
+	if pr1.Schema != 3 || !pr1.DeleteSource || !pr1.AutoStart || !pr1.GenerationUnknown {
+		t.Fatalf("legacy entry must migrate to Schema=3 generation-unknown DeleteSource=true: %#v", pr1)
 	}
 	if pr2.DeleteSource != true || pr2.AutoStart {
 		t.Fatalf("schema2 entry fields lost: %#v", pr2)
 	}
 	persisted := countKV(t, mock, kvPendingRemovals)
-	if !strings.Contains(string(persisted), `"delete_source":true`) || !strings.Contains(string(persisted), `"schema":2`) {
+	if !strings.Contains(string(persisted), `"delete_source":true`) || !strings.Contains(string(persisted), `"schema":3`) {
 		t.Fatalf("migrated queue must be persisted back to host KV: %s", persisted)
 	}
 }
@@ -387,8 +391,8 @@ func TestRound3PendingQueueAutoStartAndDeleteSource(t *testing.T) {
 	hBoth := ttHash(11)
 	hDel := ttHash(12)
 	p.addPendingRemoval(context.Background(), pendingRemoval{Hash: hAuto, Name: "auto", SourceDownloader: "src", TargetDownloader: "dst", AutoStart: true, DeleteSource: false})
-	p.addPendingRemoval(context.Background(), pendingRemoval{Hash: hBoth, Name: "both", SourceDownloader: "src", TargetDownloader: "dst", AutoStart: true, DeleteSource: true})
-	p.addPendingRemoval(context.Background(), pendingRemoval{Hash: hDel, Name: "del", SourceDownloader: "src", TargetDownloader: "dst", AutoStart: false, DeleteSource: true})
+	p.addPendingRemoval(context.Background(), pendingRemoval{Hash: hBoth, Name: "both", SourceDownloader: "src", TargetDownloader: "dst", SourceAddedOn: 1700000000, AutoStart: true, DeleteSource: true})
+	p.addPendingRemoval(context.Background(), pendingRemoval{Hash: hDel, Name: "del", SourceDownloader: "src", TargetDownloader: "dst", SourceAddedOn: 1700000000, AutoStart: false, DeleteSource: true})
 
 	mock.snaps = []pluginsdk.DownloaderSnapshot{
 		ttTargetSnap("dst",
@@ -560,7 +564,7 @@ func TestRound3PendingUsesEntryTargetDownloaderNotCurrentConfig(t *testing.T) {
 	p.cfg.FromDownloader = "src"
 	p.cfg.ToDownloader = "newdst"
 	h := ttHash(40)
-	p.addPendingRemoval(context.Background(), pendingRemoval{Hash: h, Name: "old", SourceDownloader: "src", TargetDownloader: "olddst", AutoStart: true, DeleteSource: true})
+	p.addPendingRemoval(context.Background(), pendingRemoval{Hash: h, Name: "old", SourceDownloader: "src", TargetDownloader: "olddst", SourceAddedOn: 1700000000, AutoStart: true, DeleteSource: true})
 
 	// 当前配置目标 newdst 为空，但条目目标 olddst 已有完整种子；应按条目目标对账，不被当前配置干扰。
 	mockSnaps := []pluginsdk.DownloaderSnapshot{
@@ -682,7 +686,7 @@ func TestRound3RunTransferRecoversWhenRecheckFailsAfterAdd(t *testing.T) {
 	p.mu.RLock()
 	pr, ok := p.pendingRemovals[h+"|src|dst"]
 	p.mu.RUnlock()
-	if !ok || !pr.AutoStart || !pr.DeleteSource || pr.Schema != 2 {
+	if !ok || !pr.AutoStart || !pr.DeleteSource || pr.Schema != 3 || pr.SourceAddedOn <= 0 {
 		t.Fatalf("pending entry should be queued with AutoStart/DeleteSource: ok=%v %#v", ok, pr)
 	}
 	persisted := countKV(t, mock, kvPendingRemovals)
@@ -781,7 +785,7 @@ func TestRound3CheckPendingQueueAndActions(t *testing.T) {
 	p.cfg.FromDownloader = "src"
 	p.cfg.ToDownloader = "dst"
 	h := ttHash(70)
-	p.addPendingRemoval(ctx, pendingRemoval{Hash: h, Name: "ready", SourceDownloader: "src", TargetDownloader: "dst", DeleteSource: true})
+	p.addPendingRemoval(ctx, pendingRemoval{Hash: h, Name: "ready", SourceDownloader: "src", TargetDownloader: "dst", SourceAddedOn: 1700000000, DeleteSource: true})
 	mock.snaps = []pluginsdk.DownloaderSnapshot{ttTargetSnap("dst", ttSeedState(h, "seeding", 100, true))}
 	msg, err = p.checkPendingQueue(ctx)
 	if err != nil || !strings.Contains(msg, "校验完成删源 1 个") {
