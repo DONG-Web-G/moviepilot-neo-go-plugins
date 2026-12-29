@@ -590,10 +590,12 @@ func TestRound4MPClientHostFirstPaths(t *testing.T) {
 		t.Fatalf("whitelisted update must not hit REST, hits=%d", restHits)
 	}
 
-	// 混合补丁：白名单字段成功；受保护字段不得绕过已连接的宿主桥直连 REST，
-	// 但应保留已成功的配置变更并返回成功。
-	if err := mp.UpdateSubscribe(ctx, 11, map[string]any{"name": "混合", "episode_priority": map[string]int{"1": 200}}); err != nil {
-		t.Fatalf("mixed patch should keep host config change without REST bypass: %v", err)
+	// 混合补丁：白名单字段成功；受保护字段不得绕过已连接的宿主桥直连 REST。
+	// 受保护字段回退失败必须明确返回错误（不能静默吞掉），同时保留宿主已生效字段。
+	if err := mp.UpdateSubscribe(ctx, 11, map[string]any{"name": "混合", "episode_priority": map[string]int{"1": 200}}); err == nil {
+		t.Fatal("mixed patch should report protected-field fallback failure")
+	} else if !strings.Contains(err.Error(), "受保护字段回退失败") {
+		t.Fatalf("mixed patch error should explain protected-field fallback failure: %v", err)
 	}
 	if len(mock.updateReqs) != 2 || mock.updateReqs[1].Name == nil || *mock.updateReqs[1].Name != "混合" {
 		t.Fatalf("mixed patch must still send whitelisted name to host: %#v", mock.updateReqs)

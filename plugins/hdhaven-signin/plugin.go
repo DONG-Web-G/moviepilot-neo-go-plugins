@@ -23,7 +23,7 @@ import (
 const (
 	pluginID   = "HDHavenSignIn"
 	pluginName = "栖影自动签到"
-	pluginVer  = "1.2.8"
+	pluginVer  = "1.2.9"
 	// cookieMask is returned to the community iframe instead of the real session
 	// cookie.  The backend still accepts an omitted cookie field for partial saves.
 	cookieMask = "••••••••"
@@ -210,6 +210,14 @@ func (p *Plugin) Manifest() pluginsdk.Manifest {
 }
 
 func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req pluginsdk.InitRequest) (*pluginsdk.InitResponse, error) {
+	var api hostAPI
+	if host != nil {
+		api = host
+	}
+	return p.initWithHost(ctx, api, req)
+}
+
+func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.InitRequest) (*pluginsdk.InitResponse, error) {
 	p.configMu.Lock()
 	defer p.configMu.Unlock()
 	p.runMu.Lock()
@@ -217,11 +225,6 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 	cfg, warnings := parseConfigMap(req.Config)
 	for _, w := range warnings {
 		pluginsdk.LogWarn("HDHavenSignIn 配置项无效，已回退默认值", map[string]any{"warning": w})
-	}
-
-	var api hostAPI
-	if host != nil {
-		api = host
 	}
 
 	features := map[string]bool{}
@@ -244,6 +247,7 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 	}
 
 	p.mu.Lock()
+	prevHost, prevCfg, prevFeatures := p.host, p.cfg, p.features
 	p.host = api
 	p.cfg = cfg
 	p.features = features
@@ -255,8 +259,17 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 	if loaded {
 		p.bindAccountFingerprint(ctx, cfg.Cookie, cfg.Server, true)
 		p.dropStaleRetry(ctx)
-	} else {
-		pluginsdk.LogWarn("HDHavenSignIn 暂停账号状态迁移：KV 读取不完整，保留现有状态并等待下一次重试", nil)
+	} else if api != nil {
+		// KV 读取不完整时不能带着旧内存状态继续初始化：此时 cfg 已切换到新账号，
+		// 但旧账号的账号信息/历史/重试仍在内存中，后续 onlyonce、cron 或任何 flush
+		// 都可能把旧状态写到新配置下。回滚本次 Init，交由宿主重试/回滚配置。
+		p.mu.Lock()
+		p.host = prevHost
+		p.cfg = prevCfg
+		p.features = prevFeatures
+		p.mu.Unlock()
+		pluginsdk.LogWarn("HDHavenSignIn 初始化中止：读取插件状态失败，避免跨账号覆盖历史与缓存", nil)
+		return nil, errors.New("读取插件状态失败，已暂停初始化以避免覆盖签到记录；请稍后重试")
 	}
 
 	onlyOnce := cfg.OnlyOnce
@@ -265,12 +278,20 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 		p.cfg.OnlyOnce = false
 		saved := p.cfg.ToMap()
 		p.mu.Unlock()
+		startOnce := true
 		if api != nil {
 			if err := api.ConfigSave(ctx, saved); err != nil {
+				// 开关仍以持久化的 true 为准；不启动一次性任务，等待下次 Init 重试消费。
+				p.mu.Lock()
+				p.cfg.OnlyOnce = true
+				p.mu.Unlock()
+				startOnce = false
 				pluginsdk.LogWarn("HDHavenSignIn 复位一次性开关失败", map[string]any{"error": err.Error()})
 			}
 		}
-		go p.runOnceAsync("once")
+		if startOnce {
+			go p.runOnceAsync("once")
+		}
 	}
 
 	m := p.Manifest()
@@ -1329,6 +1350,10 @@ func (p *Plugin) flushLocked(ctx context.Context) error {
 	runs := append([]RunItem(nil), p.runs...)
 	acc := p.account
 	retry := p.retry
+	// 指纹与状态必须在同一把锁下取快照，否则账号切换时可能把旧账号的
+	// history/account 与新账号指纹拼在一次写入里。
+	cookieFP := p.cookieFP
+	serverFP := p.serverFP
 	p.mu.RUnlock()
 	if host == nil {
 		return nil
@@ -1344,8 +1369,8 @@ func (p *Plugin) flushLocked(ctx context.Context) error {
 		{kvRunsKey, runs},
 		{kvAccountKey, acc},
 		{kvRetryKey, retry},
-		{kvCookieFPKey, p.cookieFingerprintValue()},
-		{kvServerFPKey, p.serverFingerprintValue()},
+		{kvCookieFPKey, cookieFP},
+		{kvServerFPKey, serverFP},
 	} {
 		if err := host.KVSet(wctx, kv.key, kv.val); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", kv.key, err))

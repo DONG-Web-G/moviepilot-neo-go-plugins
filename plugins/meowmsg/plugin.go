@@ -22,7 +22,7 @@ import (
 const (
 	manifestID  = "MeowMsg"
 	pluginTitle = "MeoW消息通知"
-	pluginVer   = "1.0.30"
+	pluginVer   = "1.0.31"
 )
 
 // hostAPI 是本插件实际使用的 HostClient 能力子集；*pluginsdk.HostClient 天然实现该接口。
@@ -166,6 +166,14 @@ func (p *Plugin) Manifest() pluginsdk.Manifest {
 
 // Init 初始化插件：解析配置、恢复 KV 状态、探测宿主能力，并启动异步事件 worker。
 func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req pluginsdk.InitRequest) (*pluginsdk.InitResponse, error) {
+	var api hostAPI
+	if host != nil {
+		api = host
+	}
+	return p.initWithHost(ctx, api, req)
+}
+
+func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.InitRequest) (*pluginsdk.InitResponse, error) {
 	// 宿主热更新配置（PUT /api/v1/plugin/{id}）会直接重发 Init 而不调用 Stop；
 	// 必须先停止旧 worker，避免旧队列 goroutine 永久泄漏。
 	p.stopWorker(1500 * time.Millisecond)
@@ -176,23 +184,22 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 		cfg = defaultConfig()
 	}
 
-	// 注意：typed nil *HostClient 转成接口后不为 nil，必须显式判断，避免解引用空指针。
-	var api hostAPI
-	if host != nil {
-		api = host
-	}
 	p.mu.Lock()
 	p.host = api
 	p.cfg = cfg
-	p.workerStopping = false
 	p.mu.Unlock()
 
 	store := newStore(api, p.now)
 	loadCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	if lErr := store.Load(loadCtx); lErr != nil {
-		pluginsdk.LogWarn("MeoW 读取历史数据失败，将以空状态启动", map[string]any{"error": lErr.Error()})
-	}
+	lErr := store.Load(loadCtx)
 	cancel()
+	if lErr != nil {
+		// 不对空状态落盘：读取失败时若继续启动，下一次推送会把空 history/stats
+		// 写回 KV，永久覆盖宿主中仍可恢复的记录。保持 workerStopping=true，
+		// 由 Init 失败交由宿主回滚/重试。
+		pluginsdk.LogWarn("MeoW 读取历史数据失败，已暂停初始化", map[string]any{"error": lErr.Error()})
+		return nil, fmt.Errorf("读取推送历史与统计失败: %w", lErr)
+	}
 	p.mu.Lock()
 	p.store = store
 	p.mu.Unlock()

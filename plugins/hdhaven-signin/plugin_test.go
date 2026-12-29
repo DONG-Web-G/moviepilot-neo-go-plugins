@@ -16,6 +16,7 @@ type fakeHost struct {
 	mu sync.Mutex
 
 	kv          map[string][]byte
+	kvGetErr    error
 	kvSetErr    error
 	savedConfig map[string]any
 	saveCount   int
@@ -35,6 +36,9 @@ func newFakeHost() *fakeHost {
 func (f *fakeHost) KVGet(_ context.Context, key string, dst any) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.kvGetErr != nil {
+		return false, f.kvGetErr
+	}
 	raw, ok := f.kv[key]
 	if !ok {
 		return false, nil

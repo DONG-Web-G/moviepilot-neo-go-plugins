@@ -1,8 +1,13 @@
 # 订阅助手（增强版）（SubscribeAssistantEnhanced）
 
-MoviePilot Neo binary 插件，版本 `0.9.28`。
+MoviePilot Neo binary 插件，版本 `0.9.29`。
 
 Go 移植自 `InfinityPacer/MoviePilot-Plugins` V3 0.8.2（原作者 InfinityPacer），在 Neo SDK 上实现订阅全生命周期管理。
+
+### 0.9.29 待定解锁失败补偿
+
+- `clearPendingActive` 在宿主解锁失败时恢复清除前的本地待定快照并返回错误，等待下一轮重试；避免本地已变成 R，而宿主仍保留 `total_episode` 锁定与 `[待定]` 备注。
+- 更新混合补丁回归测试：受保护字段回退失败必须明确报错，同时保留宿主已生效的白名单字段。
 
 ### 0.9.28 宿主契约与逻辑审计修复
 

@@ -68,6 +68,10 @@ func (p *Plugin) initWithHost(ctx context.Context, host hostAPI, req pluginsdk.I
 		return nil, err
 	}
 	p.mu.Lock()
+	prevHost, prevCfg := p.host, p.cfg
+	prevFeatures := append([]string(nil), p.hostFeatures...)
+	prevGranted := append([]string(nil), p.grantedPermissions...)
+	prevCapsKnown := p.hostCapabilitiesKnown
 	p.host = host
 	p.cfg = cfg
 	p.hostFeatures = append([]string(nil), req.HostFeatures...)
@@ -84,7 +88,18 @@ func (p *Plugin) initWithHost(ctx context.Context, host hostAPI, req pluginsdk.I
 			return nil, err
 		}
 	}
-	p.loadKV(ctx)
+	if !p.loadKV(ctx) {
+		// KV 读取失败时不能继续初始化：内存是空/旧状态，随后的 flush 会把
+		// 未读到的历史、任务状态和配置备份直接覆盖掉。回滚本次 Init 交由宿主重试。
+		p.mu.Lock()
+		p.host = prevHost
+		p.cfg = prevCfg
+		p.hostFeatures = prevFeatures
+		p.grantedPermissions = prevGranted
+		p.hostCapabilitiesKnown = prevCapsKnown
+		p.mu.Unlock()
+		return nil, fmt.Errorf("读取插件状态失败，已暂停初始化以避免覆盖历史与任务状态，请稍后重试")
+	}
 	p.applyConfigOnInit(ctx, cfg)
 	p.refreshHostCapabilities(ctx)
 	p.mu.RLock()
@@ -235,62 +250,93 @@ func (p *Plugin) getHost() hostAPI {
 	return p.host
 }
 
-func (p *Plugin) loadKV(ctx context.Context) {
+// loadKV 以事务方式读取全部持久化状态：任一 KV 读取失败都不修改内存并返回 false，
+// 由 Init fail-closed，避免用空/旧状态覆盖宿主中仍可恢复的数据。
+func (p *Plugin) loadKV(ctx context.Context) bool {
 	h := p.getHost()
 	if h == nil {
-		return
+		return true
 	}
 	var st map[string]TaskState
-	if ok, _ := h.KVGet(ctx, kvStateKey, &st); ok && st != nil {
-		clean := make(map[string]TaskState, len(st))
+	stFound, err := h.KVGet(ctx, kvStateKey, &st)
+	if err != nil {
+		pluginsdk.LogWarn("HardDiskGuard 读取任务状态失败", map[string]any{"error": err.Error()})
+		return false
+	}
+	var clean map[string]TaskState
+	if stFound {
+		clean = make(map[string]TaskState, len(st))
 		for k, v := range st {
 			if v.Key == "" {
 				v.Key = k
 			}
 			clean[strings.ToLower(v.Key)] = v
 		}
-		p.mu.Lock()
-		p.states = clean
-		p.mu.Unlock()
 	}
 	var hist []RunSummary
-	if ok, _ := h.KVGet(ctx, kvHistoryKey, &hist); ok && hist != nil {
+	histFound, err := h.KVGet(ctx, kvHistoryKey, &hist)
+	if err != nil {
+		pluginsdk.LogWarn("HardDiskGuard 读取运行历史失败", map[string]any{"error": err.Error()})
+		return false
+	}
+	if histFound {
 		if len(hist) > historyKeepLimit {
 			hist = hist[:historyKeepLimit]
 		}
-		p.mu.Lock()
-		p.history = hist
-		p.mu.Unlock()
 	}
 	var lr, ls int64
-	if ok, _ := h.KVGet(ctx, kvLastRunKey, &lr); ok && lr > 0 {
-		p.mu.Lock()
-		p.lastRun = time.Unix(lr, 0)
-		p.mu.Unlock()
+	lrFound, err := h.KVGet(ctx, kvLastRunKey, &lr)
+	if err != nil {
+		pluginsdk.LogWarn("HardDiskGuard 读取上次运行时间失败", map[string]any{"error": err.Error()})
+		return false
 	}
-	if ok, _ := h.KVGet(ctx, kvLastScheduledKey, &ls); ok && ls > 0 {
-		p.mu.Lock()
-		p.lastScheduled = time.Unix(ls, 0)
-		p.mu.Unlock()
+	lsFound, err := h.KVGet(ctx, kvLastScheduledKey, &ls)
+	if err != nil {
+		pluginsdk.LogWarn("HardDiskGuard 读取上次计划时间失败", map[string]any{"error": err.Error()})
+		return false
 	}
 	var backup ConfigBackup
-	if ok, _ := h.KVGet(ctx, kvConfigBackupKey, &backup); ok {
-		p.mu.Lock()
-		p.configBackup = backup
-		p.mu.Unlock()
+	backupFound, err := h.KVGet(ctx, kvConfigBackupKey, &backup)
+	if err != nil {
+		pluginsdk.LogWarn("HardDiskGuard 读取配置备份失败", map[string]any{"error": err.Error()})
+		return false
 	}
 	var handled []int64
-	if ok, _ := h.KVGet(ctx, kvHandledHistory, &handled); ok {
-		m := make(map[int64]bool, len(handled))
+	handledFound, err := h.KVGet(ctx, kvHandledHistory, &handled)
+	if err != nil {
+		pluginsdk.LogWarn("HardDiskGuard 读取已处理历史失败", map[string]any{"error": err.Error()})
+		return false
+	}
+	var handledMap map[int64]bool
+	if handledFound {
+		handledMap = make(map[int64]bool, len(handled))
 		for _, id := range handled {
 			if id > 0 {
-				m[id] = true
+				handledMap[id] = true
 			}
 		}
-		p.mu.Lock()
-		p.handledHistory = m
-		p.mu.Unlock()
 	}
+	p.mu.Lock()
+	if stFound {
+		p.states = clean
+	}
+	if histFound {
+		p.history = hist
+	}
+	if lrFound && lr > 0 {
+		p.lastRun = time.Unix(lr, 0)
+	}
+	if lsFound && ls > 0 {
+		p.lastScheduled = time.Unix(ls, 0)
+	}
+	if backupFound {
+		p.configBackup = backup
+	}
+	if handledFound {
+		p.handledHistory = handledMap
+	}
+	p.mu.Unlock()
+	return true
 }
 
 func (p *Plugin) saveConfigBackup(ctx context.Context, cfg Config) {
@@ -848,6 +894,8 @@ func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSum
 	}
 	snaps, err := h.ListDownloaders(ctx)
 	if err != nil {
+		sum.Failed++
+		sum.DownloaderErrors = append(sum.DownloaderErrors, "读取全部下载器失败: "+err.Error())
 		sum.Message = "读取下载器失败: " + err.Error()
 		p.recordRunFailure(ctx, sum)
 		return sum, err

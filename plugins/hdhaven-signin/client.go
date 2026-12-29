@@ -32,6 +32,8 @@ const (
 	errKindCloudflare      signinErrorKind = "cf_blocked"
 	errKindRateLimited     signinErrorKind = "rate_limited"
 	errKindNetwork         signinErrorKind = "network_error"
+	errKindPermission      signinErrorKind = "permission_denied"
+	errKindPolicyBlocked   signinErrorKind = "policy_blocked"
 	errKindCheckinFailed   signinErrorKind = "checkin_failed"
 	errKindAccountFailed   signinErrorKind = "account_failed"
 	errKindBadResponse     signinErrorKind = "bad_response"
@@ -164,11 +166,17 @@ func (p *Plugin) netRequest(ctx context.Context, cfg Config, method, path, body 
 	if ferr != nil {
 		kind := errKindNetwork
 		msg := "请求栖影失败: " + redactSensitiveText(ferr.Error(), cfg.Cookie)
+		// hostPolicyBlockedError 同时满足 ErrForbidden 与 ErrPolicyBlocked，
+		// 必须先判断策略拒绝，否则会被权限分支吞掉并错误提示去授权。
+		// 权限/策略拒绝不是网络抖动，不能进入重试队列，也不应提示代理。
+		addProxyHint := false
 		switch {
-		case errors.Is(ferr, pluginsdk.ErrForbidden):
-			msg = "宿主拒绝 net:fetch，请在插件授权中授予 net:fetch 后重试"
 		case errors.Is(ferr, pluginsdk.ErrPolicyBlocked):
+			kind = errKindPolicyBlocked
 			msg = "宿主安全策略拒绝栖影请求，请检查站点地址与 SSRF/代理策略"
+		case errors.Is(ferr, pluginsdk.ErrForbidden):
+			kind = errKindPermission
+			msg = "宿主拒绝 net:fetch，请在插件授权中授予 net:fetch 后重试"
 		case errors.Is(ferr, pluginsdk.ErrRateLimited):
 			kind = errKindRateLimited
 			if wait := pluginsdk.RateLimitRetryAfter(ferr); wait > 0 {
@@ -176,8 +184,10 @@ func (p *Plugin) netRequest(ctx context.Context, cfg Config, method, path, body 
 			} else {
 				msg = "宿主站点限流，请稍后重试"
 			}
+		default:
+			addProxyHint = !cfg.UseProxy
 		}
-		if !cfg.UseProxy {
+		if addProxyHint {
 			msg += "（宿主直连栖影可能超时或被 Cloudflare 拦截，建议开启「使用宿主系统代理」）"
 		}
 		return 0, "", newAPIError(kind, 0, msg)

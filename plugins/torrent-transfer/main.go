@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	pluginVersion     = "1.0.37"
+	pluginVersion     = "1.0.38"
 	kvHistoryKey      = "history"
 	kvPendingRemovals = "pending_removals"
 	kvHashAliases     = "hash_aliases"
@@ -123,6 +123,7 @@ type Plugin struct {
 	lastRun         string
 	pendingRemovals map[string]pendingRemoval
 	pendingDirty    bool
+	pendingVersion  uint64 // 内存待跟踪队列变更序号，用于防止 Init 写回旧快照清掉并发脏标记
 	hashAliases     map[string]hashAlias
 	aliasesDirty    bool
 }
@@ -464,18 +465,29 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 			writeBack := migrated && !p.pendingDirty
 			if migrated {
 				p.pendingDirty = true
+				p.pendingVersion++
 			}
+			pendingVer := p.pendingVersion
 			merged := make(map[string]pendingRemoval, len(p.pendingRemovals))
 			for k, v := range p.pendingRemovals {
 				merged[k] = v
 			}
 			p.mu.Unlock()
 			if writeBack {
-				if err := host.KVSet(context.WithoutCancel(ctx), kvPendingRemovals, merged); err == nil {
-					p.mu.Lock()
-					p.pendingDirty = false
-					p.mu.Unlock()
+				p.ioMu.Lock()
+				p.mu.RLock()
+				stillCurrent := p.pendingVersion == pendingVer
+				p.mu.RUnlock()
+				if stillCurrent {
+					if err := host.KVSet(context.WithoutCancel(ctx), kvPendingRemovals, merged); err == nil {
+						p.mu.Lock()
+						if p.pendingVersion == pendingVer {
+							p.pendingDirty = false
+						}
+						p.mu.Unlock()
+					}
 				}
+				p.ioMu.Unlock()
 			}
 		}
 		var aliases map[string]hashAlias
@@ -988,8 +1000,9 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 	}
 
 	// V3 check_queue parity: only remove source after the target task is verified complete.
+	p.supersedeStalePendingGenerations(ctx, cfg, srcList)
 	removedPending, removedHashes := p.reconcilePendingRemovals(ctx, host, cfg, hostTargets, dstSeedStates, fromDL)
-	pendingHashes := p.pendingSourceHashSet()
+	pendingHashes := p.pendingSourceHashSet(cfg, srcList)
 	// 复用历史回执记录的源→目标 hash 别名（Hybrid 等），使下一轮预检直接识别目标已存在，
 	// 避免默认不删源配置下每个周期重复调用宿主转种或强制重校验。
 	if aliases := p.hashAliasSnapshot(); len(aliases) > 0 {
@@ -1066,28 +1079,9 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 			continue
 		}
 		if pendingHashes[hashKey] {
-			// Same hash with a different source added_on is a new task generation.
-			// Supersede the stale pending entry (never delete its source) and let
-			// the new generation transfer normally.
-			p.mu.RLock()
-			var staleKeys []string
-			for k, pr := range p.pendingRemovals {
-				if strings.EqualFold(strings.TrimSpace(pr.Hash), hashKey) && pr.SourceAddedOn > 0 && t.AddedOn > 0 && pr.SourceAddedOn != t.AddedOn {
-					staleKeys = append(staleKeys, k)
-				}
-			}
-			p.mu.RUnlock()
-			if len(staleKeys) > 0 {
-				for _, k := range staleKeys {
-					p.removePendingRemoval(ctx, k)
-				}
-				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "旧代际待跟踪已失效", Detail: "源任务 added_on 已变化，旧队列停止跟踪且不删除源任务"})
-				pendingHashes[hashKey] = false
-			} else {
 			// 已在待跟踪队列中（目标 hash 可能与源 hash 不同，如 BEP-52 Hybrid）：由队列完成校验/开始/删源，
 			// 避免重复转种；即使目标下载器已切换，旧队列仍负责收尾。
 			continue
-			}
 		}
 		if dstHashes[hashKey] {
 			target := dstSeedStates[hashKey]
@@ -1409,12 +1403,14 @@ func (p *Plugin) flushHistory(ctx context.Context) {
 		return
 	}
 	cp := append([]HistoryItem(nil), p.history...)
-	p.historyDirty = false
 	host := p.host
-	p.mu.Unlock()
 	if host == nil {
+		// 无宿主时不能消费脏标记，否则宿主恢复连接后这次变更永远不会落盘。
+		p.mu.Unlock()
 		return
 	}
+	p.historyDirty = false
+	p.mu.Unlock()
 	if err := host.KVSet(ctx, kvHistoryKey, cp); err != nil {
 		p.mu.Lock()
 		p.historyDirty = true
@@ -1779,6 +1775,7 @@ func (p *Plugin) addPendingRemoval(_ context.Context, pr pendingRemoval) {
 	}
 	p.pendingRemovals[pendingRemovalKey(pr)] = pr
 	p.pendingDirty = true
+	p.pendingVersion++
 	p.mu.Unlock()
 }
 
@@ -1791,6 +1788,7 @@ func (p *Plugin) updatePendingRemoval(key string, pr pendingRemoval) {
 	if _, ok := p.pendingRemovals[key]; ok {
 		p.pendingRemovals[key] = pr
 		p.pendingDirty = true
+		p.pendingVersion++
 	}
 	p.mu.Unlock()
 }
@@ -1800,21 +1798,85 @@ func (p *Plugin) removePendingRemoval(_ context.Context, key string) {
 	if _, ok := p.pendingRemovals[key]; ok {
 		delete(p.pendingRemovals, key)
 		p.pendingDirty = true
+		p.pendingVersion++
 	}
 	p.mu.Unlock()
 }
 
+// supersedeStalePendingGenerations 在待跟踪对账前清理“同源下载器同 hash 但 added_on 已变化”的
+// 旧代际删源记录。必须按来源下载器隔离，不能因为其它下载器存在同 hash 任务就清掉本队列；
+// 旧记录只停止跟踪，绝不按新任务的代际删源。
+func (p *Plugin) supersedeStalePendingGenerations(ctx context.Context, cfg Config, srcList []downloader.Torrent) int {
+	srcName := strings.TrimSpace(cfg.FromDownloader)
+	addedOn := make(map[string]int64, len(srcList))
+	for _, t := range srcList {
+		h := strings.ToLower(strings.TrimSpace(t.Hash))
+		if h == "" || t.AddedOn <= 0 {
+			continue
+		}
+		addedOn[h] = t.AddedOn
+	}
+	if len(addedOn) == 0 {
+		return 0
+	}
+	type removedEntry struct{ pr pendingRemoval }
+	var removed []removedEntry
+	p.mu.Lock()
+	for key, pr := range p.pendingRemovals {
+		h := strings.ToLower(strings.TrimSpace(pr.Hash))
+		cur, ok := addedOn[h]
+		if !ok || !pr.DeleteSource || pr.GenerationUnknown || pr.SourceAddedOn <= 0 || pr.SourceAddedOn == cur {
+			continue
+		}
+		source := strings.TrimSpace(pr.SourceDownloader)
+		if source != "" && (srcName == "" || !strings.EqualFold(source, srcName)) {
+			continue
+		}
+		delete(p.pendingRemovals, key)
+		p.pendingDirty = true
+		p.pendingVersion++
+		removed = append(removed, removedEntry{pr: pr})
+	}
+	p.mu.Unlock()
+	for _, entry := range removed {
+		pr := entry.pr
+		p.record(ctx, HistoryItem{
+			Time: time.Now().Format("2006-01-02 15:04:05"), Name: pr.Name, Hash: pr.Hash,
+			Status: "旧代际待跟踪已失效", Detail: "源任务 added_on 已变化，旧队列停止跟踪且不删除源任务",
+		})
+	}
+	if len(removed) > 0 {
+		pluginsdk.LogInfo("TorrentTransfer 清理旧代际待跟踪记录", map[string]any{"count": len(removed), "source": cfg.FromDownloader})
+	}
+	return len(removed)
+}
+
 // pendingSourceHashSet 返回待跟踪队列中的源 hash 集合，供 runTransfer 跳过已托管的源，避免重复转种。
-func (p *Plugin) pendingSourceHashSet() map[string]bool {
+// 只统计当前源下载器的记录；同 hash 但 added_on 已变化（旧代际）的记录不再阻塞新任务。
+func (p *Plugin) pendingSourceHashSet(cfg Config, srcList []downloader.Torrent) map[string]bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	if len(p.pendingRemovals) == 0 {
 		return nil
 	}
+	srcName := strings.TrimSpace(cfg.FromDownloader)
+	addedOn := make(map[string]int64, len(srcList))
+	for _, t := range srcList {
+		if h := strings.ToLower(strings.TrimSpace(t.Hash)); h != "" && t.AddedOn > 0 {
+			addedOn[h] = t.AddedOn
+		}
+	}
 	out := make(map[string]bool, len(p.pendingRemovals))
 	for _, pr := range p.pendingRemovals {
 		if h := strings.ToLower(strings.TrimSpace(pr.Hash)); h != "" {
+			source := strings.TrimSpace(pr.SourceDownloader)
+			if source != "" && (srcName == "" || !strings.EqualFold(source, srcName)) {
+				continue
+			}
 			if pr.GenerationUnknown || (pr.DeleteSource && pr.SourceAddedOn <= 0) {
+				continue
+			}
+			if cur, ok := addedOn[h]; ok && pr.SourceAddedOn > 0 && cur != pr.SourceAddedOn {
 				continue
 			}
 			out[h] = true
@@ -1888,8 +1950,15 @@ func (p *Plugin) hashAliasSnapshot() map[string]hashAlias {
 
 // flushHashAliases 将别名缓存一次性落盘；失败时保留脏标记等待下一轮重试。
 func (p *Plugin) flushHashAliases(ctx context.Context) {
+	p.ioMu.Lock()
+	defer p.ioMu.Unlock()
 	p.mu.Lock()
 	if !p.aliasesDirty {
+		p.mu.Unlock()
+		return
+	}
+	host := p.host
+	if host == nil {
 		p.mu.Unlock()
 		return
 	}
@@ -1898,11 +1967,7 @@ func (p *Plugin) flushHashAliases(ctx context.Context) {
 		cp[k] = v
 	}
 	p.aliasesDirty = false
-	host := p.host
 	p.mu.Unlock()
-	if host == nil {
-		return
-	}
 	if err := host.KVSet(ctx, kvHashAliases, cp); err != nil {
 		p.mu.Lock()
 		p.aliasesDirty = true
@@ -1912,8 +1977,15 @@ func (p *Plugin) flushHashAliases(ctx context.Context) {
 
 // flushPendingRemovals 将待跟踪队列一次性落盘；失败时保留脏标记等待下一次刷新重试。
 func (p *Plugin) flushPendingRemovals(ctx context.Context) {
+	p.ioMu.Lock()
+	defer p.ioMu.Unlock()
 	p.mu.Lock()
 	if !p.pendingDirty {
+		p.mu.Unlock()
+		return
+	}
+	host := p.host
+	if host == nil {
 		p.mu.Unlock()
 		return
 	}
@@ -1922,11 +1994,7 @@ func (p *Plugin) flushPendingRemovals(ctx context.Context) {
 		cp[k] = v
 	}
 	p.pendingDirty = false
-	host := p.host
 	p.mu.Unlock()
-	if host == nil {
-		return
-	}
 	if err := host.KVSet(ctx, kvPendingRemovals, cp); err != nil {
 		p.mu.Lock()
 		p.pendingDirty = true

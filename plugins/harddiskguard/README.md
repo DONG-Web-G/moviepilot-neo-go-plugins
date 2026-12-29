@@ -1,11 +1,16 @@
 # 硬盘守卫（HardDiskGuard）
 
 - 插件 ID：`HardDiskGuard`
-- 版本：`0.4.1`
+- 版本：`0.4.2`
 - 类型：Neo binary 插件，`ui.mode: hybrid`（自定义 iframe 配置页与数据统计页，需 `ui:esm` 权限与插件 `http_proxy`；`ui:esm` 未授权时宿主回退原生声明式 UI）
 - 来源：迁移自 CineCircuit `seed-upload-after-seed` 1.7.3（保种到期移到 115 上传目录）
 - 最低宿主：Neo `1.0.16+`（需包含 `storage.move.v1`、`transfer.history_delete_guard.v1` 等能力；`v1.0.15` 及更早不支持本版本）
 - 作者：`DONG-Web-G`
+
+### 0.4.2 状态读取失败闭环与下载器错误统计
+
+- Init 读取任务状态、运行历史、配置备份等任一 KV 失败时回滚本次初始化并明确失败，避免以空/旧内存状态 flush 覆盖宿主中仍可恢复的数据。
+- 读取全部下载器失败时计入 `Failed` 与 `downloader_errors`，运行历史与数据统计不再只显示消息而失败数为 0。
 
 ### 0.4.1 宿主契约与逻辑审计修复
 

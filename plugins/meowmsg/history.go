@@ -136,32 +136,34 @@ func (s *Store) Load(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var firstErr error
-	record := func(err error) {
-		if err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
 	var h []HistoryItem
-	if found, err := s.kv.KVGet(ctx, kvKeyHistory, &h); err != nil {
-		record(err)
-	} else if found {
-		s.history = normalizeHistory(h)
+	hFound, err := s.kv.KVGet(ctx, kvKeyHistory, &h)
+	if err != nil {
+		return fmt.Errorf("读取推送记录失败: %w", err)
 	}
 	var st Stats
-	if found, err := s.kv.KVGet(ctx, kvKeyStats, &st); err != nil {
-		record(err)
-	} else if found {
-		s.stats = normalizeStats(st)
+	stFound, err := s.kv.KVGet(ctx, kvKeyStats, &st)
+	if err != nil {
+		return fmt.Errorf("读取推送统计失败: %w", err)
 	}
 	var pending PendingClear
-	if found, err := s.kv.KVGet(ctx, kvKeyPendingClear, &pending); err != nil {
-		record(err)
-	} else if found {
+	pFound, err := s.kv.KVGet(ctx, kvKeyPendingClear, &pending)
+	if err != nil {
+		return fmt.Errorf("读取待确认清空请求失败: %w", err)
+	}
+	// 全部读取成功后才替换内存状态，避免部分读取失败时把空 history 与
+	// 旧统计混在一起，随后写回覆盖宿主中的完整记录。
+	if hFound {
+		s.history = normalizeHistory(h)
+	}
+	if stFound {
+		s.stats = normalizeStats(st)
+	}
+	if pFound {
 		cp := pending
 		s.pending = &cp
 	}
-	return firstErr
+	return nil
 }
 
 // dayCount 统计指定日期（YYYY-MM-DD）的推送条数；历史被截断时 partial=true 表示计数是下限。

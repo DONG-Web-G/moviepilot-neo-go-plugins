@@ -18,6 +18,9 @@ import (
 type fakeHost struct {
 	mu               sync.Mutex
 	kv               map[string]json.RawMessage
+	kvGetErr         error
+	kvGetErrs        map[string]error
+	kvSets           int
 	savedConfig      map[string]any
 	snaps            []pluginsdk.DownloaderSnapshot
 	caps             pluginsdk.HostCapabilitiesResponse
@@ -137,6 +140,7 @@ func (f *fakeHost) KVSet(_ context.Context, key string, value any) error {
 		return err
 	}
 	f.mu.Lock()
+	f.kvSets++
 	if f.kv == nil {
 		f.kv = map[string]json.RawMessage{}
 	}
@@ -148,7 +152,14 @@ func (f *fakeHost) KVSet(_ context.Context, key string, value any) error {
 func (f *fakeHost) KVGet(_ context.Context, key string, dst any) (bool, error) {
 	f.mu.Lock()
 	raw, ok := f.kv[key]
+	getErr := f.kvGetErr
+	if getErr == nil && f.kvGetErrs != nil {
+		getErr = f.kvGetErrs[key]
+	}
 	f.mu.Unlock()
+	if getErr != nil {
+		return false, getErr
+	}
 	if !ok {
 		return false, nil
 	}

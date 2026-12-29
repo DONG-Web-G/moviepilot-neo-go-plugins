@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
 )
 
 const (
@@ -296,12 +298,16 @@ func (p *Plugin) clearPendingActive(ctx context.Context, cfg Config, sub *Subscr
 	var remaining int
 	var wasPending bool
 	var taskCopy SubscribeTask
+	var beforeTask SubscribeTask
+	var beforeCaptured bool
 
 	if err := p.store.UpdateSubscribes(ctx, func(m map[string]SubscribeTask) bool {
 		task, ok := m[sid]
 		if !ok {
 			return false
 		}
+		beforeTask = task
+		beforeCaptured = true
 		sources := normalizePendingSources(task)
 		wasPending = task.State == "P" || len(sources) > 0
 		if _, has := sources[source]; !has && !wasPending {
@@ -342,6 +348,28 @@ func (p *Plugin) clearPendingActive(ctx context.Context, cfg Config, sub *Subscr
 	}
 	dbChanged, err := p.releaseMPGoPendingProtection(ctx, cfg, sub, restoreTotal, &taskCopy)
 	if err != nil {
+		// 宿主解锁失败时本地 KV 已被清成 R：后续周期会认为没有待定来源而
+		// 不再重试，宿主的 total_episode 锁定/[待定] 备注将永久残留。
+		// 只要期间没有其它路径重新进入待定态，就恢复清除前的本地快照。
+		if beforeCaptured {
+			restoreCtx := context.WithoutCancel(ctx)
+			restoreErr := p.store.UpdateSubscribes(restoreCtx, func(m map[string]SubscribeTask) bool {
+				cur, ok := m[sid]
+				if !ok {
+					return false
+				}
+				if cur.State == "P" && len(normalizePendingSources(cur)) > 0 {
+					return false
+				}
+				m[sid] = beforeTask
+				return true
+			})
+			if restoreErr != nil {
+				pluginsdk.LogWarn("SubscribeAssistantEnhanced 恢复待定状态失败", map[string]any{
+					"subscribe_id": sub.ID, "source": source, "error": restoreErr.Error(),
+				})
+			}
+		}
 		return false, err
 	}
 	return wasPending || dbChanged, nil

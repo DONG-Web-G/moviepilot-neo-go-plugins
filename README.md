@@ -17,12 +17,12 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | 插件 | ID | 版本 | 说明 | 安装包 |
 | --- | --- | --- | --- | --- |
 | 媒体库刮削 | `LibraryScraper` | `3.1.3` | 定时刮削媒体库，补齐元数据与图片 | `library-scraper/LibraryScraper-3.1.3-linux-amd64.tar.gz` |
-| 自动转移做种 | `TorrentTransfer` | `1.0.37` | qBittorrent 做种转移到其他下载器 | `plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz` |
-| MeoW消息通知 | `MeowMsg` | `1.0.30` | MeoW 推送、富文本卡片、事件通知（需 Neo 1.0.16+） | `plugins/meowmsg/meowmsg-linux-amd64.tar.gz` |
-| IYUU自动辅种 | `IYUUAutoSeed` | `1.0.40` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
-| 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.28` | 订阅全生命周期自动化管理（需 Neo 1.0.16+） | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
-| 栖影自动签到 | `HDHavenSignIn` | `1.2.8` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计；需 Neo 1.0.16+） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
-| 硬盘守卫 | `HardDiskGuard` | `0.4.1` | 保种到期后将本地源文件受控移动到 115 上传监控目录（自定义配置/数据统计界面与宿主目录选择；需 Neo 1.0.16+，默认预演） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
+| 自动转移做种 | `TorrentTransfer` | `1.0.38` | qBittorrent 做种转移到其他下载器 | `plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz` |
+| MeoW消息通知 | `MeowMsg` | `1.0.31` | MeoW 推送、富文本卡片、事件通知（需 Neo 1.0.16+） | `plugins/meowmsg/meowmsg-linux-amd64.tar.gz` |
+| IYUU自动辅种 | `IYUUAutoSeed` | `1.0.41` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
+| 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.29` | 订阅全生命周期自动化管理（需 Neo 1.0.16+） | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
+| 栖影自动签到 | `HDHavenSignIn` | `1.2.9` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计；需 Neo 1.0.16+） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
+| 硬盘守卫 | `HardDiskGuard` | `0.4.2` | 保种到期后将本地源文件受控移动到 115 上传监控目录（自定义配置/数据统计界面与宿主目录选择；需 Neo 1.0.16+，默认预演） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
 
 > 旧版 `subscribe-assistant-enhanced`（0.1.0）已废弃并从仓库与索引中移除；请使用 `SubscribeAssistantEnhanced`。
 
@@ -46,7 +46,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 自动转移做种（TorrentTransfer）
 
-- 版本：`1.0.37`
+- 版本：`1.0.38`
 - 来源：移植自 `jxxghp/MoviePilot-Plugins` 的 TorrentTransfer（原作者 ShowMak3r19）
 - 作者：`DONG-Web-G`
 
@@ -62,7 +62,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### MeoW消息通知（MeowMsg）
 
-- 版本：`1.0.30`
+- 版本：`1.0.31`
 - 来源：参考 MeoW 消息通知 2.13.0 的 Neo 重新设计实现
 - 作者：`DONG-Web-G`
 
@@ -79,7 +79,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### IYUU自动辅种（IYUUAutoSeed）
 
-- 版本：`1.0.40`
+- 版本：`1.0.41`
 - 来源：基于 `jxxghp/MoviePilot-Plugins` V3 `iyuuautoseed` 逻辑移植（原作者 jxxghp / CKun / ShowMak3r19）
 - 作者：`DONG-Web-G`
 
@@ -99,7 +99,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 订阅助手（增强版）（SubscribeAssistantEnhanced）
 
-- 版本：`0.9.28`
+- 版本：`0.9.29`
 - 来源：Go 移植自 `InfinityPacer/MoviePilot-Plugins` V3 0.8.2（原作者 InfinityPacer）
 - 作者：`DONG-Web-G`
 
@@ -116,7 +116,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 栖影自动签到（HDHavenSignIn）
 
-- 版本：`1.2.8`
+- 版本：`1.2.9`
 - 类型：Neo binary 插件（hybrid iframe 配置页）
 - 站点：栖影 HDHaven（`https://hdhaven.com`）
 - 作者：`DONG-Web-G`
@@ -135,7 +135,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 硬盘守卫（HardDiskGuard）
 
-- 版本：`0.4.1`
+- 版本：`0.4.2`
 - 最低宿主：Neo `1.0.16+`（需包含 `storage.move.v1`、`transfer.history_delete_guard.v1` 等能力；`v1.0.15` 及更早不支持本版本）
 - 来源：CineCircuit `seed-upload-after-seed` 1.7.3（保种到期移到 115 上传目录）
 - 类型：Neo binary 插件（`hybrid iframe` 配置/数据统计 UI，需 `ui:esm`；未授权时宿主回退原生 JSON Schema UI）
@@ -144,7 +144,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 功能：
 
 - 扫描 qBittorrent / Transmission 本地保种任务，按完成状态、最短保种时长、必须/排除标签与目录对应筛选；完成时间和做种时长带旧快照回退
-- 自定义前端（0.4.1）：数据统计页（状态卡、4 指标、立即检查、策略设置、目录对应、保种等待中、逐任务移动记录与两步确认清除）与配置页（目录配置默认折叠、多行增删/复制/排序、宿主白名单目录选择、联动删除、下载器多选）；入口 `ui/index.html`，动作 `/meta`、`/browse_dirs`（别名 `/local-folders`）、`move_records`；保留原生 `UISchema` 回退
+- 自定义前端（0.4.0）：数据统计页（状态卡、4 指标、立即检查、策略设置、目录对应、保种等待中、逐任务移动记录与两步确认清除）与配置页（目录配置默认折叠、多行增删/复制/排序、宿主白名单目录选择、联动删除、下载器多选）；入口 `ui/index.html`，动作 `/meta`、`/browse_dirs`（别名 `/local-folders`）、`move_records`；保留原生 `UISchema` 回退
 - 目录映射支持 `名称 | movie/tv | 保种目录 => 上传目录` 与旧格式，最长前缀优先；通过宿主脱敏下载上下文补齐任务媒体类型，按类型选行并记录不匹配 skipped
 - 默认预演；宿主能力就绪时预演调用只读 `storage.move` 做源存在/目标冲突校验，否则明确标注仅本地路径预演
 - 真实移动经宿主 `storage.move.v1`（独立高危 `storage:move`）完成，保留相对保种根路径，宿主负责白名单根校验、缺失目标父目录创建、冲突保护、同盘原子落位及跨盘校验复制替换
@@ -200,12 +200,12 @@ go test -mod=mod -count=1 ./...
 ├── README.md
 ├── library-scraper/                    LibraryScraper 3.1.3
 ├── plugins/
-│   ├── torrent-transfer/               TorrentTransfer 1.0.37
-│   ├── meowmsg/                        MeowMsg 1.0.30
-│   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.40
-│   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.28
-│   ├── hdhaven-signin/                 HDHavenSignIn 1.2.8
-│   └── harddiskguard/                  HardDiskGuard 0.4.1
+│   ├── torrent-transfer/               TorrentTransfer 1.0.38
+│   ├── meowmsg/                        MeowMsg 1.0.31
+│   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.41
+│   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.29
+│   ├── hdhaven-signin/                 HDHavenSignIn 1.2.9
+│   └── harddiskguard/                  HardDiskGuard 0.4.2
 ├── main.go / manifest.yaml             早期 MeowNotify 1.0.0 示例（非当前发布插件）
 └── vendor/                             Plugin SDK 依赖
 ```
@@ -219,12 +219,17 @@ go test -mod=mod -count=1 ./...
 
 ## 版本更新记录
 
+### 2026-12-29（六插件审计复核：错误分类、代际队列与状态一致性补修）
+
+- 复核上一轮修复方向并补修确定问题：HDHaven 策略/权限错误分类与 KV 读失败 fail-closed、一次性开关保存失败不启动；HardDiskGuard KV 事务读取与全局下载器失败计数；TorrentTransfer 旧代际清理按源下载器隔离并前移到对账前、pending 迁移写回竞态与 flush 串行化；MeowMsg 初始化窗口停止标记与历史加载事务化；IYUU 纯 v2 不再伪造 v1 摘要、宿主 429 不回退直连、预限流器纳秒时间与窗口保留；SubscribeAssistantEnhanced 宿主解锁失败恢复本地待定状态。
+- 版本：HardDiskGuard 0.4.2、HDHavenSignIn 1.2.9、IYUUAutoSeed 1.0.41、MeowMsg 1.0.31、SubscribeAssistantEnhanced 0.9.29、TorrentTransfer 1.0.38；全量 Go 测试与 go vet 通过并重建 Linux amd64 安装包。
+
 ### 2026-12-29（六插件全面源码/宿主契约审计修复）
 
 - 完成六款插件源码、上游 V3 与宿主 main/下一版本契约审计，保持上游业务逻辑不变，修复代际删源、KV fail-closed、运行时能力探测、订阅受控回退、事件 worker 生命周期、Agent 凭据误发和 BEP-52 v2 hash 校验等确定问题。
 - HardDiskGuard 0.4.1、HDHavenSignIn 1.2.8、IYUUAutoSeed 1.0.40、MeowMsg 1.0.30、SubscribeAssistantEnhanced 0.9.28、TorrentTransfer 1.0.37 均通过全量 go test/vet，并重建 Linux amd64 安装包。
 
-### 2026-12-29（IYUUAutoSeed 1.0.40：启用宿主站点访问频率流控）
+### 2026-12-29（IYUUAutoSeed 1.0.38：启用宿主站点访问频率流控）
 
 - **背景**：宿主 v1.0.16 已按 #454 / PR #455 在 `SiteFetch`/`FetchSiteTorrent` 层执行共享站点限流，并通过 `SiteSummary` 暴露 `limit_interval`、`limit_count`、`limit_seconds` 与 `site.rate_limit.v1` 能力；插件 1.0.31 曾因 v1.0.15 不返回这些字段而移除客户端依赖。
 - **插件侧启用**：每轮辅种读取宿主站点限流字段并初始化 `siteHostRateLimiter`，从 KV 恢复上一轮窗口记录；在每次站点请求前（宿主代发与直连回退均覆盖）按相同窗口/最小间隔等待，与插件自有「单站取种限频」叠加生效。旧宿主字段为空或站点未配置限流时自动跳过。
@@ -238,7 +243,7 @@ go test -mod=mod -count=1 ./...
 - **批次级熔断**：业务 404/“未查询到可辅种数据”按空批次跳过并在摘要统计空批次数；读超时/时间戳过期等可恢复抖动同一轮容忍 2 次，第 3 次中止剩余批次；鉴权失败或其他 API 错误立即中止。中止时跳过本轮 `check_recheck`，通知与运行摘要区分“完成/中止”及原因，并显示失败批次数与剩余跳过批次数。
 - **验证**：新增请求级/批次级离线测试（超时与连接重置补打、频控退避、抖动容忍与中止、鉴权/API 立即中止、404 空批次、中止跳过校验检查）；IYUU 全量单测与 `go vet` 通过；重建 Linux amd64 安装包并同步 `registry.json` 版本/大小/sha256。
 
-### 2026-12-29（HardDiskGuard 0.4.1：自定义配置/数据统计 UI、宿主受控目录选择、move_records 与代理）
+### 2026-12-29（HardDiskGuard 0.4.0：自定义配置/数据统计 UI、宿主受控目录选择、move_records 与代理）
 
 - **前端 UI 重构**：`ui.mode` 由 `json_schema` 改为 `hybrid`，新增自包含 `ui/index.html`（`ui:esm` + `http_proxy`），按参考插件截图提供「数据统计」「配置」两个页签；当前“概览”预览页替换为数据统计页（状态卡、已移动/保种等待中/已跟踪任务/巡检间隔、立即检查、策略设置、目录对应、保种等待中、移动记录）。
 - **Bridge v2/v1 自动协商**：宿主 main 已合入 #501 / PR #511（Bridge v2），新宿主只接受 `version: 2` + `nonce` + `MessagePort`，v1.0.16 仍为 v1。`ui/index.html` 按 URL hash 的 `mp_bridge_nonce` 自动选择 v2（转移专属端口）或 v1（window 通道），并监听 `pagehide` 发送 `unload`，两代宿主兼容且无需提高 `min_core_version`。
@@ -253,9 +258,9 @@ go test -mod=mod -count=1 ./...
 
 宿主 #501 / PR #511 将 community iframe bridge 升级为 Bridge v2：main / 下一正式版只接受 `version: 2` + per-document `nonce`，并在 `ready` 时转移 `MessagePort`；`v1.0.16` 仍为 v1（无 nonce、window 通道）。上一轮交付的五款 hybrid 插件 UI 固定使用 `version: 1` + nonce，会在 Bridge v2 宿主上被拒收，本版统一改为自动协商：
 
-- **HDHavenSignIn 1.2.8**、**IYUUAutoSeed 1.0.40**、**MeowMsg 1.0.30**、**SubscribeAssistantEnhanced 0.9.28**、**TorrentTransfer 1.0.37**：`ui/index.html` 按 URL hash 的 `mp_bridge_nonce` 自动选择 v2（`version: 2` + `nonce`，`ready` 转移 `MessageChannel` 专属端口，请求/主题/高度走端口，`pagehide` 发送 `unload`）或 v1（`version: 1`、无 nonce、window 通道，兼容 `v1.0.16`）。
+- **HDHavenSignIn 1.2.7**、**IYUUAutoSeed 1.0.36**、**MeowMsg 1.0.29**、**SubscribeAssistantEnhanced 0.9.27**、**TorrentTransfer 1.0.36**：`ui/index.html` 按 URL hash 的 `mp_bridge_nonce` 自动选择 v2（`version: 2` + `nonce`，`ready` 转移 `MessageChannel` 专属端口，请求/主题/高度走端口，`pagehide` 发送 `unload`）或 v1（`version: 1`、无 nonce、window 通道，兼容 `v1.0.16`）。
 - 无需提高 `min_core_version`；manifest 权限、后端逻辑与各插件既有 v1.0.16 适配保持不变；重建五款 Linux amd64 安装包并同步 `registry.json` 版本/大小/sha256。
-- 与 HardDiskGuard 0.4.1 的 Bridge v2 适配一致；宿主 `pickDirectory`（#509，待实现）仅 HardDiskGuard 目录选择器使用，其余插件不涉及。
+- 与 HardDiskGuard 0.4.0 的 Bridge v2 适配一致；宿主 `pickDirectory`（#509，待实现）仅 HardDiskGuard 目录选择器使用，其余插件不涉及。
 
 ### 2026-12-29（六款插件联动审查：宿主 v1.0.16 / main 兼容、net:fetch、删除代际、iframe nonce）
 

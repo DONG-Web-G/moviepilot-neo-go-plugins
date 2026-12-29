@@ -1,8 +1,14 @@
 # IYUU自动辅种（IYUUAutoSeed）
 
-MoviePilot Neo binary 插件，版本 `1.0.40`。
+MoviePilot Neo binary 插件，版本 `1.0.41`。
 
 对接 `2025.iyuu.cn` API，自动查询下载器中已完成种子的可辅站点并执行跨站辅种。
+
+### 1.0.41 BEP-52 v2 摘要与宿主限流回退修复
+
+- BEP-52：纯 v2 种子只返回 SHA-256，不再伪造 v1 SHA-1 摘要；Hybrid 同时返回 v1/v2；拒绝重复键与 `meta version=2` 却缺少 `file tree` 的畸形 info。
+- 宿主 `SiteFetch`/`FetchSiteTorrent`/M-Team API 返回 429 或 `ErrRateLimited` 时不再回退直连绕过限流；记录站点冷却并让后续宿主调用与直连回退遵守该冷却。
+- 宿主站点预限流器改用 Unix 纳秒记录请求时间，修复按秒截断造成的最小间隔低估、窗口小于最小间隔时丢失最后一条记录，以及仅配置最小间隔时数组无限增长。
 
 ### 1.0.40 宿主契约与逻辑审计修复
 

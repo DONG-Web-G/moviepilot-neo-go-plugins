@@ -17,6 +17,8 @@ type fakeHost struct {
 
 	kv          map[string][]byte
 	kvGetErr    error
+	kvGetErrs   map[string]error
+	kvSets      int
 	kvSetErr    error
 	kvDeleteErr error
 
@@ -58,6 +60,11 @@ func (f *fakeHost) KVGet(_ context.Context, key string, dst any) (bool, error) {
 	if f.kvGetErr != nil {
 		return false, f.kvGetErr
 	}
+	if f.kvGetErrs != nil {
+		if err := f.kvGetErrs[key]; err != nil {
+			return false, err
+		}
+	}
 	raw, ok := f.kv[key]
 	if !ok {
 		return false, nil
@@ -81,6 +88,7 @@ func (f *fakeHost) KVSet(_ context.Context, key string, value any) error {
 		return err
 	}
 	f.kv[key] = raw
+	f.kvSets++
 	return nil
 }
 

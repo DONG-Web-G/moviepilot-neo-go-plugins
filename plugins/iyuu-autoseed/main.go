@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	pluginVersion = "1.0.40"
+	pluginVersion = "1.0.41"
 	iyuuVersion   = "8.2.0"
 	kvHistoryKey  = "history"
 	kvLastRunKey  = "last_run_stats"
@@ -141,7 +141,10 @@ type Plugin struct {
 	// hostFeatures 记录宿主 InitRequest.HostFeatures 宣告的能力特性，用于对新增宿主桥能力做兼容性门控。
 	hostFeatures map[string]bool
 	hostRate     *siteHostRateLimiter
-	lastRun      string
+	// hostRateBlocked 记录宿主明确返回 429/ErrRateLimited 后的站点冷却截止时间，
+	// 避免插件在宿主冷却期内经直连回退绕过限流。
+	hostRateBlocked map[int64]time.Time
+	lastRun         string
 
 	// 运行期计数（对齐 V3 auto_seed 的 total/realtotal/exist/success/fail/cached）
 	runStats runStats
@@ -3068,11 +3071,20 @@ func buildHostSiteRateRules(sites []pluginsdk.SiteSummary) map[int64]siteHostRat
 }
 
 func newSiteHostRateLimiter(rules map[int64]siteHostRateRule, saved map[int64][]int64, now int64) *siteHostRateLimiter {
+	// times 内部统一使用 Unix 纳秒，避免按秒截断导致最小间隔被低估；兼容旧 KV
+	// 中按秒保存的时间戳（< 1e12 视为秒并换算）。
+	const secToNano = int64(time.Second)
+	if now > 0 && now < 1e12 {
+		now *= secToNano
+	}
 	l := &siteHostRateLimiter{rules: rules, times: map[int64][]int64{}}
 	for id, arr := range saved {
 		kept := make([]int64, 0, len(arr))
 		for _, ts := range arr {
-			if now-ts < 86400 {
+			if ts > 0 && ts < 1e12 {
+				ts *= secToNano
+			}
+			if ts > 0 && now-ts < int64(86400*time.Second) {
 				kept = append(kept, ts)
 			}
 		}
@@ -3141,32 +3153,43 @@ func (l *siteHostRateLimiter) wait(ctx context.Context, siteID int64, nowFn func
 			return ctx.Err()
 		}
 		now := nowFn()
+		nowNs := now.UnixNano()
 		arr := l.times[siteID]
-		if rule.Interval > 0 && rule.Count > 0 {
-			cutoff := now.Unix() - int64(rule.Interval)
-			kept := arr[:0]
-			for _, ts := range arr {
-				if ts > cutoff {
-					kept = append(kept, ts)
-				}
-			}
-			arr = kept
-		}
+		// 最小间隔必须在裁剪窗口前基于最后一条记录计算：当窗口小于最小间隔时，
+		// 最后一条记录可能已滑出窗口，但仍需约束下一次请求。
 		var wait time.Duration
 		if rule.Seconds > 0 && len(arr) > 0 {
-			if next := time.Unix(arr[len(arr)-1], 0).Add(time.Duration(rule.Seconds) * time.Second); next.After(now) {
+			if next := time.Unix(0, arr[len(arr)-1]).Add(time.Duration(rule.Seconds) * time.Second); next.After(now) {
 				wait = next.Sub(now)
 			}
 		}
-		if rule.Interval > 0 && rule.Count > 0 && len(arr) >= rule.Count {
-			oldest := arr[len(arr)-rule.Count]
-			next := time.Unix(oldest, 0).Add(time.Duration(rule.Interval) * time.Second)
+		kept := arr
+		if rule.Interval > 0 && rule.Count > 0 {
+			cutoff := nowNs - int64(rule.Interval)*int64(time.Second)
+			trimmed := make([]int64, 0, len(arr))
+			for _, ts := range arr {
+				if ts > cutoff {
+					trimmed = append(trimmed, ts)
+				}
+			}
+			kept = trimmed
+			// 窗口内无记录时仍保留最新一条用于最小间隔约束。
+			if len(kept) == 0 && len(arr) > 0 && rule.Seconds > 0 {
+				kept = arr[len(arr)-1:]
+			}
+		} else if rule.Seconds > 0 {
+			// 仅配置最小间隔时无需保留历史窗口，只记录本次请求即可，避免数组无限增长。
+			kept = nil
+		}
+		if rule.Interval > 0 && rule.Count > 0 && len(kept) >= rule.Count {
+			oldest := kept[len(kept)-rule.Count]
+			next := time.Unix(0, oldest).Add(time.Duration(rule.Interval) * time.Second)
 			if next.After(now) && next.Sub(now) > wait {
 				wait = next.Sub(now)
 			}
 		}
 		if wait <= 0 {
-			l.times[siteID] = append(arr, now.Unix())
+			l.times[siteID] = append(append([]int64(nil), kept...), nowNs)
 			l.mu.Unlock()
 			l.save(ctx)
 			return nil
@@ -3352,11 +3375,21 @@ func (p *Plugin) mteamDownloadURL(ctx context.Context, cli *http.Client, host *p
 			fetchCancel()
 			switch {
 			case err != nil:
-				hostErr = fmt.Errorf("宿主代发 M-Team API 失败: %w", err)
+				if pluginsdk.IsRateLimited(err) {
+					p.noteHostRateLimited(hs.ID, pluginsdk.RateLimitRetryAfter(err))
+					hostErr = fmt.Errorf("宿主代发 M-Team API 被站点限流: %w", err)
+				} else {
+					hostErr = fmt.Errorf("宿主代发 M-Team API 失败: %w", err)
+				}
 			case res == nil:
 				hostErr = errors.New("宿主未返回 M-Team API 响应")
 			case res.StatusCode < 200 || res.StatusCode >= 300:
-				hostErr = fmt.Errorf("M-Team API 返回 HTTP %d", res.StatusCode)
+				if res.StatusCode == http.StatusTooManyRequests {
+					p.noteHostRateLimited(hs.ID, 0)
+					hostErr = errors.New("M-Team API 返回 HTTP 429（站点限流）")
+				} else {
+					hostErr = fmt.Errorf("M-Team API 返回 HTTP %d", res.StatusCode)
+				}
 			default:
 				body, rerr := res.RawBody()
 				if rerr != nil {
@@ -3599,12 +3632,17 @@ func (p *Plugin) fetchPageHTML(ctx context.Context, cli *http.Client, host *plug
 		fetchCancel()
 		switch {
 		case err != nil:
+			if pluginsdk.IsRateLimited(err) {
+				p.noteHostRateLimited(hs.ID, pluginsdk.RateLimitRetryAfter(err))
+				return nil, fmt.Errorf("宿主站点限流: %w", err)
+			}
 			hostErr = err
 		case res == nil:
 			hostErr = errors.New("宿主未返回页面响应")
 		case !pageStatusOK(res.StatusCode):
 			hostErr = fmt.Errorf("宿主代发页面返回 HTTP %d", res.StatusCode)
 			if res.StatusCode == http.StatusTooManyRequests {
+				p.noteHostRateLimited(hs.ID, 0)
 				return nil, hostErr
 			}
 		default:
@@ -3711,6 +3749,40 @@ func (p *Plugin) waitHostSiteRate(ctx context.Context, hs *hostSiteInfo) error {
 	if p == nil || hs == nil || hs.ID <= 0 {
 		return nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// 宿主已明确限流时先等到冷却结束；插件直连回退也必须遵守同一冷却，
+	// 否则会绕过宿主共享限流继续打站点。
+	p.mu.Lock()
+	until := p.hostRateBlocked[hs.ID]
+	if !until.IsZero() && !time.Now().Before(until) {
+		delete(p.hostRateBlocked, hs.ID)
+		until = time.Time{}
+	}
+	p.mu.Unlock()
+	if !until.IsZero() {
+		wait := time.Until(until)
+		if wait > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				return ctx.Err()
+			}
+		}
+		p.mu.Lock()
+		if cur := p.hostRateBlocked[hs.ID]; !cur.After(time.Now()) {
+			delete(p.hostRateBlocked, hs.ID)
+		}
+		p.mu.Unlock()
+	}
 	p.mu.RLock()
 	l := p.hostRate
 	p.mu.RUnlock()
@@ -3718,6 +3790,28 @@ func (p *Plugin) waitHostSiteRate(ctx context.Context, hs *hostSiteInfo) error {
 		return nil
 	}
 	return l.wait(ctx, hs.ID, nil)
+}
+
+// noteHostRateLimited 记录宿主站点限流后的冷却窗口；wait=0 时使用保守默认值。
+func (p *Plugin) noteHostRateLimited(siteID int64, wait time.Duration) {
+	if p == nil || siteID <= 0 {
+		return
+	}
+	if wait <= 0 {
+		wait = 10 * time.Second
+	}
+	if wait > 10*time.Minute {
+		wait = 10 * time.Minute
+	}
+	p.mu.Lock()
+	if p.hostRateBlocked == nil {
+		p.hostRateBlocked = map[int64]time.Time{}
+	}
+	until := time.Now().Add(wait)
+	if until.After(p.hostRateBlocked[siteID]) {
+		p.hostRateBlocked[siteID] = until
+	}
+	p.mu.Unlock()
 }
 
 func (p *Plugin) hostTorrentFetchCapable(host *pluginsdk.HostClient, hs *hostSiteInfo) bool {
@@ -3759,6 +3853,7 @@ func (p *Plugin) downloadTorrentForCandidate(ctx context.Context, cli *http.Clie
 
 	var lastErr error
 	lastStatus := 0
+	hostRateLimited := false
 	var okBytes []byte
 	acceptBytes := func(b []byte, status int) bool {
 		if len(b) == 0 {
@@ -3837,11 +3932,23 @@ func (p *Plugin) downloadTorrentForCandidate(ctx context.Context, cli *http.Clie
 		res, err := host.FetchSiteTorrent(fetchCtx, req)
 		fetchCancel()
 		if err != nil {
+			if pluginsdk.IsRateLimited(err) {
+				p.noteHostRateLimited(hs.ID, pluginsdk.RateLimitRetryAfter(err))
+				lastErr = fmt.Errorf("宿主代发取种被站点限流: %w", err)
+				hostRateLimited = true
+				return false
+			}
 			lastErr = fmt.Errorf("宿主代发取种失败: %v", err)
 			return false
 		}
 		if res == nil {
 			lastErr = errors.New("宿主未返回种子取种响应")
+			return false
+		}
+		if res.StatusCode == http.StatusTooManyRequests {
+			p.noteHostRateLimited(hs.ID, 0)
+			lastErr = errors.New("宿主代发取种返回 HTTP 429（站点限流）")
+			hostRateLimited = true
 			return false
 		}
 		b := res.Data
@@ -3876,6 +3983,12 @@ func (p *Plugin) downloadTorrentForCandidate(ctx context.Context, cli *http.Clie
 		})
 		fetchCancel()
 		if err != nil {
+			if pluginsdk.IsRateLimited(err) {
+				p.noteHostRateLimited(hs.ID, pluginsdk.RateLimitRetryAfter(err))
+				lastErr = fmt.Errorf("宿主代发种子下载被站点限流: %w", err)
+				hostRateLimited = true
+				return false
+			}
 			lastErr = fmt.Errorf("宿主代发种子下载失败: %v", err)
 			return false
 		}
@@ -3885,6 +3998,12 @@ func (p *Plugin) downloadTorrentForCandidate(ctx context.Context, cli *http.Clie
 		}
 		lastStatus = res.StatusCode
 		if res.StatusCode < 200 || res.StatusCode >= 300 {
+			if res.StatusCode == http.StatusTooManyRequests {
+				p.noteHostRateLimited(hs.ID, 0)
+				hostRateLimited = true
+				lastErr = errors.New("宿主代发种子下载返回 HTTP 429（站点限流）")
+				return false
+			}
 			lastErr = fmt.Errorf("宿主代发种子下载返回 HTTP %d", res.StatusCode)
 			return false
 		}
@@ -3905,16 +4024,29 @@ func (p *Plugin) downloadTorrentForCandidate(ctx context.Context, cli *http.Clie
 		if tryHostTorrent() {
 			return okBytes, lastStatus, nil
 		}
+		if hostRateLimited {
+			// 宿主已明确限流：不得再走直连回退绕过共享限流/冷却。
+			return nil, lastStatus, lastErr
+		}
 		if tryHost() {
 			return okBytes, lastStatus, nil
+		}
+		if hostRateLimited {
+			return nil, lastStatus, lastErr
 		}
 	} else {
 		// 无内联凭据时优先走宿主统一取种能力（FetchSiteTorrent / SiteFetch），再回退无 Cookie 直连。
 		if tryHostTorrent() {
 			return okBytes, lastStatus, nil
 		}
+		if hostRateLimited {
+			return nil, lastStatus, lastErr
+		}
 		if tryHost() {
 			return okBytes, lastStatus, nil
+		}
+		if hostRateLimited {
+			return nil, lastStatus, lastErr
 		}
 		if strings.TrimSpace(dlURL) != "" {
 			directDone = true
@@ -4190,14 +4322,18 @@ func buildIYUUDownloadURL(site iyuuSite, tid, passkey string) string {
 	return full
 }
 
-// torrentInfoHash 校验种子内容并返回小写 info_hash：必须能解析出 info 字典。
+// torrentInfoHash 校验种子内容并返回小写 info_hash：v1 存在时返回 SHA-1，
+// 纯 BEP-52 v2 种子返回 SHA-256。必须能解析出有效 v1 或 v2 info 结构。
 func torrentInfoHash(data []byte) (string, bool) {
 	if len(data) < 32 {
 		return "", false
 	}
-	v1, _, _, err := bencode.ExtractInfoHashes(data)
-	if err != nil || v1 == "" {
+	v1, v2, _, err := bencode.ExtractInfoHashes(data)
+	if err != nil || (v1 == "" && v2 == "") {
 		return "", false
+	}
+	if v1 == "" {
+		return strings.ToLower(v2), true
 	}
 	return strings.ToLower(v1), true
 }
@@ -4207,7 +4343,7 @@ func torrentInfoHashes(data []byte) (string, string, bool) {
 		return "", "", false
 	}
 	v1, v2, _, err := bencode.ExtractInfoHashes(data)
-	if err != nil || v1 == "" {
+	if err != nil || (v1 == "" && v2 == "") {
 		return "", "", false
 	}
 	return strings.ToLower(v1), strings.ToLower(v2), true
