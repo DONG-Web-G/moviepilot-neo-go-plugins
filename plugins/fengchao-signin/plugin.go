@@ -1,0 +1,526 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
+)
+
+const (
+	pluginID        = "FengchaoSignin"
+	pluginName      = "蜂巢论坛签到"
+	pluginVersion   = "1.0.0"
+	pluginBinary    = "fengchaosignin"
+	pluginOrder     = 24
+	pluginAuthLevel = 2
+
+	// 上游 APScheduler 任务 ID，保持一致以便日志与排障对照。
+	jobSigninCron      = "fengchao_signin_cron"
+	jobInfoCron        = "fengchao_info_update_cron"
+	jobManualRun       = "fengchao_manual_run"
+	jobForceRefresh    = "fengchao_force_refresh_info"
+	jobWebhookSync     = "fengchao_notification_webhook_sync"
+	jobSigninRetry     = "fengchao_signin_retry"
+	jobInfoRetry       = "fengchao_info_update_retry"
+	jobLocalStatsRetry = "fengchao_local_stats_retry"
+	jobSigninJitter    = "fengchao_signin_jitter"
+	jobInfoJitter      = "fengchao_info_update_jitter"
+
+	// 论坛 API 端点（与上游一致）。
+	pathMe                  = "/api/integrations/moviepilot/v1/me"
+	pathCheckIn             = "/api/integrations/moviepilot/v1/check-in"
+	pathStatus              = "/api/integrations/moviepilot/v1/status"
+	pathSnapshot            = "/api/integrations/moviepilot/v1/pt-life/snapshot"
+	pathNotificationWebhook = "/api/integrations/moviepilot/v1/notification-webhook"
+
+	// 上游会自建 APScheduler 随机错峰：签到 30 分钟、PT 人生同步 2 小时。
+	signinJitterSeconds = 1800
+	infoJitterSeconds   = 7200
+
+	// 本插件没有 get_sidebar_nav()，不注册侧栏入口。
+	webhookRoutePath = "/api/v1/plugin/FengchaoSignin/fengchao_webhook"
+)
+
+// KV 键与上游 save_data/get_data 使用的键名保持一致。
+const (
+	kvInstanceID                     = "instance_id"
+	kvAPIKeyPrefix                   = "api_key_prefix"
+	kvAPIKeyFingerprint              = "api_key_fingerprint"
+	kvHistory                        = "history"
+	kvLastStatus                     = "last_status"
+	kvLastPushTime                   = "last_push_time"
+	kvLastPushResult                 = "last_push_result"
+	kvLastSyncRequest                = "last_sync_request"
+	kvWebhookRegistered              = "webhook_registered"
+	kvWebhookRegistrationFingerprint = "webhook_registration_fingerprint"
+	kvWebhookVerifiedFingerprint     = "webhook_verified_fingerprint"
+	kvWebhookFailureNotice           = "webhook_failure_notice"
+	kvWebhookForumUserID             = "webhook_forum_user_id"
+	kvWebhookStatus                  = "webhook_status"
+	kvWebhookDeliveries              = "webhook_deliveries"
+)
+
+// hostAPI 是本插件实际使用的宿主能力桥子集；*pluginsdk.HostClient 天然实现。
+type hostAPI interface {
+	KVGet(ctx context.Context, key string, dst any) (bool, error)
+	KVSet(ctx context.Context, key string, value any) error
+	ConfigSave(ctx context.Context, cfg map[string]any) error
+	NetFetch(ctx context.Context, req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error)
+	SendMessage(ctx context.Context, req pluginsdk.NotifyMessageRequest) (*pluginsdk.NotifySendResponse, error)
+	GetHostCapabilities(ctx context.Context) (*pluginsdk.HostCapabilitiesResponse, error)
+	ListSites(ctx context.Context) ([]pluginsdk.SiteSummary, error)
+}
+
+// siteUserDataProvider 是宿主缺口 #531 的预留能力入口。
+// 宿主 main（5110cde5）尚未提供；一旦 SDK 增加等价的 ListSiteUserData 方法，只需让
+// *HostClient 实现该签名（返回脱敏最新站点用户数据）即可自动启用本插件的 PT 人生同步。
+type siteUserDataProvider interface {
+	ListSiteUserData(ctx context.Context) ([]map[string]any, error)
+}
+
+// publicWebhookProvider 是宿主缺口 #532 的预留能力入口。
+// 宿主需返回可匿名访问并转发到本插件 /fengchao_webhook 处理逻辑的公开路由路径；
+// 未实现时插件不会调用论坛注册接口，而是诚实降级并提示。
+type publicWebhookProvider interface {
+	PublicWebhookPath(ctx context.Context) (path string, supported bool, err error)
+}
+
+// JobOptions 描述延迟任务的触发来源。
+type syncPTOptions struct {
+	IsScheduledRun    bool
+	IsRetry           bool
+	RetryBatchID      string
+	LocalRetryAttempt int
+}
+
+// Plugin 实现 pluginsdk.Plugin / CronPlugin / RuntimeStatusPlugin / HTTPProxyPlugin。
+type Plugin struct {
+	mu          sync.RWMutex
+	host        hostAPI
+	cfg         Config
+	features    map[string]bool
+	hostVersion string
+
+	// 实例与上游缓存（持久化在 KV，与上游 get_data/save_data 键一致）。
+	instanceIDValue     string
+	persistedInstanceID string
+	apiKeyFingerprint   string
+	apiKeyPrefix        string
+	history             []map[string]any
+	lastStatus          map[string]any
+	lastPushTime        string
+	lastPushResult      map[string]any
+	lastSyncRequest     string
+
+	webhookRegistered              bool
+	webhookRegistrationFingerprint string
+	webhookVerifiedFingerprint     string
+	webhookFailureNotice           map[string]any
+	webhookForumUserID             int
+	webhookStatus                  map[string]any
+	webhookDeliveries              []map[string]any
+
+	scheduler   *taskScheduler
+	configMu    sync.Mutex
+	signinMu    sync.Mutex
+	pushMu      sync.Mutex
+	webhookLock sync.Mutex
+
+	currentRetry            int
+	timedUpdateCurrentRetry int
+	currentBatchID          string
+
+	webhookRateWindowStart time.Time
+	webhookRateCount       int
+
+	activeInitialized  bool
+	activeEnabled      bool
+	activeCron         string
+	activeTimedEnabled bool
+	activeTimedCron    string
+
+	now             func() time.Time
+	loc             *time.Location
+	sleepFn         func(time.Duration)
+	randFloat       func() float64
+	directClient    *http.Client
+	apiBaseOverride string
+
+	manualDelay      time.Duration
+	webhookSyncDelay time.Duration
+	signinJitterMax  time.Duration
+	infoJitterMax    time.Duration
+
+	proxyFallbackWarnOnce sync.Once
+	manifestOnce          sync.Once
+	manifest              pluginsdk.Manifest
+}
+
+var (
+	_ pluginsdk.Plugin              = (*Plugin)(nil)
+	_ pluginsdk.CronPlugin          = (*Plugin)(nil)
+	_ pluginsdk.RuntimeStatusPlugin = (*Plugin)(nil)
+	_ pluginsdk.HTTPProxyPlugin     = (*Plugin)(nil)
+)
+
+// NewPlugin 构造蜂巢论坛签到插件实例。
+func NewPlugin() *Plugin {
+	loc := loadPluginLocation()
+	p := &Plugin{
+		now:              time.Now,
+		loc:              loc,
+		directClient:     newDirectHTTPClient(),
+		apiBaseOverride:  strings.TrimSpace(os.Getenv("FENGCHAO_API_BASE")),
+		manualDelay:      3 * time.Second,
+		webhookSyncDelay: 5 * time.Second,
+		signinJitterMax:  signinJitterSeconds * time.Second,
+		infoJitterMax:    infoJitterSeconds * time.Second,
+		cfg:              DefaultConfig(),
+		features:         map[string]bool{},
+	}
+	p.scheduler = newTaskScheduler(func() time.Time { return p.timeNow() })
+	return p
+}
+
+// loadPluginLocation 读取运行环境时区；宿主未注入时回退系统本地时区。
+func loadPluginLocation() *time.Location {
+	if tz := strings.TrimSpace(os.Getenv("TZ")); tz != "" {
+		if l, err := time.LoadLocation(tz); err == nil {
+			return l
+		}
+	}
+	return time.Local
+}
+
+func (p *Plugin) timeNow() time.Time {
+	if p.now != nil {
+		return p.now()
+	}
+	return time.Now()
+}
+
+func (p *Plugin) nowLocal() time.Time {
+	loc := p.loc
+	if loc == nil {
+		loc = time.Local
+	}
+	return p.timeNow().In(loc)
+}
+
+func (p *Plugin) nowUTC() time.Time {
+	return p.timeNow().UTC()
+}
+
+func (p *Plugin) currentConfig() Config {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.cfg
+}
+
+func (p *Plugin) hostClient() hostAPI {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.host
+}
+
+func (p *Plugin) instanceID() string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.instanceIDValue
+}
+
+// apiBase 返回经过校验的蜂巢 API 地址（支持 FENGCHAO_API_BASE 覆盖）。
+func (p *Plugin) apiBase() string {
+	return resolveAPIBase(p.apiBaseOverride)
+}
+
+func (p *Plugin) hasFeature(name string) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.features == nil {
+		return false
+	}
+	return p.features[strings.ToLower(strings.TrimSpace(name))]
+}
+
+func (p *Plugin) currentScheduler() *taskScheduler {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.scheduler
+}
+
+// builtinManifest 与同目录 manifest.yaml 保持单一真值（文件缺失时兜底）。
+func builtinManifest() pluginsdk.Manifest {
+	m := pluginsdk.Manifest{
+		APIVersion:       pluginsdk.CurrentAPIVersion,
+		Runtime:          pluginsdk.RuntimeBinary,
+		ID:               pluginID,
+		StorageNamespace: pluginID,
+		Name:             pluginName,
+		Version:          pluginVersion,
+		MinCoreVersion:   "1.0.16",
+		Description:      "蜂巢论坛签到（移植自 madrays/MoviePilot-Plugins V3 插件 FengchaoSignin 3.1.10）：MP 专用 API Key 鉴权、每日签到、PT 人生快照同步、结果通知、论坛站外通知 Webhook、身份卡/能力画像/勋章/签到日历与签到历史。",
+		Author:           "DONG-Web-G",
+		AuthorURL:        "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins",
+		Icon:             "icon.png",
+		Label:            "签到,蜂巢,论坛,PT人生,MoviePilot,通知",
+		Order:            pluginOrder,
+		AuthLevel:        pluginAuthLevel,
+		Binary:           pluginBinary,
+		Permissions: []string{
+			pluginsdk.PermKVRead, pluginsdk.PermKVWrite,
+			pluginsdk.PermConfigRead, pluginsdk.PermConfigWrite,
+			pluginsdk.PermNotifySend, pluginsdk.PermNetFetch,
+			pluginsdk.PermSiteRead, pluginsdk.PermUIESM,
+		},
+		UI:        pluginsdk.UISpec{Mode: pluginsdk.RenderModeHybrid, IframeEntry: "ui/index.html", MountProtocol: "iframe"},
+		HTTPProxy: pluginsdk.HTTPProxySpec{Enabled: true, MaxBodyMB: 4, MaxConcurrency: 4},
+		Resources: pluginsdk.ResourcesSpec{MaxMemoryMB: 128},
+		CronJobs: []pluginsdk.CronJobSpec{
+			{ID: jobSigninCron, Name: "蜂巢签到", Expr: defaultCron, Action: "/" + jobSigninCron, Description: "每日定时执行蜂巢签到（触发后另加 0-30 分钟随机错峰）"},
+			{ID: jobInfoCron, Name: "蜂巢 PT 人生快照定时同步", Expr: defaultTimedUpdateCron, Action: "/" + jobInfoCron, Description: "每日定时上传 PT 人生快照（触发后另加 0-2 小时随机错峰）"},
+		},
+	}
+	m.Normalize()
+	return m
+}
+
+// Manifest 优先读取同目录 manifest.yaml，缺失时回退内置清单。
+func (p *Plugin) Manifest() pluginsdk.Manifest {
+	p.manifestOnce.Do(func() {
+		if dir := strings.TrimSpace(os.Getenv(pluginsdk.EnvPluginDir)); dir != "" {
+			if m, err := pluginsdk.LoadManifestFile(filepath.Join(dir, "manifest.yaml")); err == nil && m != nil {
+				p.manifest = *m
+				return
+			}
+		}
+		if m, err := pluginsdk.LoadManifestFile("manifest.yaml"); err == nil && m != nil {
+			p.manifest = *m
+			return
+		}
+		p.manifest = builtinManifest()
+	})
+	return p.manifest
+}
+
+// Init 读取配置、加载 KV 状态并恢复调度（对应上游 init_plugin）。
+func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req pluginsdk.InitRequest) (*pluginsdk.InitResponse, error) {
+	var api hostAPI
+	if host != nil {
+		api = host
+	}
+	return p.initWithHost(ctx, api, req)
+}
+
+func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.InitRequest) (*pluginsdk.InitResponse, error) {
+	p.configMu.Lock()
+	defer p.configMu.Unlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	cfg, warnings := parseConfigMap(req.Config)
+	for _, warning := range warnings {
+		pluginsdk.LogWarn("FengchaoSignin 配置项无效，已回退默认值", map[string]any{"warning": warning})
+	}
+
+	features := map[string]bool{}
+	for _, f := range req.HostFeatures {
+		if s := strings.ToLower(strings.TrimSpace(f)); s != "" {
+			features[s] = true
+		}
+	}
+	hostVersion := strings.TrimSpace(req.CoreVersion)
+	if api != nil {
+		cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		caps, cerr := api.GetHostCapabilities(cctx)
+		cancel()
+		if cerr == nil && caps != nil {
+			for _, f := range caps.Features {
+				if s := strings.ToLower(strings.TrimSpace(f)); s != "" {
+					features[s] = true
+				}
+			}
+			if hostVersion == "" {
+				hostVersion = strings.TrimSpace(caps.CoreVersion)
+			}
+		}
+	}
+
+	p.mu.Lock()
+	p.host = api
+	p.features = features
+	p.hostVersion = hostVersion
+	p.mu.Unlock()
+
+	p.loadKVState(ctx)
+
+	finalCfg, err := p.activateConfig(ctx, cfg, len(req.Config) > 0, false)
+	if err != nil {
+		return nil, err
+	}
+	if finalCfg.APIKey == "" {
+		pluginsdk.LogWarn("FengchaoSignin 已启用但尚未配置 MP 专用 API Key，签到与同步不会成功", nil)
+	}
+	pluginsdk.LogInfo("FengchaoSignin 插件初始化完成", map[string]any{
+		"enabled": finalCfg.Enabled, "configured": finalCfg.APIKey != "",
+		"cron": finalCfg.Cron, "timed_update_enabled": finalCfg.TimedUpdateEnabled,
+		"timed_update_cron": finalCfg.TimedUpdateCron, "mp_push_enabled": finalCfg.MPPushEnabled,
+		"webhook_enabled": finalCfg.WebhookEnabled, "history": p.historyCount(),
+	})
+	return &pluginsdk.InitResponse{OK: true, Enabled: finalCfg.Enabled, CronJobs: p.cronJobs()}, nil
+}
+
+func (p *Plugin) historyCount() int {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return len(p.history)
+}
+
+// Stop 取消全部延迟任务并释放连接（对应上游 stop_service）。
+func (p *Plugin) Stop(context.Context) error {
+	p.mu.Lock()
+	scheduler := p.scheduler
+	p.scheduler = nil
+	client := p.directClient
+	p.mu.Unlock()
+	if scheduler != nil {
+		scheduler.close()
+	}
+	if client != nil {
+		client.CloseIdleConnections()
+	}
+	pluginsdk.LogInfo("FengchaoSignin 插件已停止", nil)
+	return nil
+}
+
+// RuntimeStatus 向宿主心跳汇报启用态与动态 Cron（本插件无侧栏导航）。
+func (p *Plugin) RuntimeStatus(context.Context) (bool, []pluginsdk.SidebarNavItem, []pluginsdk.CronJobSpec) {
+	cfg := p.currentConfig()
+	return cfg.Enabled, nil, p.cronJobs()
+}
+
+// cronJobs 按配置动态生成宿主定时任务；禁用时返回非 nil 空切片显式清空动态 Cron。
+func (p *Plugin) cronJobs() []pluginsdk.CronJobSpec {
+	cfg := p.currentConfig()
+	if !cfg.Enabled {
+		return []pluginsdk.CronJobSpec{}
+	}
+	jobs := make([]pluginsdk.CronJobSpec, 0, 2)
+	if expr := strings.TrimSpace(cfg.Cron); expr != "" {
+		jobs = append(jobs, pluginsdk.CronJobSpec{
+			ID: jobSigninCron, Name: "蜂巢签到", Expr: hostCron(expr), Action: "/" + jobSigninCron,
+			Description: "每日定时执行蜂巢签到（触发后另加 0-30 分钟随机错峰）",
+		})
+	}
+	if cfg.TimedUpdateEnabled {
+		if expr := strings.TrimSpace(cfg.TimedUpdateCron); expr != "" {
+			jobs = append(jobs, pluginsdk.CronJobSpec{
+				ID: jobInfoCron, Name: "蜂巢 PT 人生快照定时同步", Expr: hostCron(expr), Action: "/" + jobInfoCron,
+				Description: "每日定时上传 PT 人生快照（触发后另加 0-2 小时随机错峰）",
+			})
+		}
+	}
+	return jobs
+}
+
+// OnCron 处理宿主触发的签到/PT 人生周期任务：先按上游 jitter 语义延迟随机时间，再执行实际任务。
+func (p *Plugin) OnCron(ctx context.Context, jobID string) error {
+	jobID = strings.TrimSpace(jobID)
+	cfg := p.currentConfig()
+	if !cfg.Enabled {
+		return nil
+	}
+	scheduler := p.currentScheduler()
+	if scheduler == nil {
+		return nil
+	}
+	switch jobID {
+	case jobSigninCron, "/" + jobSigninCron:
+		if strings.TrimSpace(cfg.Cron) == "" {
+			return nil
+		}
+		// 上游 CronTrigger(jitter=1800) 在每次触发时加入 0~30 分钟随机延迟。
+		if _, pending := scheduler.nextRun(jobSigninJitter); pending {
+			pluginsdk.LogInfo("蜂巢签到随机错峰任务尚未执行，跳过本次重复触发", nil)
+			return nil
+		}
+		delay := p.jitterDelay(p.signinJitterMax)
+		scheduler.scheduleIn(jobSigninJitter, "蜂巢签到（随机错峰）", delay, func(runCtx context.Context) {
+			p.runBackground(runCtx, 10*time.Minute, func(workCtx context.Context) {
+				p.runSignin(workCtx, "定时任务", false)
+			})
+		})
+		pluginsdk.LogInfo("[蜂巢任务] 已安排随机错峰签到", map[string]any{"delay_seconds": int(delay.Seconds())})
+		return nil
+	case jobInfoCron, "/" + jobInfoCron:
+		if !cfg.TimedUpdateEnabled || strings.TrimSpace(cfg.TimedUpdateCron) == "" {
+			return nil
+		}
+		if _, pending := scheduler.nextRun(jobInfoJitter); pending {
+			pluginsdk.LogInfo("蜂巢 PT 人生同步随机错峰任务尚未执行，跳过本次重复触发", nil)
+			return nil
+		}
+		delay := p.jitterDelay(p.infoJitterMax)
+		scheduler.scheduleIn(jobInfoJitter, "蜂巢 PT 人生快照定时同步（随机错峰）", delay, func(runCtx context.Context) {
+			p.runBackground(runCtx, 20*time.Minute, func(workCtx context.Context) {
+				p.syncPTLife(workCtx, syncPTOptions{IsScheduledRun: true})
+			})
+		})
+		pluginsdk.LogInfo("[蜂巢任务] 已安排随机错峰 PT 人生同步", map[string]any{"delay_seconds": int(delay.Seconds())})
+		return nil
+	default:
+		return nil
+	}
+}
+
+// jitterDelay 返回 [0, max] 的随机错峰延迟。
+func (p *Plugin) jitterDelay(max time.Duration) time.Duration {
+	if max <= 0 {
+		return 0
+	}
+	unit := p.randomUnit()
+	if unit < 0 {
+		unit = 0
+	}
+	if unit >= 1 {
+		unit = 0.999999
+	}
+	return time.Duration(unit * float64(max))
+}
+
+// runBackground 为延迟任务提供独立超时上下文；上游 APScheduler 无该超时，这里做安全上界。
+func (p *Plugin) runBackground(parent context.Context, timeout time.Duration, fn func(context.Context)) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	fn(ctx)
+}
+
+// sha256Hex 计算字符串的 SHA-256 十六进制摘要。
+func sha256Hex(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}
+
+// marshalCompact 生成与 Python json.dumps(..., separators=(",", ":"), sort_keys=True) 等价的紧凑 JSON。
+func marshalCompact(v any) (string, error) {
+	var buf strings.Builder
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(buf.String(), "\n"), nil
+}

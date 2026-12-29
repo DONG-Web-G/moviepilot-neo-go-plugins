@@ -1,0 +1,45 @@
+api_version: 1
+runtime: binary
+id: FengchaoSignin
+storage_namespace: FengchaoSignin
+name: 蜂巢论坛签到
+version: 1.0.0
+min_core_version: "1.0.16"
+description: 蜂巢论坛签到（移植自 madrays/MoviePilot-Plugins V3 插件 FengchaoSignin 3.1.10）：MP 专用 API Key 鉴权、每日签到、PT 人生快照同步、结果通知、论坛站外通知 Webhook、身份卡/能力画像/勋章/签到日历与签到历史。
+author: DONG-Web-G
+author_url: https://github.com/DONG-Web-G/moviepilot-neo-go-plugins
+icon: icon.png
+label: 签到,蜂巢,论坛,PT人生,MoviePilot,通知
+order: 24
+auth_level: 2
+binary: fengchaosignin
+permissions:
+  - kv:read
+  - kv:write
+  - config:read
+  - config:write
+  - notify:send
+  - net:fetch
+  - site:read
+  - ui:esm
+resources:
+  max_memory_mb: 128
+http_proxy:
+  enabled: true
+  max_body_mb: 4
+  max_concurrency: 4
+cron_jobs:
+  - id: fengchao_signin_cron
+    name: 蜂巢签到
+    expr: "30 8 * * *"
+    action: /fengchao_signin_cron
+    description: 每日定时执行蜂巢签到（触发后另加 0-30 分钟随机错峰）
+  - id: fengchao_info_update_cron
+    name: 蜂巢 PT 人生快照定时同步
+    expr: "0 3 * * *"
+    action: /fengchao_info_update_cron
+    description: 每日定时上传 PT 人生快照（触发后另加 0-2 小时随机错峰）
+ui:
+  mode: hybrid
+  iframe_entry: ui/index.html
+  mount_protocol: iframe

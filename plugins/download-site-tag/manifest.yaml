@@ -1,0 +1,48 @@
+api_version: 1
+runtime: binary
+id: DownloadSiteTag
+storage_namespace: DownloadSiteTag
+name: 下载任务分类与标签
+version: 1.0.0
+min_core_version: "1.0.16"
+description: 自动给下载任务分类与打站点标签、剧集名称标签；移植自 jxxghp/MoviePilot-Plugins 的 DownloadSiteTag v3.3.1（上游作者 叮叮当），保留全部配置项、历史补全、事件即时打标签与 qB/Transmission/rTorrent 标签分类行为，宿主缺口部分保留配置并诚实降级。
+author: DONG-Web-G
+author_url: https://github.com/DONG-Web-G/moviepilot-neo-go-plugins
+label: 下载,标签,分类,站点,做种,PT
+order: 52
+auth_level: 1
+binary: downloadsitetag
+permissions:
+  - kv:read
+  - kv:write
+  - config:read
+  - config:write
+  - downloader:read
+  - downloader:write
+  - site:read
+  - metadata:read
+  - media:recognize
+  - ui:esm
+events:
+  - download.added
+resources:
+  max_memory_mb: 128
+http_proxy:
+  enabled: true
+  max_body_mb: 4
+  max_concurrency: 4
+cron_jobs:
+  - id: DeleteUnusedTags
+    name: 删除下载器中未被使用的标签
+    expr: "*/5 * * * *"
+    action: /cleanup
+    description: "每 5 分钟检查 qBittorrent 标签清册并清理未被任何种子使用的标签（宿主缺口见 Issue #533）"
+  - id: DownloadSiteTag
+    name: 补全下载历史的标签与分类
+    expr: "5 4 * * *"
+    action: /run
+    description: 按计划任务补全下载历史缺失的站点标签、剧名标签与分类
+ui:
+  mode: hybrid
+  iframe_entry: ui/index.html
+  mount_protocol: iframe

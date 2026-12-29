@@ -1,0 +1,665 @@
+package main
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+func testWebhookToken(instance, mpKey string) string {
+	mac := hmac.New(sha256.New, []byte(mpKey))
+	mac.Write([]byte("fengchao-webhook:" + instance))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func webhookConfig(extra map[string]any) map[string]any {
+	cfg := cfgWith(map[string]any{
+		"api_key": testAPIKey, "webhook_enabled": true,
+		"webhook_public_url": "https://mp.example.com:8443/mp/",
+		"webhook_mp_api_key": testMPAPIKey,
+	})
+	for k, v := range extra {
+		cfg[k] = v
+	}
+	return cfg
+}
+
+func newWebhookPlugin(t *testing.T, host hostAPI, extra map[string]any) *Plugin {
+	t.Helper()
+	p := newTestPlugin(t, host, webhookConfig(extra))
+	p.cancelTask(jobWebhookSync)
+	return p
+}
+
+func webhookBody(event string, payload map[string]any) []byte {
+	body := map[string]any{"event": event, "recipient": map[string]any{"userId": 12345}}
+	for k, v := range payload {
+		body[k] = v
+	}
+	raw, _ := json.Marshal(body)
+	return raw
+}
+
+func validWebhookRequest(event string, payload map[string]any) webhookRequest {
+	return webhookRequest{
+		Instance: testInstanceID,
+		Token:    testWebhookToken(testInstanceID, testMPAPIKey),
+		Body:     webhookBody(event, payload),
+	}
+}
+
+func TestWebhookTokenURLAndFingerprint(t *testing.T) {
+	p := newWebhookPlugin(t, newFakeHost(), nil)
+	cfg := p.currentConfig()
+	if _, err := normalizedWebhookPublicURL("http://mp.example.com"); err == nil {
+		t.Error("HTTP 公网地址应被拒绝")
+	}
+	for _, bad := range []string{"https://user:pw@mp.example.com", "https://mp.example.com?x=1", "https://mp.example.com#frag", ""} {
+		if _, err := normalizedWebhookPublicURL(bad); err == nil {
+			t.Errorf("非法公网地址 %q 应被拒绝", bad)
+		}
+	}
+	base, err := normalizedWebhookPublicURL("https://mp.example.com:8443/mp/")
+	if err != nil || base != "https://mp.example.com:8443/mp" {
+		t.Fatalf("normalized=%q err=%v", base, err)
+	}
+	token, err := p.webhookToken(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token != testWebhookToken(testInstanceID, testMPAPIKey) || len(token) != 64 {
+		t.Errorf("token=%q", token)
+	}
+	url, err := p.buildNotificationWebhookURL(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantURL := "https://mp.example.com:8443/mp/api/v1/plugin/FengchaoSignin/fengchao_webhook?instance=" + testInstanceID + "#token=" + token
+	if url != wantURL {
+		t.Errorf("webhook URL 异常:\nwant: %s\ngot:  %s", wantURL, url)
+	}
+	// 公网地址缺少尾 / 或带路径前缀时的归一化。
+	cfg2 := cfg
+	cfg2.WebhookPublicURL = "https://mp.example.com"
+	url2, _ := p.buildNotificationWebhookURL(context.Background(), cfg2)
+	if !strings.HasPrefix(url2, "https://mp.example.com/api/v1/plugin/FengchaoSignin/fengchao_webhook?instance=") {
+		t.Errorf("无路径前缀 URL=%q", url2)
+	}
+
+	// token 长度限制 16..512。
+	cfgShort := cfg
+	cfgShort.WebhookMPAPIKey = "short"
+	if _, err := p.webhookToken(cfgShort); err == nil || err.Error() != "请填写有效的 MP APIKEY" {
+		t.Errorf("短 APIKEY 应被拒绝: %v", err)
+	}
+	cfgLong := cfg
+	cfgLong.WebhookMPAPIKey = strings.Repeat("x", 513)
+	if _, err := p.webhookToken(cfgLong); err == nil {
+		t.Error("超长 APIKEY 应被拒绝")
+	}
+
+	// 指纹：启用时含 URL，关闭时 url 为空；按 JSON 按键排序后 SHA-256。
+	cfg.Enabled = true
+	fp, err := p.webhookRegistrationFingerprintValue()
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedJSON := fmt.Sprintf(`{"enabled":true,"events":{"privateMessage":true,"replyNotification":true,"systemNotification":true},"url":%q}`, url)
+	if get := sha256Hex(expectedJSON); fp != get {
+		t.Errorf("注册指纹与上游算法不一致:\nwant: %s\ngot:  %s\njson: %s", get, fp, expectedJSON)
+	}
+	// 任意事件开关变化都会改变指纹。
+	changedCfg := cfg
+	changedCfg.Enabled = true
+	p.mu.Lock()
+	p.cfg = changedCfg
+	p.mu.Unlock()
+	changedCfg.WebhookReplyNotify = false
+	p.mu.Lock()
+	p.cfg = changedCfg
+	p.mu.Unlock()
+	fp2, _ := p.webhookRegistrationFingerprintValue()
+	if fp2 == fp {
+		t.Error("事件订阅变化应改变注册指纹")
+	}
+	// 关闭时 url 为空，且无需公网地址/密钥。
+	disabledCfg := cfg
+	disabledCfg.WebhookEnabled = false
+	p.mu.Lock()
+	p.cfg = disabledCfg
+	p.mu.Unlock()
+	fp3, err := p.webhookRegistrationFingerprintValue()
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedDisabled := `{"enabled":false,"events":{"privateMessage":true,"replyNotification":true,"systemNotification":true},"url":""}`
+	if fp3 != sha256Hex(expectedDisabled) {
+		t.Errorf("关闭态指纹异常: got=%s want=%s", fp3, sha256Hex(expectedDisabled))
+	}
+
+	// 宿主提供公开路由时使用宿主路径。
+	baseHost := newFakeHost()
+	rich := &richFakeHost{fakeHost: baseHost, publicPath: "/custom/hook", publicOK: true}
+	p2 := newTestPlugin(t, rich, webhookConfig(nil))
+	url3, err := p2.buildNotificationWebhookURL(context.Background(), p2.currentConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(url3, "https://mp.example.com:8443/mp/custom/hook?instance=") {
+		t.Errorf("应使用宿主提供的公开回调路径: %q", url3)
+	}
+}
+
+func TestWebhookSyncDegradesWithoutPublicRoute(t *testing.T) {
+	host := newFakeHost() // 不实现 publicWebhookProvider（#532 缺口）
+	p := newWebhookPlugin(t, host, nil)
+	if ok := p.syncNotificationWebhook(context.Background(), true); ok {
+		t.Fatal("无公开回调路由时应降级失败")
+	}
+	if len(host.netRequestsCopy()) != 0 {
+		t.Error("缺口场景不应向论坛注册不可回连的地址")
+	}
+	p.mu.RLock()
+	status := p.webhookStatus
+	registered := p.webhookRegistered
+	p.mu.RUnlock()
+	if status == nil || status["enabled"] != false || status["requestedEnabled"] != true || status["verified"] != false {
+		t.Errorf("webhook_status 异常: %#v", status)
+	}
+	errText, _ := status["error"].(string)
+	if !strings.Contains(errText, "#532") {
+		t.Errorf("webhook_status.error 应说明 #532 缺口: %q", errText)
+	}
+	if registered {
+		t.Error("缺口场景不应标记为已注册")
+	}
+	msgs := host.messagesCopy()
+	if len(msgs) != 1 || msgs[0].Title != "【⚠️ 蜂巢论坛通知连接失败】" {
+		t.Fatalf("应发送一次失败提醒: %+v", msgs)
+	}
+	mustContain(t, msgs[0].Text, "#532")
+	mustContain(t, msgs[0].Text, "论坛通知尚未连通")
+	// 同一原因 6 小时内不重复提醒。
+	if ok := p.syncNotificationWebhook(context.Background(), true); ok {
+		t.Fatal("仍应失败")
+	}
+	if len(host.messagesCopy()) != 1 {
+		t.Errorf("6 小时内同原因失败提醒应被节流，实际消息数=%d", len(host.messagesCopy()))
+	}
+	// 超过 6 小时后再次提醒。
+	p.now = func() time.Time { return time.Date(2026, 12, 29, 16, 1, 0, 0, time.UTC) }
+	_ = p.syncNotificationWebhook(context.Background(), true)
+	if len(host.messagesCopy()) != 2 {
+		t.Errorf("超过 6 小时应再次提醒，实际消息数=%d", len(host.messagesCopy()))
+	}
+}
+
+func TestWebhookSyncEnabledSuccessAndDisable(t *testing.T) {
+	router := newForumRouter()
+	router.on("GET", pathMe, 200, map[string]any{"data": map[string]any{"userId": 12345}})
+	router.on("POST", pathNotificationWebhook, 200, map[string]any{"data": map[string]any{"configured": false}})
+	router.on("PUT", pathNotificationWebhook, 200, map[string]any{"data": map[string]any{"configured": true}})
+	base := newFakeHost()
+	base.setNetHandler(router.handler())
+	rich := &richFakeHost{fakeHost: base, publicPath: webhookRoutePath, publicOK: true}
+	p := newWebhookPlugin(t, rich, nil)
+	if ok := p.syncNotificationWebhook(context.Background(), true); !ok {
+		t.Fatal("启用流程应成功")
+	}
+	reqs := router.requestsCopy()
+	if len(reqs) != 3 {
+		t.Fatalf("注册请求数=%d，期望 3（GET /me + POST 测试 + PUT 启用）", len(reqs))
+	}
+	if reqs[0].Method != "GET" || reqs[1].Method != "POST" || reqs[2].Method != "PUT" {
+		t.Errorf("请求顺序异常: %s %s %s", reqs[0].Method, reqs[1].Method, reqs[2].Method)
+	}
+	callbackToken := testWebhookToken(testInstanceID, testMPAPIKey)
+	callbackURL := "https://mp.example.com:8443/mp" + webhookRoutePath + "?instance=" + testInstanceID + "#token=" + callbackToken
+	postBody := decodeMap(t, reqs[1].Body)
+	if postBody["url"] != callbackURL {
+		t.Errorf("候选测试 URL 异常: %v", postBody["url"])
+	}
+	if len(postBody) != 1 {
+		t.Errorf("候选测试请求应只包含 url 字段: %v", postBody)
+	}
+	putBody := decodeMap(t, reqs[2].Body)
+	if putBody["enabled"] != true || putBody["url"] != callbackURL {
+		t.Errorf("启用请求异常: %v", putBody)
+	}
+	events, _ := putBody["events"].(map[string]any)
+	if events["systemNotification"] != true || events["replyNotification"] != true || events["privateMessage"] != true {
+		t.Errorf("events 异常: %v", putBody["events"])
+	}
+	p.mu.RLock()
+	registered := p.webhookRegistered
+	fp := p.webhookRegistrationFingerprint
+	vfp := p.webhookVerifiedFingerprint
+	uid := p.webhookForumUserID
+	status := p.webhookStatus
+	p.mu.RUnlock()
+	if !registered || fp == "" || fp != vfp || uid != 12345 {
+		t.Errorf("注册状态异常: registered=%v fp=%q vfp=%q uid=%d", registered, fp, vfp, uid)
+	}
+	if status["enabled"] != true || status["verified"] != true || status["tested"] != true || status["configured"] != true ||
+		status["testedAt"] != "2026-12-29T10:00:00+00:00" || status["error"] != "" {
+		t.Errorf("webhook_status 异常: %#v", status)
+	}
+	if len(base.messagesCopy()) != 0 {
+		t.Errorf("成功注册不应发送失败提醒: %+v", base.messagesCopy())
+	}
+	if got, ok := base.kvValue(kvWebhookForumUserID); !ok || got != "12345" {
+		t.Errorf("webhook_forum_user_id 未落盘: %q ok=%v", got, ok)
+	}
+
+	// 关闭流程：即使没有公开回调能力也应通知论坛关闭并清理本地登记。
+	p.cfg.WebhookEnabled = false
+	p.cancelTask(jobWebhookSync)
+	_ = p.syncNotificationWebhook(context.Background(), false)
+	reqs = router.requestsCopy()
+	last := reqs[len(reqs)-1]
+	if last.Method != "PUT" {
+		t.Fatalf("关闭应调用 PUT: %s", last.Method)
+	}
+	closeBody := decodeMap(t, last.Body)
+	if closeBody["enabled"] != false || closeBody["url"] != "" {
+		t.Errorf("关闭请求体异常: %v", closeBody)
+	}
+	p.mu.RLock()
+	registered = p.webhookRegistered
+	status = p.webhookStatus
+	p.mu.RUnlock()
+	if registered {
+		t.Error("关闭后应清理 webhook_registered")
+	}
+	if status["enabled"] != false || status["verified"] != false || status["error"] != "" {
+		t.Errorf("关闭后 webhook_status 异常: %#v", status)
+	}
+}
+
+func TestWebhookSyncCandidateFailureAndSaveFailure(t *testing.T) {
+	// 候选地址测试失败（POST 失败）。
+	router := newForumRouter()
+	router.on("GET", pathMe, 200, map[string]any{"data": map[string]any{"userId": 12345}})
+	router.on("POST", pathNotificationWebhook, 502, map[string]any{"message": "callback unreachable"})
+	base := newFakeHost()
+	base.setNetHandler(router.handler())
+	rich := &richFakeHost{fakeHost: base, publicPath: webhookRoutePath, publicOK: true}
+	p := newWebhookPlugin(t, rich, nil)
+	if ok := p.syncNotificationWebhook(context.Background(), true); ok {
+		t.Fatal("候选测试失败应返回 false")
+	}
+	p.mu.RLock()
+	status := p.webhookStatus
+	registered := p.webhookRegistered
+	p.mu.RUnlock()
+	if registered {
+		t.Error("候选测试失败不应标记已注册")
+	}
+	if status["tested"] != false || status["error"] != "候选地址端到端测试未通过，论坛未启用该地址" || status["testError"] != "callback unreachable" {
+		t.Errorf("候选失败状态异常: %#v", status)
+	}
+	if len(base.messagesCopy()) != 1 || base.messagesCopy()[0].Title != "【⚠️ 蜂巢论坛通知连接失败】" {
+		t.Errorf("候选失败通知异常: %+v", base.messagesCopy())
+	}
+
+	// 候选地址通过但 PUT 保存失败。
+	router2 := newForumRouter()
+	router2.on("GET", pathMe, 200, map[string]any{"data": map[string]any{"userId": 12345}})
+	router2.on("POST", pathNotificationWebhook, 200, map[string]any{"data": map[string]any{"configured": false}})
+	router2.on("PUT", pathNotificationWebhook, 500, map[string]any{"message": "save failed"})
+	base2 := newFakeHost()
+	base2.setNetHandler(router2.handler())
+	rich2 := &richFakeHost{fakeHost: base2, publicPath: webhookRoutePath, publicOK: true}
+	p2 := newWebhookPlugin(t, rich2, nil)
+	p2.sleepFn = func(time.Duration) {}
+	if ok := p2.syncNotificationWebhook(context.Background(), true); ok {
+		t.Fatal("保存配置失败应返回 false")
+	}
+	p2.mu.RLock()
+	status2 := p2.webhookStatus
+	p2.mu.RUnlock()
+	if status2["tested"] != true || status2["error"] != "候选地址已连通，但论坛保存配置失败" || status2["testedAt"] != "2026-12-29T10:00:00+00:00" {
+		t.Errorf("保存失败状态异常: %#v", status2)
+	}
+}
+
+func TestWebhookSyncConfigValidation(t *testing.T) {
+	cases := []struct {
+		name  string
+		extra map[string]any
+		want  string
+	}{
+		{"no-api-key", map[string]any{"api_key": ""}, "请先配置论坛 MP 专用 API Key"},
+		{"no-events", map[string]any{"webhook_system_notification": false, "webhook_reply_notification": false, "webhook_private_message": false}, "至少选择一种论坛通知"},
+		{"bad-url", map[string]any{"webhook_public_url": "http://mp.example.com"}, "MP 公网地址必须是无账号、参数和片段的 HTTPS 地址"},
+		{"bad-mp-key", map[string]any{"webhook_mp_api_key": "short"}, "请填写有效的 MP APIKEY"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			host := newFakeHost()
+			p := newWebhookPlugin(t, host, tc.extra)
+			if ok := p.syncNotificationWebhook(context.Background(), true); ok {
+				t.Fatalf("%s 应失败", tc.name)
+			}
+			p.mu.RLock()
+			status := p.webhookStatus
+			p.mu.RUnlock()
+			errText, _ := status["error"].(string)
+			if !strings.Contains(errText, tc.want) {
+				t.Errorf("error=%q，期望包含 %q", errText, tc.want)
+			}
+			if len(host.netRequestsCopy()) != 0 {
+				t.Error("配置校验失败不应请求论坛")
+			}
+			msgs := host.messagesCopy()
+			if len(msgs) != 1 || msgs[0].Title != "【⚠️ 蜂巢论坛通知连接失败】" {
+				t.Errorf("应发送失败提醒: %+v", msgs)
+			}
+		})
+	}
+}
+
+func TestWebhookAccessErrors(t *testing.T) {
+	p := newWebhookPlugin(t, newFakeHost(), nil)
+	p.mu.Lock()
+	p.webhookForumUserID = 12345
+	p.mu.Unlock()
+	ctx := context.Background()
+	body := webhookBody("system.notification.created", map[string]any{"notification": map[string]any{"id": "e1"}})
+	validToken := testWebhookToken(testInstanceID, testMPAPIKey)
+
+	cases := []struct {
+		name       string
+		req        webhookRequest
+		wantCode   int
+		wantDetail string
+	}{
+		{"short-instance", webhookRequest{Instance: "x", Token: validToken, Body: body}, 422, "Webhook 参数校验失败"},
+		{"short-token", webhookRequest{Instance: testInstanceID, Token: "abc", Body: body}, 422, "Webhook 参数校验失败"},
+		{"wrong-instance", webhookRequest{Instance: "22222222-2222-4222-8222-222222222222", Token: validToken, Body: body}, 401, "Webhook 鉴权失败"},
+		{"wrong-token", webhookRequest{Instance: testInstanceID, Token: strings.Repeat("a", 64), Body: body}, 401, "Webhook 鉴权失败"},
+		{"bad-body", webhookRequest{Instance: testInstanceID, Token: validToken, Body: []byte("{")}, 422, "Webhook 请求体校验失败"},
+		{"bad-event", webhookRequest{Instance: testInstanceID, Token: validToken, Body: []byte(`{"event":"x","recipient":{"userId":12345}}`)}, 422, "不支持的论坛通知类型"},
+		{"missing-event", webhookRequest{Instance: testInstanceID, Token: validToken, Body: []byte(`{"recipient":{"userId":12345}}`)}, 422, "Webhook 请求体校验失败"},
+		{"long-event", webhookRequest{Instance: testInstanceID, Token: validToken, Body: []byte(`{"event":"` + strings.Repeat("x", 65) + `","recipient":{"userId":12345}}`)}, 422, "Webhook 请求体校验失败"},
+		{"bad-recipient-type", webhookRequest{Instance: testInstanceID, Token: validToken, Body: []byte(`{"event":"system.notification.created","recipient":"x"}`)}, 422, "Webhook 请求体校验失败"},
+		{"recipient-mismatch", webhookRequest{Instance: testInstanceID, Token: validToken, Body: []byte(`{"event":"system.notification.created","recipient":{"userId":999}}`)}, 403, "Webhook 接收账号与论坛绑定不一致"},
+		{"missing-event-id", webhookRequest{Instance: testInstanceID, Token: validToken, Body: []byte(`{"event":"system.notification.created","recipient":{"userId":12345},"notification":{}}`)}, 422, "论坛通知缺少事件 ID"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, payload := p.handleForumWebhook(ctx, tc.req)
+			if code != tc.wantCode {
+				t.Errorf("status=%d，期望 %d (body=%v)", code, tc.wantCode, payload)
+			}
+			if detail, _ := payload["detail"].(string); detail != tc.wantDetail {
+				t.Errorf("detail=%q，期望 %q", detail, tc.wantDetail)
+			}
+		})
+	}
+
+	// 未启用 → 503；启用但 MP APIKEY 无效 → 503。
+	p.mu.Lock()
+	p.cfg.WebhookEnabled = false
+	p.mu.Unlock()
+	code, payload := p.handleForumWebhook(ctx, webhookRequest{Instance: testInstanceID, Token: validToken, Body: body})
+	if code != 503 || payload["detail"] != "蜂巢论坛通知未启用" {
+		t.Errorf("未启用响应异常: %d %v", code, payload)
+	}
+	p.mu.Lock()
+	p.cfg.WebhookEnabled = true
+	p.cfg.WebhookMPAPIKey = "short"
+	p.mu.Unlock()
+	code, payload = p.handleForumWebhook(ctx, webhookRequest{Instance: testInstanceID, Token: validToken, Body: body})
+	if code != 503 || payload["detail"] != "蜂巢论坛通知尚未完成配置" {
+		t.Errorf("未完成配置响应异常: %d %v", code, payload)
+	}
+	if len(p.hostClient().(*fakeHost).messagesCopy()) != 0 {
+		t.Error("鉴权失败不应发送通知")
+	}
+}
+
+func systemPayload(id, title, content string) map[string]any {
+	return map[string]any{"notification": map[string]any{
+		"id": id, "title": title, "content": content, "createdAt": "2026-12-29T10:00:00Z",
+		"inboxUrl": "https://fengchao.chat/inbox/1",
+	}}
+}
+
+func TestWebhookSystemNotificationRenderingAndIdempotency(t *testing.T) {
+	host := newFakeHost()
+	p := newWebhookPlugin(t, host, nil)
+	p.mu.Lock()
+	p.webhookForumUserID = 12345
+	p.mu.Unlock()
+	ctx := context.Background()
+	req := validWebhookRequest("system.notification.created", systemPayload("evt-1", "标题A", "正文A"))
+	code, payload := p.handleForumWebhook(ctx, req)
+	if code != 200 || payload["success"] != true || payload["message"] != "通知已提交" {
+		t.Fatalf("首次投递异常: %d %v", code, payload)
+	}
+	msgs := host.messagesCopy()
+	if len(msgs) != 1 {
+		t.Fatalf("消息数=%d", len(msgs))
+	}
+	m := msgs[0]
+	if m.Title != "🔔 蜂巢论坛 · 系统通知" {
+		t.Errorf("标题=%q", m.Title)
+	}
+	wantText := "📌 标题A\n\n正文A\n\n🕒 通知时间：2026-12-29 10:00:00\n👉 点击卡片查看通知详情"
+	if m.Text != wantText {
+		t.Errorf("正文异常:\nwant: %q\ngot:  %q", wantText, m.Text)
+	}
+	// inboxUrl 指向 fengchao.chat，与测试 API base（fengchao.test）不同域，应按上游逻辑回退。
+	if m.Image != forumNotificationCardImage || m.Link != "https://fengchao.test/notifications" || m.ForcePlain != true || m.MType != "站点" {
+		t.Errorf("卡片属性异常: %+v", m)
+	}
+	// 同一事件重复投递 → 幂等。
+	req.IdempotencyKey = "idem-header"
+	code, payload = p.handleForumWebhook(ctx, req)
+	if code != 200 || payload["message"] != "通知已处理" {
+		t.Errorf("重复投递响应异常: %d %v", code, payload)
+	}
+	if len(host.messagesCopy()) != 1 {
+		t.Error("重复事件不应重复投递")
+	}
+	expectedDeliveryKey := sha256Hex("system.notification.created:12345:evt-1")
+	if got, ok := host.kvValue(kvWebhookDeliveries); !ok || !strings.Contains(got, expectedDeliveryKey) {
+		t.Errorf("webhook_deliveries 未保存幂等键 %s: %q ok=%v", expectedDeliveryKey, got, ok)
+	}
+	// 不同事件 ID → 新投递。
+	req2 := validWebhookRequest("system.notification.created", systemPayload("evt-2", "标题B", "正文B"))
+	code, payload = p.handleForumWebhook(ctx, req2)
+	if code != 200 || payload["message"] != "通知已提交" || len(host.messagesCopy()) != 2 {
+		t.Errorf("新事件投递异常: %d %v msgs=%d", code, payload, len(host.messagesCopy()))
+	}
+	// 7 天窗口外的旧投递记录会被清理并保留在最近 200 条。
+	p.mu.Lock()
+	p.webhookDeliveries = append([]map[string]any{{"key": "old", "at": float64(p.timeNow().Unix() - 8*24*3600)}}, p.webhookDeliveries...)
+	p.mu.Unlock()
+	req3 := validWebhookRequest("system.notification.created", systemPayload("evt-3", "标题C", "正文C"))
+	_, _ = p.handleForumWebhook(ctx, req3)
+	deliveriesRaw, _ := host.kvValue(kvWebhookDeliveries)
+	if strings.Contains(deliveriesRaw, `"old"`) {
+		t.Error("超过 7 天的投递记录应被清理")
+	}
+	// 关闭系统通知订阅后，该事件返回“未订阅”，但未知事件仍 422。
+	p.mu.Lock()
+	p.cfg.WebhookSystemNotify = false
+	p.mu.Unlock()
+	req4 := validWebhookRequest("system.notification.created", systemPayload("evt-4", "标题D", "正文D"))
+	code, payload = p.handleForumWebhook(ctx, req4)
+	if code != 200 || payload["message"] != "该通知类型未订阅" {
+		t.Errorf("未订阅事件响应异常: %d %v", code, payload)
+	}
+	req5 := validWebhookRequest("unknown.event", map[string]any{})
+	code, payload = p.handleForumWebhook(ctx, req5)
+	if code != 422 || payload["detail"] != "不支持的论坛通知类型" {
+		t.Errorf("未知事件响应异常: %d %v", code, payload)
+	}
+}
+
+func TestWebhookReplyAndPrivateAndTestRendering(t *testing.T) {
+	host := newFakeHost()
+	p := newWebhookPlugin(t, host, nil)
+	p.mu.Lock()
+	p.webhookForumUserID = 12345
+	p.mu.Unlock()
+	ctx := context.Background()
+
+	// 回答通知：标题/正文/链接（inboxUrl 缺失时回退 API base + /notifications）。
+	reply := map[string]any{"notification": map[string]any{
+		"id": "r-1", "title": "有人回复了你", "content": "看看这个", "createdAt": "2026-12-29T10:00:00Z",
+	}}
+	code, payload := p.handleForumWebhook(ctx, validWebhookRequest("reply.notification.created", reply))
+	if code != 200 || payload["message"] != "通知已提交" {
+		t.Fatalf("回复通知投递失败: %d %v", code, payload)
+	}
+	m := host.messagesCopy()[0]
+	if m.Title != "💬 蜂巢论坛 · 新回复" {
+		t.Errorf("回复标题=%q", m.Title)
+	}
+	wantReply := "📝 有人回复了你\n\n看看这个\n\n🕒 回复时间：2026-12-29 10:00:00\n👉 点击卡片查看完整讨论"
+	if m.Text != wantReply {
+		t.Errorf("回复正文异常:\nwant: %q\ngot:  %q", wantReply, m.Text)
+	}
+	if m.Link != "https://fengchao.test/notifications" {
+		t.Errorf("回复回退链接=%q", m.Link)
+	}
+
+	// 私信：sender 显示名/用户名、预览兜底、/inbox 回退链接。
+	private := map[string]any{
+		"message": map[string]any{"id": "p-1", "preview": "", "content": "私信内容", "createdAt": "2026-12-29T10:00:00Z"},
+		"sender":  map[string]any{"displayName": "Bob", "username": "bob"},
+	}
+	code, payload = p.handleForumWebhook(ctx, validWebhookRequest("private.message.created", private))
+	if code != 200 {
+		t.Fatalf("私信通知投递失败: %d %v", code, payload)
+	}
+	m = host.messagesCopy()[1]
+	if m.Title != "✉️ 蜂巢论坛 · 新私信" {
+		t.Errorf("私信标题=%q", m.Title)
+	}
+	wantPrivate := "👤 发件人：Bob（@bob）\n\n💭 私信内容\n\n🕒 发送时间：2026-12-29 10:00:00\n👉 点击卡片打开私信会话"
+	if m.Text != wantPrivate {
+		t.Errorf("私信正文异常:\nwant: %q\ngot:  %q", wantPrivate, m.Text)
+	}
+	if m.Link != "https://fengchao.test/inbox" {
+		t.Errorf("私信回退链接=%q", m.Link)
+	}
+
+	// 测试事件：固定标题、正文与论坛链接。
+	testEvent := map[string]any{"notification": map[string]any{"id": "t-1", "createdAt": "2026-12-29T10:00:00Z"}}
+	code, payload = p.handleForumWebhook(ctx, validWebhookRequest("integration.webhook.test", testEvent))
+	if code != 200 {
+		t.Fatalf("测试事件投递失败: %d %v", code, payload)
+	}
+	m = host.messagesCopy()[2]
+	if m.Title != "✅ 蜂巢论坛通知已连通" {
+		t.Errorf("测试事件标题=%q", m.Title)
+	}
+	wantTest := "🔔 论坛通知接入成功\n\n当前 MoviePilot 公网地址与实例密钥均已通过端到端验证。\n\n🕒 验证时间：2026-12-29 10:00:00\n👉 点击卡片可前往蜂巢论坛"
+	if m.Text != wantTest {
+		t.Errorf("测试事件正文异常:\nwant: %q\ngot:  %q", wantTest, m.Text)
+	}
+	if m.Link != "https://fengchao.test" {
+		t.Errorf("测试事件链接=%q", m.Link)
+	}
+
+	// inboxUrl 仅允许与论坛同域的 HTTPS 地址。
+	if got := p.safeForumInboxURL("http://fengchao.chat/inbox", "/notifications"); got != "https://fengchao.test/notifications" {
+		t.Errorf("http inboxUrl 应回退: %q", got)
+	}
+	if got := p.safeForumInboxURL("https://evil.example/inbox", "/notifications"); got != "https://fengchao.test/notifications" {
+		t.Errorf("跨站 inboxUrl 应回退: %q", got)
+	}
+	if got := p.safeForumInboxURL("https://fengchao.test/inbox/9?x=1#frag", "/notifications"); got != "https://fengchao.test/inbox/9?x=1" {
+		t.Errorf("同域 inboxUrl 处理异常: %q", got)
+	}
+	if got := p.safeForumInboxURL("", "/notifications"); got != "https://fengchao.test/notifications" {
+		t.Errorf("空 inboxUrl 应回退: %q", got)
+	}
+}
+
+func TestWebhookUnsubscribedEventsAndCleanText(t *testing.T) {
+	host := newFakeHost()
+	p := newWebhookPlugin(t, host, map[string]any{
+		"webhook_system_notification": false, "webhook_reply_notification": false, "webhook_private_message": false,
+	})
+	p.mu.Lock()
+	p.webhookForumUserID = 12345
+	p.mu.Unlock()
+	ctx := context.Background()
+	for _, event := range []string{"system.notification.created", "reply.notification.created", "private.message.created"} {
+		code, payload := p.handleForumWebhook(ctx, validWebhookRequest(event, map[string]any{"notification": map[string]any{"id": "x"}, "message": map[string]any{"id": "x"}}))
+		if code != 200 || payload["message"] != "该通知类型未订阅" {
+			t.Errorf("%s 未订阅响应异常: %d %v", event, code, payload)
+		}
+	}
+	if len(host.messagesCopy()) != 0 {
+		t.Error("未订阅事件不应投递")
+	}
+	// 控制字符清理与截断。
+	reply := map[string]any{"notification": map[string]any{
+		"id": "r-2", "title": "标\x00题", "content": strings.Repeat("长", 2000), "createdAt": "2026-12-29T10:00:00Z",
+	}}
+	p.mu.Lock()
+	p.cfg.WebhookReplyNotify = true
+	p.mu.Unlock()
+	_, _ = p.handleForumWebhook(ctx, validWebhookRequest("reply.notification.created", reply))
+	m := host.messagesCopy()[0]
+	mustContain(t, m.Text, "标")
+	if strings.Contains(m.Text, "\x00") {
+		t.Error("控制字符未被清理")
+	}
+	if strings.Count(m.Text, "长") != 1800 {
+		t.Errorf("content 应截断为 1800 字符，实际=%d", strings.Count(m.Text, "长"))
+	}
+}
+
+func TestWebhookRateLimit(t *testing.T) {
+	host := newFakeHost()
+	p := newWebhookPlugin(t, host, nil)
+	p.mu.Lock()
+	p.webhookForumUserID = 12345
+	p.mu.Unlock()
+	ctx := context.Background()
+	req := validWebhookRequest("integration.webhook.test", map[string]any{"notification": map[string]any{"id": "rate-1"}})
+	p.webhookLock.Lock()
+	p.webhookRateWindowStart = p.timeNow()
+	p.webhookRateCount = webhookRateLimitCount
+	p.webhookLock.Unlock()
+	code, payload := p.handleForumWebhook(ctx, req)
+	if code != 429 || payload["detail"] != "Webhook 请求过于频繁" {
+		t.Errorf("超出 120 次/分钟应返回 429，实际 %d %v", code, payload)
+	}
+	// 窗口过期后恢复。
+	p.webhookLock.Lock()
+	p.webhookRateWindowStart = p.timeNow().Add(-61 * time.Second)
+	p.webhookLock.Unlock()
+	code, payload = p.handleForumWebhook(ctx, req)
+	if code != 200 || payload["message"] != "通知已提交" {
+		t.Errorf("窗口过期后应放行，实际 %d %v", code, payload)
+	}
+	// 通过连续请求计数验证窗口内每分钟最多 120 次（先重置状态）。
+	p.webhookLock.Lock()
+	p.webhookRateWindowStart = p.timeNow()
+	p.webhookRateCount = 0
+	p.webhookLock.Unlock()
+	for i := 0; i < 120; i++ {
+		reqN := validWebhookRequest("integration.webhook.test", map[string]any{"notification": map[string]any{"id": fmt.Sprintf("rate-%d", i)}})
+		if code, payload := p.handleForumWebhook(ctx, reqN); code != 200 {
+			t.Fatalf("第 %d 次请求应成功，实际 %d %v", i+1, code, payload)
+		}
+	}
+	reqOver := validWebhookRequest("integration.webhook.test", map[string]any{"notification": map[string]any{"id": "rate-over"}})
+	if code, _ := p.handleForumWebhook(ctx, reqOver); code != 429 {
+		t.Errorf("第 121 次请求应返回 429，实际 %d", code)
+	}
+}

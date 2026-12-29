@@ -1,0 +1,618 @@
+package main
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"math"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+var (
+	reBonus       = regexp.MustCompile(`^\d{1,34}(\.\d{1,4})?$`)
+	reStrictPosID = regexp.MustCompile(`^[1-9]\d*$`)
+	reHexUUID     = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
+)
+
+// pyTruthy 模拟 Python 的真值判断（用于上游 `value or ...` 语义）。
+func pyTruthy(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return false
+	case bool:
+		return x
+	case string:
+		return x != ""
+	case json.Number:
+		f, err := x.Float64()
+		if err == nil {
+			return f != 0
+		}
+		return x != ""
+	case float64:
+		return x != 0
+	case float32:
+		return x != 0
+	case int:
+		return x != 0
+	case int64:
+		return x != 0
+	case int32:
+		return x != 0
+	case uint:
+		return x != 0
+	case []any:
+		return len(x) > 0
+	case map[string]any:
+		return len(x) > 0
+	default:
+		return true
+	}
+}
+
+// pyStr 近似 Python str()，用于错误信息与文本字段。
+func pyStr(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return "None"
+	case string:
+		return x
+	case bool:
+		if x {
+			return "True"
+		}
+		return "False"
+	case json.Number:
+		return x.String()
+	case float64:
+		return pyFloatStr(x)
+	case float32:
+		return pyFloatStr(float64(x))
+	case int:
+		return strconv.Itoa(x)
+	case int64:
+		return strconv.FormatInt(x, 10)
+	case int32:
+		return strconv.FormatInt(int64(x), 10)
+	case uint:
+		return strconv.FormatUint(uint64(x), 10)
+	case []byte:
+		return string(x)
+	default:
+		return fmt.Sprintf("%v", v)
+	}
+}
+
+// pyFloatStr 近似 Python repr/str(float)：整数值浮点保留 ".0"，其余使用最短往返表示。
+func pyFloatStr(f float64) string {
+	if math.IsNaN(f) {
+		return "nan"
+	}
+	if math.IsInf(f, 1) {
+		return "inf"
+	}
+	if math.IsInf(f, -1) {
+		return "-inf"
+	}
+	if f == math.Trunc(f) && math.Abs(f) < 1e16 {
+		return strconv.FormatFloat(f, 'f', 1, 64)
+	}
+	return strconv.FormatFloat(f, 'g', -1, 64)
+}
+
+// pyStrOrEmpty 对应 Python 的 str(value or "")。
+func pyStrOrEmpty(v any) string {
+	if !pyTruthy(v) {
+		return ""
+	}
+	return pyStr(v)
+}
+
+// pyFloat 模拟 Python float() 的常用输入（bool/int/float/json.Number/数字字符串）。
+func pyFloat(v any) (float64, bool) {
+	switch x := v.(type) {
+	case nil:
+		return 0, false
+	case bool:
+		if x {
+			return 1, true
+		}
+		return 0, true
+	case float64:
+		return x, true
+	case float32:
+		return float64(x), true
+	case int:
+		return float64(x), true
+	case int64:
+		return float64(x), true
+	case int32:
+		return float64(x), true
+	case uint:
+		return float64(x), true
+	case json.Number:
+		f, err := x.Float64()
+		return f, err == nil
+	case string:
+		s := strings.TrimSpace(x)
+		if s == "" {
+			return 0, false
+		}
+		f, err := strconv.ParseFloat(s, 64)
+		if err != nil {
+			return 0, false
+		}
+		return f, true
+	default:
+		return 0, false
+	}
+}
+
+// pyInt 模拟 Python int() 的常用输入。
+func pyInt(v any) (int64, bool) {
+	switch x := v.(type) {
+	case nil:
+		return 0, false
+	case bool:
+		if x {
+			return 1, true
+		}
+		return 0, true
+	case int:
+		return int64(x), true
+	case int64:
+		return x, true
+	case int32:
+		return int64(x), true
+	case uint:
+		return int64(x), true
+	case json.Number:
+		if i, err := x.Int64(); err == nil {
+			return i, true
+		}
+		f, err := x.Float64()
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, false
+		}
+		return int64(f), true
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return 0, false
+		}
+		return int64(x), true
+	case float32:
+		f := float64(x)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, false
+		}
+		return int64(f), true
+	case string:
+		s := strings.TrimSpace(x)
+		i, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return 0, false
+		}
+		return i, true
+	default:
+		return 0, false
+	}
+}
+
+func clampInt(v, minimum, maximum int) int {
+	if v < minimum {
+		return minimum
+	}
+	if maximum >= minimum && v > maximum {
+		return maximum
+	}
+	return v
+}
+
+// safeConfigInt 对应上游 _safe_config_int：解析失败用默认值，随后按上下限截断。
+func safeConfigInt(value any, def, minimum, maximum int) int {
+	parsed, ok := pyInt(value)
+	if !ok {
+		return clampInt(def, minimum, maximum)
+	}
+	// 防止极端大值溢出 Go int。
+	if parsed > int64(math.MaxInt) {
+		parsed = int64(math.MaxInt)
+	}
+	if parsed < int64(math.MinInt) {
+		parsed = int64(math.MinInt)
+	}
+	return clampInt(int(parsed), minimum, maximum)
+}
+
+// safeConfigBool 对应上游 _safe_config_bool：仅 bool 与特定字符串被识别，其余返回默认值。
+func safeConfigBool(value any, def bool) bool {
+	switch x := value.(type) {
+	case bool:
+		return x
+	case string:
+		switch strings.ToLower(strings.TrimSpace(x)) {
+		case "1", "true", "yes", "on":
+			return true
+		case "0", "false", "no", "off":
+			return false
+		}
+	}
+	return def
+}
+
+// safeNonnegativeInt 对应上游 _safe_nonnegative_int（NaN/Infinity/负数归一化为 0）。
+func safeNonnegativeInt(value any) int {
+	if !pyTruthy(value) {
+		return 0
+	}
+	f, ok := pyFloat(value)
+	if !ok || math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0
+	}
+	if f <= 0 {
+		return 0
+	}
+	if f >= math.MaxInt {
+		return math.MaxInt
+	}
+	return int(f)
+}
+
+// safePositiveInt 对应上游严格的正整数标识解析（webhook 账号绑定）。
+func safePositiveInt(value any) int {
+	switch x := value.(type) {
+	case bool:
+		return 0
+	case json.Number:
+		s := strings.TrimSpace(x.String())
+		if reStrictPosID.MatchString(s) {
+			i, err := strconv.Atoi(s)
+			if err == nil {
+				return i
+			}
+		}
+		return 0
+	case string:
+		s := strings.TrimSpace(x)
+		if reStrictPosID.MatchString(s) {
+			i, err := strconv.Atoi(s)
+			if err == nil {
+				return i
+			}
+		}
+		return 0
+	case int:
+		if x > 0 {
+			return x
+		}
+	case int64:
+		if x > 0 {
+			return int(x)
+		}
+	case int32:
+		if x > 0 {
+			return int(x)
+		}
+	case uint:
+		if x > 0 {
+			return int(x)
+		}
+	case float64:
+		// 宿主 JSON 解码得到的整数可能表现为 float64；仅接受正整数值。
+		if x > 0 && x == math.Trunc(x) && x < float64(math.MaxInt) {
+			return int(x)
+		}
+	case float32:
+		f := float64(x)
+		if f > 0 && f == math.Trunc(f) && f < float64(math.MaxInt) {
+			return int(f)
+		}
+	}
+	return 0
+}
+
+// safeUUID4 对应上游 _safe_uuid4：仅接受 version 4 的 UUID 并返回规范小写字符串。
+func safeUUID4(value any) string {
+	text := strings.TrimSpace(pyStr(value))
+	if text == "" {
+		return ""
+	}
+	lower := strings.ToLower(text)
+	lower = strings.TrimPrefix(lower, "urn:uuid:")
+	if strings.HasPrefix(lower, "{") && strings.HasSuffix(lower, "}") {
+		lower = strings.TrimSuffix(strings.TrimPrefix(lower, "{"), "}")
+	}
+	hexStr := strings.ReplaceAll(lower, "-", "")
+	if !reHexUUID.MatchString(hexStr) {
+		return ""
+	}
+	// 第 13 个十六进制字符是版本号。
+	if hexStr[12] != '4' {
+		return ""
+	}
+	return hexStr[0:8] + "-" + hexStr[8:12] + "-" + hexStr[12:16] + "-" + hexStr[16:20] + "-" + hexStr[20:32]
+}
+
+// newUUID4 生成随机 version 4 UUID。
+func newUUID4() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		// 极端情况下退化为时间派生值，仍保证 version/variant 位合法。
+		now := time.Now().UnixNano()
+		for i := 0; i < 8; i++ {
+			b[i] = byte(now >> uint(8*i))
+		}
+		b[8] = byte(now >> 32)
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+func randomHex(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	b := make([]byte, (n+1)/2)
+	if _, err := rand.Read(b); err != nil {
+		now := time.Now().UnixNano()
+		for i := range b {
+			b[i] = byte(now >> uint((i%8)*8))
+		}
+	}
+	return hex.EncodeToString(b)[:n]
+}
+
+// safeBonus 对应上游 _safe_bonus：限制为论坛 Decimal(38,4) 可接受的非负有限数字符串。
+func safeBonus(value any) string {
+	text := strings.TrimSpace(pyStrOrEmpty(value))
+	if text == "" {
+		text = "0"
+	}
+	if !reBonus.MatchString(text) {
+		return "0"
+	}
+	return text
+}
+
+// formatReward 对应上游 _format_reward。
+func formatReward(value any) string {
+	if value == nil {
+		return "—"
+	}
+	f, ok := pyFloat(value)
+	if !ok {
+		return pyStr(value)
+	}
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return pyStr(value)
+	}
+	if f == math.Trunc(f) && math.Abs(f) < 9e15 {
+		return strconv.FormatInt(int64(f), 10)
+	}
+	rounded := math.Round(f*1000) / 1000
+	return fmt.Sprintf("%g", rounded)
+}
+
+// formatBytes 对应上游 _format_bytes：int(str(value)) 严格解析，负数/非整数返回 "—"。
+func formatBytes(value any) string {
+	var text string
+	switch x := value.(type) {
+	case nil:
+		return "—"
+	case json.Number:
+		text = x.String()
+	case string:
+		text = x
+	case int:
+		text = strconv.Itoa(x)
+	case int64:
+		text = strconv.FormatInt(x, 10)
+	case float64:
+		// Python json 将 1.0 解码为 float，str(1.0)="1.0" 让 int() 失败，因此返回 "—"。
+		text = pyFloatStr(x)
+	case bool:
+		text = pyStr(x)
+	default:
+		text = pyStr(x)
+	}
+	text = strings.TrimSpace(text)
+	number, err := strconv.ParseInt(text, 10, 64)
+	if err != nil || number < 0 {
+		return "—"
+	}
+	units := []string{"B", "KiB", "MiB", "GiB", "TiB", "PiB"}
+	amount := float64(number)
+	unit := 0
+	for amount >= 1024 && unit < len(units)-1 {
+		amount /= 1024
+		unit++
+	}
+	s := fmt.Sprintf("%.2f", amount)
+	s = strings.TrimRight(s, "0")
+	s = strings.TrimRight(s, ".")
+	return s + " " + units[unit]
+}
+
+// formatLocalTime 对应上游 _format_local_time：零值返回 "未安排"。
+func formatLocalTime(t time.Time, loc *time.Location) string {
+	if t.IsZero() {
+		return "未安排"
+	}
+	if loc == nil {
+		loc = time.Local
+	}
+	return t.In(loc).Format("2006-01-02 15:04:05")
+}
+
+// truncateRunes 按 Python 字符（Unicode code point）截断。
+func truncateRunes(s string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(s) <= limit {
+		return s
+	}
+	runes := []rune(s)
+	return string(runes[:limit])
+}
+
+// parseTimeFlexible 近似 Python datetime.fromisoformat（支持 T/空格分隔、Z、时区偏移与小数秒）。
+func parseTimeFlexible(text string) (time.Time, bool) {
+	s := strings.TrimSpace(text)
+	if s == "" {
+		return time.Time{}, false
+	}
+	layouts := []string{
+		time.RFC3339Nano,
+		"2006-01-02T15:04:05.999999999Z07:00",
+		"2006-01-02T15:04:05Z07:00",
+		"2006-01-02T15:04:05.999999999-0700",
+		"2006-01-02T15:04:05-0700",
+		"2006-01-02T15:04:05.999999999-07",
+		"2006-01-02T15:04:05-07",
+		"2006-01-02T15:04:05.999999999",
+		"2006-01-02T15:04:05",
+		"2006-01-02 15:04:05.999999999Z07:00",
+		"2006-01-02 15:04:05Z07:00",
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04",
+		"2006-01-02 15:04",
+		"2006-01-02",
+	}
+	for _, layout := range layouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// textHasTimezone 判断 ISO 文本在日期部分之后是否携带 Z 或 ±HH:MM 之类时区标识。
+func textHasTimezone(text string) bool {
+	s := strings.TrimSpace(text)
+	if len(s) <= 10 {
+		return false
+	}
+	rest := s[10:]
+	if strings.HasSuffix(strings.ToUpper(rest), "Z") {
+		return true
+	}
+	return strings.ContainsAny(rest, "+-")
+}
+
+// formatISO 对应上游 get_page 的 fmt_iso：带时区的 ISO 时间转本地 "YYYY-MM-DD HH:MM"。
+func formatISO(value any, loc *time.Location) string {
+	if value == nil {
+		return "—"
+	}
+	text := pyStr(value)
+	if strings.TrimSpace(text) == "" {
+		return "—"
+	}
+	parsed, ok := parseTimeFlexible(text)
+	if !ok {
+		return truncateRunes(text, 16)
+	}
+	if loc == nil {
+		loc = time.Local
+	}
+	if textHasTimezone(text) {
+		parsed = parsed.In(loc)
+	}
+	return parsed.Format("2006-01-02 15:04")
+}
+
+// formatWebhookTime 对应上游 _format_webhook_time：带时区转本地，无时区/解析失败时按上游回退。
+func formatWebhookTime(value any, loc *time.Location, now time.Time) string {
+	text := strings.TrimSpace(pyStrOrEmpty(value))
+	if loc == nil {
+		loc = time.Local
+	}
+	if parsed, ok := parseTimeFlexible(text); ok {
+		if textHasTimezone(text) {
+			parsed = parsed.In(loc)
+		}
+		return parsed.Format("2006-01-02 15:04:05")
+	}
+	if text != "" {
+		return truncateRunes(text, 32)
+	}
+	return now.In(loc).Format("2006-01-02 15:04:05")
+}
+
+// parseCachedTime 对应上游 _identity_refresh_due / _status_refresh_due 的时间解析：无时区视为 UTC。
+func parseCachedTime(value any) (time.Time, bool) {
+	text := strings.TrimSpace(pyStrOrEmpty(value))
+	if text == "" {
+		return time.Time{}, false
+	}
+	parsed, ok := parseTimeFlexible(text)
+	if !ok {
+		return time.Time{}, false
+	}
+	if textHasTimezone(text) {
+		return parsed.UTC(), true
+	}
+	return time.Date(parsed.Year(), parsed.Month(), parsed.Day(), parsed.Hour(), parsed.Minute(), parsed.Second(), parsed.Nanosecond(), time.UTC), true
+}
+
+// formatFloatSeconds 以 Python 的 "%.1f" 形式输出耗时。
+func formatFloatSeconds(seconds float64) string {
+	return fmt.Sprintf("%.1f", seconds)
+}
+
+// isJSONNull 判断原始 JSON 是否为 null。
+func isJSONNull(v any) bool {
+	return v == nil
+}
+
+// cloneJSONMap 通过 JSON 往返深拷贝 map，并将数字统一为 json.Number，避免跨 goroutine 共享可变状态。
+func cloneJSONMap(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		out := make(map[string]any, len(m))
+		for k, v := range m {
+			out[k] = v
+		}
+		return out
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var out map[string]any
+	if err := dec.Decode(&out); err != nil {
+		return nil
+	}
+	if out == nil {
+		out = map[string]any{}
+	}
+	return out
+}
+
+// asMapSlice 将 JSON 解码产生的 []any 或原生 []map[string]any 统一为 map 切片。
+func asMapSlice(v any) []map[string]any {
+	switch x := v.(type) {
+	case []map[string]any:
+		return x
+	case []any:
+		out := make([]map[string]any, 0, len(x))
+		for _, item := range x {
+			if m, ok := item.(map[string]any); ok {
+				out = append(out, m)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
