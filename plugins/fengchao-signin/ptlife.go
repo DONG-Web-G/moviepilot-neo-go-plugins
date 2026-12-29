@@ -500,12 +500,8 @@ func (p *Plugin) notifyStatusTransition(ctx context.Context, status map[string]a
 			}
 		}
 	}
-	qualifications := asMapSlice(status["qualifications"])
 	compactQualifications := make([]any, 0, 30)
-	for _, item := range qualifications {
-		if len(compactQualifications) >= 30 {
-			break
-		}
+	for _, item := range asMapSliceLimit(status["qualifications"], 30) {
 		compactQualifications = append(compactQualifications, cloneJSONMap(item))
 	}
 	accountFresh := false
@@ -516,7 +512,10 @@ func (p *Plugin) notifyStatusTransition(ctx context.Context, status map[string]a
 		account = prevAccount
 	}
 	var compactAccount any
-	if account != nil {
+	// 与上游一致：account 必须是“非空 dict”才视为有效账号。空对象 {} 可以让
+	// accountFresh 为真（上游 isinstance(..., dict) 语义，会刷新 identityRefreshedAt），
+	// 但不能写入一个全零的有效缓存（上游 compact_account 保持 None）。
+	if len(account) > 0 {
 		compactAccount = buildCompactAccount(account)
 	}
 	nowISO := pythonISOFormat(p.nowUTC())
@@ -581,10 +580,7 @@ func buildCompactAccount(account map[string]any) map[string]any {
 		levelColor = "#64748b"
 	}
 	radar := make([]any, 0, 6)
-	for _, item := range asMapSlice(account["radar"]) {
-		if len(radar) >= 6 {
-			break
-		}
+	for _, item := range asMapSliceLimit(account["radar"], 6) {
 		score := item["score"]
 		displayScore := score
 		if v, ok := item["displayScore"]; ok {
@@ -599,10 +595,7 @@ func buildCompactAccount(account map[string]any) map[string]any {
 		})
 	}
 	badges := make([]any, 0, 60)
-	for _, item := range asMapSlice(account["badges"]) {
-		if len(badges) >= 60 {
-			break
-		}
+	for _, item := range asMapSliceLimit(account["badges"], 60) {
 		name := pyStrOrEmpty(item["name"])
 		if name == "" {
 			name = "勋章"
@@ -649,10 +642,7 @@ func buildCompactAccount(account map[string]any) map[string]any {
 		})
 	}
 	recentCheckIns := make([]any, 0, 31)
-	for i, item := range asMapSlice(account["recentCheckIns"]) {
-		if i >= 31 {
-			break
-		}
+	for _, item := range asMapSliceLimit(account["recentCheckIns"], 31) {
 		date := pyStrOrEmpty(item["date"])
 		if date == "" {
 			continue

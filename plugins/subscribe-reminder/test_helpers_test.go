@@ -263,6 +263,19 @@ func (c *logCapture) anyMessageContaining(substr string) bool {
 	return false
 }
 
+// countContaining reports how many captured log lines contain substr at any level.
+func (c *logCapture) countContaining(substr string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	count := 0
+	for _, entry := range c.logs {
+		if strings.Contains(entry.Msg, substr) {
+			count++
+		}
+	}
+	return count
+}
+
 func intPtr(v int) *int { return &v }
 
 func fixedNow(t time.Time) func() time.Time {

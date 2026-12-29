@@ -61,6 +61,7 @@ func normalizeMediaIdentity(rawSource, rawID string) (string, string) {
 // historyRecord 是下载历史里插件需要的字段（宿主 DTO 白名单投影）。
 type historyRecord struct {
 	TorrentSite string
+	TorrentName string
 	Type        string
 	Title       string
 	TMDBID      int
@@ -79,7 +80,9 @@ type historyView struct {
 
 // historyViewFromRecord 复刻上游 _DownloadHistoryView.from_record：
 // 直接使用宿主 v1.0.17 投影的 media_source/media_id（#537）；两者必须成对有效（空或 "0" 同时置空）。
-// 不再以 tmdbid 推断主身份：旧记录无显式身份时与上游一致保持为空。
+// 宿主 ListDownloadHistory 会先按显式 media_source/media_id，缺失时按
+// tmdbid > doubanid > bangumiid > anilistid > imdbid 投影身份；插件只消费投影结果，不自行用 tmdbid 推断。
+// 因此只有 tmdbid 的旧记录在宿主侧也会得到 TMDB 身份（不是“按空处理”）。
 func historyViewFromRecord(rec historyRecord) *historyView {
 	source, mediaID := normalizeMediaIdentity(rec.MediaSource, rec.MediaID)
 	view := &historyView{
@@ -104,6 +107,12 @@ type historyScanState struct {
 	mappings     trackerMappingSet
 	dispose      map[torrentKey]*historyView
 	historyCache map[string]*historyCacheEntry
+
+	// 无下载历史的 qB 种子无法通过 GetDownloadContext 获取全量 tracker；
+	// 每轮至多记录一次带 hash 的 WARN，并在轮末给出计数，避免辅种多时刷屏。
+	noHistoryTrackerWarned bool
+	noHistoryTrackerFirst  string
+	noHistoryTrackerCount  int
 }
 
 func newHistoryScanState(cfg Config, sites *siteCatalog) *historyScanState {
@@ -190,6 +199,9 @@ func (p *Plugin) runComplementedHistory(ctx context.Context) error {
 			p.delUnusedTags(ctx, api, svc)
 		}
 	}
+	if state.noHistoryTrackerCount > 1 {
+		pluginsdk.LogInfo(fmt.Sprintf("%s本轮有 %d 个 qB 种子无下载历史，无法通过 GetDownloadContext 补全全量 tracker（首个 hash=%s）；辅种站点标签可能缺失", logTag, state.noHistoryTrackerCount, state.noHistoryTrackerFirst), nil)
+	}
 	pluginsdk.LogInfo(logTag+"执行完成", nil)
 	return nil
 }
@@ -239,12 +251,47 @@ func (p *Plugin) processHistoryTorrent(ctx context.Context, api hostAPI, state *
 	} else if history.TorrentSite == "" {
 		// 站点名为空时遍历全部 tracker，应用映射后按域名反查站点。
 		history.TorrentSite = resolveSiteFromTrackers(state.sites, state.mappings, t.Trackers)
+		// qB 快照只有单 tracker；有下载历史时可经 GetDownloadContext 补齐全量 tracker 后重试。
+		// 无历史辅种无法取得全量 tracker，记录受限告警（每轮首条带 hash，轮末汇总），不伪造站点。
+		if history.TorrentSite == "" && svc.isQB() && hash != "" {
+			if record != nil {
+				dc, ctxErr := api.GetDownloadContext(ctx, hash)
+				if ctxErr != nil {
+					pluginsdk.LogWarn(logTag+"下载历史补全查询下载上下文失败（GetDownloadContext），无法补全 qB 全量 tracker: "+ctxErr.Error(), map[string]any{
+						"downloader": svc.Name,
+						"hash":       hash,
+					})
+				} else if dc != nil && len(dc.Trackers) > 0 {
+					merged := appendUnique(t.Trackers, dc.Trackers...)
+					history.TorrentSite = resolveSiteFromTrackers(state.sites, state.mappings, merged)
+				}
+			} else {
+				if !state.noHistoryTrackerWarned {
+					state.noHistoryTrackerWarned = true
+					state.noHistoryTrackerFirst = hash
+					pluginsdk.LogWarn(logTag+"qB 种子无下载历史记录，无法通过 GetDownloadContext 获取全量 tracker，仅按快照 tracker 解析站点: "+hash, map[string]any{
+						"downloader": svc.Name,
+						"hash":       hash,
+					})
+				}
+				state.noHistoryTrackerCount++
+			}
+		}
 		// 通过 tracker 仍无法识别站点，且媒体身份、类型、标题均为空，且未开启识别兜底 → 跳过。
 		if history.TorrentSite == "" && history.MediaID == "" && history.Type == "" && history.Title == "" &&
 			!(cfg.EnabledMediaTag && cfg.EnabledMediaRecognize) {
 			return nil
 		}
 	}
+
+	// F2：宿主在未识别/无标题路径会把 title 回退为种子资源名；仅当标题与历史/快照种子名
+	// 完全一致时，按本地解析结果清洗媒体标题（解析为空则保留原值，匹配上游 metainfo.name or torrent.title）。
+	// 非回退标题一律不改，避免影响已正确标题。
+	fallbackTorrentName := t.Name
+	if record != nil && strings.TrimSpace(record.TorrentName) != "" {
+		fallbackTorrentName = record.TorrentName
+	}
+	history.Title = cleanFallbackMediaTitle(history.Title, fallbackTorrentName)
 
 	// 无下载历史标题时，按资源名识别媒体标题（仅带真实身份/元数据的成功结果持久缓存；
 	// 仅本地解析/空结果/识别异常不缓存，下次扫描重试）。
@@ -363,6 +410,7 @@ func (p *Plugin) lookupHistoryRecord(ctx context.Context, api hostAPI, cache map
 		entry.found = true
 		entry.record = historyRecord{
 			TorrentSite: item.TorrentSite,
+			TorrentName: item.TorrentName,
 			Type:        item.Type,
 			Title:       item.Title,
 			TMDBID:      item.TMDBID,
@@ -616,14 +664,18 @@ func (p *Plugin) taskDelUnusedTags(ctx context.Context) {
 	}
 }
 
+// unusedTagDeleteBatchSize 对齐宿主单次 DeleteDownloaderTags 上限。
+// 超过上限时插件分块调用并逐块记录，避免整批被宿主拒绝而一个都不删。
+const unusedTagDeleteBatchSize = 500
+
 // delUnusedTags 对应上游 _del_unused_tags：每轮补全结束后按配置调用（仅 qB），
 // 也可由 taskDelUnusedTags 在增量游标发现删种后调用：
 //   - ListDownloaderTags 取全部标签定义；空则记录“当前没有任何标签，跳过”；
 //   - 重新 ListDownloaders 取该下载器最新快照（避免把本轮刚写入的新标签误判为未使用），
 //     取不到/无种子则记录“查询不到任何种子”并跳过；
 //   - 汇总种子已用标签（torrentView.Tags），计算未使用集合；
-//   - DeleteDownloaderTags{Downloader, Tags: unused, UnusedOnly: true}（宿主会保护在用标签）；
-//   - 记录 Deleted/Skipped；错误记录 ERROR。
+//   - 按 ≤500 分块调用 DeleteDownloaderTags{Downloader, Tags: chunk, UnusedOnly: true}
+//     （宿主会保护在用标签）；逐块记录 Deleted/Skipped，单块错误记录 ERROR 后继续后续块。
 func (p *Plugin) delUnusedTags(ctx context.Context, api hostAPI, svc *downloaderService) {
 	if svc == nil || !svc.isQB() || api == nil {
 		return
@@ -686,31 +738,48 @@ func (p *Plugin) delUnusedTags(ctx context.Context, api hostAPI, svc *downloader
 	if len(unused) == 0 {
 		return
 	}
-	delResp, err := api.DeleteDownloaderTags(ctx, pluginsdk.DeleteDownloaderTagsRequest{
-		Downloader: svc.Name,
-		Tags:       unused,
-		UnusedOnly: true,
-	})
-	if err != nil {
-		pluginsdk.LogError(logTag+"删除所有未被任何种子使用的标签时发生了错误: "+err.Error(), nil)
-		return
-	}
-	deleted := unused
-	var skipped []string
-	if delResp != nil {
-		if !delResp.Success {
-			pluginsdk.LogWarn(logTag+"删除所有未被任何种子使用的标签返回未成功（success=false）: "+delResp.Message, nil)
+	batchCount := (len(unused) + unusedTagDeleteBatchSize - 1) / unusedTagDeleteBatchSize
+	for start := 0; start < len(unused); start += unusedTagDeleteBatchSize {
+		end := start + unusedTagDeleteBatchSize
+		if end > len(unused) {
+			end = len(unused)
 		}
-		if delResp.Deleted != nil {
-			deleted = uniqueNonEmpty(delResp.Deleted...)
+		batch := unused[start:end]
+		batchNo := start/unusedTagDeleteBatchSize + 1
+		delResp, err := api.DeleteDownloaderTags(ctx, pluginsdk.DeleteDownloaderTagsRequest{
+			Downloader: svc.Name,
+			Tags:       batch,
+			UnusedOnly: true,
+		})
+		if err != nil {
+			pluginsdk.LogError(logTag+"删除所有未被任何种子使用的标签时发生了错误: "+err.Error(), map[string]any{
+				"downloader":  svc.Name,
+				"batch":       batchNo,
+				"batch_count": batchCount,
+			})
+			continue
 		}
-		skipped = uniqueNonEmpty(delResp.Skipped...)
+		deleted := batch
+		var skipped []string
+		if delResp != nil {
+			if !delResp.Success {
+				pluginsdk.LogWarn(logTag+"删除所有未被任何种子使用的标签返回未成功（success=false）: "+delResp.Message, map[string]any{
+					"downloader":  svc.Name,
+					"batch":       batchNo,
+					"batch_count": batchCount,
+				})
+			}
+			if delResp.Deleted != nil {
+				deleted = uniqueNonEmpty(delResp.Deleted...)
+			}
+			skipped = uniqueNonEmpty(delResp.Skipped...)
+		}
+		message := fmt.Sprintf("%s删除所有未被任何种子使用的标签（第 %d/%d 批）: %s", logTag, batchNo, batchCount, strings.Join(deleted, ","))
+		if len(skipped) > 0 {
+			message += "（宿主跳过在用标签: " + strings.Join(skipped, ",") + "）"
+		}
+		pluginsdk.LogInfo(message, nil)
 	}
-	message := logTag + "删除所有未被任何种子使用的标签: " + strings.Join(deleted, ",")
-	if len(skipped) > 0 {
-		message += "（宿主跳过在用标签: " + strings.Join(skipped, ",") + "）"
-	}
-	pluginsdk.LogInfo(message, nil)
 }
 
 // recognizeMediaTitle 对应上游 _recognize_media_title：
@@ -853,6 +922,16 @@ func cacheEntryTitleAndNames(entry any) (string, []string) {
 		names = uniqueNonEmpty(parts...)
 	}
 	return title, names
+}
+
+// resetTitleCache 清空进程内标题缓存并标记未加载，供 Init 重新读取 KV（F6）。
+// 这样外部清空/修改 MediaTitleCacheV2 或插件重新初始化后可重新加载；KV 读取失败保护仍由
+// ensureTitleCacheLocked 负责（读取失败不置 loaded、不用空缓存覆盖持久缓存）。
+func (p *Plugin) resetTitleCache() {
+	p.cacheMu.Lock()
+	p.titleCache = map[string]any{}
+	p.titleCacheLoaded = false
+	p.cacheMu.Unlock()
 }
 
 // ensureTitleCacheLocked 惰性加载 MediaTitleCacheV2；调用方需持有 cacheMu。

@@ -33,7 +33,7 @@ func (p *Plugin) buildPageTree() []any {
 	now := p.nowLocal()
 
 	// 合并论坛侧最近签到记录（论坛记录优先覆盖插件本地记录）。
-	if account != nil {
+	if len(account) > 0 {
 		byDay := map[string]map[string]any{}
 		order := make([]string, 0)
 		for _, item := range history {
@@ -269,7 +269,7 @@ func (p *Plugin) buildPageTree() []any {
 	accountState := "等待同步"
 	var identityContent []any
 
-	if account != nil {
+	if len(account) > 0 {
 		displayName := pyStrOrEmpty(account["displayName"])
 		if displayName == "" {
 			displayName = pyStrOrEmpty(account["username"])

@@ -353,38 +353,134 @@ func TestStopCancelsOnlyOnce(t *testing.T) {
 	}
 }
 
-func TestInitCancelsPendingOnlyOnce(t *testing.T) {
+func onlyOnceInitConfig(onlyOnce bool) map[string]any {
+	return map[string]any{
+		"enabled":              true,
+		"onlyonce":             onlyOnce,
+		"enabled_tag":          true,
+		"downloaders":          []any{"qb"},
+		"interval":             "禁用",
+		"tracker_mappings_str": trackerMappingsDefault,
+	}
+}
+
+func TestInitCancelsPendingOnlyOnceOnConfigChange(t *testing.T) {
 	host := onlyOnceTestHost()
 	p := NewPlugin()
 	p.onlyOnceDelay = 150 * time.Millisecond
 	defer func() { _ = p.Stop(context.Background()) }()
 
-	firstCfg := map[string]any{
-		"enabled":              true,
-		"onlyonce":             true,
-		"enabled_tag":          true,
-		"downloaders":          []any{"qb"},
-		"interval":             "禁用",
-		"tracker_mappings_str": trackerMappingsDefault,
-	}
-	if _, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{Config: firstCfg}); err != nil {
+	if _, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{Config: onlyOnceInitConfig(true)}); err != nil {
 		t.Fatalf("第一次 Init 失败: %v", err)
 	}
 	time.Sleep(20 * time.Millisecond)
-	secondCfg := map[string]any{
-		"enabled":              true,
-		"onlyonce":             false,
-		"enabled_tag":          true,
-		"downloaders":          []any{"qb"},
-		"interval":             "禁用",
-		"tracker_mappings_str": trackerMappingsDefault,
-	}
+	secondCfg := onlyOnceInitConfig(false)
+	// 真实配置变化（enabled 改变）不是宿主收敛，必须取消旧的 onlyonce pending。
+	secondCfg["enabled"] = false
 	if _, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{Config: secondCfg}); err != nil {
 		t.Fatalf("第二次 Init 失败: %v", err)
 	}
 	time.Sleep(260 * time.Millisecond)
 	if reqs := setTagRequests(host); len(reqs) != 0 {
-		t.Fatalf("重新 Init 应取消旧的 onlyonce 待执行任务: %+v", reqs)
+		t.Fatalf("配置变化后的 Init 应取消旧的 onlyonce 待执行任务: %+v", reqs)
+	}
+}
+
+func TestInitPreservesPendingOnlyOnceOnHostConvergence(t *testing.T) {
+	host := onlyOnceTestHost()
+	p := NewPlugin()
+	p.onlyOnceDelay = 120 * time.Millisecond
+	defer func() { _ = p.Stop(context.Background()) }()
+
+	if _, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{Config: onlyOnceInitConfig(true)}); err != nil {
+		t.Fatalf("第一次 Init 失败: %v", err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	// 宿主配置 API 保存 onlyonce=true 后，插件回写 onlyonce=false 会触发宿主再补发一次 Init；
+	// 该次除 onlyonce 外其余已知配置完全一致，属于收敛，必须保留刚安排的 pending。
+	if _, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{Config: onlyOnceInitConfig(false)}); err != nil {
+		t.Fatalf("收敛 Init 失败: %v", err)
+	}
+	p.onceMu.Lock()
+	armed := p.onceArmed
+	converged := armed != nil && armed.converged
+	p.onceMu.Unlock()
+	if !converged {
+		t.Fatal("相同配置的第二次 Init 应标记为宿主收敛并保留 armed pending")
+	}
+	waitForCondition(t, 2*time.Second, func() bool {
+		return len(setTagRequests(host)) > 0
+	}, "宿主收敛 Init 不应取消 onlyonce，任务应在延迟后执行")
+	if reqs := setTagRequests(host); len(reqs) != 1 || !reflect.DeepEqual(reqs[0].Tags, []string{"站点"}) {
+		t.Fatalf("收敛后 onlyonce 应只执行一次站点标签: %+v", reqs)
+	}
+	time.Sleep(160 * time.Millisecond)
+	if got := len(setTagRequests(host)); got != 1 {
+		t.Fatalf("收敛后只能执行一次 onlyonce，got=%d", got)
+	}
+}
+
+func TestInitThirdNoOpAfterConvergenceCancelsOnlyOnce(t *testing.T) {
+	host := onlyOnceTestHost()
+	p := NewPlugin()
+	p.onlyOnceDelay = 150 * time.Millisecond
+	defer func() { _ = p.Stop(context.Background()) }()
+
+	firstCfg := onlyOnceInitConfig(true)
+	if _, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{Config: firstCfg}); err != nil {
+		t.Fatalf("第一次 Init 失败: %v", err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	secondCfg := onlyOnceInitConfig(false)
+	if _, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{Config: secondCfg}); err != nil {
+		t.Fatalf("收敛 Init 失败: %v", err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	// 已收敛过一次后再次相同 no-op Init（非宿主收敛的第二轮）应恢复旧语义：取消并清理 pending。
+	if _, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{Config: secondCfg}); err != nil {
+		t.Fatalf("第三次 Init 失败: %v", err)
+	}
+	time.Sleep(260 * time.Millisecond)
+	if reqs := setTagRequests(host); len(reqs) != 0 {
+		t.Fatalf("第三次相同 no-op Init 应取消 onlyonce pending: %+v", reqs)
+	}
+}
+
+func TestSaveConfigCancelsInitArmedOnlyOnce(t *testing.T) {
+	host := onlyOnceTestHost()
+	p := NewPlugin()
+	p.onlyOnceDelay = 150 * time.Millisecond
+	defer func() { _ = p.Stop(context.Background()) }()
+
+	if _, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{Config: onlyOnceInitConfig(true)}); err != nil {
+		t.Fatalf("Init 失败: %v", err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	// iframe/动作保存路径不参与宿主收敛，保存时应取消 Init 路径已 armed 的 pending。
+	if err := p.saveConfig(context.Background(), map[string]any{"enabled": false}); err != nil {
+		t.Fatalf("saveConfig 失败: %v", err)
+	}
+	time.Sleep(260 * time.Millisecond)
+	if reqs := setTagRequests(host); len(reqs) != 0 {
+		t.Fatalf("saveConfig 应取消 Init 路径 armed 的 onlyonce: %+v", reqs)
+	}
+}
+
+func TestStopCancelsInitArmedOnlyOnce(t *testing.T) {
+	host := onlyOnceTestHost()
+	p := NewPlugin()
+	p.onlyOnceDelay = 120 * time.Millisecond
+
+	if _, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{Config: onlyOnceInitConfig(true)}); err != nil {
+		t.Fatalf("Init 失败: %v", err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if err := p.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop 失败: %v", err)
+	}
+	time.Sleep(220 * time.Millisecond)
+	if reqs := setTagRequests(host); len(reqs) != 0 {
+		t.Fatalf("Stop 应取消 Init 路径 armed 的 onlyonce: %+v", reqs)
 	}
 }
 

@@ -115,7 +115,16 @@ func TestDecodeAPIJSON(t *testing.T) {
 	if got, err := decodeAPIJSON([]byte(`[]`)); err != nil || got != nil {
 		t.Errorf("空数组应等价空对象: %v %v", got, err)
 	}
-	for _, raw := range []string{``, `not json`, `[1]`, `"x"`, `{"a":`} {
+	if got, err := decodeAPIJSON([]byte("{\"data\":{\"x\":1}} \n\t")); err != nil || got == nil {
+		t.Errorf("尾随空白应被接受: %v %v", got, err)
+	}
+	for _, raw := range []string{
+		``, `not json`, `[1]`, `"x"`, `{"a":`,
+		`{"a":1}{"b":2}`,  // 第二个 JSON 值（Python json.loads 拒绝）
+		`{"a":1} garbage`, // 尾随非空白文本
+		`{"a":1}null`,     // 第二个 JSON 值
+		`{"a":1}]`,        // 尾随非法符号
+	} {
 		if _, err := decodeAPIJSON([]byte(raw)); err == nil {
 			t.Errorf("非法 JSON %q 应报错", raw)
 		}
@@ -162,9 +171,9 @@ func TestAPIRequestHeadersAndSuccess(t *testing.T) {
 		"Authorization":               "Bearer " + testAPIKey,
 		"Content-Type":                "application/json",
 		"Accept":                      "application/json",
-		"User-Agent":                  "MoviePilot-FengchaoSignin/1.1.0",
+		"User-Agent":                  "MoviePilot-FengchaoSignin/1.1.1",
 		"X-MoviePilot-Instance-Id":    testInstanceID,
-		"X-MoviePilot-Plugin-Version": "1.1.0",
+		"X-MoviePilot-Plugin-Version": "1.1.1",
 		"X-MoviePilot-Version":        "1.0.17",
 	}
 	for k, v := range wantHeaders {
@@ -488,9 +497,9 @@ func TestAPIPutViaNetFetch(t *testing.T) {
 		"Authorization":               "Bearer " + testAPIKey,
 		"Content-Type":                "application/json",
 		"Accept":                      "application/json",
-		"User-Agent":                  "MoviePilot-FengchaoSignin/1.1.0",
+		"User-Agent":                  "MoviePilot-FengchaoSignin/1.1.1",
 		"X-MoviePilot-Instance-Id":    testInstanceID,
-		"X-MoviePilot-Plugin-Version": "1.1.0",
+		"X-MoviePilot-Plugin-Version": "1.1.1",
 		"X-MoviePilot-Version":        "1.0.17",
 	}
 	for k, v := range wantHeaders {

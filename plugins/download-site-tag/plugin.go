@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -42,6 +43,10 @@ type Plugin struct {
 	// onlyonce 待执行任务（可通过重初始化/保存/Stop 取消；只保留最新一次请求）。
 	onceMu     sync.Mutex
 	onceCancel chan struct{}
+	// onceArmed 记录最近一次由 Init 路径安排的 onlyonce 待执行快照。
+	// 宿主配置 API 保存 onlyonce=true 后，会因插件回写 onlyonce=false 再补发一次 Init；
+	// 仅当该次 Init 的已知配置与 armed.normalized 完全一致且尚未收敛时，保留 pending。
+	onceArmed *onlyOnceArmed
 
 	// 固定间隔模式（上游 interval=固定间隔）在插件进程内按真正 interval 语义触发；
 	// 宿主 cron 仅支持 5 段 cron，无法表达任意 N 分钟/小时。
@@ -68,6 +73,13 @@ type Plugin struct {
 
 	manifestOnce sync.Once
 	manifest     pluginsdk.Manifest
+}
+
+// onlyOnceArmed 是 Init 路径安排的 onlyonce 任务快照，用于识别宿主的配置收敛 Init。
+type onlyOnceArmed struct {
+	normalized map[string]any // 规范化已知配置（onlyonce 固定 false）
+	converged  bool           // 是否已经由宿主收敛 Init 确认过一次
+	token      chan struct{}  // 与 onceCancel 同一通道，用于确认仍是当前任务
 }
 
 // NewPlugin 构造插件实例（等价上游类默认属性）。
@@ -206,8 +218,9 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 		ctx = context.Background()
 	}
 	p.ensureLifecycle()
-	// 新的初始化会替换旧调度：先取消尚未触发的 onlyonce（对应上游 init_plugin 内的 stop_service）。
-	p.cancelOnlyOnceRun()
+	// F6：每次 Init 重新加载 MediaTitleCacheV2（KV 可能被外部清空/修改），
+	// 读取失败时 ensureTitleCacheLocked 仍保持未加载，不会用空缓存覆盖持久缓存。
+	p.resetTitleCache()
 
 	// 读取配置：空配置沿用表单默认值；非空配置缺失布尔键按上游 config.get(key) 为假（enabled_tag 关闭）。
 	// config 缺 tracker_mappings_str 时首次植入默认文本（上游兼容迁移）。
@@ -219,6 +232,21 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 	if len(rawConfig) > 0 && !trackerMappingsPresent {
 		cfg.TrackerMappingsStr = trackerMappingsDefault
 		dirty = true
+	}
+	// 与宿主收敛 Init 比较时只比较规范化已知配置；不比较未知键/原始 JSON 数字形态。
+	normalizedCfg := onlyOnceComparableConfig(cfg)
+	// 宿主配置 API 保存 onlyonce=true 时：
+	//   1) 第一次 Init（onlyonce=true）复位并持久化 false，安排 pending；
+	//   2) 宿主发现配置被回写后补发一次 Init（onlyonce=false，其余已知配置相同）——这是收敛，保留 pending；
+	//   3) 再下一次相同 no-op Init（或真实配置变化、Stop、saveConfig）才取消 pending。
+	// 仅 Init 路径记录 armed；saveConfig/iframe 路径不 arm，仍按“保存即取消旧任务/按新 onlyonce 安排”处理。
+	preserveOnlyOnce := false
+	if !onlyOnce {
+		preserveOnlyOnce = p.tryPreserveConvergedOnlyOnce(normalizedCfg)
+	}
+	if !preserveOnlyOnce {
+		// 新的初始化会替换旧调度：取消尚未触发的 onlyonce（对应上游 init_plugin 内的 stop_service）。
+		p.cancelOnlyOnceRun()
 	}
 	// 初始化时重置未使用标签任务的 RID 游标（对应上游 init_plugin 重置 _del_tags_task_rid）。
 	p.resetUnusedTagCursors()
@@ -252,8 +280,8 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 		}
 	}
 
-	// 停止旧调度并按当前配置启动（上游 init_plugin 会先 stop_service 再重新登记任务）；
-	// restartFixedIntervalScheduler 同时取消旧的 onlyonce 待执行任务。
+	// 停止旧固定间隔调度并按当前配置启动（上游 init_plugin 会先 stop_service 再重新登记任务）；
+	// onlyonce 的取消/保留已在上方决定，restartFixedIntervalScheduler 不再触碰它。
 	p.restartFixedIntervalScheduler()
 	if cfg.EnabledDelTags && api != nil {
 		// 上游在 init_plugin 中会同步调用一次 _task_del_unused_tags；这里异步执行避免阻塞 Init 响应。
@@ -264,7 +292,8 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 		}()
 	}
 	if onlyOnce {
-		p.scheduleOnlyOnceRun()
+		// Init 路径的 pending 记录 armed 快照，供宿主补发第二次 Init 时识别收敛。
+		p.scheduleOnlyOnceRunArmed(normalizedCfg)
 	}
 
 	pluginsdk.LogInfo(logTag+"插件初始化完成", map[string]any{
@@ -275,6 +304,7 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 		"interval_unit":    cfg.IntervalUnit,
 		"enabled_del_tags": cfg.EnabledDelTags,
 		"only_once":        onlyOnce,
+		"only_once_kept":   preserveOnlyOnce,
 	})
 	return &pluginsdk.InitResponse{
 		OK:         true,
@@ -391,7 +421,30 @@ func (p *Plugin) resetUnusedTagCursors() {
 	p.delMu.Unlock()
 }
 
-// cancelOnlyOnceRun 取消尚未触发的 onlyonce 任务（重复调用安全）。
+// onlyOnceComparableConfig 生成用于宿主收敛判断的规范化已知配置。
+// 仅比较 configToMap 的 18 个已知配置键（onlyonce 固定 false），避免原始未知键/数字形态造成误判。
+func onlyOnceComparableConfig(cfg Config) map[string]any {
+	out := configToMap(cfg)
+	out["onlyonce"] = false
+	return out
+}
+
+// tryPreserveConvergedOnlyOnce 原子判断并标记“宿主配置收敛补发的第二次 Init”。
+// 条件：存在尚未开始的 Init 路径 pending、尚未收敛、且规范化已知配置与 armed 快照完全一致。
+func (p *Plugin) tryPreserveConvergedOnlyOnce(normalized map[string]any) bool {
+	p.onceMu.Lock()
+	defer p.onceMu.Unlock()
+	if p.onceCancel == nil || p.onceArmed == nil || p.onceArmed.converged {
+		return false
+	}
+	if !reflect.DeepEqual(p.onceArmed.normalized, normalized) {
+		return false
+	}
+	p.onceArmed.converged = true
+	return true
+}
+
+// cancelOnlyOnceRun 取消尚未触发的 onlyonce 任务（重复调用安全），并清理 armed 快照。
 // 对应上游 init_plugin/stop_service 移除旧的 date 作业；已开始执行的扫描由 lifecycle/ctx 取消。
 func (p *Plugin) cancelOnlyOnceRun() {
 	p.onceMu.Lock()
@@ -399,12 +452,22 @@ func (p *Plugin) cancelOnlyOnceRun() {
 		close(p.onceCancel)
 		p.onceCancel = nil
 	}
+	p.onceArmed = nil
 	p.onceMu.Unlock()
 }
 
-// scheduleOnlyOnceRun 对应上游 onlyonce：延迟 3 秒后执行一次补全历史任务。
+// scheduleOnlyOnceRun 对应上游 onlyonce：延迟 3 秒后执行一次补全历史任务（非 Init 路径，不记录 armed）。
 // 每次安排都会替换旧任务（旧任务被取消）；只有仍为当前 generation 的定时器才能开始执行。
 func (p *Plugin) scheduleOnlyOnceRun() {
+	p.scheduleOnlyOnceRunWithArm(nil)
+}
+
+// scheduleOnlyOnceRunArmed 是 Init 路径的 onlyonce 调度：记录规范化配置快照，供宿主收敛 Init 识别。
+func (p *Plugin) scheduleOnlyOnceRunArmed(normalized map[string]any) {
+	p.scheduleOnlyOnceRunWithArm(normalized)
+}
+
+func (p *Plugin) scheduleOnlyOnceRunWithArm(armedNormalized map[string]any) {
 	p.cancelOnlyOnceRun()
 	if p.currentHost() == nil {
 		return
@@ -417,6 +480,14 @@ func (p *Plugin) scheduleOnlyOnceRun() {
 	cancel := make(chan struct{})
 	p.onceMu.Lock()
 	p.onceCancel = cancel
+	if armedNormalized != nil {
+		p.onceArmed = &onlyOnceArmed{
+			normalized: cloneConfigMap(armedNormalized),
+			token:      cancel,
+		}
+	} else {
+		p.onceArmed = nil
+	}
 	p.onceMu.Unlock()
 	go func() {
 		timer := time.NewTimer(delay)
@@ -435,6 +506,10 @@ func (p *Plugin) scheduleOnlyOnceRun() {
 			return
 		}
 		p.onceCancel = nil
+		// 任务开始即清理 armed；只有仍属于本 token 时才清理，避免误清更新一代的 armed。
+		if p.onceArmed != nil && p.onceArmed.token == cancel {
+			p.onceArmed = nil
+		}
 		p.onceMu.Unlock()
 		runCtx, cancel := context.WithTimeout(lifecycle, 30*time.Minute)
 		defer cancel()
@@ -516,11 +591,10 @@ func (p *Plugin) stopFixedIntervalScheduler() {
 	p.timerMu.Unlock()
 }
 
-// restartFixedIntervalScheduler 按当前配置重置固定间隔定时器（首次等待一个完整间隔，与 APScheduler interval 一致），
-// 同时作为统一重调度入口取消旧的 onlyonce 待执行任务；调用方若本次 onlyonce=true 会在其后重新安排。
+// restartFixedIntervalScheduler 按当前配置重置固定间隔定时器（首次等待一个完整间隔，与 APScheduler interval 一致）。
+// 它不再取消 onlyonce：Init 需要保留宿主收敛的 pending，saveConfig 会在调用前显式取消旧任务。
 func (p *Plugin) restartFixedIntervalScheduler() {
 	p.stopFixedIntervalScheduler()
-	p.cancelOnlyOnceRun()
 	cfg := p.currentConfig()
 	if !cfg.Enabled || cfg.Interval != "固定间隔" {
 		return
@@ -618,7 +692,7 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	p.mu.Unlock()
 
 	// 重新安排定时/一次性/标签清理基线（等价上游配置保存后重新 init_plugin 的安排）。
-	// 旧的 onlyonce 由 restartFixedIntervalScheduler 取消；本次 onlyonce=true 才重新安排。
+	// 保存路径（iframe/动作）不参与宿主 Init 收敛：显式取消旧 onlyonce；本次 onlyonce=true 才重新安排。
 	p.cancelOnlyOnceRun()
 	p.restartFixedIntervalScheduler()
 	// 保存配置等价上游重新 init_plugin：无论是否启用清理任务都先清空游标表。

@@ -19,7 +19,7 @@ import (
 const (
 	pluginID        = "SubscribeReminder"
 	pluginName      = "订阅提醒"
-	pluginVersion   = "1.1.0"
+	pluginVersion   = "1.1.1"
 	pluginBinary    = "subscribereminder"
 	pluginOrder     = 33
 	pluginAuthLevel = 1
@@ -66,12 +66,23 @@ type Plugin struct {
 	onceMu     sync.Mutex
 	onceCancel context.CancelFunc
 	onceWG     sync.WaitGroup
+	onceArmed  *onceArm
+	onceSeq    uint64
 
 	runMu  sync.Mutex
 	saveMu sync.Mutex
 
 	manifestOnce sync.Once
 	manifest     pluginsdk.Manifest
+}
+
+// onceArm records the normalized configuration that armed a pending Init-path
+// one-time run. The host re-invokes Init once after a plugin rewrites its own
+// config during Init (SavePluginConfig catch-up); that single follow-up Init
+// must not cancel the run that was just armed.
+type onceArm struct {
+	configKey string
+	converged bool
 }
 
 var (
@@ -195,13 +206,21 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	// Upstream init_plugin() calls stop_service() first, cancelling any pending
-	// one-time run from a previous configuration.
-	p.cancelOnce()
-
 	cfg := parseConfigMap(req.Config)
 	onlyOnce := cfg.OnlyOnce
 	cfg.OnlyOnce = false
+	cfgKey := onceConfigKey(cfg)
+
+	// The host's SavePluginConfig calls Init again after a plugin rewrites its
+	// config during Init (e.g. our onlyonce reset). Preserve the freshly armed
+	// run for that single convergence Init; any real config change, a third
+	// no-op Init, Stop or a cancellation still clears it.
+	converged := p.consumeOnceConvergence(onlyOnce, cfgKey)
+	if onlyOnce {
+		// Upstream init_plugin() calls stop_service() first. A new onlyonce
+		// request always replaces an older pending run.
+		p.cancelOnce()
+	}
 
 	p.mu.Lock()
 	p.host = api
@@ -228,9 +247,15 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 				logWarn("订阅提醒复位一次性开关失败，本次不执行: "+err.Error(), nil)
 			} else {
 				logInfo("订阅提醒服务启动，立即运行一次", nil)
-				p.scheduleOnce()
+				p.scheduleOnceArmed(cfgKey)
 			}
 		}
+	} else if !converged {
+		// Real Init with onlyonce=false (or the second no-op Init after the
+		// convergence Init) cancels any stale pending run.
+		p.cancelOnce()
+	} else {
+		logInfo("订阅提醒一次性任务保留：检测到宿主配置收敛（仅 onlyonce 复位）", nil)
 	}
 
 	if cfg.Enabled {
@@ -319,11 +344,57 @@ func (p *Plugin) runReminder(ctx context.Context) error {
 	return p.sendReminder(ctx)
 }
 
+// onceConfigKey renders the normalized known config used to recognize the
+// host's convergence Init. Unknown raw keys are ignored and onlyonce is fixed
+// to false so JSON number shape differences do not break the comparison.
+func onceConfigKey(cfg Config) string {
+	m := cfg.ToMap()
+	m["onlyonce"] = false
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+// consumeOnceConvergence marks the single host catch-up Init (onlyonce reset
+// from true to false, all other normalized keys unchanged) and reports whether
+// the pending run must be preserved.
+func (p *Plugin) consumeOnceConvergence(onlyOnce bool, cfgKey string) bool {
+	if onlyOnce || cfgKey == "" {
+		return false
+	}
+	p.onceMu.Lock()
+	defer p.onceMu.Unlock()
+	if p.onceArmed == nil || p.onceArmed.converged || p.onceCancel == nil || p.onceArmed.configKey != cfgKey {
+		return false
+	}
+	p.onceArmed.converged = true
+	return true
+}
+
 func (p *Plugin) scheduleOnce() {
+	p.scheduleOnceWithArm("")
+}
+
+// scheduleOnceArmed schedules an Init-path one-time run and records the config
+// snapshot used to recognize the host's single convergence Init.
+func (p *Plugin) scheduleOnceArmed(cfgKey string) {
+	p.scheduleOnceWithArm(cfgKey)
+}
+
+func (p *Plugin) scheduleOnceWithArm(cfgKey string) {
 	p.cancelOnce()
 	ctx, cancel := context.WithCancel(context.Background())
 	p.onceMu.Lock()
+	p.onceSeq++
+	seq := p.onceSeq
 	p.onceCancel = cancel
+	if cfgKey != "" {
+		p.onceArmed = &onceArm{configKey: cfgKey}
+	} else {
+		p.onceArmed = nil
+	}
 	p.onceWG.Add(1)
 	p.onceMu.Unlock()
 
@@ -337,7 +408,9 @@ func (p *Plugin) scheduleOnce() {
 		defer timer.Stop()
 		select {
 		case <-timer.C:
+			p.markOnceStarted(seq)
 		case <-ctx.Done():
+			p.finishOnce(seq)
 			cancel()
 			return
 		}
@@ -345,13 +418,38 @@ func (p *Plugin) scheduleOnce() {
 			logError("订阅提醒一次性执行失败："+err.Error(), nil)
 		}
 		cancel()
+		p.finishOnce(seq)
 	}()
+}
+
+// markOnceStarted clears the pending arm when the timer actually fires. A run
+// that has started is no longer a pending one-time task and must not be
+// preserved by a convergence Init.
+func (p *Plugin) markOnceStarted(seq uint64) {
+	p.onceMu.Lock()
+	if p.onceSeq == seq {
+		p.onceArmed = nil
+	}
+	p.onceMu.Unlock()
+}
+
+// finishOnce clears the run handle only when it still belongs to this goroutine,
+// so a completed older run can never clear a newer armed schedule.
+func (p *Plugin) finishOnce(seq uint64) {
+	p.onceMu.Lock()
+	if p.onceSeq == seq {
+		p.onceArmed = nil
+		p.onceCancel = nil
+	}
+	p.onceMu.Unlock()
 }
 
 func (p *Plugin) cancelOnce() {
 	p.onceMu.Lock()
 	cancel := p.onceCancel
 	p.onceCancel = nil
+	p.onceArmed = nil
+	p.onceSeq++
 	p.onceMu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -387,13 +485,14 @@ func (p *Plugin) stateMap() map[string]any {
 // saveConfig applies a config save: merges partial updates, persists the five
 // upstream keys (onlyonce always reset), and schedules the one-time run when
 // requested. The reset is persisted before any run, mirroring init_plugin().
+// Pending runs are only cancelled after a successful save; a failed save keeps
+// the old config and the old pending run intact.
 func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	p.saveMu.Lock()
 	defer p.saveMu.Unlock()
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	p.cancelOnce()
 
 	merged := mergeConfigMap(p.currentConfig().ToMap(), body)
 	cfg := parseConfigMap(merged)
@@ -401,10 +500,15 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	cfg.OnlyOnce = false
 
 	host := p.currentHost()
-	if host != nil {
-		if err := host.ConfigSave(ctx, cfg.ToMap()); err != nil {
-			return err
-		}
+	if host == nil {
+		// A save without a host cannot be persisted. Fail closed instead of
+		// scheduling a run against a configuration that was never stored, and
+		// leave any old pending run untouched.
+		logWarn("订阅提醒配置保存失败：宿主未连接，保留当前配置与待执行任务", nil)
+		return errors.New("宿主未连接，无法保存配置")
+	}
+	if err := host.ConfigSave(ctx, cfg.ToMap()); err != nil {
+		return err
 	}
 	p.mu.Lock()
 	p.cfg = cfg.clone()
@@ -424,17 +528,12 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 		"cron_count": len(p.cronJobsFor(cfg)),
 	})
 	if onlyOnce {
-		if host == nil {
-			// Match the Init path: without a connected host there is nowhere to
-			// persist the reset, so keep the flag pending and do not schedule.
-			p.mu.Lock()
-			p.cfg.OnlyOnce = true
-			p.mu.Unlock()
-			logWarn("订阅提醒一次性任务未执行：宿主未连接", nil)
-		} else {
-			logInfo("订阅提醒服务启动，立即运行一次", nil)
-			p.scheduleOnce()
-		}
+		logInfo("订阅提醒服务启动，立即运行一次", nil)
+		p.scheduleOnce()
+	} else {
+		// A successful save with onlyonce=false clears any pending run (including
+		// one armed by an earlier Init convergence).
+		p.cancelOnce()
 	}
 	return nil
 }

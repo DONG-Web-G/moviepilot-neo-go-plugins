@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"math/rand"
 	"net/http"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,6 +21,15 @@ const (
 	movieReminderTitle = "电影更新"
 	tvPrefix           = "\U0001F4FA\uFE0E" // 📺︎
 	moviePrefix        = "\U0001F4FD\uFE0E" // 📽︎
+
+	allMetadataEmptyMessage  = "所有元数据来源均未返回结果"
+	unmatchedMetadataMessage = "未匹配到对应影视条目"
+)
+
+var (
+	httpStatusPattern    = regexp.MustCompile(`(?i)http(?:\s+status)?\s*[:=]?\s*(\d{3})`)
+	statusCodePattern    = regexp.MustCompile(`(?i)\bstatus(?:\s+code|_code)?\s*[:=]?\s*(\d{3})`)
+	standaloneEOFPattern = regexp.MustCompile(`(?i)\beof\b`)
 )
 
 type reminderItem struct {
@@ -37,8 +48,15 @@ var errInvalidIdentityConversion = errors.New("媒体身份转换未得到有效
 // could not be resolved to a TMDB entry (invalid input, no match, or no
 // converter for a dynamic MediaSource) rather than a transient host/metadata
 // failure. Host 400/404 and unsupported capability map to the upstream
-// "invalid identity" (TV) / "no mediainfo" (movie) paths; every other error is
-// reported as a per-subscription query failure.
+// "invalid identity" (TV) / "no mediainfo" (movie) paths.
+//
+// Host v1.0.17 reports metadata.ErrNoMetadataResult as HTTP 500, so a legacy
+// no-match can surface as 500 with either the bare "所有元数据来源均未返回结果"
+// text or the same prefix wrapping per-source errors. Only an explicit
+// not-found/no-match signal without real fault evidence is treated as
+// unresolved; 503, real 5xx, timeouts, connection failures and unknown wrapped
+// errors stay per-subscription failures (deliberate observability deviation
+// from V3's swallowed module errors).
 func isUnresolvedIdentityError(err error) bool {
 	if err == nil {
 		return false
@@ -47,14 +65,134 @@ func isUnresolvedIdentityError(err error) bool {
 		errors.Is(err, pluginsdk.ErrUnsupportedCapability) {
 		return true
 	}
-	// v1.0.17 host: built-in non-IMDB SearchMedia no-match surfaces
-	// metadata.ErrNoMetadataResult through the bridge as HTTP 500 instead of
-	// 404/empty (host issue tracked separately). Treat those explicit
-	// no-result messages as unresolved identity so TV takes the upstream
-	// "无法转换为有效 TMDB 身份" WARN path and movies skip silently.
-	msg := err.Error()
-	return strings.Contains(msg, "所有元数据来源均未返回结果") ||
-		strings.Contains(msg, "未匹配到对应影视条目")
+	// 503 explicitly means the provider/gateway is unavailable; keep it as a
+	// per-subscription failure even if its message happens to contain wording
+	// that looks like a miss. The legacy no-match wrapper is always HTTP 500.
+	if pluginsdk.IsHostStatus(err, http.StatusServiceUnavailable) {
+		return false
+	}
+	return isNoResultErrorText(err.Error())
+}
+
+// isHostNotFound reports a definitive host 404 (missing TMDB/douban entry or
+// missing season/episode group). A capability-endpoint 404 wrapped as
+// ErrUnsupportedCapability is not treated as "no result".
+func isHostNotFound(err error) bool {
+	return err != nil &&
+		pluginsdk.IsHostStatus(err, http.StatusNotFound) &&
+		!errors.Is(err, pluginsdk.ErrUnsupportedCapability)
+}
+
+// hostStatuses extracts only explicit HTTP/status codes from an error text.
+// Bare digits are never interpreted as codes, so media IDs or paths such as
+// /v0/subjects/500001 cannot fake a 5xx fault.
+func hostStatuses(msg string) []int {
+	var codes []int
+	for _, pattern := range []*regexp.Regexp{httpStatusPattern, statusCodePattern} {
+		for _, match := range pattern.FindAllStringSubmatch(msg, -1) {
+			if len(match) < 2 {
+				continue
+			}
+			code, err := strconv.Atoi(match[1])
+			if err != nil {
+				continue
+			}
+			codes = append(codes, code)
+		}
+	}
+	return codes
+}
+
+// hasRealFaultEvidence reports transient/provider/configuration failures that
+// must never be downgraded to "no result" just because the aggregate error
+// also contains a source-level 404 or "未找到" text.
+func hasRealFaultEvidence(msg string) bool {
+	for _, code := range hostStatuses(msg) {
+		if code == http.StatusUnauthorized ||
+			code == http.StatusForbidden ||
+			code == http.StatusTooManyRequests ||
+			code >= http.StatusInternalServerError {
+			return true
+		}
+	}
+	low := strings.ToLower(msg)
+	for _, needle := range []string{
+		"timeout",
+		"timed out",
+		"deadline",
+		"connection",
+		"context canceled",
+		"context cancelled",
+		"rate_limit",
+		"rate limit",
+		"ratelimit",
+		"too many requests",
+		"限流",
+		"未配置",
+		"不可用",
+		"未初始化",
+		"not configured",
+		"unavailable",
+		"no such host",
+		"broken pipe",
+	} {
+		if strings.Contains(low, needle) {
+			return true
+		}
+	}
+	return standaloneEOFPattern.MatchString(msg)
+}
+
+// hasNotFoundEvidence reports explicit per-source not-found signals. Status
+// codes are read through hostStatuses, never via bare substring checks.
+func hasNotFoundEvidence(msg string) bool {
+	for _, code := range hostStatuses(msg) {
+		if code == http.StatusNotFound {
+			return true
+		}
+	}
+	low := strings.ToLower(msg)
+	for _, needle := range []string{
+		"未找到",
+		"不存在",
+		"not found",
+		"豆瓣条目不存在",
+		"豆瓣双通道均未找到",
+		"页面不存在",
+	} {
+		if strings.Contains(low, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// isNoResultErrorText classifies explicit no-match texts while keeping real
+// provider/transport failures as failures. Unknown or ambiguous texts fail
+// closed (false).
+func isNoResultErrorText(msg string) bool {
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		return false
+	}
+	if hasRealFaultEvidence(msg) {
+		return false
+	}
+	if strings.Contains(msg, unmatchedMetadataMessage) {
+		return true
+	}
+	if idx := strings.Index(msg, allMetadataEmptyMessage); idx >= 0 {
+		rest := strings.TrimSpace(msg[idx+len(allMetadataEmptyMessage):])
+		rest = strings.TrimSpace(strings.TrimPrefix(rest, ":"))
+		rest = strings.TrimSpace(strings.TrimPrefix(rest, "："))
+		// Bare metadata.ErrNoMetadataResult ("所有元数据来源均未返回结果") or
+		// an empty aggregate map is a definitive miss.
+		if rest == "" || rest == "map[]" {
+			return true
+		}
+		return hasNotFoundEvidence(msg)
+	}
+	return hasNotFoundEvidence(msg)
 }
 
 func (p *Plugin) currentDate() string {
@@ -210,10 +348,11 @@ func (p *Plugin) tvReminder(ctx context.Context, host hostAPI, subscribe *plugin
 			})
 			return nil, nil
 		}
-		// Upstream lets conversion exceptions bubble up to the per-subscription
-		// try/except, which logs "订阅 X 更新查询失败：...". Return the error so
-		// sendReminder does the same; only an unresolvable identity keeps the
-		// WARN path above.
+		// V3 module/event dispatch swallows provider exceptions and converts a
+		// failed conversion to None, so upstream normally takes the WARN path.
+		// This port intentionally keeps 503/5xx/timeout and other real
+		// host/provider failures as per-subscription errors for observability;
+		// only an unresolvable identity keeps the WARN path above.
 		return nil, fmt.Errorf("电视剧媒体身份转换失败（来源 %s）: %w", source, convErr)
 	}
 
@@ -223,6 +362,11 @@ func (p *Plugin) tvReminder(ctx context.Context, host hostAPI, subscribe *plugin
 		EpisodeGroup: strings.TrimSpace(subscribe.EpisodeGroup),
 	})
 	if err != nil {
+		// A missing season or episode group is a data condition. Upstream
+		// async_tmdb_episodes returns [] in that case, so skip silently.
+		if isHostNotFound(err) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	episodes := episodesForSeason(resp, season)
@@ -336,6 +480,9 @@ func (p *Plugin) movieReleaseDate(ctx context.Context, host hostAPI, source, med
 	case "douban":
 		resp, err := host.GetDoubanMetadata(ctx, mediaID, "movie")
 		if err != nil {
+			if isHostNotFound(err) {
+				return "", nil
+			}
 			return "", err
 		}
 		if resp == nil {
@@ -344,6 +491,9 @@ func (p *Plugin) movieReleaseDate(ctx context.Context, host hostAPI, source, med
 		if strings.TrimSpace(resp.Error) != "" {
 			if resp.RateLimited {
 				return "", fmt.Errorf("豆瓣接口限流: %s", resp.Error)
+			}
+			if isNoResultErrorText(resp.Error) {
+				return "", nil
 			}
 			return "", errors.New(resp.Error)
 		}
@@ -355,6 +505,9 @@ func (p *Plugin) movieReleaseDate(ctx context.Context, host hostAPI, source, med
 		}
 		meta, err := host.GetTMDBMetadata(ctx, "movie", tmdbID, "")
 		if err != nil {
+			if isHostNotFound(err) {
+				return "", nil
+			}
 			return "", err
 		}
 		return releaseDateFromTMDB(meta), nil
@@ -379,6 +532,9 @@ func (p *Plugin) movieReleaseDate(ctx context.Context, host hostAPI, source, med
 		}
 		meta, metaErr := host.GetTMDBMetadata(ctx, "movie", candidate.TMDBID, "")
 		if metaErr != nil {
+			if isHostNotFound(metaErr) {
+				return "", nil
+			}
 			return "", metaErr
 		}
 		return releaseDateFromTMDB(meta), nil

@@ -214,6 +214,56 @@ func TestInitSchedulesOneShotTasksAndResetsFlags(t *testing.T) {
 	}
 }
 
+// TestHostConvergenceSecondInitKeepsPendingManualTask 验证宿主在 Init 期间因插件回写
+// onlyonce=false 而补发的第二次 Init（同配置收敛）不会取消第一次 Init 已安排的
+// 一次性任务。Fengchao 的 activateConfig 不取消 jobManualRun；本测试固化该行为。
+func TestHostConvergenceSecondInitKeepsPendingManualTask(t *testing.T) {
+	host := newFakeHost()
+	p := NewPlugin()
+	p.loc = time.UTC
+	p.now = func() time.Time { return time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC) }
+	p.apiBaseOverride = "https://fengchao.test"
+	p.manualDelay = time.Hour
+	p.webhookSyncDelay = time.Hour
+	ctx := context.Background()
+	if _, err := p.initWithHost(ctx, host, pluginsdk.InitRequest{
+		PluginID: pluginID, StorageNamespace: pluginID, CoreVersion: "1.0.17",
+		Config: cfgWith(map[string]any{"onlyonce": true}),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Stop(ctx)
+	firstDue, pending := p.nextRun(jobManualRun)
+	if !pending {
+		t.Fatal("首次 Init 应安排一次性任务")
+	}
+	saves := host.configSavesCopy()
+	if len(saves) == 0 {
+		t.Fatal("首次 Init 回写配置失败")
+	}
+	latest := saves[len(saves)-1]
+	if latest["onlyonce"] != false {
+		t.Fatalf("回写配置应复位 onlyonce=false，实际=%v", latest["onlyonce"])
+	}
+
+	// 宿主收敛：以插件回写后的同配置补发第二次 Init（onlyonce=false）。
+	if _, err := p.initWithHost(ctx, host, pluginsdk.InitRequest{
+		PluginID: pluginID, StorageNamespace: pluginID, CoreVersion: "1.0.17", Config: latest,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	secondDue, pending := p.nextRun(jobManualRun)
+	if !pending {
+		t.Fatal("宿主收敛第二次 Init 不应取消已安排的一次性任务")
+	}
+	if !secondDue.Equal(firstDue) {
+		t.Errorf("第二次 Init 不应重排一次性任务: first=%v second=%v", firstDue, secondDue)
+	}
+	if cur := p.currentConfig(); cur.OnlyOnce {
+		t.Errorf("收敛后 onlyonce 应保持 false: %+v", cur)
+	}
+}
+
 func TestStopCancelsPendingTasks(t *testing.T) {
 	host := newFakeHost()
 	p := NewPlugin()
@@ -259,7 +309,7 @@ func TestHandleActionStateConfigAndPublicEndpoints(t *testing.T) {
 	if pageNodes, ok := data["page"].([]any); !ok || len(pageNodes) != 2 {
 		t.Errorf("state.page 异常: %v", data["page"])
 	}
-	if data["version"] != "1.1.0" {
+	if data["version"] != "1.1.1" {
 		t.Errorf("version=%v", data["version"])
 	}
 

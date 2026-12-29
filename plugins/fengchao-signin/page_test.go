@@ -78,6 +78,27 @@ func TestPageTreeEmptyState(t *testing.T) {
 	}
 }
 
+// TestPageTreeEmptyAccountPlaceholder 验证 account:{} 不会被渲染为全零身份卡；
+// 上游 get_page 使用 if account:，空对象按未连接占位处理。
+func TestPageTreeEmptyAccountPlaceholder(t *testing.T) {
+	p := pageFixturePlugin(t)
+	setPageState(p, nil, map[string]any{
+		"ptCircle": true, "active": true, "connected": true,
+		"account": map[string]any{},
+	}, nil, "")
+	tree := p.buildPageTree()
+	for _, want := range []string{"蜂巢", "等待 MP 专用 Key 完成首次连接", "完成首次连接后展示六维画像", "完成首次连接后展示论坛勋章"} {
+		if !hasText(tree, want) {
+			t.Errorf("空 account 应显示上游占位文案 %q", want)
+		}
+	}
+	for _, unwanted := range []string{"蜂巢用户", "圈内用户", "MP 已接通", "等待同步"} {
+		if hasText(tree, unwanted) {
+			t.Errorf("空 account 不应渲染身份卡状态 %q", unwanted)
+		}
+	}
+}
+
 func TestPageTreeFullState(t *testing.T) {
 	p := pageFixturePlugin(t)
 	account := map[string]any{

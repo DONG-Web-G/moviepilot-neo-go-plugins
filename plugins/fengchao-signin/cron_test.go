@@ -433,6 +433,60 @@ func TestManualCronActionBypassesScheduleFilter(t *testing.T) {
 	}
 }
 
+// TestManualCronActionReportsNotScheduled 验证管理动作在未实际安排任务时不再返回
+// “已安排…”的误导成功状态（插件禁用 / 独立同步任务关闭 / 已有 pending jitter）。
+func TestManualCronActionReportsNotScheduled(t *testing.T) {
+	ctx := context.Background()
+
+	// 1) 插件总开关关闭：签到/同步动作均返回未安排原因。
+	disabled := newTestPlugin(t, newFakeHost(), cfgWith(map[string]any{"api_key": testAPIKey, "enabled": false}))
+	resp := disabled.HandleAction(ctx, &pluginsdk.ActionRequest{Method: http.MethodPost, Action: "/" + jobSigninCron})
+	body := actionJSON(t, resp)
+	if body["success"] != false || !strings.Contains(pyStr(body["message"]), "插件已禁用") {
+		t.Errorf("禁用插件的签到 cron 动作应返回未安排原因: %v", body)
+	}
+	if _, pending := disabled.nextRun(jobSigninJitter); pending {
+		t.Error("禁用插件不应安排签到错峰任务")
+	}
+	resp = disabled.HandleAction(ctx, &pluginsdk.ActionRequest{Method: http.MethodPost, Action: "/" + jobInfoCron})
+	body = actionJSON(t, resp)
+	if body["success"] != false || !strings.Contains(pyStr(body["message"]), "插件已禁用") {
+		t.Errorf("禁用插件的同步 cron 动作应返回未安排原因: %v", body)
+	}
+
+	// 2) 独立同步任务关闭：同步动作未安排，签到动作正常。
+	p := newTestPlugin(t, newFakeHost(), cfgWith(map[string]any{"api_key": testAPIKey, "timed_update_enabled": false}))
+	p.signinJitterMax = 10 * time.Minute
+	p.randFloat = func() float64 { return 0.5 }
+	resp = p.HandleAction(ctx, &pluginsdk.ActionRequest{Method: http.MethodPost, Action: "/" + jobInfoCron})
+	body = actionJSON(t, resp)
+	if body["success"] != false || !strings.Contains(pyStr(body["message"]), "独立同步任务已关闭") {
+		t.Errorf("关闭独立同步任务后动作应返回未安排原因: %v", body)
+	}
+	if _, pending := p.nextRun(jobInfoJitter); pending {
+		t.Error("独立同步任务关闭时不应安排 PT 同步错峰")
+	}
+
+	// 3) 已有 pending jitter：重复手动触发不安排新任务并返回原因。
+	resp = p.HandleAction(ctx, &pluginsdk.ActionRequest{Method: http.MethodPost, Action: "/" + jobSigninCron})
+	body = actionJSON(t, resp)
+	if body["success"] != true {
+		t.Fatalf("首次手动签到 cron 应成功: %v", body)
+	}
+	firstDue, pending := p.nextRun(jobSigninJitter)
+	if !pending {
+		t.Fatal("首次手动签到应安排错峰任务")
+	}
+	resp = p.HandleAction(ctx, &pluginsdk.ActionRequest{Method: http.MethodPost, Action: "/" + jobSigninCron})
+	body = actionJSON(t, resp)
+	if body["success"] != false || !strings.Contains(pyStr(body["message"]), "跳过重复触发") {
+		t.Errorf("重复手动触发应返回未安排原因: %v", body)
+	}
+	if secondDue, ok := p.nextRun(jobSigninJitter); !ok || !secondDue.Equal(firstDue) {
+		t.Errorf("重复触发不应覆盖已 pending 的错峰任务: first=%v second=%v ok=%v", firstDue, secondDue, ok)
+	}
+}
+
 // ==================== 宿主数字 Vixie 解析器副本（仅测试用，逻辑与宿主 pluginhost/cron.go 一致） ====================
 
 type hostCronSchedule struct {

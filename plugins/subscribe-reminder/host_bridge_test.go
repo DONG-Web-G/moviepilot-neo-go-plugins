@@ -84,10 +84,25 @@ func (s *stubHostBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: "所有元数据来源均未返回结果"})
 		case "negative-cache-500":
 			writeJSON(http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: "元数据识别命中负缓存：缓存命中：未匹配到对应影视条目（负缓存剩余 1m0s）"})
+		case "wrapped-404":
+			writeJSON(http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: "所有元数据来源均未返回结果: map[bangumi:Bangumi HTTP 404 (/v0/subjects/500001)]"})
+		case "wrapped-not-found":
+			writeJSON(http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: "所有元数据来源均未返回结果: map[douban:豆瓣双通道均失败 (rexxar: 豆瓣请求失败: HTTP 404; web: 豆瓣条目不存在 (页面不存在 (豆瓣)))]"})
+		case "provider-500":
+			writeJSON(http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: "所有元数据来源均未返回结果: map[douban:豆瓣请求失败: HTTP 500]"})
+		case "provider-connection":
+			writeJSON(http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: `所有元数据来源均未返回结果: map[tmdb:Get "https://api.example.invalid/v3/search": dial tcp 203.0.113.10:443: connection refused]`})
+		case "provider-timeout":
+			writeJSON(http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: "所有元数据来源均未返回结果: map[tmdb:context deadline exceeded]"})
 		case "unsupported":
 			// Unstructured 404 looks like an unregistered route to the SDK,
 			// which wraps ErrUnsupportedCapability.
 			writeJSON(http.StatusNotFound, pluginsdk.APIResponse{Success: false})
+		case "movie-404", "movie-503", "movie-500":
+			tmdbID := map[string]int{"movie-404": 404, "movie-503": 503, "movie-500": 500}[req.MediaID]
+			writeJSON(http.StatusOK, pluginsdk.MediaSearchResponse{Items: []pluginsdk.MediaCandidate{{
+				TMDBID: tmdbID, Type: mediaTypeMovie, Title: "示例电影",
+			}}})
 		case "ok":
 			candidate := pluginsdk.MediaCandidate{TMDBID: 1399, Type: req.Type, Title: "示例"}
 			if req.Type == mediaTypeMovie {
@@ -97,11 +112,35 @@ func (s *stubHostBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		default:
 			writeJSON(http.StatusNotFound, pluginsdk.APIResponse{Success: false, Message: "未找到对应元数据条目"})
 		}
-	case r.Method == http.MethodGet && r.URL.Path == "/host/v1/metadata/tmdb/movie/603":
-		writeJSON(http.StatusOK, pluginsdk.TMDBMetadataResponse{
-			MediaType: "movie", TMDBID: 603, Title: "示例电影", ReleaseDate: testDate,
-		})
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/host/v1/metadata/tmdb/movie/"):
+		id := strings.TrimPrefix(r.URL.Path, "/host/v1/metadata/tmdb/movie/")
+		switch id {
+		case "603":
+			writeJSON(http.StatusOK, pluginsdk.TMDBMetadataResponse{
+				MediaType: "movie", TMDBID: 603, Title: "示例电影", ReleaseDate: testDate,
+			})
+		case "404":
+			writeJSON(http.StatusNotFound, pluginsdk.APIResponse{Success: false, Message: "TMDB movie/404 不存在"})
+		case "503":
+			writeJSON(http.StatusServiceUnavailable, pluginsdk.APIResponse{Success: false, Message: "TMDB 元数据客户端未初始化"})
+		case "500":
+			writeJSON(http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: "TMDB upstream error"})
+		default:
+			writeJSON(http.StatusNotFound, pluginsdk.APIResponse{Success: false, Message: "TMDB movie not found"})
+		}
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/host/v1/metadata/tmdb/tv/") && strings.HasSuffix(r.URL.Path, "/episodes"):
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/host/v1/metadata/tmdb/tv/"), "/episodes")
+		switch id {
+		case "404":
+			writeJSON(http.StatusNotFound, pluginsdk.APIResponse{Success: false, Message: "TMDB tv/404 season 1 不存在"})
+			return
+		case "503":
+			writeJSON(http.StatusServiceUnavailable, pluginsdk.APIResponse{Success: false, Message: "TMDB 元数据客户端未初始化"})
+			return
+		case "500":
+			writeJSON(http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: "TMDB upstream error"})
+			return
+		}
 		season := 2
 		episodes := []pluginsdk.TMDBEpisodeItem{
 			{SeasonNumber: 2, EpisodeNumber: 4, AirDate: testDate},
@@ -113,6 +152,18 @@ func (s *stubHostBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Seasons:  []pluginsdk.TMDBSeasonEpisodes{{SeasonNumber: 2, Episodes: episodes}},
 			Episodes: episodes,
 		})
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/host/v1/metadata/douban/"):
+		id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/host/v1/metadata/douban/"), "/")
+		switch id {
+		case "404":
+			writeJSON(http.StatusNotFound, pluginsdk.APIResponse{Success: false, Message: "豆瓣条目不存在"})
+		case "503":
+			writeJSON(http.StatusServiceUnavailable, pluginsdk.APIResponse{Success: false, Message: "豆瓣元数据客户端未初始化"})
+		case "500":
+			writeJSON(http.StatusInternalServerError, pluginsdk.APIResponse{Success: false, Message: "豆瓣 upstream error"})
+		default:
+			writeJSON(http.StatusOK, pluginsdk.DoubanMetadataResponse{DoubanID: id, ReleaseDate: testDate})
+		}
 	default:
 		writeJSON(http.StatusNotFound, pluginsdk.APIResponse{Success: false, Message: "unexpected route " + r.Method + " " + r.URL.Path})
 	}
@@ -165,6 +216,11 @@ func TestIdentityConversionErrorClassificationThroughRealHostClient(t *testing.T
 		{"tv 500 is per-subscription failure", "tv", "server-error", true, false},
 		{"tv 500 no-metadata-result is invalid identity", "tv", "no-match-500", false, true},
 		{"tv 500 negative-cache no-match is invalid identity", "tv", "negative-cache-500", false, true},
+		{"tv 500 wrapped 404 with 500-containing id is invalid identity", "tv", "wrapped-404", false, true},
+		{"tv 500 wrapped douban not-found is invalid identity", "tv", "wrapped-not-found", false, true},
+		{"tv 500 provider error is per-subscription failure", "tv", "provider-500", true, false},
+		{"tv 500 connection refused is per-subscription failure", "tv", "provider-connection", true, false},
+		{"tv 500 timeout is per-subscription failure", "tv", "provider-timeout", true, false},
 		{"movie 404 is a silent no-result", "movie", "not-found", false, false},
 		{"movie 400 is a silent no-result", "movie", "bad-request", false, false},
 		{"movie unsupported capability is a silent no-result", "movie", "unsupported", false, false},
@@ -172,6 +228,11 @@ func TestIdentityConversionErrorClassificationThroughRealHostClient(t *testing.T
 		{"movie 500 is per-subscription failure", "movie", "server-error", true, false},
 		{"movie 500 no-metadata-result is a silent no-result", "movie", "no-match-500", false, false},
 		{"movie 500 negative-cache no-match is a silent no-result", "movie", "negative-cache-500", false, false},
+		{"movie 500 wrapped 404 with 500-containing id is a silent no-result", "movie", "wrapped-404", false, false},
+		{"movie 500 wrapped douban not-found is a silent no-result", "movie", "wrapped-not-found", false, false},
+		{"movie 500 provider error is per-subscription failure", "movie", "provider-500", true, false},
+		{"movie 500 connection refused is per-subscription failure", "movie", "provider-connection", true, false},
+		{"movie 500 timeout is per-subscription failure", "movie", "provider-timeout", true, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -311,5 +372,84 @@ func TestTVAndMovieReminderSucceedThroughRealHostClient(t *testing.T) {
 		if paths[i] != wantPaths[i] {
 			t.Fatalf("第 %d 个宿主桥请求不正确:\n got=%q\nwant=%q", i, paths[i], wantPaths[i])
 		}
+	}
+}
+
+// TestNextHostNotFoundStatusesSkipAndServerErrorsFail exercises the next host
+// version's 404/503/500 mapping through a real HostClient: a missing TMDB
+// movie, missing season/episode group or missing douban entry is a silent
+// no-result; 503/500 stay per-subscription failures.
+func TestNextHostNotFoundStatusesSkipAndServerErrorsFail(t *testing.T) {
+	client, _ := newStubHostClient(t)
+	ctx := context.Background()
+	newPlugin := func() *Plugin {
+		p := NewPlugin()
+		p.now = fixedNow(testNow())
+		p.loc = time.UTC
+		p.cfg = DefaultConfig()
+		return p
+	}
+
+	runCase := func(t *testing.T, kind, mediaSource, mediaID string, wantErr bool) {
+		t.Helper()
+		logs := capturePluginLogs(t)
+		p := newPlugin()
+		sub := &pluginsdk.SubscribeItem{Name: "示例", Type: mediaTypeTV, MediaSource: mediaSource, MediaID: mediaID, Season: intPtr(1)}
+		if kind == "movie" {
+			sub.Type = mediaTypeMovie
+			sub.Season = nil
+		}
+		var (
+			item *reminderItem
+			err  error
+		)
+		if kind == "tv" {
+			item, err = p.tvReminder(ctx, client, sub, testDate)
+		} else {
+			item, err = p.movieReminder(ctx, client, sub, testDate)
+		}
+		if wantErr {
+			if err == nil || item != nil {
+				t.Fatalf("503/500 应逐条失败: item=%#v err=%v", item, err)
+			}
+			return
+		}
+		if err != nil || item != nil {
+			t.Fatalf("404 应静默跳过: item=%#v err=%v", item, err)
+		}
+		if len(logs.entries()) != 0 {
+			t.Fatalf("404 静默跳过不应输出日志: %#v", logs.entries())
+		}
+	}
+
+	for _, tc := range []struct {
+		id      string
+		wantErr bool
+	}{
+		{"404", false},
+		{"503", true},
+		{"500", true},
+	} {
+		t.Run("tv episodes "+tc.id, func(t *testing.T) {
+			runCase(t, "tv", "themoviedb", tc.id, tc.wantErr)
+		})
+		t.Run("tmdb movie direct "+tc.id, func(t *testing.T) {
+			runCase(t, "movie", "themoviedb", tc.id, tc.wantErr)
+		})
+		t.Run("douban movie "+tc.id, func(t *testing.T) {
+			runCase(t, "movie", "douban", tc.id, tc.wantErr)
+		})
+	}
+	for _, tc := range []struct {
+		id      string
+		wantErr bool
+	}{
+		{"movie-404", false},
+		{"movie-503", true},
+		{"movie-500", true},
+	} {
+		t.Run("tmdb movie after conversion "+tc.id, func(t *testing.T) {
+			runCase(t, "movie", "tvdb", tc.id, tc.wantErr)
+		})
 	}
 }

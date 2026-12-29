@@ -804,3 +804,158 @@ func TestOnEventDisabledDoesNotDispatch(t *testing.T) {
 		t.Fatalf("禁用时不应处理事件: %+v", reqs)
 	}
 }
+
+func TestHandleDownloadAddedQBContextTrackersAfterSnapshotFailure(t *testing.T) {
+	host := newFakeHost()
+	host.sites = []pluginsdk.SiteSummary{{Name: "Audiences", Domain: "audiences.me", Enabled: true}}
+	host.downloaders = []pluginsdk.DownloaderSnapshot{
+		snapshot("qb", "qbittorrent", torrentRow("abc", "Seed", 100, 1, nil, "", "https://unknown.example/announce")),
+	}
+	host.downloadContexts["abc"] = pluginsdk.DownloadContextResponse{
+		Trackers: []string{
+			"https://unknown.example/announce",
+			"https://tracker.cinefiles.info/announce",
+		},
+	}
+	cfg := eventConfig()
+	cfg.EnabledMediaTag = false
+	cfg.EnabledCategory = false
+	p := newTestPlugin(host, cfg)
+	// 其余字段齐全且带身份：初始无需 context；仅当快照单 tracker 解析站点失败时才取 context。
+	p.handleDownloadAdded(context.Background(), map[string]any{
+		"downloader":    "qb",
+		"download_hash": "abc",
+		"title":         "Show",
+		"type":          "电视剧",
+		"tmdbid":        float64(123),
+		"media_source":  "tmdb",
+		"media_id":      "123",
+	})
+	if host.contextCalls != 1 {
+		t.Fatalf("qB 快照单 tracker 未命中时应调用一次 GetDownloadContext，calls=%d", host.contextCalls)
+	}
+	reqs := setTagRequests(host)
+	if len(reqs) != 1 || !reflect.DeepEqual(reqs[0].Tags, []string{"Audiences"}) {
+		t.Fatalf("事件路径应使用 context 全量 trackers 重试站点解析，got=%+v", reqs)
+	}
+}
+
+func TestHandleDownloadAddedReusesContextTrackersForQB(t *testing.T) {
+	host := newFakeHost()
+	host.sites = []pluginsdk.SiteSummary{{Name: "Audiences", Domain: "audiences.me", Enabled: true}}
+	host.downloaders = []pluginsdk.DownloaderSnapshot{
+		snapshot("qb", "qbittorrent", torrentRow("abc", "Seed", 100, 1, nil, "", "https://unknown.example/announce")),
+	}
+	host.downloadContexts["abc"] = pluginsdk.DownloadContextResponse{
+		Trackers: []string{"https://tracker.cinefiles.info/announce"},
+	}
+	cfg := eventConfig()
+	cfg.EnabledMediaTag = false
+	cfg.EnabledCategory = false
+	p := newTestPlugin(host, cfg)
+	// 缺 tmdbid/身份使 needContext 提前取 context；站点兜底必须复用同一结果，不能再调用第二次。
+	p.handleDownloadAdded(context.Background(), map[string]any{
+		"downloader":    "qb",
+		"download_hash": "abc",
+		"title":         "Show",
+		"type":          "电视剧",
+	})
+	if host.contextCalls != 1 {
+		t.Fatalf("相同事件应复用 context 结果，calls=%d", host.contextCalls)
+	}
+	reqs := setTagRequests(host)
+	if len(reqs) != 1 || !reflect.DeepEqual(reqs[0].Tags, []string{"Audiences"}) {
+		t.Fatalf("应合并已获取 context 的 trackers 并命中站点，got=%+v", reqs)
+	}
+}
+
+func TestHandleDownloadAddedQBContextFailureDoesNotFakeSite(t *testing.T) {
+	host := newFakeHost()
+	host.sites = []pluginsdk.SiteSummary{{Name: "Audiences", Domain: "audiences.me", Enabled: true}}
+	host.downloaders = []pluginsdk.DownloaderSnapshot{
+		snapshot("qb", "qbittorrent", torrentRow("abc", "Seed", 100, 1, nil, "", "https://unknown.example/announce")),
+	}
+	host.contextErr = errors.New("context down")
+	cfg := eventConfig()
+	cfg.EnabledMediaTag = false
+	cfg.EnabledCategory = false
+	p := newTestPlugin(host, cfg)
+	p.handleDownloadAdded(context.Background(), map[string]any{
+		"downloader":    "qb",
+		"download_hash": "abc",
+		"title":         "Show",
+		"type":          "电视剧",
+		"tmdbid":        float64(123),
+		"media_source":  "tmdb",
+		"media_id":      "123",
+	})
+	if host.contextCalls != 1 {
+		t.Fatalf("站点兜底应尝试一次 context，calls=%d", host.contextCalls)
+	}
+	if reqs := setTagRequests(host); len(reqs) != 0 {
+		t.Fatalf("context 失败时不得伪造站点标签: %+v", reqs)
+	}
+}
+
+func TestHandleDownloadAddedCleansFallbackTitleForMediaTagAndGenre(t *testing.T) {
+	host := newFakeHost()
+	host.downloaders = []pluginsdk.DownloaderSnapshot{
+		snapshot("qb", "qbittorrent", torrentRow("abc", "Show.S01E01.1080p.WEB-DL", 100, 1, nil, "", "")),
+	}
+	host.recognizeHook = func(req pluginsdk.MediaRecognizeRequest) (*pluginsdk.MediaRecognizeResponse, error) {
+		return &pluginsdk.MediaRecognizeResponse{Recognized: true, Title: "Show", GenreIDs: []int{16}}, nil
+	}
+	cfg := eventConfig()
+	cfg.EnabledTag = false
+	cfg.EnabledMediaTag = true
+	cfg.EnabledCategory = true
+	p := newTestPlugin(host, cfg)
+	p.handleDownloadAdded(context.Background(), map[string]any{
+		"downloader":    "qb",
+		"download_hash": "abc",
+		"site_name":     "站点",
+		"title":         "Show.S01E01.1080p.WEB-DL",
+		"torrent_title": "Show.S01E01.1080p.WEB-DL",
+		"type":          "电视剧",
+	})
+	if len(host.recognizeCalls) != 1 {
+		t.Fatalf("题材兜底应调用一次 RecognizeMedia，calls=%d", len(host.recognizeCalls))
+	}
+	if got := host.recognizeCalls[0].Title; got != "Show" {
+		t.Fatalf("事件回退标题清洗后应传给 RecognizeMedia 题材兜底，got=%q", got)
+	}
+	reqs := setTagRequests(host)
+	if len(reqs) != 2 {
+		t.Fatalf("应写入剧名标签并设置动漫分类，got=%+v", reqs)
+	}
+	if reqs[0].Mode != pluginsdk.TorrentTagModeAppend || !reflect.DeepEqual(reqs[0].Tags, []string{"Show"}) {
+		t.Fatalf("事件回退标题应清洗为干净剧名标签，got=%+v", reqs[0])
+	}
+	if reqs[1].Category == nil || *reqs[1].Category != "动漫" {
+		t.Fatalf("应使用清洗后标题的题材结果设置动漫分类，got=%+v", reqs[1])
+	}
+}
+
+func TestHandleDownloadAddedDoesNotRewriteNormalMediaTitle(t *testing.T) {
+	host := newFakeHost()
+	host.downloaders = []pluginsdk.DownloaderSnapshot{
+		snapshot("qb", "qbittorrent", torrentRow("abc", "Show.S01E01.1080p.WEB-DL", 100, 1, nil, "", "")),
+	}
+	cfg := eventConfig()
+	cfg.EnabledTag = false
+	cfg.EnabledMediaTag = true
+	cfg.EnabledCategory = false
+	p := newTestPlugin(host, cfg)
+	p.handleDownloadAdded(context.Background(), map[string]any{
+		"downloader":    "qb",
+		"download_hash": "abc",
+		"site_name":     "站点",
+		"title":         "正常剧名",
+		"torrent_title": "Show.S01E01.1080p.WEB-DL",
+		"type":          "电视剧",
+	})
+	reqs := setTagRequests(host)
+	if len(reqs) != 1 || !reflect.DeepEqual(reqs[0].Tags, []string{"正常剧名"}) {
+		t.Fatalf("非回退的正常媒体标题不应被改写，got=%+v", reqs)
+	}
+}

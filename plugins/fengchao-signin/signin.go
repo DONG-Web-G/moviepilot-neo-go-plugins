@@ -289,7 +289,8 @@ func (p *Plugin) identityRefreshDue(maxAgeHours ...int) bool {
 		maxAge = maxAgeHours[0]
 	}
 	status := p.cachedStatus()
-	if _, ok := status["account"].(map[string]any); !ok {
+	account, ok := status["account"].(map[string]any)
+	if !ok || len(account) == 0 {
 		return true
 	}
 	refreshedAt, ok := status["identityRefreshedAt"].(string)
@@ -369,7 +370,7 @@ func (p *Plugin) cacheCheckinResult(ctx context.Context, result map[string]any) 
 	if dateKey == "" {
 		dateKey = p.nowLocal().Format("2006-01-02")
 	}
-	if account != nil && dateKey != "" {
+	if len(account) > 0 && dateKey != "" {
 		rows := make([]map[string]any, 0)
 		for _, item := range asMapSlice(account["recentCheckIns"]) {
 			if pyStrOrEmpty(item["date"]) != dateKey {

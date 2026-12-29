@@ -411,7 +411,7 @@ func TestSigninSuccessWithProviderSnapshot(t *testing.T) {
 	}
 	body := decodeMap(t, snapshotReq.Body)
 	if safeNonnegativeInt(body["schemaVersion"]) != 2 || body["instanceId"] != testInstanceID ||
-		body["pluginVersion"] != "1.1.0" || body["moviePilotVersion"] != "1.0.17" {
+		body["pluginVersion"] != "1.1.1" || body["moviePilotVersion"] != "1.0.17" {
 		t.Errorf("快照元数据异常: %v", body)
 	}
 	batchID, _ := body["clientBatchId"].(string)
@@ -710,5 +710,93 @@ func TestSaveHistoryMergeRules(t *testing.T) {
 	h = p.historySnapshot()
 	if len(h) != 3 {
 		t.Errorf("日期非法时应跳过清理并保留全部记录，实际=%d", len(h))
+	}
+}
+
+// TestEmptyAccountFromMeAndStatusTreatedAsAbsent 覆盖 /me 与 /status 均返回
+// account:{} 的完整签到路径：不得生成有效账号缓存、不得抑制身份刷新、数据页显示占位。
+func TestEmptyAccountFromMeAndStatusTreatedAsAbsent(t *testing.T) {
+	router := newForumRouter()
+	router.on("GET", pathMe, 200, map[string]any{"data": map[string]any{
+		"userId": 12345,
+		"status": map[string]any{
+			"ptCircle": false, "active": true, "connected": true,
+			"account": map[string]any{},
+			"checkIn": map[string]any{"currentStreak": json.Number("1")},
+		},
+	}})
+	router.on("POST", pathCheckIn, 200, map[string]any{"data": map[string]any{
+		"alreadyCheckedIn": false,
+		"reward":           json.Number("5"),
+		"currentStreak":    json.Number("1"),
+		"date":             "2026-12-29",
+		"checkIn": map[string]any{
+			"checkedInToday": true, "todayReward": json.Number("5"),
+			"currentStreak": json.Number("1"), "maxStreak": json.Number("1"),
+		},
+	}})
+	router.on("PUT", pathSnapshot, 200, map[string]any{"data": map[string]any{"siteCount": 1}})
+	router.on("GET", pathStatus, 200, map[string]any{"data": map[string]any{
+		"ptCircle": false, "active": true, "connected": true,
+		"account": map[string]any{},
+		"checkIn": map[string]any{"currentStreak": json.Number("1")},
+	}})
+	host := snapshotHost(router, pluginsdk.SiteUserDataItem{
+		SiteID: 1, Name: "站点A", Domain: "a.example", Bonus: 1234.5, UpdatedDay: "2026-12-29",
+	})
+	p := newTestPlugin(t, host, cfgWith(map[string]any{
+		"api_key": testAPIKey, "timed_update_enabled": false,
+	}))
+	if ok := p.runSignin(context.Background(), "定时任务", false); !ok {
+		t.Fatal("签到应成功（空 account 不影响签到）")
+	}
+	paths := router.paths()
+	wantPaths := []string{"GET " + pathMe, "POST " + pathCheckIn, "PUT " + pathSnapshot, "GET " + pathStatus}
+	if len(paths) != len(wantPaths) {
+		t.Fatalf("请求序列=%v，期望=%v（应覆盖 /me 与 /status）", paths, wantPaths)
+	}
+	for i := range wantPaths {
+		if paths[i] != wantPaths[i] {
+			t.Errorf("请求[%d]=%s，期望=%s", i, paths[i], wantPaths[i])
+		}
+	}
+	st := p.cachedStatus()
+	if st["account"] != nil {
+		t.Errorf("空 account 不应缓存为有效账号: %#v", st["account"])
+	}
+	if !p.identityRefreshDue() {
+		t.Error("空 account 时 identityRefreshDue 应为 true")
+	}
+	if p.statusRefreshDue() {
+		t.Error("刚读取 /status 后 statusRefreshDue 应为 false")
+	}
+	tree := p.buildPageTree()
+	if !hasText(tree, "等待 MP 专用 Key 完成首次连接") || hasText(tree, "蜂巢用户") {
+		t.Errorf("数据页应显示首次连接占位，而非全零身份卡")
+	}
+	// 签到仍应成功写入历史（空 account 只影响身份缓存）。
+	if raw, ok := host.kvValue(kvHistory); !ok || !strings.Contains(raw, "签到成功") {
+		t.Errorf("签到历史未写入: %q ok=%v", raw, ok)
+	}
+}
+
+// TestCacheCheckinResultDoesNotPromoteEmptyAccount 验证缓存已有 account:{} 时，
+// cacheCheckinResult 不会把空账号升级为含 recentCheckIns 的有效账号缓存。
+func TestCacheCheckinResultDoesNotPromoteEmptyAccount(t *testing.T) {
+	p := newTestPlugin(t, newFakeHost(), cfgWith(map[string]any{"api_key": testAPIKey}))
+	p.mu.Lock()
+	p.lastStatus = map[string]any{"account": map[string]any{}, "cachedAt": "2026-12-29T09:00:00+00:00"}
+	p.mu.Unlock()
+	p.cacheCheckinResult(context.Background(), map[string]any{
+		"date": "2026-12-29", "reward": json.Number("5"), "currentStreak": json.Number("1"),
+		"checkIn": map[string]any{"todayReward": json.Number("5")},
+	})
+	st := p.cachedStatus()
+	acc, _ := st["account"].(map[string]any)
+	if len(acc) != 0 {
+		t.Errorf("空 account 不应被 cacheCheckinResult 写入 recentCheckIns: %#v", acc)
+	}
+	if _, ok := st["checkIn"].(map[string]any); !ok {
+		t.Errorf("cacheCheckinResult 仍应写入 checkIn: %#v", st)
 	}
 }

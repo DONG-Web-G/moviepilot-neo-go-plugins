@@ -54,6 +54,8 @@ var (
 	reEpToken       = regexp.MustCompile(`(?i)^(?:\d{1,3}(?:v\d)?|s\d{1,2}(?:e\d{1,4})?|ep\d{1,4}|e\d{1,4}|season\s*\d{1,2})$`)
 	reResToken      = regexp.MustCompile(`(?i)^(?:2160p|1080p|1080i|720p|480p|576p|4k|8k|uhd|hdr\d*|10bit|8bit)$`)
 	reCRCToken      = regexp.MustCompile(`(?i)^[0-9a-f]{8}$`)
+	// reBareMediaMarker 匹配“只有季/集标记、没有片名”的解析结果，避免把片名清洗成“第二季”/S01。
+	reBareMediaMarker = regexp.MustCompile(`(?i)^(?:第\s*[0-9一二三四五六七八九十百零两]+\s*[季集话話期幕]|全\s*[0-9一二三四五六七八九十百零两]+\s*集|[0-9一二三四五六七八九十百零两]+\s*集全|s\d{1,2}(?:e\d{1,4})?|season\s*\d{1,2}|ep?\d{1,4})$`)
 )
 
 // stripMediaExtension 去掉常见影视/音频扩展名，返回去扩展后的名称与是否音频。
@@ -349,4 +351,25 @@ func isMostlyDigits(s string) bool {
 		return false
 	}
 	return hasDigit
+}
+
+// cleanFallbackMediaTitle 对宿主“用种子资源名回退 title”的媒体标题做保守清洗。
+// 仅当 title 与种子名（历史 torrent_name / 事件 torrent_title）完全一致且非空时，
+// 使用本地解析出的片名；解析为空或仅得到季/集标记时保留原值，
+// 以近似上游未识别路径的 `metainfo.name or torrent.title`，不修改正常媒体标题。
+func cleanFallbackMediaTitle(title, torrentName string) string {
+	if strings.TrimSpace(title) == "" {
+		return title
+	}
+	if strings.TrimSpace(torrentName) == "" {
+		return title
+	}
+	if strings.TrimSpace(title) != strings.TrimSpace(torrentName) {
+		return title
+	}
+	name := strings.TrimSpace(parseTorrentMeta(title).Name)
+	if name == "" || reBareMediaMarker.MatchString(name) {
+		return title
+	}
+	return name
 }

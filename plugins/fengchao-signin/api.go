@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"math/rand"
 	"net/http"
@@ -282,7 +283,8 @@ func (p *Plugin) forumRequest(ctx context.Context, method, path string, payload 
 	return nil, &apiError{Kind: apiKindFormat, Message: "蜂巢 API 请求未完成"}
 }
 
-// decodeAPIJSON 解码响应 JSON；空响应/非法 JSON 返回错误（对应 requests 的 JSONDecodeError）。
+// decodeAPIJSON 解码响应 JSON；空响应/非法 JSON/首个 JSON 值后的多余内容返回错误
+// （对应 requests.Response.json() 的 JSONDecodeError 语义）。
 func decodeAPIJSON(raw []byte) (map[string]any, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
@@ -292,6 +294,15 @@ func decodeAPIJSON(raw []byte) (map[string]any, error) {
 	dec.UseNumber()
 	var value any
 	if err := dec.Decode(&value); err != nil {
+		return nil, err
+	}
+	// Python json.loads（requests.Response.json）拒绝第一个值之后的任何非空白内容；
+	// Go Decoder 默认只解第一个值，这里显式校验已到 EOF。
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return nil, errors.New("unexpected trailing json content")
+		}
 		return nil, err
 	}
 	switch v := value.(type) {

@@ -423,6 +423,13 @@ func (p *Plugin) syncNotificationWebhook(ctx context.Context, sendTest bool) boo
 // webhookRouteUnavailable 记录公开回调路由不可用时的状态、告警与节流失败通知（不向论坛发起任何请求）。
 func (p *Plugin) webhookRouteUnavailable(ctx context.Context, events map[string]any, reason string) bool {
 	reason = cleanWebhookText(reason, 500)
+	// 能力/授权门控失败说明当前验证指纹已不再可信：清除 verified 指纹（保留 registered
+	// 与 registration 指纹语义），使授权恢复后的下一次 Init/配置保存/webhook_test_now
+	// 因 webhookVerificationPending 重新触发验证与恢复，而不是永久停在错误状态。
+	p.mu.Lock()
+	p.webhookVerifiedFingerprint = ""
+	p.mu.Unlock()
+	p.saveKV(ctx, kvWebhookVerifiedFingerprint, nil)
 	p.saveWebhookStatus(ctx, map[string]any{
 		"enabled": false, "requestedEnabled": true, "configured": false, "verified": false,
 		"tested": false, "testError": "", "events": events, "error": reason,
@@ -513,8 +520,9 @@ func parseWebhookPayload(raw []byte) (map[string]any, bool) {
 // （动作入口因宿主网关不透传自定义头，只能从 query 回退 token/idempotency）。
 func (p *Plugin) handleForumWebhook(ctx context.Context, req webhookRequest) (int, map[string]any) {
 	// FastAPI 对 Query/Header 的 min_length/max_length 校验先于依赖与处理器执行。
-	// Idempotency-Key 的 max_length=300 按字符（Unicode code point）计数。
-	if len(req.Instance) != 36 || len(req.Token) != 64 || utf8.RuneCountInString(req.IdempotencyKey) > 300 {
+	// 依赖自身的 instance/token 长度先于启用态与鉴权校验；Idempotency-Key 属于处理器
+	// 参数，按 FastAPI 顺序在依赖（503/401）之后、请求体校验之前验证。
+	if len(req.Instance) != 36 || len(req.Token) != 64 {
 		return webhookError(422, "Webhook 参数校验失败")
 	}
 	cfg := p.currentConfig()
@@ -528,6 +536,10 @@ func (p *Plugin) handleForumWebhook(ctx context.Context, req webhookRequest) (in
 	if subtle.ConstantTimeCompare([]byte(req.Instance), []byte(p.instanceID())) != 1 ||
 		subtle.ConstantTimeCompare([]byte(req.Token), []byte(expectedToken)) != 1 {
 		return webhookError(401, "Webhook 鉴权失败")
+	}
+	// Idempotency-Key 的 max_length=300 按字符（Unicode code point）计数。
+	if utf8.RuneCountInString(req.IdempotencyKey) > 300 {
+		return webhookError(422, "Webhook 参数校验失败")
 	}
 	payload, ok := parseWebhookPayload(req.Body)
 	if !ok {

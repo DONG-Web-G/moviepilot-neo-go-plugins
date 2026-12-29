@@ -105,6 +105,34 @@ func TestSafeConversionHelpers(t *testing.T) {
 	if got := safeBonus("1234567890123456789012345678901234"); got != "1234567890123456789012345678901234" { // 34 位
 		t.Errorf("safeBonus(34位)=%q", got)
 	}
+	// 大额小数必须先用 Python str(float) 语义转成定点字符串；若误用 Go 最短 'g'
+	// 会在指数 >=6 时变成科学计数法，导致 safeBonus 把合法 bonus 归零。
+	a, b := 0.1, 0.2
+	largeCases := []struct {
+		in   float64
+		want string
+	}{
+		{1000000.5, "1000000.5"},
+		{999999.5, "999999.5"},
+		{1000000.0, "1000000.0"},
+		{1234567.89, "1234567.89"},
+		{9999999999999998.0, "9999999999999998.0"},
+		{1234567.1234, "1234567.1234"},
+		{1234567.12345, "0"}, // Python str 为 1234567.12345，超过 4 位小数
+		{1.23456789e15, "1234567890000000.0"},
+		{1.23456789e16, "0"},
+		{1e16, "0"},
+		{1e-5, "0"},
+		{0.0001, "0.0001"},
+		{a + b, "0"}, // 0.30000000000000004 超过 4 位小数
+		{math.Copysign(0, -1), "0"},
+		{-1234567.89, "0"},
+	}
+	for _, tc := range largeCases {
+		if got := safeBonus(tc.in); got != tc.want {
+			t.Errorf("safeBonus(%v)=%q，期望 %q", tc.in, got, tc.want)
+		}
+	}
 
 	if got := safeNonnegativeInt(nil); got != 0 {
 		t.Errorf("safeNonnegativeInt(nil)=%d", got)
@@ -172,6 +200,70 @@ func TestSafeConfigIntUsesPythonIntSemantics(t *testing.T) {
 	}
 	if got := safeConfigInt(nil, 5, 0, 10); got != 5 {
 		t.Errorf("nil 应回退 5，实际=%d", got)
+	}
+	// Python 对超大浮点先得到任意精度 int 再截断到上下限；Go 转换不能溢出方向错误。
+	for _, tc := range []struct {
+		name string
+		in   any
+		want int
+	}{
+		{"huge-positive-float", 1e300, 10},
+		{"huge-negative-float", -1e300, 0},
+		{"huge-positive-json-number", json.Number("1e300"), 10},
+		{"huge-negative-json-number", json.Number("-1e300"), 0},
+		{"positive-inf-default", math.Inf(1), 7},
+		{"negative-inf-default", math.Inf(-1), 7},
+		{"nan-default", math.NaN(), 7},
+	} {
+		if got := safeConfigInt(tc.in, 7, 0, 10); got != tc.want {
+			t.Errorf("%s: safeConfigInt(%v)=%d，期望 %d", tc.name, tc.in, got, tc.want)
+		}
+	}
+}
+
+// TestPyFloatStrMatchesPythonRepr 对照本地 Python str(float) 的实际输出，覆盖
+// 定点/科学计数分界、大额小数、整数补 .0、-0.0、NaN/Inf 与 0.1+0.2。
+func TestPyFloatStrMatchesPythonRepr(t *testing.T) {
+	a, b := 0.1, 0.2
+	cases := []struct {
+		in   float64
+		want string
+	}{
+		{0, "0.0"},
+		{math.Copysign(0, -1), "-0.0"},
+		{5.0, "5.0"},
+		{1234.5, "1234.5"},
+		{1234567.89, "1234567.89"},
+		{1000000.5, "1000000.5"},
+		{999999.5, "999999.5"},
+		{1000000.0, "1000000.0"},
+		{9999999999999998.0, "9999999999999998.0"},
+		{1234567.1234, "1234567.1234"},
+		{1234567.12345, "1234567.12345"},
+		{1.23456789e15, "1234567890000000.0"},
+		{1.23456789e16, "1.23456789e+16"},
+		{1e16, "1e+16"},
+		{1e-5, "1e-05"},
+		{1e-4, "0.0001"},
+		{a + b, "0.30000000000000004"},
+		{-1234567.89, "-1234567.89"},
+		{-1e-5, "-1e-05"},
+		{-1e16, "-1e+16"},
+		{math.NaN(), "nan"},
+		{math.Inf(1), "inf"},
+		{math.Inf(-1), "-inf"},
+	}
+	for _, tc := range cases {
+		if got := pyFloatStr(tc.in); got != tc.want {
+			t.Errorf("pyFloatStr(%v)=%q，期望 %q", tc.in, got, tc.want)
+		}
+	}
+	// pyStr 走同一转换；formatReward 仍保持其独立的 round + :g 语义。
+	if got := pyStr(1234567.89); got != "1234567.89" {
+		t.Errorf("pyStr(1234567.89)=%q", got)
+	}
+	if got := formatReward(1234567.89); got != "1.23457e+06" {
+		t.Errorf("formatReward(1234567.89)=%q，期望 1.23457e+06", got)
 	}
 }
 

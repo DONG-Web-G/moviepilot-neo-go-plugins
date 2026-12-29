@@ -93,8 +93,12 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 			return pluginsdk.Fail("/" + jobSigninCron + " 仅支持 POST 请求")
 		}
 		// 管理员手动触发：绕过 OnCron 的“当前分钟是否命中 APScheduler 规则”到期检查。
-		if err := p.triggerCronManually(ctx, jobSigninCron); err != nil {
+		outcome, err := p.triggerCronManually(ctx, jobSigninCron)
+		if err != nil {
 			return pluginsdk.Fail(err.Error())
+		}
+		if !outcome.Scheduled {
+			return pluginsdk.Fail("未安排签到任务：" + cronOutcomeReason(outcome))
 		}
 		return pluginsdk.OK(nil, "已安排签到任务")
 	case "/" + jobInfoCron:
@@ -102,13 +106,24 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 			return pluginsdk.Fail("/" + jobInfoCron + " 仅支持 POST 请求")
 		}
 		// 管理员手动触发：绕过 OnCron 的“当前分钟是否命中 APScheduler 规则”到期检查。
-		if err := p.triggerCronManually(ctx, jobInfoCron); err != nil {
+		outcome, err := p.triggerCronManually(ctx, jobInfoCron)
+		if err != nil {
 			return pluginsdk.Fail(err.Error())
+		}
+		if !outcome.Scheduled {
+			return pluginsdk.Fail("未安排 PT 人生同步任务：" + cronOutcomeReason(outcome))
 		}
 		return pluginsdk.OK(nil, "已安排 PT 人生同步任务")
 	default:
 		return pluginsdk.Fail("未知操作: " + action)
 	}
+}
+
+func cronOutcomeReason(outcome cronTriggerOutcome) string {
+	if strings.TrimSpace(outcome.Reason) != "" {
+		return outcome.Reason
+	}
+	return "未安排"
 }
 
 // ServeProxyHTTP 处理宿主 http_proxy 透传的 iframe / 管理调用（路径已剥离 /_proxy 前缀）。

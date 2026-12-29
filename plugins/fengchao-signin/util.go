@@ -90,7 +90,15 @@ func pyStr(v any) string {
 	}
 }
 
-// pyFloatStr 近似 Python repr/str(float)：整数值浮点保留 ".0"，其余使用最短往返表示。
+// pyFloatStr 近似 Python repr/str(float)：
+//   - NaN/Inf 输出 nan/inf/-inf；
+//   - -0.0 保留符号输出 "-0.0"；
+//   - 1e-4 <= |f| < 1e16 使用定点表示（整数值保留 ".0"，其余使用最短往返小数）；
+//   - |f| >= 1e16 或 0 < |f| < 1e-4 使用科学计数法（指数至少两位且带符号，如 1e-05、1e+16）。
+//
+// 不能直接用 strconv.FormatFloat(f, 'g', -1, 64)：Go 的最短 'g' 在十进制指数 >= 6 时
+// 就切换为科学计数法，而 Python 在 |f| < 1e16 时始终使用定点表示。该差异会把
+// 1234567.89 变成 "1.23456789e+06"，与上游 _safe_bonus 的 Decimal(38,4) 校验不兼容。
 func pyFloatStr(f float64) string {
 	if math.IsNaN(f) {
 		return "nan"
@@ -101,10 +109,20 @@ func pyFloatStr(f float64) string {
 	if math.IsInf(f, -1) {
 		return "-inf"
 	}
-	if f == math.Trunc(f) && math.Abs(f) < 1e16 {
-		return strconv.FormatFloat(f, 'f', 1, 64)
+	if f == 0 {
+		if math.Signbit(f) {
+			return "-0.0"
+		}
+		return "0.0"
 	}
-	return strconv.FormatFloat(f, 'g', -1, 64)
+	abs := math.Abs(f)
+	if abs >= 1e-4 && abs < 1e16 {
+		if f == math.Trunc(f) {
+			return strconv.FormatFloat(f, 'f', 1, 64)
+		}
+		return strconv.FormatFloat(f, 'f', -1, 64)
+	}
+	return strconv.FormatFloat(f, 'e', -1, 64)
 }
 
 // pyStrOrEmpty 对应 Python 的 str(value or "")。
@@ -178,21 +196,14 @@ func pyInt(v any) (int64, bool) {
 			return i, true
 		}
 		f, err := x.Float64()
-		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		if err != nil {
 			return 0, false
 		}
-		return int64(f), true
+		return floatToInt64(f)
 	case float64:
-		if math.IsNaN(x) || math.IsInf(x, 0) {
-			return 0, false
-		}
-		return int64(x), true
+		return floatToInt64(x)
 	case float32:
-		f := float64(x)
-		if math.IsNaN(f) || math.IsInf(f, 0) {
-			return 0, false
-		}
-		return int64(f), true
+		return floatToInt64(float64(x))
 	case string:
 		s := strings.TrimSpace(x)
 		i, err := strconv.ParseInt(s, 10, 64)
@@ -203,6 +214,22 @@ func pyInt(v any) (int64, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// floatToInt64 按 Python int(float) 的截断语义转换，并在超出 int64 范围时钳制到边界，
+// 避免 Go 对越界浮点的实现相关转换把 1e300 变成 MinInt64（上游 Python 会得到大整数，
+// 随后 _safe_config_int 截断到最大值）。
+func floatToInt64(f float64) (int64, bool) {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, false
+	}
+	if f >= float64(math.MaxInt64) {
+		return math.MaxInt64, true
+	}
+	if f <= float64(math.MinInt64) {
+		return math.MinInt64, true
+	}
+	return int64(f), true
 }
 
 func clampInt(v, minimum, maximum int) int {
@@ -651,6 +678,36 @@ func asMapSlice(v any) []map[string]any {
 	case []map[string]any:
 		return x
 	case []any:
+		out := make([]map[string]any, 0, len(x))
+		for _, item := range x {
+			if m, ok := item.(map[string]any); ok {
+				out = append(out, m)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+// asMapSliceLimit 先按上游的列表截断语义取前 limit 个原始元素，再过滤非对象元素。
+// 上游 _notify_status_transition 使用 qualifications[:30]、radar[:6]、badges[:60]、
+// recentCheckIns[:31] 后再过滤 isinstance(item, dict)，与先过滤再截断在数组含非对象
+// 元素时结果不同；缓存压缩需保持该顺序。
+func asMapSliceLimit(v any, limit int) []map[string]any {
+	if limit <= 0 {
+		return nil
+	}
+	switch x := v.(type) {
+	case []map[string]any:
+		if len(x) > limit {
+			x = x[:limit]
+		}
+		return x
+	case []any:
+		if len(x) > limit {
+			x = x[:limit]
+		}
 		out := make([]map[string]any, 0, len(x))
 		for _, item := range x {
 			if m, ok := item.(map[string]any); ok {

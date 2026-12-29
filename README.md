@@ -12,7 +12,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 `registry.json` 中每个插件都包含 `id`、`version`、`permissions`、平台安装包 URL、文件大小和 `sha256`；Neo 安装时会按索引校验安装包完整性。
 
-## 当前插件（v2026-12-29）
+## 当前插件（v2026-12-30）
 
 | 插件 | ID | 版本 | 说明 | 安装包 |
 | --- | --- | --- | --- | --- |
@@ -23,9 +23,9 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.29` | 订阅全生命周期自动化管理（需 Neo 1.0.16+） | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
 | 栖影自动签到 | `HDHavenSignIn` | `1.2.10` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计；需 Neo 1.0.16+） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
 | 硬盘守卫 | `HardDiskGuard` | `0.4.3` | 保种到期后将本地源文件受控移动到 115 上传监控目录（自定义配置/数据统计界面与宿主目录选择；需 Neo 1.0.16+，默认预演） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
-| 蜂巢论坛签到 | `FengchaoSignin` | `1.1.0` | 蜂巢论坛每日签到、PT 人生快照同步、论坛通知与身份/勋章/签到统计（配置/数据双页签；需 Neo 1.0.17+） | `plugins/fengchao-signin/fengchao-signin-linux-amd64.tar.gz` |
-| 下载任务分类与标签 | `DownloadSiteTag` | `1.1.0` | 自动给下载任务分类与打站点/剧名标签（历史补全、事件即时打标、qB 未使用标签清理；需 Neo 1.0.17+） | `plugins/download-site-tag/download-site-tag-linux-amd64.tar.gz` |
-| 订阅提醒 | `SubscribeReminder` | `1.1.0` | 推送当天订阅电视剧/电影更新（8 项分批、9 类消息类型；需 Neo 1.0.17+） | `plugins/subscribe-reminder/subscribe-reminder-linux-amd64.tar.gz` |
+| 蜂巢论坛签到 | `FengchaoSignin` | `1.1.1` | 蜂巢论坛每日签到、PT 人生快照同步、论坛通知与身份/勋章/签到统计（配置/数据双页签；需 Neo 1.0.17+） | `plugins/fengchao-signin/fengchao-signin-linux-amd64.tar.gz` |
+| 下载任务分类与标签 | `DownloadSiteTag` | `1.1.1` | 自动给下载任务分类与打站点/剧名标签（历史补全、事件即时打标、qB 未使用标签清理；需 Neo 1.0.17+） | `plugins/download-site-tag/download-site-tag-linux-amd64.tar.gz` |
+| 订阅提醒 | `SubscribeReminder` | `1.1.1` | 推送当天订阅电视剧/电影更新（8 项分批、9 类消息类型；需 Neo 1.0.17+） | `plugins/subscribe-reminder/subscribe-reminder-linux-amd64.tar.gz` |
 
 > 旧版 `subscribe-assistant-enhanced`（0.1.0）已废弃并从仓库与索引中移除；请使用 `SubscribeAssistantEnhanced`。
 
@@ -172,7 +172,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 蜂巢论坛签到（FengchaoSignin）
 
-- 版本：`1.1.0`
+- 版本：`1.1.1`
 - 最低宿主：Neo `1.0.17+`
 - 来源：移植自 `madrays/MoviePilot-Plugins` V3 `plugins.v3/fengchaosignin/__init__.py` v3.1.10（上游作者 `madrays`，commit `5e3f834437eb062658861216ad4c34d140a4c05a`）
 - 类型：Neo binary 插件（hybrid iframe；单 iframe 以「配置 / 数据」页签承载 V3 的 `get_form` 与 `get_page` 两个独立弹窗；需 `ui:esm`）
@@ -187,13 +187,13 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 - API 端点 `/fengchao_test`、`/fengchao_checkin`、`/fengchao_sync`、`/fengchao_status`、`/fengchao_webhook` 与代理路由；全部经宿主 NetFetch（GET/POST/PUT、`FollowRedirects=false`、诊断响应头 `X-Request-Id`/`X-Trace-Id`/`CF-Ray`），不再保留直连回退（#539）
 - 定时任务通过宿主动态 cron 暴露；Cron 按 APScheduler 3.x 语义校验/匹配（数字星期 0=周一…6=周日、DOM/DOW AND、`last`），宿主执行数字 Vixie 超集表达式并由 `OnCron` 精确过滤；宿主 v1.0.17 已补齐名称/严格校验/非法表达式报错与 `ValidateCronExpr`，但仍保持单一 Vixie 语义（0/7=周日、DOM/DOW OR），插件生成的表达式均通过严格校验（#553）；`onlyonce` 复位持久化并延迟执行；进程内随机错峰与失败重试任务与上游 APScheduler 行为对应
 - UI：Bridge v2/v1 nonce 自动协商、主题令牌、resize、pagehide unload、`--mp-panel-available-height`；页签容器为适配 Neo 单 iframe 的必要调整，页内组件树与上游一致；无外链脚本/样式/字体
-- 验证：108 个顶层测试函数（含 32 个子用例共 140 项）PASS、0 FAIL/SKIP；`go vet` 通过；Linux amd64 二进制 ELF64 x86-64
+- 验证：117 个顶层测试函数（含 34 个子用例共 151 项）PASS、0 FAIL/SKIP；`go vet` 通过；Linux amd64 二进制 ELF64 x86-64
 
-宿主能力接入（v1.0.17）：`#531` 站点用户统计、`#532` 社区插件公开 Webhook 回调路由、`#539` NetFetch PUT / 禁止重定向 / 诊断响应头均已接入并移除旧兼容回退；`#553` 宿主保持单一 Vixie 语义并补齐名称/校验/错误可见性，插件侧 APScheduler 语义转换与过滤保留；`#538` 不涉及本插件。剩余实现差异（站点 `domain` 与上游 `url`、`public:route` 授权与边缘限流等）详见 `plugins/fengchao-signin/README.md` 与 `_port-upstream/fengchao_host_gaps.md`。
+宿主能力接入（v1.0.17）：`#531` 站点用户统计、`#532` 社区插件公开 Webhook 回调路由、`#539` NetFetch PUT / 禁止重定向 / 诊断响应头均已接入并移除旧兼容回退；`#553` 宿主保持单一 Vixie 语义并补齐名称/校验/错误可见性，插件侧 APScheduler 语义转换与过滤保留；`#538` 不涉及本插件。1.1.1 补充 `action_routes` 长动作超时声明、公开路由 gating 失败后恢复重验证、空 `account` 处理与 Python `str(float)` bonus 语义等。剩余实现差异（站点 `domain` 与上游 `url`、`public:route` 授权与边缘限流、首次保存前语义、通知默认链接/图标与同步投递等）详见 `plugins/fengchao-signin/README.md` 与 `_port-upstream/fengchao_host_gaps.md`。
 
 ### 下载任务分类与标签（DownloadSiteTag）
 
-- 版本：`1.1.0`
+- 版本：`1.1.1`
 - 最低宿主：Neo `1.0.17+`
 - 来源：移植自 `jxxghp/MoviePilot-Plugins` V3 `plugins.v3/downloadsitetag/__init__.py` v3.3.1（上游作者「叮叮当」/ `cikezhu`，commit `10b38db994dfffc3ad1dc712515448cc475603f3`）
 - 类型：Neo binary 插件（hybrid iframe 配置页；需 `ui:esm`）
@@ -208,13 +208,13 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 - 调度：计划任务按 APScheduler 3.x 语义校验/匹配并翻译为宿主数字 Vixie 超集、由 `OnCron` 精确过滤；固定间隔走进程内定时器（分钟最小 5 分钟）、`enabled_del_tags` 注册每 5 分钟清理任务；`onlyonce` 复位持久化并延迟 3 秒执行；禁用时清空动态 cron
 - 未使用标签清理完整启用（仅 qB）：按下载器维护 `SyncDownloaderChanges` 增量游标（首次建立基线不清理、`removed_hashes` 触发清理、`full_update` 重置），`ListDownloaderTags` 清册 + 刷新种子快照后计算未使用标签，调用 `DeleteDownloaderTags(UnusedOnly=true)` 删除并记录 `Deleted`/`Skipped`；保存配置/重新初始化清空游标（#533）
 - UI：Bridge v2/v1、主题令牌、resize、pagehide unload、`--mp-panel-available-height`；无页头/页签/详情页，仅保留 V3 配置页外层取消/保存动作栏；无外链、无 `window.confirm/alert/prompt`、无 localStorage/sessionStorage
-- 验证：137 个顶层测试函数（含 205 个子用例共 342 项）PASS、0 FAIL/SKIP；`go vet` 通过；Linux amd64 二进制 ELF64 x86-64
+- 验证：155 个顶层测试函数（含 211 个子用例共 366 项）PASS、0 FAIL/SKIP；`go vet` 通过；Linux amd64 二进制 ELF64 x86-64
 
-宿主能力接入（v1.0.17）：`#533` 标签清册/清理与 qB 增量、`#537` 完整 tracker 列表 / `download.added` 上下文 / 下载历史媒体身份、`#552` `RecognizeMedia` 识别信号均已接入并移除降级回退；`#538` 宿主明确不扩展（不新增 `names` 字段、动漫题材固定 `[16]`，插件保持 `[title,en_title,original_title]` 近似方案）；`#553` 宿主保持单一 Vixie 语义并补齐名称/校验/错误可见性，插件侧 APScheduler 语义转换与过滤保留。剩余差异（标签清册/删除上限、游标重建、本地 `MetaInfo` 近似等）详见 `plugins/download-site-tag/README.md` 与 `_port-upstream/downloadsitetag_host_gaps.md`。
+宿主能力接入（v1.0.17）：`#533` 标签清册/清理与 qB 增量、`#537` 完整 tracker 列表 / `download.added` 上下文 / 下载历史媒体身份、`#552` `RecognizeMedia` 识别信号均已接入并移除降级回退；`#538` 宿主明确不扩展（不新增 `names` 字段、动漫题材固定 `[16]`，插件保持 `[title,en_title,original_title]` 近似方案）；`#553` 宿主保持单一 Vixie 语义并补齐名称/校验/错误可见性，插件侧 APScheduler 语义转换与过滤保留。1.1.1 复核确认仍有宿主边界：`#560` qB 快照只有单 tracker、无历史辅种无法取全量；`#561` 订阅自动下载事件缺 `genre_ids` 且空列表被 `omitempty` 丢弃；`#562` 下载历史/事件 `title` 回退种子资源名、Web 带身份无 Title 不回填。插件已实现有历史行时的 `GetDownloadContext` tracker 补全、标题回退保守清洗、>500 标签分块删除与 Init 缓存重载；剩余差异（标签清册 2000 上限、游标重建、本地 `MetaInfo` 近似等）详见 `plugins/download-site-tag/README.md` 与 `_port-upstream/downloadsitetag_host_gaps.md`。
 
 ### 订阅提醒（SubscribeReminder）
 
-- 版本：`1.1.0`
+- 版本：`1.1.1`
 - 最低宿主：Neo `1.0.17+`
 - 来源：移植自 `thsrite/MoviePilot-Plugins` V3 `plugins.v3/subscribereminder/__init__.py` v2.0.0（上游作者 `thsrite`，commit `50e27d53134f9f2879fd1c53ffcf67b4284934cd`）
 - 类型：Neo binary 插件（hybrid iframe 配置页；需 `ui:esm`）
@@ -228,9 +228,9 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 - 每条消息最多 8 项；标题「电视剧更新 / 电影更新」，前缀 `📺︎` / `📽︎`；从本批非空图片随机选一张；逐条异常隔离并记录上游同款日志；宿主通知 `Success=false` 时记录未送达 WARN 且继续后续批次
 - 9 项 V3 `MessageType` 选项按声明顺序完整保留；`onlyonce` 保存后 3 秒执行，执行前复位并持久化；动态 cron `0 {hour} * * *`，非法小时不注册任务并记录错误
 - UI：Bridge v2/v1、主题令牌、resize、pagehide unload、`--mp-panel-available-height`；无外链、无 confirm/alert、无 localStorage/sessionStorage；已用本地模拟宿主验证 Bridge v2 渲染与保存载荷
-- 验证：39 个顶层测试函数（含 107 个子用例共 146 项）PASS、0 FAIL/SKIP；`go vet` 通过；Linux amd64 二进制 ELF64 x86-64
+- 验证：48 个顶层测试函数（含 172 个子用例共 220 项）PASS、0 FAIL/SKIP；`go vet` 通过；Linux amd64 二进制 ELF64 x86-64
 
-宿主能力接入（v1.0.17）：`#534` TMDB `episode_group` 与电影 `release_date`、`#535` V3 `MessageType` 分类与默认「插件」送达、`#536` IMDB 身份转换、`#551` 季号感知转换与动态 `MediaSource` 均已接入并移除旧降级回退。新发现的宿主问题 `#558`（内置非 IMDB 来源 `SearchMedia` 无匹配返回 HTTP 500）已在插件侧按错误文案过渡识别为无结果（电视剧 WARN 跳过、电影静默跳过），待宿主修复后移除特判；剩余差异（宿主主身份投影、通知返回 `Success=false` 仅告警等）详见 `plugins/subscribe-reminder/README.md` 与 `_port-upstream/subscribereminder_host_gaps.md`。
+宿主能力接入（v1.0.17）：`#534` TMDB `episode_group` 与电影 `release_date`、`#535` V3 `MessageType` 分类与默认「插件」送达、`#536` IMDB 身份转换、`#551` 季号感知转换与动态 `MediaSource` 均已接入并移除旧降级回退。新发现的宿主问题 `#558`（内置非 IMDB 来源 `SearchMedia` 无匹配返回 HTTP 500）已在插件侧按**收窄后的**错误文案过渡识别为无结果（电视剧 WARN 跳过、电影静默跳过）；宿主下一版本 PR #559 已合入 main（merge `24469dc85c`，含 `70e0e8d8b` 修正裸数字子串与 `GetDouban` 无匹配→404/503），#558 已关闭但正式版本待发布；插件保持与 v1.0.17 及下一版本兼容，暂不提升 `min_core_version`，过渡兜底待最低宿主提升后移除。1.1.1 同时修复宿主配置 API `onlyonce` 被收敛第二次 Init 取消的问题（宿主侧跟踪 `#563`）、下一版本 `GetTMDBMetadata`/季集 404 按无结果静默；剩余差异（宿主主身份投影、通知返回 `Success=false` 仅告警、来源日期差异等）详见 `plugins/subscribe-reminder/README.md` 与 `_port-upstream/subscribereminder_host_gaps.md`。
 
 ## 构建
 
@@ -271,9 +271,9 @@ go test -mod=mod -count=1 ./...
 │   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.29
 │   ├── hdhaven-signin/                 HDHavenSignIn 1.2.10
 │   ├── harddiskguard/                  HardDiskGuard 0.4.3
-│   ├── fengchao-signin/                FengchaoSignin 1.1.0
-│   ├── download-site-tag/              DownloadSiteTag 1.1.0
-│   └── subscribe-reminder/             SubscribeReminder 1.1.0
+│   ├── fengchao-signin/                FengchaoSignin 1.1.1
+│   ├── download-site-tag/              DownloadSiteTag 1.1.1
+│   └── subscribe-reminder/             SubscribeReminder 1.1.1
 ├── main.go / manifest.yaml             早期 MeowNotify 1.0.0 示例（非当前发布插件）
 └── vendor/                             Plugin SDK 依赖
 ```
@@ -286,6 +286,18 @@ go test -mod=mod -count=1 ./...
 - 提交信息建议使用 `fix:` / `feat:` / `chore:` 前缀，并注明涉及插件与版本
 
 ## 版本更新记录
+
+### 2026-12-30（第二轮上游对比与宿主下一版本核对：三款插件 1.1.1）
+
+三款插件再次独立对比上游源码与 MoviePilot V3 框架语义，并核对宿主 v1.0.17 与下一版本 #558 修复（PR #559 已合入 main、正式版本待发布）。本轮仅三款插件升 1.1.1，`min_core_version` 保持 `1.0.17`；其余插件与 LibraryScraper 未变：
+
+- **FengchaoSignin 1.1.1**：修复大额小数 `bonus` 被 Go `'g'` 科学计数法转成非法文本后归零（`pyFloatStr` 对齐 Python `str(float)`，`1234567.89` 等现可原样上传）；`manifest.yaml`/内置 manifest 增加 `action_routes`（`/fengchao_test` 120s、`/fengchao_checkin` 与 `/fengchao_sync` 600s），避免长动作被宿主默认 60s 超时截断；空 `account:{}` 不再当作有效账号（身份卡/刷新/签到缓存/数据页占位修正）；公开路由 gating 失败清除 `webhook_verified_fingerprint`，授权恢复后同配置 Init/保存/`webhook_test_now` 可重新验证恢复；API 响应拒绝首个 JSON 值后的尾随内容；手动 Cron 动作未实际安排时如实返回失败；缓存压缩先切片后过滤、超大浮点配置钳制等边界修复；README 披露首次保存前语义、通知默认链接/图标与同步投递等差异。验证：117 顶层 / 34 子用例 / 151 项 PASS。
+- **DownloadSiteTag 1.1.1**：修复宿主配置 API 保存 `onlyonce=true` 时，宿主因插件回写配置补发第二次 Init 导致一次性任务被取消（SubscribeReminder 同样修复；FengchaoSignin 复核不受影响）；qB 快照只有单 tracker 的场景下，历史/事件路径在站点仍为空且有历史行时经 `GetDownloadContext.Trackers` 合并重试（无历史辅种仍受宿主限制）；宿主把种子资源名回退为 title 时用本地解析器保守清洗媒体标签；未使用标签 >500 时分块删除并逐块记录；`Init` 重置标题缓存使清空 KV 后重新加载；README 修正旧记录身份投影、qB tracker、标题回退与 `genre_ids` 说明。验证：155 顶层 / 211 子用例 / 366 项 PASS。
+- **SubscribeReminder 1.1.1**：修复上述 `onlyonce` 宿主收敛取消（真实配置变化/Stop/第三次 no-op Init 仍取消）；下一版本 `GetTMDBMetadata`、季集查询 404 按无结果静默（503/500 仍逐条失败）；收紧 #558 过渡兜底——真实 500/连接失败/超时不再被吞，同时保留 v1.0.17 裸/包裹 404 与负缓存识别（ID 含 `500` 的 404 仍正确）；豆瓣电影无匹配文案按无结果静默、限流/真实错误仍失败；`saveConfig` 持久化失败/无宿主时不再误取消旧 pending；README 纠正 V3 模块吞异常前提、删除“已归档订阅差异”、精确化通知 Link/icon、补充来源日期差异与 #558 移除条件。验证：48 顶层 / 172 子用例 / 220 项 PASS。
+- **宿主下一版本（#558 修复，PR #559）**：已合入 main（merge `24469dc85c`，含后续提交 `70e0e8d8b`），#558 已关闭，正式版本待发布。合并版本将普通非 IMDB 无匹配映射为 404、`GetTMDB` 404/503、`GetDouban` 无匹配/不可用映射为 404/503，并改为基于 HTTP/结构化上下文判断（修正裸数字子串误判）；真实提供者 5xx/超时仍为 500。审计期间已提交 PR 评论，合并后复核确认数字子串与 `GetDouban` 映射已修正，另提交复核评论。插件保持与 v1.0.17 及合并后下一版本兼容，暂不提升 `min_core_version`；#558 收窄兜底待最低宿主提升到含该修复的正式版本后移除。
+- **新宿主 Issue**：`#560` qB 快照/无历史辅种全量 trackers；`#561` 订阅 `download.added` 缺 `genre_ids` 且空列表被 `omitempty` 丢弃；`#562` 下载历史/事件 title 回退种子名与 Web 标题不回填；`#563` Init 收敛重发无法与用户取消区分（建议 `InitRequest` 暴露原因/修订）。
+- **验证与发布**：三插件全量 `go test` 合计 737 项 PASS（0 FAIL/SKIP），`go vet`、`gofmt` 无差异；重建三款 Linux amd64 二进制与安装包，`registry.json`、根 README 与插件 README 同步；`_port-upstream/issues/RESOLUTIONS-v111-round2.md` 汇总本轮审计/修复/宿主跟进。
+- 版本：FengchaoSignin 1.1.1、DownloadSiteTag 1.1.1、SubscribeReminder 1.1.1。
 
 ### 2026-12-29（宿主 v1.0.17 能力接入：FengchaoSignin / DownloadSiteTag / SubscribeReminder 1.1.0）
 

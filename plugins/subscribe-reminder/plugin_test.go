@@ -291,6 +291,44 @@ func TestSaveConfigPersistFailureKeepsStateAndDoesNotRun(t *testing.T) {
 	}
 }
 
+// TestSaveConfigPersistFailurePreservesPendingOnce verifies F9: a failed
+// ConfigSave must not cancel a pending run that was armed before the save.
+func TestSaveConfigPersistFailurePreservesPendingOnce(t *testing.T) {
+	f := newFakeHost()
+	f.subs = []pluginsdk.SubscribeItem{{Name: "电影", Type: mediaTypeMovie, MediaSource: "douban", MediaID: "1"}}
+	f.doubanFn = func(string, string) (*pluginsdk.DoubanMetadataResponse, error) {
+		return &pluginsdk.DoubanMetadataResponse{ReleaseDate: testDate}, nil
+	}
+	p := newTestPlugin(f, testNow())
+	p.onceDelay = 120 * time.Millisecond
+	if _, err := p.initWithHost(context.Background(), f, pluginsdk.InitRequest{Config: map[string]any{
+		"enabled": true, "onlyonce": true, "time": 9,
+		"subtype": []string{"movie"}, "msgtype": "Plugin",
+	}}); err != nil {
+		t.Fatalf("首次 Init 返回错误: %v", err)
+	}
+	if len(f.savedConfigs()) != 1 {
+		t.Fatalf("首次 Init 应成功持久化一次，实际 %d 次", len(f.savedConfigs()))
+	}
+	f.saveErr = errors.New("save failed")
+	err := p.saveConfig(context.Background(), map[string]any{
+		"enabled": false, "onlyonce": false, "time": 10,
+	})
+	if err == nil {
+		t.Fatal("持久化失败应返回错误")
+	}
+	if got := p.currentConfig(); !got.Enabled || got.OnlyOnce || got.Time != 9 {
+		t.Fatalf("保存失败不应修改旧配置: %#v", got)
+	}
+	if len(f.savedConfigs()) != 1 {
+		t.Fatalf("保存失败不应写配置，实际 %d 次", len(f.savedConfigs()))
+	}
+	waitFor(t, func() bool { return len(f.sentMessages()) == 1 }, 2*time.Second)
+	if f.listCallCount() != 1 {
+		t.Fatalf("保存失败不应取消旧 pending 任务，实际列出订阅 %d 次", f.listCallCount())
+	}
+}
+
 func TestSaveConfigInvalidHourClearsCron(t *testing.T) {
 	f := newFakeHost()
 	p := newTestPlugin(f, testNow())
@@ -348,9 +386,10 @@ func TestInitAndStopCancelPendingOnceRun(t *testing.T) {
 		if _, err := p.initWithHost(context.Background(), f, pluginsdk.InitRequest{Config: cfg}); err != nil {
 			t.Fatalf("首次 Init 返回错误: %v", err)
 		}
-		// 上游 init_plugin() 先 stop_service()，会移除尚未触发的 date 任务。
+		// 真实配置变化（time 9 -> 10）仍按上游 init_plugin() 的 stop_service()
+		// 语义取消尚未触发的 date 任务。
 		if _, err := p.initWithHost(context.Background(), f, pluginsdk.InitRequest{Config: map[string]any{
-			"enabled": true, "onlyonce": false, "time": 9,
+			"enabled": true, "onlyonce": false, "time": 10,
 			"subtype": []string{"movie"}, "msgtype": "Plugin",
 		}}); err != nil {
 			t.Fatalf("再次 Init 返回错误: %v", err)
@@ -379,6 +418,163 @@ func TestInitAndStopCancelPendingOnceRun(t *testing.T) {
 			t.Fatalf("Stop 应取消 pending onlyonce，实际列出订阅 %d 次", f.listCallCount())
 		}
 	})
+}
+
+// TestInitHostConvergenceKeepsPendingOnce covers the Neo host SavePluginConfig
+// catch-up: Init(onlyonce=true) resets/persists onlyonce=false and arms the
+// 3s run; the host then immediately calls Init once more with exactly the
+// persisted config (only onlyonce true->false). That single convergence Init
+// must preserve the armed run instead of cancelling it.
+func TestInitHostConvergenceKeepsPendingOnce(t *testing.T) {
+	f := newFakeHost()
+	f.subs = []pluginsdk.SubscribeItem{{Name: "电影", Type: mediaTypeMovie, MediaSource: "douban", MediaID: "1"}}
+	f.doubanFn = func(string, string) (*pluginsdk.DoubanMetadataResponse, error) {
+		return &pluginsdk.DoubanMetadataResponse{ReleaseDate: testDate}, nil
+	}
+	p := newTestPlugin(f, testNow())
+	p.onceDelay = 120 * time.Millisecond
+	logs := capturePluginLogs(t)
+
+	cfg := map[string]any{
+		"enabled": true, "onlyonce": true, "time": 9,
+		"subtype": []string{"movie"}, "msgtype": "Plugin",
+	}
+	if _, err := p.initWithHost(context.Background(), f, pluginsdk.InitRequest{Config: cfg}); err != nil {
+		t.Fatalf("首次 Init 返回错误: %v", err)
+	}
+	saved := f.savedConfigs()
+	if len(saved) != 1 {
+		t.Fatalf("首次 Init 应持久化一次复位配置，实际 %d 次", len(saved))
+	}
+
+	// Host catch-up: only onlyonce true -> false, every other key identical.
+	// Round-trip through JSON first: the real host returns the persisted config
+	// with JSON-decoded shapes (e.g. numbers as float64, arrays as []any).
+	raw, err := json.Marshal(saved[0])
+	if err != nil {
+		t.Fatalf("编码持久化配置失败: %v", err)
+	}
+	var persisted map[string]any
+	if err := json.Unmarshal(raw, &persisted); err != nil {
+		t.Fatalf("解码持久化配置失败: %v", err)
+	}
+	if _, err := p.initWithHost(context.Background(), f, pluginsdk.InitRequest{Config: persisted}); err != nil {
+		t.Fatalf("宿主收敛 Init 返回错误: %v", err)
+	}
+	if len(f.savedConfigs()) != 1 {
+		t.Fatalf("收敛 Init 不应再次写配置，实际 %d 次", len(f.savedConfigs()))
+	}
+	waitFor(t, func() bool { return len(f.sentMessages()) == 1 }, 2*time.Second)
+	if f.listCallCount() != 1 {
+		t.Fatalf("收敛后待执行任务应只运行一次，实际列出订阅 %d 次", f.listCallCount())
+	}
+	if got := logs.countContaining("立即运行一次"); got != 1 {
+		t.Fatalf("收敛 Init 不应重复记录“立即运行一次”，实际 %d 次: %#v", got, logs.entries())
+	}
+	if !logs.has("INFO", "检测到宿主配置收敛") {
+		t.Fatalf("应收敛日志一次: %#v", logs.entries())
+	}
+}
+
+// TestInitHostConvergenceThirdNoopCancels verifies the convergence exception is
+// one-shot: a third identical no-op Init is a real re-init and cancels the
+// still-pending run.
+func TestInitHostConvergenceThirdNoopCancels(t *testing.T) {
+	f := newFakeHost()
+	f.subs = []pluginsdk.SubscribeItem{{Name: "电影", Type: mediaTypeMovie, MediaSource: "douban", MediaID: "1"}}
+	f.doubanFn = func(string, string) (*pluginsdk.DoubanMetadataResponse, error) {
+		return &pluginsdk.DoubanMetadataResponse{ReleaseDate: testDate}, nil
+	}
+	p := newTestPlugin(f, testNow())
+	p.onceDelay = 180 * time.Millisecond
+	if _, err := p.initWithHost(context.Background(), f, pluginsdk.InitRequest{Config: map[string]any{
+		"enabled": true, "onlyonce": true, "time": 9,
+		"subtype": []string{"movie"}, "msgtype": "Plugin",
+	}}); err != nil {
+		t.Fatalf("首次 Init 返回错误: %v", err)
+	}
+	saved := f.savedConfigs()
+	if len(saved) != 1 {
+		t.Fatalf("首次 Init 应持久化一次复位配置，实际 %d 次", len(saved))
+	}
+	if _, err := p.initWithHost(context.Background(), f, pluginsdk.InitRequest{Config: saved[0]}); err != nil {
+		t.Fatalf("宿主收敛 Init 返回错误: %v", err)
+	}
+	if _, err := p.initWithHost(context.Background(), f, pluginsdk.InitRequest{Config: saved[0]}); err != nil {
+		t.Fatalf("第三次 no-op Init 返回错误: %v", err)
+	}
+	time.Sleep(320 * time.Millisecond)
+	if f.listCallCount() != 0 || len(f.sentMessages()) != 0 {
+		t.Fatalf("第三次 no-op Init 应取消待执行任务: lists=%d sent=%d", f.listCallCount(), len(f.sentMessages()))
+	}
+}
+
+// TestInitHostConvergenceStopCancels verifies Stop still clears an armed run
+// even after the host convergence Init preserved it.
+func TestInitHostConvergenceStopCancels(t *testing.T) {
+	f := newFakeHost()
+	f.subs = []pluginsdk.SubscribeItem{{Name: "电影", Type: mediaTypeMovie, MediaSource: "douban", MediaID: "1"}}
+	f.doubanFn = func(string, string) (*pluginsdk.DoubanMetadataResponse, error) {
+		return &pluginsdk.DoubanMetadataResponse{ReleaseDate: testDate}, nil
+	}
+	p := newTestPlugin(f, testNow())
+	p.onceDelay = 180 * time.Millisecond
+	if _, err := p.initWithHost(context.Background(), f, pluginsdk.InitRequest{Config: map[string]any{
+		"enabled": true, "onlyonce": true, "time": 9,
+		"subtype": []string{"movie"}, "msgtype": "Plugin",
+	}}); err != nil {
+		t.Fatalf("首次 Init 返回错误: %v", err)
+	}
+	saved := f.savedConfigs()
+	if len(saved) != 1 {
+		t.Fatalf("首次 Init 应持久化一次复位配置，实际 %d 次", len(saved))
+	}
+	if _, err := p.initWithHost(context.Background(), f, pluginsdk.InitRequest{Config: saved[0]}); err != nil {
+		t.Fatalf("宿主收敛 Init 返回错误: %v", err)
+	}
+	if err := p.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop 返回错误: %v", err)
+	}
+	time.Sleep(320 * time.Millisecond)
+	if f.listCallCount() != 0 || len(f.sentMessages()) != 0 {
+		t.Fatalf("Stop 应取消收敛保留的待执行任务: lists=%d sent=%d", f.listCallCount(), len(f.sentMessages()))
+	}
+}
+
+// TestInitNewOnlyOnceReplacesPending verifies a new onlyonce=true Init still
+// replaces the older pending request and runs only the latest one.
+func TestInitNewOnlyOnceReplacesPending(t *testing.T) {
+	f := newFakeHost()
+	f.subs = []pluginsdk.SubscribeItem{{Name: "电影", Type: mediaTypeMovie, MediaSource: "douban", MediaID: "1"}}
+	f.doubanFn = func(string, string) (*pluginsdk.DoubanMetadataResponse, error) {
+		return &pluginsdk.DoubanMetadataResponse{ReleaseDate: testDate}, nil
+	}
+	p := newTestPlugin(f, testNow())
+	p.onceDelay = 140 * time.Millisecond
+	if _, err := p.initWithHost(context.Background(), f, pluginsdk.InitRequest{Config: map[string]any{
+		"enabled": true, "onlyonce": true, "time": 9,
+		"subtype": []string{"movie"}, "msgtype": "Plugin",
+	}}); err != nil {
+		t.Fatalf("首次 Init 返回错误: %v", err)
+	}
+	if _, err := p.initWithHost(context.Background(), f, pluginsdk.InitRequest{Config: map[string]any{
+		"enabled": true, "onlyonce": true, "time": 10,
+		"subtype": []string{"movie"}, "msgtype": "Plugin",
+	}}); err != nil {
+		t.Fatalf("第二次 onlyonce Init 返回错误: %v", err)
+	}
+	waitFor(t, func() bool { return len(f.sentMessages()) == 1 }, 2*time.Second)
+	time.Sleep(80 * time.Millisecond)
+	if f.listCallCount() != 1 || len(f.sentMessages()) != 1 {
+		t.Fatalf("新 onlyonce 请求应取消旧任务且只执行一次: lists=%d sent=%d", f.listCallCount(), len(f.sentMessages()))
+	}
+	saved := f.savedConfigs()
+	if len(saved) != 2 {
+		t.Fatalf("两次 Init 应各持久化一次配置，实际 %d 次", len(saved))
+	}
+	if saved[1]["time"] != 10 {
+		t.Fatalf("最后一次持久化应使用新配置 time=10: %#v", saved[1])
+	}
 }
 
 func TestOnCronDispatchAndEnabledGuard(t *testing.T) {
@@ -837,26 +1033,69 @@ func TestDefaultOnceDelayMatchesUpstreamThreeSeconds(t *testing.T) {
 	}
 }
 
-func TestSaveConfigWithoutHostKeepsOnlyOncePending(t *testing.T) {
+func TestSaveConfigWithoutHostFailsClosed(t *testing.T) {
 	p := NewPlugin()
 	p.now = fixedNow(testNow())
 	p.loc = time.UTC
 	p.onceDelay = 5 * time.Millisecond
 	err := p.saveConfig(context.Background(), map[string]any{
-		"enabled": false, "onlyonce": true, "time": 9,
+		"enabled": true, "onlyonce": true, "time": 9,
 	})
-	if err != nil {
-		t.Fatalf("无宿主 saveConfig 不应报错: %v", err)
+	if err == nil {
+		t.Fatal("无宿主 saveConfig 无法持久化，应返回错误")
 	}
 	cfg := p.currentConfig()
-	if !cfg.OnlyOnce {
-		t.Fatal("无宿主时无法持久化复位，应保留 onlyonce=true")
+	if cfg.OnlyOnce || cfg.Enabled || cfg.Time != defaultHour {
+		t.Fatalf("无宿主保存失败不应修改当前配置: %#v", cfg)
 	}
-	time.Sleep(30 * time.Millisecond)
-	if !p.currentConfig().OnlyOnce {
-		t.Fatal("无宿主时不应把 onlyonce 复位或执行任务")
+	if state := p.stateMap(); state["onlyonce"] != false || state["enabled"] != false {
+		t.Fatalf("state 应保持原配置: %#v", state)
 	}
-	if state := p.stateMap(); state["onlyonce"] != true {
-		t.Fatalf("state 应显示 onlyonce pending: %#v", state)
+}
+
+// TestSaveConfigWithoutHostPreservesPendingOnce verifies the host=nil branch of
+// saveConfig: it fails closed without changing the current config or cancelling
+// an already-armed Init run.
+func TestSaveConfigWithoutHostPreservesPendingOnce(t *testing.T) {
+	f := newFakeHost()
+	f.subs = []pluginsdk.SubscribeItem{{Name: "电影", Type: mediaTypeMovie, MediaSource: "douban", MediaID: "1"}}
+	f.doubanFn = func(string, string) (*pluginsdk.DoubanMetadataResponse, error) {
+		return &pluginsdk.DoubanMetadataResponse{ReleaseDate: testDate}, nil
+	}
+	p := newTestPlugin(f, testNow())
+	p.onceDelay = 120 * time.Millisecond
+	if _, err := p.initWithHost(context.Background(), f, pluginsdk.InitRequest{Config: map[string]any{
+		"enabled": true, "onlyonce": true, "time": 9,
+		"subtype": []string{"movie"}, "msgtype": "Plugin",
+	}}); err != nil {
+		t.Fatalf("首次 Init 返回错误: %v", err)
+	}
+	if len(f.savedConfigs()) != 1 {
+		t.Fatalf("首次 Init 应成功持久化一次，实际 %d 次", len(f.savedConfigs()))
+	}
+
+	p.mu.Lock()
+	p.host = nil
+	p.mu.Unlock()
+
+	err := p.saveConfig(context.Background(), map[string]any{"enabled": false, "time": 10})
+	if err == nil {
+		t.Fatal("无宿主 saveConfig 无法持久化，应返回错误")
+	}
+	if got := p.currentConfig(); !got.Enabled || got.Time != 9 {
+		t.Fatalf("无宿主保存失败不应修改旧配置: %#v", got)
+	}
+	if len(f.savedConfigs()) != 1 {
+		t.Fatalf("无宿主保存失败不应写配置，实际 %d 次", len(f.savedConfigs()))
+	}
+
+	// Restore the host before the armed run fires so the run can execute and
+	// prove the failed save did not cancel it.
+	p.mu.Lock()
+	p.host = f
+	p.mu.Unlock()
+	waitFor(t, func() bool { return len(f.sentMessages()) == 1 }, 2*time.Second)
+	if f.listCallCount() != 1 {
+		t.Fatalf("无宿主保存失败不应取消旧 pending 任务，实际列出订阅 %d 次", f.listCallCount())
 	}
 }

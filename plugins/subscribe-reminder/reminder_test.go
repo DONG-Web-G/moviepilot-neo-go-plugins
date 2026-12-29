@@ -646,6 +646,52 @@ func TestMovieReminderReleaseDateSources(t *testing.T) {
 			})
 		}
 	})
+	t.Run("douban not found 200 error silently skips", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			errText string
+		}{
+			{"http404", "豆瓣双通道均失败 (rexxar: 豆瓣请求失败: HTTP 404; web: 豆瓣条目不存在 (页面不存在 (豆瓣)))"},
+			{"page missing", "豆瓣条目不存在 (页面不存在 (豆瓣))"},
+			{"wrapped all sources", "所有元数据来源均未返回结果: map[douban:豆瓣双通道均未找到条目 (rexxar: 豆瓣请求失败: HTTP 404; web: 豆瓣条目不存在 (页面不存在 (豆瓣)))]"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newFakeHost()
+				f.doubanFn = func(string, string) (*pluginsdk.DoubanMetadataResponse, error) {
+					return &pluginsdk.DoubanMetadataResponse{Error: tc.errText}, nil
+				}
+				logs := capturePluginLogs(t)
+				p := newTestPlugin(f, testNow())
+				sub := &pluginsdk.SubscribeItem{Name: "豆瓣无匹配", Type: mediaTypeMovie, MediaSource: "douban", MediaID: "1"}
+				item, err := p.movieReminder(context.Background(), f, sub, testDate)
+				if err != nil || item != nil {
+					t.Fatalf("豆瓣无匹配应静默跳过: item=%#v err=%v", item, err)
+				}
+				if len(f.tmdbMetaRequests()) != 0 || len(f.convertRequests()) != 0 {
+					t.Fatal("豆瓣无匹配不应回退 TMDB 或跨源转换")
+				}
+				if len(logs.entries()) != 0 {
+					t.Fatalf("豆瓣无匹配不应输出 WARN/ERROR: %#v", logs.entries())
+				}
+			})
+		}
+	})
+	t.Run("douban server error with not-found wording is still failure", func(t *testing.T) {
+		f := newFakeHost()
+		f.doubanFn = func(string, string) (*pluginsdk.DoubanMetadataResponse, error) {
+			return &pluginsdk.DoubanMetadataResponse{Error: "豆瓣接口错误: 未找到条目 HTTP 500"}, nil
+		}
+		p := newTestPlugin(f, testNow())
+		sub := &pluginsdk.SubscribeItem{Name: "豆瓣真实故障", Type: mediaTypeMovie, MediaSource: "douban", MediaID: "1"}
+		item, err := p.movieReminder(context.Background(), f, sub, testDate)
+		if err == nil || item != nil {
+			t.Fatalf("豆瓣真实 500 应逐条失败: item=%#v err=%v", item, err)
+		}
+		if !strings.Contains(err.Error(), "HTTP 500") {
+			t.Fatalf("错误应保留真实故障信息: %v", err)
+		}
+	})
 	t.Run("tmdb structured release_date is used", func(t *testing.T) {
 		f := newFakeHost()
 		f.tmdbMetaFn = func(_ string, id int) (*pluginsdk.TMDBMetadataResponse, error) {

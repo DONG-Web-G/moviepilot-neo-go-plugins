@@ -408,6 +408,92 @@ func TestWebhookSyncEnabledSuccessAndDisable(t *testing.T) {
 	}
 }
 
+// TestWebhookGrantRevocationClearsVerifiedAndRecoversOnInit 覆盖 F2 状态机：
+// 已验证成功 → 撤销 public:route 触发 gating 失败（清除 verified 并落盘）→ 恢复授权 →
+// 同配置 Init 因 verificationPending 重新同步并恢复 verified；registered 语义保持不变。
+func TestWebhookGrantRevocationClearsVerifiedAndRecoversOnInit(t *testing.T) {
+	router := newForumRouter()
+	router.on("GET", pathMe, 200, map[string]any{"data": map[string]any{"userId": 12345}})
+	router.on("POST", pathNotificationWebhook, 200, map[string]any{"data": map[string]any{"configured": false}})
+	router.on("PUT", pathNotificationWebhook, 200, map[string]any{"data": map[string]any{"configured": true}})
+	host := newFakeHost()
+	host.setNetHandler(router.handler())
+	p := newWebhookPlugin(t, host, nil)
+	ctx := context.Background()
+	if ok := p.syncNotificationWebhook(ctx, true); !ok {
+		t.Fatal("初始启用流程应成功")
+	}
+	p.mu.RLock()
+	fp := p.webhookRegistrationFingerprint
+	p.mu.RUnlock()
+	if fp == "" {
+		t.Fatal("初始注册指纹为空")
+	}
+
+	// 撤销 public:route：gating 失败，不向论坛发请求，清除 verified 但保留 registered。
+	host.setGrantedPermissions([]string{pluginsdk.PermSiteUserDataRead})
+	if ok := p.syncNotificationWebhook(ctx, true); ok {
+		t.Fatal("撤销 public:route 后同步应失败")
+	}
+	p.mu.RLock()
+	vfp := p.webhookVerifiedFingerprint
+	registered := p.webhookRegistered
+	rfp := p.webhookRegistrationFingerprint
+	status := cloneJSONMap(p.webhookStatus)
+	p.mu.RUnlock()
+	if vfp != "" {
+		t.Errorf("gating 失败后应清除 verified 指纹，实际=%q", vfp)
+	}
+	if !registered || rfp != fp {
+		t.Errorf("gating 失败应保留 registered 语义: registered=%v rfp=%q fp=%q", registered, rfp, fp)
+	}
+	if _, ok := host.kvValue(kvWebhookVerifiedFingerprint); ok {
+		t.Error("gating 失败后 webhook_verified_fingerprint 应从 KV 清除")
+	}
+	if status["verified"] != false || status["enabled"] != false || !strings.Contains(pyStr(status["error"]), "public:route") {
+		t.Errorf("gating 失败状态异常: %#v", status)
+	}
+	if reqs := router.requestsCopy(); len(reqs) != 3 {
+		t.Errorf("gating 失败不应访问论坛，请求数=%d，期望初始 3 次", len(reqs))
+	}
+
+	// 恢复授权：同配置 Init 应因 verified 指纹被清除而重新调度同步并恢复。
+	host.setGrantedPermissions([]string{pluginsdk.PermSiteUserDataRead, pluginsdk.PermPublicRoute})
+	p.webhookSyncDelay = 20 * time.Millisecond
+	sameCfg := p.currentConfig().ToMap()
+	if _, err := p.initWithHost(ctx, host, pluginsdk.InitRequest{
+		PluginID: pluginID, StorageNamespace: pluginID, CoreVersion: "1.0.17", Config: sameCfg,
+	}); err != nil {
+		t.Fatalf("恢复授权后同配置 Init 失败: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		p.mu.RLock()
+		vfp = p.webhookVerifiedFingerprint
+		p.mu.RUnlock()
+		if vfp == fp {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("恢复授权后未重新验证恢复: verified=%q fp=%q", vfp, fp)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	p.mu.RLock()
+	registered = p.webhookRegistered
+	status = cloneJSONMap(p.webhookStatus)
+	p.mu.RUnlock()
+	if !registered {
+		t.Error("恢复后 webhook_registered 应保持 true")
+	}
+	if status["enabled"] != true || status["verified"] != true || status["error"] != "" || status["tested"] != true {
+		t.Errorf("恢复后 webhook_status 异常: %#v", status)
+	}
+	if reqs := router.requestsCopy(); len(reqs) != 6 {
+		t.Errorf("恢复后应重新完成候选测试+启用，累计请求数=%d，期望 6", len(reqs))
+	}
+}
+
 func TestWebhookSyncCandidateFailureAndSaveFailure(t *testing.T) {
 	// 候选地址测试失败（POST 失败）。
 	router := newForumRouter()
@@ -510,6 +596,9 @@ func TestWebhookAccessErrors(t *testing.T) {
 		{"long-idempotency-key-runes", webhookRequest{Instance: testInstanceID, Token: validToken, IdempotencyKey: strings.Repeat("密", 301), Body: body}, 422, "Webhook 参数校验失败"},
 		{"wrong-instance", webhookRequest{Instance: "22222222-2222-4222-8222-222222222222", Token: validToken, Body: body}, 401, "Webhook 鉴权失败"},
 		{"wrong-token", webhookRequest{Instance: testInstanceID, Token: strings.Repeat("a", 64), Body: body}, 401, "Webhook 鉴权失败"},
+		// FastAPI 顺序：依赖（503/401）先于 handler 的 Idempotency-Key 长度校验。
+		{"long-idempotency-wrong-token", webhookRequest{Instance: testInstanceID, Token: strings.Repeat("a", 64), IdempotencyKey: strings.Repeat("x", 301), Body: body}, 401, "Webhook 鉴权失败"},
+		{"long-idempotency-wrong-instance", webhookRequest{Instance: "22222222-2222-4222-8222-222222222222", Token: validToken, IdempotencyKey: strings.Repeat("x", 301), Body: body}, 401, "Webhook 鉴权失败"},
 		{"bad-body", webhookRequest{Instance: testInstanceID, Token: validToken, Body: []byte("{")}, 422, "Webhook 请求体校验失败"},
 		{"bad-event", webhookRequest{Instance: testInstanceID, Token: validToken, Body: []byte(`{"event":"x","recipient":{"userId":12345}}`)}, 422, "不支持的论坛通知类型"},
 		{"missing-event", webhookRequest{Instance: testInstanceID, Token: validToken, Body: []byte(`{"recipient":{"userId":12345}}`)}, 422, "Webhook 请求体校验失败"},
@@ -565,6 +654,11 @@ func TestWebhookAccessErrors(t *testing.T) {
 	code, payload = p.handleForumWebhook(ctx, webhookRequest{Instance: testInstanceID, Token: validToken, Body: body})
 	if code != 503 || payload["detail"] != "蜂巢论坛通知未启用" {
 		t.Errorf("未启用响应异常: %d %v", code, payload)
+	}
+	// 未启用 + 超长 Idempotency-Key：依赖的 503 先于 handler 的 422。
+	code, payload = p.handleForumWebhook(ctx, webhookRequest{Instance: testInstanceID, Token: validToken, IdempotencyKey: strings.Repeat("x", 301), Body: body})
+	if code != 503 || payload["detail"] != "蜂巢论坛通知未启用" {
+		t.Errorf("未启用 + 超长 Idempotency-Key 应返回 503，实际: %d %v", code, payload)
 	}
 	p.mu.Lock()
 	p.cfg.WebhookEnabled = true

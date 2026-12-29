@@ -18,7 +18,7 @@ func TestManifestMatchesBuiltinAndRequirements(t *testing.T) {
 	if m.ID != "FengchaoSignin" || m.StorageNamespace != "FengchaoSignin" {
 		t.Errorf("ID/Namespace 异常: %s/%s", m.ID, m.StorageNamespace)
 	}
-	if m.Name != "蜂巢论坛签到" || m.Version != "1.1.0" || m.Binary != "fengchaosignin" {
+	if m.Name != "蜂巢论坛签到" || m.Version != "1.1.1" || m.Binary != "fengchaosignin" {
 		t.Errorf("名称/版本/二进制异常: %s/%s/%s", m.Name, m.Version, m.Binary)
 	}
 	if m.MinCoreVersion != "1.0.17" || m.Author != "DONG-Web-G" {
@@ -48,6 +48,27 @@ func TestManifestMatchesBuiltinAndRequirements(t *testing.T) {
 	}
 	if got := m.PublicRouteURLPath(webhookRoutePath); got != "/api/v1/plugin/public/FengchaoSignin/fengchao_webhook" {
 		t.Errorf("PublicRouteURLPath=%q", got)
+	}
+	// 手动动作长超时：宿主默认动作超时 60s；/fengchao_checkin 与 /fengchao_sync 在上游
+	// 重试策略下最坏可达 4~6 次论坛请求 x 20s，/fengchao_test 也可能 3 次尝试。
+	wantActionRoutes := []pluginsdk.ActionRouteSpec{
+		{Prefix: "/fengchao_test", MinRole: "admin", TimeoutSeconds: 120},
+		{Prefix: "/fengchao_checkin", MinRole: "admin", TimeoutSeconds: 600},
+		{Prefix: "/fengchao_sync", MinRole: "admin", TimeoutSeconds: 600},
+	}
+	if !reflect.DeepEqual(m.ActionRoutes, wantActionRoutes) {
+		t.Errorf("action_routes=%+v，期望 %+v", m.ActionRoutes, wantActionRoutes)
+	}
+	for _, rt := range m.ActionRoutes {
+		if _, err := pluginsdk.ValidateActionRoutePrefix(rt.Prefix); err != nil {
+			t.Errorf("action_route 前缀非法: %+v: %v", rt, err)
+		}
+		if rt.TimeoutSeconds < 1 || rt.TimeoutSeconds > pluginsdk.MaxActionRouteTimeoutSeconds {
+			t.Errorf("action_route 超时超出 1..%d: %+v", pluginsdk.MaxActionRouteTimeoutSeconds, rt)
+		}
+		if rt.MinRole != "admin" {
+			t.Errorf("action_route 不应放宽 min_role: %+v", rt)
+		}
 	}
 	wantPerms := []string{"kv:read", "kv:write", "config:read", "config:write", "notify:send", "net:fetch", "site:userdata:read", "public:route", "ui:esm"}
 	if !reflect.DeepEqual(m.Permissions, wantPerms) {

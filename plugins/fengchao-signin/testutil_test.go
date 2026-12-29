@@ -188,6 +188,18 @@ func (f *fakeHost) ListSiteUserData(_ context.Context) (*pluginsdk.SiteUserDataR
 	return &out, nil
 }
 
+// setGrantedPermissions 替换能力探测返回的已授权权限快照（用于模拟授权撤销/恢复）。
+func (f *fakeHost) setGrantedPermissions(perms []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.caps == nil {
+		f.caps = &pluginsdk.HostCapabilitiesResponse{CoreVersion: "1.0.17", APIVersion: 1}
+	}
+	cp := *f.caps
+	cp.GrantedPermissions = append([]string(nil), perms...)
+	f.caps = &cp
+}
+
 // setSiteUserData 设置 ListSiteUserData 的强类型响应（nil 表示未就绪空统计）。
 func (f *fakeHost) setSiteUserData(resp *pluginsdk.SiteUserDataResponse) {
 	f.mu.Lock()

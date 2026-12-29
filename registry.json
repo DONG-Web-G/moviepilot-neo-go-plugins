@@ -1,7 +1,7 @@
 {
     "schema_version":  1,
     "name":  "MoviePilot Neo Go 插件",
-    "updated_at":  "2026-12-29T15:42:26Z",
+    "updated_at":  "2026-12-29T16:34:08Z",
     "plugins":  [
                     {
                         "id":  "LibraryScraper",
@@ -212,7 +212,7 @@
                     {
                         "id":  "FengchaoSignin",
                         "name":  "蜂巢论坛签到",
-                        "version":  "1.1.0",
+                        "version":  "1.1.1",
                         "api_version":  1,
                         "runtime":  "binary",
                         "min_core_version":  "1.0.17",
@@ -222,8 +222,8 @@
                         "artifacts":  {
                                           "linux/amd64":  {
                                                               "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/fengchao-signin/fengchao-signin-linux-amd64.tar.gz",
-                                                              "size":  3705413,
-                                                              "sha256":  "4dbf6ce17491e1945219c541e84248754abc0f9000eb7d461ddb16d370c87bae"
+                                                              "size":  3707189,
+                                                              "sha256":  "c42bed1f88a140c3e13e2d5b56266b1485105e2d47c6a951d373d263f3d58571"
                                                           }
                                       },
                         "permissions":  [
@@ -241,7 +241,7 @@
                     {
                         "id":  "DownloadSiteTag",
                         "name":  "下载任务分类与标签",
-                        "version":  "1.1.0",
+                        "version":  "1.1.1",
                         "api_version":  1,
                         "runtime":  "binary",
                         "min_core_version":  "1.0.17",
@@ -251,8 +251,8 @@
                         "artifacts":  {
                                           "linux/amd64":  {
                                                               "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/download-site-tag/download-site-tag-linux-amd64.tar.gz",
-                                                              "size":  3472828,
-                                                              "sha256":  "b529004143d77b42a1925e4df7fa5c4b9c531c50df4451b50fab3ab4b2d23db1"
+                                                              "size":  3477535,
+                                                              "sha256":  "c16b8313de8b1e0ed28249079ac814470afc3dc1fa77bb757c776441ff58372a"
                                                           }
                                       },
                         "permissions":  [
@@ -271,7 +271,7 @@
                     {
                         "id":  "SubscribeReminder",
                         "name":  "订阅提醒",
-                        "version":  "1.1.0",
+                        "version":  "1.1.1",
                         "api_version":  1,
                         "runtime":  "binary",
                         "min_core_version":  "1.0.17",
@@ -281,8 +281,8 @@
                         "artifacts":  {
                                           "linux/amd64":  {
                                                               "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/subscribe-reminder/subscribe-reminder-linux-amd64.tar.gz",
-                                                              "size":  3420194,
-                                                              "sha256":  "015482513e25cfdac2f5b0222c4553fa5216c59aa68500983c94801719e31c9c"
+                                                              "size":  3424920,
+                                                              "sha256":  "e7b53a882c358b20ed125bd2b330991069b71c76b09609290680366eb0bda21f"
                                                           }
                                       },
                         "permissions":  [

@@ -102,6 +102,8 @@ func (p *Plugin) handleDownloadAdded(ctx context.Context, payload map[string]any
 		payloadString(payload, "title"),
 		payloadString(payload, "name"),
 	)
+	// 宿主事件标题回退为资源名时，torrent_title 用于识别 F2 标题回退并做保守清洗。
+	torrentName := payloadString(payload, "torrent_title")
 	mediaType := firstNonEmptyString(
 		payloadString(payload, "media_type"),
 		payloadString(payload, "type"),
@@ -130,6 +132,9 @@ func (p *Plugin) handleDownloadAdded(ctx context.Context, payload map[string]any
 		}
 	}
 	if record != nil {
+		if torrentName == "" {
+			torrentName = record.TorrentName
+		}
 		if site == "" {
 			site = record.TorrentSite
 		}
@@ -155,17 +160,37 @@ func (p *Plugin) handleDownloadAdded(ctx context.Context, payload map[string]any
 	if hash != "" {
 		if tv, found := findTorrentByHash(svc.Snapshot, hash); found {
 			trackers = append(trackers, tv.Trackers...)
+			if torrentName == "" {
+				torrentName = tv.Name
+			}
 		}
 	}
 
 	// 宿主 GetDownloadContext 补齐事件/历史缺失的 title/type/tmdbid/身份与 trackers（只读脱敏）。
+	// 同一事件最多调用一次：needContext 已取过时，站点兜底复用结果（含失败结果），不重复请求。
+	var dc *pluginsdk.DownloadContextResponse
+	dcAttempted := false
+	contextWarned := false
+	loadContext := func() *pluginsdk.DownloadContextResponse {
+		if dcAttempted {
+			return dc
+		}
+		dcAttempted = true
+		var err error
+		dc, err = api.GetDownloadContext(ctx, hash)
+		if err != nil && !contextWarned {
+			contextWarned = true
+			pluginsdk.LogWarn(logTag+"下载添加事件查询下载上下文失败（GetDownloadContext）: "+err.Error(), eventLogFields(downloader, hash))
+		}
+		return dc
+	}
 	needContext := hash != "" && (mediaTitle == "" || mediaType == "" || tmdbID == 0 ||
 		identitySource == "" || identityID == "" || (site == "" && len(trackers) == 0))
 	if needContext {
-		dc, err := api.GetDownloadContext(ctx, hash)
-		if err != nil {
-			pluginsdk.LogWarn(logTag+"下载添加事件查询下载上下文失败（GetDownloadContext）: "+err.Error(), eventLogFields(downloader, hash))
-		} else if dc != nil {
+		if dc = loadContext(); dc != nil {
+			if torrentName == "" {
+				torrentName = strings.TrimSpace(dc.TorrentName)
+			}
 			if mediaTitle == "" {
 				mediaTitle = strings.TrimSpace(dc.Title)
 			}
@@ -180,9 +205,8 @@ func (p *Plugin) handleDownloadAdded(ctx context.Context, payload map[string]any
 					identitySource, identityID = source, id
 				}
 			}
-			if len(trackers) == 0 {
-				trackers = append(trackers, dc.Trackers...)
-			}
+			// 上下文已取到则合并进候选 trackers；即使快照已有单 tracker 也合并，避免丢弃全量列表。
+			trackers = appendUnique(trackers, dc.Trackers...)
 		}
 	}
 	// 历史/上下文补齐身份后，再次尝试用 TMDB 数值 media_id 补 tmdbID。
@@ -191,14 +215,41 @@ func (p *Plugin) handleDownloadAdded(ctx context.Context, payload map[string]any
 			tmdbID = n
 		}
 	}
+	// F2：仅当标题是宿主回退的种子资源名时，生成标签/识别题材前做保守清洗；正常标题不变。
+	mediaTitle = cleanFallbackMediaTitle(mediaTitle, torrentName)
 
 	// 站点兜底：快照 trackers（优先）或下载上下文 trackers → 映射/域名 → 站点名（同历史补全算法）。
-	if site == "" && len(trackers) > 0 {
+	// qB 快照只有单 tracker；快照未能解析出站点时，复用/调用 GetDownloadContext 补齐全量 trackers 后重试。
+	var catalog *siteCatalog
+	var catalogErr error
+	loadCatalog := func() *siteCatalog {
+		if catalog != nil || catalogErr != nil {
+			return catalog
+		}
 		sites, err := api.ListSites(ctx)
 		if err != nil {
+			catalogErr = err
 			pluginsdk.LogWarn(logTag+"下载添加事件按 tracker 补站点失败（ListSites）: "+err.Error(), eventLogFields(downloader, hash))
-		} else {
-			site = resolveSiteFromTrackers(buildSiteCatalog(sites), resolveTrackerMappings(cfg.TrackerMappingsStr), trackers)
+			return nil
+		}
+		catalog = buildSiteCatalog(sites)
+		return catalog
+	}
+	mappings := resolveTrackerMappings(cfg.TrackerMappingsStr)
+	if site == "" && len(trackers) > 0 {
+		if c := loadCatalog(); c != nil {
+			site = resolveSiteFromTrackers(c, mappings, trackers)
+		}
+	}
+	if site == "" && svc.isQB() && hash != "" {
+		if dc == nil {
+			dc = loadContext()
+		}
+		if dc != nil && len(dc.Trackers) > 0 {
+			merged := appendUnique(trackers, dc.Trackers...)
+			if c := loadCatalog(); c != nil {
+				site = resolveSiteFromTrackers(c, mappings, merged)
+			}
 		}
 	}
 

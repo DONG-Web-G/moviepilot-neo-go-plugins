@@ -17,7 +17,7 @@ import (
 const (
 	pluginID        = "FengchaoSignin"
 	pluginName      = "蜂巢论坛签到"
-	pluginVersion   = "1.1.0"
+	pluginVersion   = "1.1.1"
 	pluginBinary    = "fengchaosignin"
 	pluginOrder     = 24
 	pluginAuthLevel = 2
@@ -280,6 +280,11 @@ func builtinManifest() pluginsdk.Manifest {
 				},
 			},
 		},
+		ActionRoutes: []pluginsdk.ActionRouteSpec{
+			{Prefix: "/fengchao_test", MinRole: "admin", TimeoutSeconds: 120},
+			{Prefix: "/fengchao_checkin", MinRole: "admin", TimeoutSeconds: 600},
+			{Prefix: "/fengchao_sync", MinRole: "admin", TimeoutSeconds: 600},
+		},
 		Resources: pluginsdk.ResourcesSpec{MaxMemoryMB: 128},
 		CronJobs: []pluginsdk.CronJobSpec{
 			{ID: jobSigninCron, Name: "蜂巢签到", Expr: defaultCron, Action: "/" + jobSigninCron, Description: "每日定时执行蜂巢签到（触发后另加 0-30 分钟随机错峰）"},
@@ -422,30 +427,38 @@ func (p *Plugin) cronJobs() []pluginsdk.CronJobSpec {
 	return jobs
 }
 
+// cronTriggerOutcome 描述一次 Cron 触发/手动触发是否实际安排了错峰任务及未安排原因。
+// OnCron 只关心错误；管理动作据此返回准确结果，避免“未安排却提示已安排”。
+type cronTriggerOutcome struct {
+	Scheduled bool
+	Reason    string
+}
+
 // OnCron 处理宿主按“数字 Vixie 超集表达式”触发的签到/PT 人生周期任务。
 // 宿主 v1.0.17 虽已补齐英文名称、严格校验与错误可见性，但仍坚持单一 Vixie 语义
 // （0/7=周日、DOM/DOW 为 OR），不提供 APScheduler 数字星期、DOM/DOW AND 与 last；
 // 因此这里先按当前配置的 APScheduler 语义判断当前分钟是否真正命中，
 // 不命中直接跳过，命中后才按上游 jitter 语义延迟随机时间再执行。
 func (p *Plugin) OnCron(ctx context.Context, jobID string) error {
-	return p.handleCronTrigger(ctx, jobID, false)
+	_, err := p.handleCronTrigger(ctx, jobID, false)
+	return err
 }
 
 // triggerCronManually 处理管理员手动触发的 Cron 动作（/fengchao_signin_cron、
 // /fengchao_info_update_cron）：绕过“当前分钟是否命中”的到期检查，其余语义与 OnCron 一致。
-func (p *Plugin) triggerCronManually(ctx context.Context, jobID string) error {
+func (p *Plugin) triggerCronManually(ctx context.Context, jobID string) (cronTriggerOutcome, error) {
 	return p.handleCronTrigger(ctx, jobID, true)
 }
 
-func (p *Plugin) handleCronTrigger(ctx context.Context, jobID string, manual bool) error {
+func (p *Plugin) handleCronTrigger(ctx context.Context, jobID string, manual bool) (cronTriggerOutcome, error) {
 	jobID = strings.TrimSpace(jobID)
 	cfg := p.currentConfig()
 	if !cfg.Enabled {
-		return nil
+		return cronTriggerOutcome{Reason: "插件已禁用"}, nil
 	}
 	scheduler := p.currentScheduler()
 	if scheduler == nil {
-		return nil
+		return cronTriggerOutcome{Reason: "调度器不可用"}, nil
 	}
 	switch jobID {
 	case jobSigninCron, "/" + jobSigninCron:
@@ -453,18 +466,18 @@ func (p *Plugin) handleCronTrigger(ctx context.Context, jobID string, manual boo
 		spec, err := parseAPSCron(expr)
 		if err != nil {
 			pluginsdk.LogWarn("蜂巢签到 Cron 解析失败，跳过本次触发", map[string]any{"cron": expr, "error": err.Error()})
-			return nil
+			return cronTriggerOutcome{Reason: "Cron 解析失败"}, nil
 		}
 		if !manual && !spec.matches(p.nowLocal()) {
 			pluginsdk.LogInfo("[蜂巢任务] 当前分钟未命中 APScheduler 规则，跳过签到", map[string]any{
 				"cron": expr, "now": p.nowLocal().Format("2006-01-02 15:04"),
 			})
-			return nil
+			return cronTriggerOutcome{Reason: "当前分钟未命中 APScheduler 规则"}, nil
 		}
 		// 上游 CronTrigger(jitter=1800) 在每次触发时加入 0~30 分钟随机延迟。
 		if _, pending := scheduler.nextRun(jobSigninJitter); pending {
 			pluginsdk.LogInfo("蜂巢签到随机错峰任务尚未执行，跳过本次重复触发", nil)
-			return nil
+			return cronTriggerOutcome{Reason: "随机错峰任务尚未执行，跳过重复触发"}, nil
 		}
 		delay := p.jitterDelay(p.signinJitterMax)
 		scheduler.scheduleIn(jobSigninJitter, "蜂巢签到（随机错峰）", delay, func(runCtx context.Context) {
@@ -473,26 +486,26 @@ func (p *Plugin) handleCronTrigger(ctx context.Context, jobID string, manual boo
 			})
 		})
 		pluginsdk.LogInfo("[蜂巢任务] 已安排随机错峰签到", map[string]any{"delay_seconds": int(delay.Seconds())})
-		return nil
+		return cronTriggerOutcome{Scheduled: true}, nil
 	case jobInfoCron, "/" + jobInfoCron:
 		if !cfg.TimedUpdateEnabled {
-			return nil
+			return cronTriggerOutcome{Reason: "独立同步任务已关闭"}, nil
 		}
 		expr := effectiveCron(cfg.TimedUpdateCron, defaultTimedUpdateCron)
 		spec, err := parseAPSCron(expr)
 		if err != nil {
 			pluginsdk.LogWarn("蜂巢 PT 人生同步 Cron 解析失败，跳过本次触发", map[string]any{"cron": expr, "error": err.Error()})
-			return nil
+			return cronTriggerOutcome{Reason: "Cron 解析失败"}, nil
 		}
 		if !manual && !spec.matches(p.nowLocal()) {
 			pluginsdk.LogInfo("[蜂巢任务] 当前分钟未命中 APScheduler 规则，跳过 PT 人生同步", map[string]any{
 				"cron": expr, "now": p.nowLocal().Format("2006-01-02 15:04"),
 			})
-			return nil
+			return cronTriggerOutcome{Reason: "当前分钟未命中 APScheduler 规则"}, nil
 		}
 		if _, pending := scheduler.nextRun(jobInfoJitter); pending {
 			pluginsdk.LogInfo("蜂巢 PT 人生同步随机错峰任务尚未执行，跳过本次重复触发", nil)
-			return nil
+			return cronTriggerOutcome{Reason: "随机错峰任务尚未执行，跳过重复触发"}, nil
 		}
 		delay := p.jitterDelay(p.infoJitterMax)
 		scheduler.scheduleIn(jobInfoJitter, "蜂巢 PT 人生快照定时同步（随机错峰）", delay, func(runCtx context.Context) {
@@ -501,9 +514,9 @@ func (p *Plugin) handleCronTrigger(ctx context.Context, jobID string, manual boo
 			})
 		})
 		pluginsdk.LogInfo("[蜂巢任务] 已安排随机错峰 PT 人生同步", map[string]any{"delay_seconds": int(delay.Seconds())})
-		return nil
+		return cronTriggerOutcome{Scheduled: true}, nil
 	default:
-		return nil
+		return cronTriggerOutcome{Reason: "未知 Cron 任务"}, nil
 	}
 }
 

@@ -491,7 +491,7 @@ func TestBuiltinManifestHasNoSidebarAndRequiredCapabilities(t *testing.T) {
 	if m.ID != "DownloadSiteTag" || m.StorageNamespace != "DownloadSiteTag" || m.Binary != "downloadsitetag" {
 		t.Fatalf("manifest 标识错误: %+v", m)
 	}
-	if m.Name != "下载任务分类与标签" || m.Version != "1.1.0" || m.MinCoreVersion != "1.0.17" {
+	if m.Name != "下载任务分类与标签" || m.Version != "1.1.1" || m.MinCoreVersion != "1.0.17" {
 		t.Fatalf("manifest 名称/版本错误: %+v", m)
 	}
 	for _, text := range []string{m.Description, m.CronJobs[0].Description, m.CronJobs[1].Description} {

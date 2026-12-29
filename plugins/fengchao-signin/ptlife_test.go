@@ -253,7 +253,7 @@ func TestApiPushStatsFieldMappingAndOrder(t *testing.T) {
 	}
 	body := decodeMap(t, snap.Body)
 	if safeNonnegativeInt(body["schemaVersion"]) != 2 || body["instanceId"] != testInstanceID ||
-		body["pluginVersion"] != "1.1.0" || body["moviePilotVersion"] != "1.0.17" {
+		body["pluginVersion"] != "1.1.1" || body["moviePilotVersion"] != "1.0.17" {
 		t.Errorf("快照元数据异常: %v", body)
 	}
 	if body["collectedAt"] != "2026-12-29T10:00:00+00:00" {
@@ -833,5 +833,94 @@ func TestForceRefreshInfoFailure(t *testing.T) {
 	msgs2 := host2.messagesCopy()
 	if len(msgs2) != 1 || !strings.Contains(msgs2[0].Text, "未配置 MP 专用 API Key") {
 		t.Fatalf("无 Key 刷新失败通知异常: %+v", msgs2)
+	}
+}
+
+// TestNotifyStatusTransitionEmptyAccountTreatedAsAbsent 验证 account:{} 不会被写成
+// 有效账号缓存：不生成全零身份卡、不抑制 identityRefreshDue、数据页保持占位文案。
+func TestNotifyStatusTransitionEmptyAccountTreatedAsAbsent(t *testing.T) {
+	host := newFakeHost()
+	p := newTestPlugin(t, host, cfgWith(map[string]any{"api_key": testAPIKey}))
+	ctx := context.Background()
+
+	// 先有真实账号，再收到空对象：应清除旧账号（与上游 account_fresh=true + if account: 语义一致）。
+	p.notifyStatusTransition(ctx, map[string]any{
+		"ptCircle": false, "active": true, "connected": true,
+		"account": map[string]any{"uid": json.Number("7"), "username": "alice", "displayName": "Alice"},
+	})
+	if st := p.cachedStatus(); st["account"] == nil {
+		t.Fatal("非空 account 应写入缓存")
+	}
+	p.notifyStatusTransition(ctx, map[string]any{
+		"ptCircle": false, "active": true, "connected": true,
+		"account": map[string]any{},
+	})
+	st := p.cachedStatus()
+	if st["account"] != nil {
+		t.Errorf("空 account 不应写成有效缓存: %#v", st["account"])
+	}
+	if st["identityRefreshedAt"] == nil {
+		t.Error("accountFresh 仍应刷新 identityRefreshedAt（上游 isinstance(dict) 语义）")
+	}
+	if !p.identityRefreshDue() {
+		t.Error("空 account 时 identityRefreshDue 必须为 true，否则会跳过 /me 刷新")
+	}
+	tree := p.buildPageTree()
+	if !hasText(tree, "等待 MP 专用 Key 完成首次连接") || hasText(tree, "蜂巢用户") {
+		t.Errorf("空 account 应显示首次连接占位，而不是全零身份卡: %+v", tree)
+	}
+}
+
+// TestCompactAccountCapsRawSliceBeforeFiltering 验证缓存压缩遵循上游“先截断原始列表、
+// 再过滤非对象元素”的顺序，避免畸形列表导致超出上游的缓存规模。
+func TestCompactAccountCapsRawSliceBeforeFiltering(t *testing.T) {
+	radar := make([]any, 0, 8)
+	radar = append(radar, "not-a-map")
+	for i := 0; i < 7; i++ {
+		radar = append(radar, map[string]any{"key": fmt.Sprintf("k%d", i), "label": fmt.Sprintf("v%d", i), "score": json.Number("5")})
+	}
+	badges := make([]any, 0, 62)
+	badges = append(badges, 42)
+	for i := 0; i < 61; i++ {
+		badges = append(badges, map[string]any{"id": fmt.Sprintf("b%d", i), "name": fmt.Sprintf("勋章%d", i)})
+	}
+	recent := make([]any, 0, 33)
+	recent = append(recent, "not-a-map")
+	for i := 0; i < 32; i++ {
+		recent = append(recent, map[string]any{"date": time.Date(2026, 12, 1+i, 0, 0, 0, 0, time.UTC).Format("2006-01-02"), "reward": i})
+	}
+	compact := buildCompactAccount(map[string]any{
+		"username": "alice", "radar": radar, "badges": badges, "recentCheckIns": recent,
+	})
+	// radar[:6] = 非对象 + 5 个对象 → 5；badges[:60] = 非对象 + 59 个对象 → 59；
+	// recentCheckIns[:31] = 非对象 + 30 个对象 → 30。
+	if got := len(compact["radar"].([]any)); got != 5 {
+		t.Errorf("radar 应先截断 6 再过滤非对象，实际=%d", got)
+	}
+	if got := len(compact["badges"].([]any)); got != 59 {
+		t.Errorf("badges 应先截断 60 再过滤非对象，实际=%d", got)
+	}
+	recentStored := compact["recentCheckIns"].([]any)
+	if len(recentStored) != 30 {
+		t.Errorf("recentCheckIns 应先截断 31 再过滤非对象/空日期，实际=%d", len(recentStored))
+	}
+	if got := recentStored[len(recentStored)-1].(map[string]any)["date"]; got != "2026-12-30" {
+		t.Errorf("recentCheckIns 最后一条=%v，期望第 30 个对象（2026-12-30）", got)
+	}
+
+	// qualifications[:30] = 非对象 + 29 个对象 → 29。
+	host := newFakeHost()
+	p := newTestPlugin(t, host, cfgWith(map[string]any{"api_key": testAPIKey}))
+	quals := make([]any, 0, 32)
+	quals = append(quals, "not-a-map")
+	for i := 0; i < 31; i++ {
+		quals = append(quals, map[string]any{"ruleId": fmt.Sprintf("r%d", i), "state": "OK"})
+	}
+	p.notifyStatusTransition(context.Background(), map[string]any{
+		"ptCircle": false, "account": map[string]any{"username": "alice"}, "qualifications": quals,
+	})
+	stored := p.cachedStatus()["qualifications"].([]any)
+	if len(stored) != 29 {
+		t.Errorf("qualifications 应先截断 30 再过滤非对象，实际=%d", len(stored))
 	}
 }
