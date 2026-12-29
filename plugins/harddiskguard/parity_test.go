@@ -293,17 +293,18 @@ func TestDeleteScopeFlags(t *testing.T) {
 		scope    string
 		wantSrc  bool
 		wantDest bool
+		wantSTRM bool
 	}{
-		{"history", false, false},
-		{"history_media", false, true},
-		{"history_source_media", true, true},
-		{"history_source_media_strm", true, true},
-		{"", false, false},
+		{"history", false, false, false},
+		{"history_media", false, true, true},
+		{"history_source_media", true, true, false},
+		{"history_source_media_strm", true, true, true},
+		{"", false, false, false},
 	}
 	for _, tc := range cases {
-		s, d := deleteScopeFlags(tc.scope)
-		if s != tc.wantSrc || d != tc.wantDest {
-			t.Fatalf("scope %q => (%v,%v)", tc.scope, s, d)
+		s, d, st := deleteScopeFlags(tc.scope)
+		if s != tc.wantSrc || d != tc.wantDest || st != tc.wantSTRM {
+			t.Fatalf("scope %q => (%v,%v,%v)", tc.scope, s, d, st)
 		}
 	}
 }

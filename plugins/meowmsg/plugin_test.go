@@ -147,7 +147,7 @@ func TestManifestFileAndBuiltin(t *testing.T) {
 			t.Errorf("非法权限: %s", perm)
 		}
 	}
-	wantPerms := []string{"config:read", "config:write", "kv:read", "kv:write", "notify:read", "metadata:read", "ui:esm"}
+	wantPerms := []string{"config:read", "config:write", "kv:read", "kv:write", "notify:read", "metadata:read", "net:fetch", "ui:esm"}
 	for _, want := range wantPerms {
 		if !m.HasPermission(want) {
 			t.Errorf("manifest 缺少权限 %s", want)
@@ -920,6 +920,34 @@ func TestNoticeEventForwarding(t *testing.T) {
 		h, _, _ := p.store.Snapshot()
 		if len(h) != 1 || h[0].Category != "整理入库" || !h[0].OK {
 			t.Fatalf("转发记录异常: %+v", h)
+		}
+	})
+
+	t.Run("forwards content-only structured host notice", func(t *testing.T) {
+		p, host := newReadyPlugin(t, nil, now)
+		err := p.OnEvent(ctx, noticeEvent(map[string]any{
+			"channel": "telegram", "mtype": "整理入库",
+			"content": map[string]any{
+				"title":   "结构化入库通知",
+				"summary": "已整理 1 个文件",
+				"fields":  []any{map[string]any{"label": "文件", "value": "Show.S01E01.mkv"}},
+				"links":   []any{map[string]any{"label": "详情", "url": "https://moviepilot.example/detail"}},
+			},
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if host.fetchCount() != 1 {
+			t.Fatalf("纯结构化通知应转发一次，得到 %d", host.fetchCount())
+		}
+		var body map[string]any
+		_ = json.Unmarshal([]byte(host.lastFetch().Body), &body)
+		if body["title"] != "结构化入库通知" || body["url"] != "https://moviepilot.example/detail" {
+			t.Fatalf("结构化通知请求体异常: %v", body)
+		}
+		msg, _ := body["msg"].(string)
+		if !strings.Contains(msg, "已整理 1 个文件") || !strings.Contains(msg, "文件：Show.S01E01.mkv") {
+			t.Fatalf("结构化通知正文异常: %s", msg)
 		}
 	})
 

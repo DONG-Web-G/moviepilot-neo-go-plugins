@@ -66,7 +66,7 @@ type HostAPI interface {
 	DeleteTorrent(ctx context.Context, downloader, hash string, deleteFiles bool) (bool, error)
 	ListDownloadHistory(ctx context.Context, count int) ([]DownloadHistoryRow, error)
 	ListTransferHistory(ctx context.Context, title string, count int) ([]TransferHistoryEntry, error)
-	DeleteTransferHistory(ctx context.Context, id int64, deleteSrc, deleteDest bool) error
+	DeleteTransferHistory(ctx context.Context, id int64, deleteSrc, deleteDest, deleteSTRM bool) error
 	ListLastSearchCandidates(ctx context.Context) ([]DecisionCandidateBrief, error)
 
 	SendNotify(ctx context.Context, req pluginsdk.NotifyMessageRequest) error
@@ -236,7 +236,7 @@ func (c *MPClient) doMP(ctx context.Context, method, path string, body any) ([]b
 func (c *MPClient) ListAllSubscribes(ctx context.Context) ([]*SubscribeRecord, error) {
 	// 优先宿主 UDS 订阅桥（Neo v1.0.15 SubscribeItem 已含完整字段，且不依赖本机 REST Token/端口）。
 	if h := c.hostClient(); h != nil {
-		if items, herr := h.ListSubscribes(ctx, ""); herr == nil {
+		if items, herr := h.ListAllSubscribes(ctx, ""); herr == nil {
 			out := make([]*SubscribeRecord, 0, len(items))
 			seen := make(map[int64]bool, len(items))
 			for _, it := range items {
@@ -1470,10 +1470,12 @@ func (c *MPClient) DownloadDirectories(ctx context.Context) ([]DownloadDirectory
 	return nil, nil
 }
 
-func (c *MPClient) DeleteTransferHistory(ctx context.Context, id int64, deleteSrc, deleteDest bool) error {
+func (c *MPClient) DeleteTransferHistory(ctx context.Context, id int64, deleteSrc, deleteDest, deleteSTRM bool) error {
 	var hostErr error
 	if h := c.hostClient(); h != nil {
-		res, herr := h.DeleteTransferHistory(ctx, pluginsdk.DeleteTransferHistoryRequest{ID: id, DeleteSrc: deleteSrc, DeleteDest: deleteDest})
+		res, herr := h.DeleteTransferHistory(ctx, pluginsdk.DeleteTransferHistoryRequest{
+			ID: id, DeleteSrc: deleteSrc, DeleteDest: deleteDest, DeleteSTRM: deleteSTRM,
+		})
 		switch {
 		case herr == nil && res != nil && res.Success:
 			return nil

@@ -1,6 +1,6 @@
 # 自动转移做种（TorrentTransfer）
 
-MoviePilot Neo binary 插件，版本 `1.0.34`。
+MoviePilot Neo binary 插件，版本 `1.0.35`。
 
 将源下载器（qBittorrent）中已完成做种的种子，转移到宿主已配置的其他下载器（支持 Transmission / rTorrent 等），并复用宿主下载器与通知能力。
 
@@ -49,3 +49,8 @@ plugins/torrent-transfer/
 ## 说明
 
 Neo `HostClient` 未提供统一的跨下载器删除源任务、种子文件导出、Tracker 细节和实时进度字段，因此源任务默认保留，避免不可逆操作；复杂过滤、重复检测、历史和通知按宿主能力补齐。
+
+### 1.0.35 宿主联动修复
+
+- iframe 桥接兼容：`ui/index.html` 从 URL hash 读取宿主下发的 `mp_bridge_nonce` 并随 `ready`/`resize`/`request` 回传；兼容宿主 v1.0.16（无 nonce）与强制 nonce 的宿主 main。
+- 说明：宿主 v1.0.16 起 `DeleteTransferHistory(delete_src=true)` 不再隐式删种、`delete_strm` 显式控制 STRM；本插件当前未调用整理历史删除。

@@ -47,7 +47,7 @@ func defaultCaps() *pluginsdk.HostCapabilitiesResponse {
 		},
 		GrantedPermissions: []string{
 			pluginsdk.PermConfigRead, pluginsdk.PermConfigWrite, pluginsdk.PermKVRead, pluginsdk.PermKVWrite,
-			pluginsdk.PermNotifyRead, pluginsdk.PermMetadataRead,
+			pluginsdk.PermNotifyRead, pluginsdk.PermMetadataRead, pluginsdk.PermNetFetch,
 		},
 	}
 }

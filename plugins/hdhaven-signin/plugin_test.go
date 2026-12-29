@@ -106,7 +106,7 @@ func (f *fakeHost) GetHostCapabilities(_ context.Context) (*pluginsdk.HostCapabi
 		Features:    []string{pluginsdk.HostFeatureNetFetch, pluginsdk.HostFeatureCapabilitiesEndpoint},
 		GrantedPermissions: []string{
 			pluginsdk.PermKVRead, pluginsdk.PermKVWrite, pluginsdk.PermConfigRead, pluginsdk.PermConfigWrite,
-			pluginsdk.PermNotifySend, pluginsdk.PermMetadataRead,
+			pluginsdk.PermNotifySend, pluginsdk.PermNetFetch,
 		},
 	}, nil
 }
@@ -216,7 +216,7 @@ func TestManifestMatchesPlugin(t *testing.T) {
 	}
 	for _, want := range []string{
 		pluginsdk.PermKVRead, pluginsdk.PermKVWrite, pluginsdk.PermConfigRead, pluginsdk.PermConfigWrite,
-		pluginsdk.PermNotifySend, pluginsdk.PermMetadataRead, pluginsdk.PermUIESM,
+		pluginsdk.PermNotifySend, pluginsdk.PermNetFetch, pluginsdk.PermUIESM,
 	} {
 		if !perms[want] {
 			t.Errorf("manifest 缺少权限 %q", want)

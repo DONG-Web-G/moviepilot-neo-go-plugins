@@ -87,7 +87,8 @@ func (p *Plugin) cleanupMovedHistories(ctx context.Context, dry bool) (CleanupRe
 	// 没有删除权限而阻断只读预览。
 	manifest := p.Manifest()
 	if !dry {
-		if _, deleteDest := deleteScopeFlags(scope); deleteDest && !manifest.HasPermission(pluginsdk.PermStorageDelete) {
+		_, deleteDest, _ := deleteScopeFlags(scope)
+		if deleteDest && !manifest.HasPermission(pluginsdk.PermStorageDelete) {
 			res.Supported = false
 			res.Message = "当前删除范围需要 storage:delete 权限"
 			res.Error = res.Message
@@ -224,13 +225,13 @@ func (p *Plugin) cleanupMovedHistories(ctx context.Context, dry bool) (CleanupRe
 		ids = append(ids, id)
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	deleteSrc, deleteDest := deleteScopeFlags(scope)
+	deleteSrc, deleteDest, deleteSTRM := deleteScopeFlags(scope)
 	handledNow := make([]int64, 0, len(ids))
 	handledSet := make(map[int64]bool, len(ids))
 	var deleteErrs []string
 	for _, id := range ids {
 		delRes, derr := h.DeleteTransferHistory(ctx, pluginsdk.DeleteTransferHistoryRequest{
-			ID: id, DeleteSrc: deleteSrc, DeleteDest: deleteDest,
+			ID: id, DeleteSrc: deleteSrc, DeleteDest: deleteDest, DeleteSTRM: deleteSTRM,
 		})
 		if derr != nil {
 			msg := fmt.Sprintf("删除整理记录 #%d 失败: %v", id, derr)

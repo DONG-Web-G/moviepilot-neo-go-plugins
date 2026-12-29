@@ -1,7 +1,7 @@
 {
     "schema_version":  1,
     "name":  "MoviePilot Neo Go 插件",
-    "updated_at":  "2026-12-28T16:34:45Z",
+    "updated_at":  "2026-12-29T04:19:22Z",
     "plugins":  [
                     {
                         "id":  "LibraryScraper",
@@ -29,7 +29,7 @@
                     {
                         "id":  "TorrentTransfer",
                         "name":  "自动转移做种",
-                        "version":  "1.0.34",
+                        "version":  "1.0.35",
                         "api_version":  1,
                         "runtime":  "binary",
                         "description":  "将 qBittorrent 种子转移到宿主已配置的其它下载器（支持 Transmission/rTorrent 等）：读取源种子、路径映射、校验后自动开始、待跟踪队列、删除源种子与历史记录，复用宿主下载器与通知。",
@@ -38,8 +38,8 @@
                         "artifacts":  {
                                           "linux/amd64":  {
                                                               "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz",
-                                                              "size":  3484052,
-                                                              "sha256":  "99c67704151bd092478acac0455635245309956ca71b22d3c03b2a41d5786816"
+                                                              "size":  3512477,
+                                                              "sha256":  "93208160faa613874bc929aacaae67763cb6330a3d10d12f6e758ff3b9ce7cb8"
                                                           }
                                       },
                         "permissions":  [
@@ -56,7 +56,7 @@
                     {
                         "id":  "MeowMsg",
                         "name":  "MeoW消息通知",
-                        "version":  "1.0.27",
+                        "version":  "1.0.28",
                         "api_version":  1,
                         "runtime":  "binary",
                         "description":  "MeoW 推送、富文本卡片、HTTPS 图片、分档降级、历史统计与事件通知。",
@@ -65,8 +65,8 @@
                         "artifacts":  {
                                           "linux/amd64":  {
                                                               "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/meowmsg/meowmsg-linux-amd64.tar.gz",
-                                                              "size":  3492704,
-                                                              "sha256":  "280753e8ebda7093326a7048fb659231af9dc7437d70e14b95d4b34e24ed6e54"
+                                                              "size":  3513395,
+                                                              "sha256":  "eef06fa65b050fae0e9a426ab28f68821004a0c94caa774f621ac9437d74a55c"
                                                           }
                                       },
                         "permissions":  [
@@ -76,13 +76,15 @@
                                             "kv:write",
                                             "notify:read",
                                             "metadata:read",
-                                            "ui:esm"
-                                        ]
+                                            "ui:esm",
+                                            "net:fetch"
+                                        ],
+                        "min_core_version":  "1.0.16"
                     },
                     {
                         "id":  "IYUUAutoSeed",
                         "name":  "IYUU自动辅种",
-                        "version":  "1.0.34",
+                        "version":  "1.0.35",
                         "api_version":  1,
                         "runtime":  "binary",
                         "description":  "对接 2025.iyuu.cn API 自动辅种：批量查询可辅站点、复用宿主下载器与站点 Cookie/API Key（无需填写下载器/站点凭据）、校验重检、路径与体积过滤、M-Team 等特殊站点适配及运行通知。",
@@ -91,8 +93,8 @@
                         "artifacts":  {
                                           "linux/amd64":  {
                                                               "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz",
-                                                              "size":  3502655,
-                                                              "sha256":  "dd8bc1432cada39914be05969f4800b1779a835759575a12aad59d794852000e"
+                                                              "size":  3533812,
+                                                              "sha256":  "28fe493c6c0ac0f4682f3e55e406a828cdfdfee4c3a2438aca6585692139ff06"
                                                           }
                                       },
                         "permissions":  [
@@ -111,7 +113,7 @@
                     {
                         "id":  "SubscribeAssistantEnhanced",
                         "name":  "订阅助手（增强版）",
-                        "version":  "0.9.25",
+                        "version":  "0.9.26",
                         "api_version":  1,
                         "runtime":  "binary",
                         "description":  "多场景管理订阅，实现订阅全生命周期管理：覆盖订阅待定、自动暂停、暂停低频补搜、无下载处理、下载超时/Tracker/手动删种与补搜、跳过近期删除、自动洗版与分集转全集、整理记录两阶段清理、完结守卫多信号引擎、站点集数探测、完成前观察、完成后增集自动纠错、识别增强及远程切换状态。",
@@ -120,8 +122,8 @@
                         "artifacts":  {
                                           "linux/amd64":  {
                                                               "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz",
-                                                              "size":  3796976,
-                                                              "sha256":  "b8f52ab9e79b143e27699aee31885f913eac82e807068079839e8130537ede0a"
+                                                              "size":  3827715,
+                                                              "sha256":  "bfb6a2333366c316e0714b7f6c7c7838029e56a3385abe99f0e9913621e52506"
                                                           }
                                       },
                         "permissions":  [
@@ -142,13 +144,15 @@
                                             "notify:send",
                                             "storage:read",
                                             "storage:delete",
-                                            "ui:esm"
-                                        ]
+                                            "ui:esm",
+                                            "net:fetch"
+                                        ],
+                        "min_core_version":  "1.0.16"
                     },
                     {
                         "id":  "HDHavenSignIn",
                         "name":  "栖影自动签到",
-                        "version":  "1.2.5",
+                        "version":  "1.2.6",
                         "api_version":  1,
                         "runtime":  "binary",
                         "description":  "栖影 HDHaven（hdhaven.com）每日自动签到：会话 Cookie 鉴权、普通/赌狗签到、失败自动重试、结果通知、账号信息与签到记录展示；经宿主 net/fetch 代发并支持复用宿主代理通过 Cloudflare 校验。",
@@ -157,8 +161,8 @@
                         "artifacts":  {
                                           "linux/amd64":  {
                                                               "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz",
-                                                              "size":  3450489,
-                                                              "sha256":  "2085b99424a608fcd250319153367bbee1d5f6ad3dcf63685126c65ba0116e2f"
+                                                              "size":  3456171,
+                                                              "sha256":  "bee9af016adc96761c3a28874bb093a78609911ea2d81fa8db6a348aa9360b17"
                                                           }
                                       },
                         "permissions":  [
@@ -167,14 +171,15 @@
                                             "config:read",
                                             "config:write",
                                             "notify:send",
-                                            "metadata:read",
-                                            "ui:esm"
-                                        ]
+                                            "ui:esm",
+                                            "net:fetch"
+                                        ],
+                        "min_core_version":  "1.0.16"
                     },
                     {
                         "id":  "HardDiskGuard",
                         "name":  "硬盘守卫",
-                        "version":  "0.3.2",
+                        "version":  "0.3.3",
                         "api_version":  1,
                         "runtime":  "binary",
                         "min_core_version":  "1.0.16",
@@ -184,8 +189,8 @@
                         "artifacts":  {
                                           "linux/amd64":  {
                                                               "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz",
-                                                              "size":  3465464,
-                                                              "sha256":  "9731fc41e688544adfd4e8a057e71c54ebf31774b6ddbefa4131158619a6c417"
+                                                              "size":  3465552,
+                                                              "sha256":  "9ed2158aa39984dbeed4b53c93bd8554d0e73d5c825fd1891775423b01d402e3"
                                                           }
                                       },
                         "permissions":  [

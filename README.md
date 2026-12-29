@@ -12,17 +12,17 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 `registry.json` 中每个插件都包含 `id`、`version`、`permissions`、平台安装包 URL、文件大小和 `sha256`；Neo 安装时会按索引校验安装包完整性。
 
-## 当前插件（v2026-12-28）
+## 当前插件（v2026-12-29）
 
 | 插件 | ID | 版本 | 说明 | 安装包 |
 | --- | --- | --- | --- | --- |
 | 媒体库刮削 | `LibraryScraper` | `3.1.3` | 定时刮削媒体库，补齐元数据与图片 | `library-scraper/LibraryScraper-3.1.3-linux-amd64.tar.gz` |
-| 自动转移做种 | `TorrentTransfer` | `1.0.34` | qBittorrent 做种转移到其他下载器 | `plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz` |
-| MeoW消息通知 | `MeowMsg` | `1.0.27` | MeoW 推送、富文本卡片、事件通知 | `plugins/meowmsg/meowmsg-linux-amd64.tar.gz` |
-| IYUU自动辅种 | `IYUUAutoSeed` | `1.0.34` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
-| 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.25` | 订阅全生命周期自动化管理 | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
-| 栖影自动签到 | `HDHavenSignIn` | `1.2.5` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
-| 硬盘守卫 | `HardDiskGuard` | `0.3.2` | 保种到期后将本地源文件受控移动到 115 上传监控目录（需 Neo 1.0.16+ 且含 `storage.move.v1`；当前公开版 v1.0.15 不支持，默认预演） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
+| 自动转移做种 | `TorrentTransfer` | `1.0.35` | qBittorrent 做种转移到其他下载器 | `plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz` |
+| MeoW消息通知 | `MeowMsg` | `1.0.28` | MeoW 推送、富文本卡片、事件通知（需 Neo 1.0.16+） | `plugins/meowmsg/meowmsg-linux-amd64.tar.gz` |
+| IYUU自动辅种 | `IYUUAutoSeed` | `1.0.35` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
+| 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.26` | 订阅全生命周期自动化管理（需 Neo 1.0.16+） | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
+| 栖影自动签到 | `HDHavenSignIn` | `1.2.6` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计；需 Neo 1.0.16+） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
+| 硬盘守卫 | `HardDiskGuard` | `0.3.3` | 保种到期后将本地源文件受控移动到 115 上传监控目录（需 Neo 1.0.16+ 且含 `storage.move.v1`，默认预演） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
 
 > 旧版 `subscribe-assistant-enhanced`（0.1.0）已废弃并从仓库与索引中移除；请使用 `SubscribeAssistantEnhanced`。
 
@@ -46,7 +46,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 自动转移做种（TorrentTransfer）
 
-- 版本：`1.0.34`
+- 版本：`1.0.35`
 - 来源：移植自 `jxxghp/MoviePilot-Plugins` 的 TorrentTransfer（原作者 ShowMak3r19）
 - 作者：`DONG-Web-G`
 
@@ -62,7 +62,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### MeoW消息通知（MeowMsg）
 
-- 版本：`1.0.27`
+- 版本：`1.0.28`
 - 来源：参考 MeoW 消息通知 2.13.0 的 Neo 重新设计实现
 - 作者：`DONG-Web-G`
 
@@ -79,7 +79,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### IYUU自动辅种（IYUUAutoSeed）
 
-- 版本：`1.0.34`
+- 版本：`1.0.35`
 - 来源：基于 `jxxghp/MoviePilot-Plugins` V3 `iyuuautoseed` 逻辑移植（原作者 jxxghp / CKun / ShowMak3r19）
 - 作者：`DONG-Web-G`
 
@@ -98,7 +98,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 订阅助手（增强版）（SubscribeAssistantEnhanced）
 
-- 版本：`0.9.25`
+- 版本：`0.9.26`
 - 来源：Go 移植自 `InfinityPacer/MoviePilot-Plugins` V3 0.8.2（原作者 InfinityPacer）
 - 作者：`DONG-Web-G`
 
@@ -115,7 +115,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 栖影自动签到（HDHavenSignIn）
 
-- 版本：`1.2.5`
+- 版本：`1.2.6`
 - 类型：Neo binary 插件（hybrid iframe 配置页）
 - 站点：栖影 HDHaven（`https://hdhaven.com`）
 - 作者：`DONG-Web-G`
@@ -134,8 +134,8 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 硬盘守卫（HardDiskGuard）
 
-- 版本：`0.3.2`
-- 最低宿主：Neo `1.0.16+`（需包含 `storage.move.v1`；当前公开版 `v1.0.15` 不支持本版本）
+- 版本：`0.3.3`
+- 最低宿主：Neo `1.0.16+`（需包含 `storage.move.v1`、`transfer.history_delete_guard.v1` 等能力；`v1.0.15` 及更早不支持本版本）
 - 来源：CineCircuit `seed-upload-after-seed` 1.7.3（保种到期移到 115 上传目录）
 - 类型：Neo binary 插件（原生 JSON Schema UI，无 iframe）
 - 作者：`DONG-Web-G`
@@ -196,12 +196,12 @@ go test -mod=mod -count=1 ./...
 ├── README.md
 ├── library-scraper/                    LibraryScraper 3.1.3
 ├── plugins/
-│   ├── torrent-transfer/               TorrentTransfer 1.0.34
-│   ├── meowmsg/                        MeowMsg 1.0.27
-│   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.34
-│   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.25
-│   ├── hdhaven-signin/                 HDHavenSignIn 1.2.5
-│   └── harddiskguard/                  HardDiskGuard 0.3.2
+│   ├── torrent-transfer/               TorrentTransfer 1.0.35
+│   ├── meowmsg/                        MeowMsg 1.0.28
+│   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.35
+│   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.26
+│   ├── hdhaven-signin/                 HDHavenSignIn 1.2.6
+│   └── harddiskguard/                  HardDiskGuard 0.3.3
 ├── main.go / manifest.yaml             早期 MeowNotify 1.0.0 示例（非当前发布插件）
 └── vendor/                             Plugin SDK 依赖
 ```
@@ -214,6 +214,17 @@ go test -mod=mod -count=1 ./...
 - 提交信息建议使用 `fix:` / `feat:` / `chore:` 前缀，并注明涉及插件与版本
 
 ## 版本更新记录
+
+### 2026-12-29（六款插件联动审查：宿主 v1.0.16 / main 兼容、net:fetch、删除代际、iframe nonce）
+
+针对宿主 v1.0.16（已发布）与 main（含 #484/#485/#486/#487/#488/#491 后续修复）完成六款插件前端、后端与宿主联动审查：
+
+- **`net:fetch` 权限与最低宿主**：宿主 v1.0.16 起 `/host/v1/net/fetch` 仅接受独立 `net:fetch` 权限。`HDHavenSignIn`、`MeowMsg`、`SubscribeAssistantEnhanced` 清单由 `metadata:read` 改为/补充 `net:fetch`，并将 `min_core_version` 提升为 `1.0.16`（v1.0.15 SDK 不认识 `net:fetch`，会拒绝加载）；三款插件 registry 权限与 `min_core_version` 同步更新。`MeowMsg` 的 `metadata:read` 仅保留给 TMDB 元数据。
+- **iframe bridge nonce 兼容**：宿主 main 的 community iframe bridge 强制每条消息携带 per-document `mp_bridge_nonce` 完成 `ready` 握手。五款 hybrid 插件（HDHavenSignIn / IYUUAutoSeed / MeowMsg / SubscribeAssistantEnhanced / TorrentTransfer）的 `ui/index.html` 现在从 URL hash 读取 nonce 并随 `ready` / `resize` / `request` 回传；不启用 MessagePort，确保在 v1.0.16（无 nonce）与 main 上均可工作。
+- **删除代际与 STRM 契约**：`IYUUAutoSeed` 死辅种清理在宿主宣告 `downloader.delete_guard.v1` 时传递 `added_on`，缺失能力时跳过自动清理并记录原因；`HardDiskGuard` 适配 `transfer.history_delete_guard.v1`：`history_media` 显式传 `delete_dest` + `delete_strm`，`history_source_media` / `_strm` 在具备守卫时放行、缺失时按范围 fail-closed；vendor SDK 补齐 `DeleteSTRM`、`StrmDeleted` 与守卫能力常量。
+- **订阅与事件契约**：`SubscribeAssistantEnhanced` 优先通过宿主 `ListAllSubscribes(include_inactive=true)` 获取暂停/待定订阅，整理历史 Stage 2 显式传 `delete_strm=true`；`MeowMsg` 支持宿主 v1.0.16 结构化 `notice.message`（title/subtitle/summary/fields/blocks/links）回退解析，避免纯结构化通知被丢弃。
+- **健壮性修复**：HDHavenSignIn 收敛空响应误判、错误正文脱敏、账号/站点指纹隔离、KV 失败清理、并发与动作方法限制等（1.2.4–1.2.6 累计）；IYUU 校验 AddedOn 后才清理。
+- **宿主 Issue**：本次向宿主提交 5 个联动问题（#501 bridge 协议兼容、#502 配置 CAS 在 SDK/L4 不可达、#503 长动作超时白名单、#504 #488 诊断无前端消费、#505 net:fetch 发布说明未兑现 `#466` 升级顺序承诺）；Meow AI 回复按要求不提交。
 
 ### 2026-12-29（HDHavenSignIn 1.2.5：显式查看 Cookie 明文 + 配置页显示最近刷新失败原因）
 

@@ -23,7 +23,7 @@ import (
 const (
 	pluginID   = "HDHavenSignIn"
 	pluginName = "栖影自动签到"
-	pluginVer  = "1.2.5"
+	pluginVer  = "1.2.6"
 	// cookieMask is returned to the community iframe instead of the real session
 	// cookie.  The backend still accepts an omitted cookie field for partial saves.
 	cookieMask = "••••••••"
@@ -35,6 +35,8 @@ const (
 	// kvCookieFPKey 保存当前会话 Cookie 的 SHA-256 指纹，用于在 iframe 保存、
 	// 宿主 API 热更新与重启恢复时识别账号切换并清理旧账号状态（不落盘明文 Cookie）。
 	kvCookieFPKey = "cookie_fp"
+	// kvServerFPKey 保存当前站点地址指纹；同一 Cookie 切换站点时也必须隔离账号状态。
+	kvServerFPKey = "server_fp"
 
 	maxHistory      = 200
 	maxRuns         = 100
@@ -124,9 +126,13 @@ type Plugin struct {
 	cookieFP      string
 	cookieFPKnown bool
 	accountGen    uint64
+	serverFP      string
+	serverFPKnown bool
 	now           func() time.Time
 
-	runMu sync.Mutex
+	// configMu 串行化配置保存；运行操作由 runMu 串行化。
+	configMu sync.Mutex
+	runMu    sync.Mutex
 	// ioMu 串行化插件状态持久化（flush / clearHistory），避免旧快照覆盖新记录。
 	ioMu sync.Mutex
 
@@ -157,7 +163,7 @@ func builtinManifest() pluginsdk.Manifest {
 		StorageNamespace: pluginID,
 		Name:             pluginName,
 		Version:          pluginVer,
-		MinCoreVersion:   "1.0.0",
+		MinCoreVersion:   "1.0.16",
 		Description:      "栖影 HDHaven（hdhaven.com）每日自动签到：Cookie 鉴权、普通/赌狗签到、失败重试、账号信息、签到记录与数据统计；支持复用宿主代理通过 Cloudflare 校验。",
 		Author:           "DONG-Web-G",
 		AuthorURL:        "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins",
@@ -168,7 +174,7 @@ func builtinManifest() pluginsdk.Manifest {
 		Permissions: []string{
 			pluginsdk.PermKVRead, pluginsdk.PermKVWrite,
 			pluginsdk.PermConfigRead, pluginsdk.PermConfigWrite,
-			pluginsdk.PermNotifySend, pluginsdk.PermMetadataRead, pluginsdk.PermUIESM,
+			pluginsdk.PermNotifySend, pluginsdk.PermNetFetch, pluginsdk.PermUIESM,
 		},
 		UI:        pluginsdk.UISpec{Mode: pluginsdk.RenderModeHybrid, IframeEntry: "ui/index.html", MountProtocol: "iframe"},
 		HTTPProxy: pluginsdk.HTTPProxySpec{Enabled: true, MaxBodyMB: 4, MaxConcurrency: 4},
@@ -204,6 +210,10 @@ func (p *Plugin) Manifest() pluginsdk.Manifest {
 }
 
 func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req pluginsdk.InitRequest) (*pluginsdk.InitResponse, error) {
+	p.configMu.Lock()
+	defer p.configMu.Unlock()
+	p.runMu.Lock()
+	defer p.runMu.Unlock()
 	cfg, warnings := parseConfigMap(req.Config)
 	for _, w := range warnings {
 		pluginsdk.LogWarn("HDHavenSignIn 配置项无效，已回退默认值", map[string]any{"warning": w})
@@ -242,7 +252,7 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 	loaded := p.loadKV(ctx)
 	// 宿主管理 API 热更新配置会再次调用 Init 而不经过 iframe saveConfig；
 	// 这里按 Cookie 指纹识别账号切换，确保旧账号缓存/历史/重试不会迁移到新配置。
-	p.bindCookieFingerprint(ctx, cfg.Cookie, loaded)
+	p.bindAccountFingerprint(ctx, cfg.Cookie, cfg.Server, loaded)
 	p.dropStaleRetry(ctx)
 
 	onlyOnce := cfg.OnlyOnce
@@ -345,12 +355,21 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 	pluginsdk.LogInfo("HDHavenSignIn 动作请求", map[string]any{"action": req.Action, "method": req.Method})
 	switch req.Action {
 	case "/ping":
+		if req.Method != http.MethodGet {
+			return pluginsdk.Fail("/ping 仅支持 GET 请求")
+		}
 		return pluginsdk.OK(map[string]any{"pong": true, "version": pluginVer})
 	case "/state":
+		if req.Method != http.MethodGet {
+			return pluginsdk.Fail("/state 仅支持 GET 请求")
+		}
 		return pluginsdk.OK(p.panelStateJSON(ctx))
 	case "/config":
-		if req.Method == http.MethodGet || len(req.Body) == 0 {
+		if req.Method == http.MethodGet {
 			return pluginsdk.OK(p.publicConfigMap())
+		}
+		if req.Method != http.MethodPost {
+			return pluginsdk.Fail("保存配置仅支持 POST 请求")
 		}
 		var body map[string]any
 		if err := json.Unmarshal(req.Body, &body); err != nil || body == nil {
@@ -370,18 +389,27 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 		}
 		return pluginsdk.OK(data, "已返回 Cookie 明文")
 	case "/run":
+		if req.Method != http.MethodPost {
+			return pluginsdk.Fail("/run 仅支持 POST 请求")
+		}
 		msg, err := p.runSignIn(ctx, "manual")
 		if err != nil {
 			return pluginsdk.Fail(err.Error())
 		}
 		return pluginsdk.OK(map[string]any{"message": msg}, msg)
 	case "/recheck":
+		if req.Method != http.MethodPost {
+			return pluginsdk.Fail("/recheck 仅支持 POST 请求")
+		}
 		msg, err := p.checkRetry(ctx, true)
 		if err != nil {
 			return pluginsdk.Fail(err.Error())
 		}
 		return pluginsdk.OK(map[string]any{"message": msg}, msg)
 	case "/refresh":
+		if req.Method != http.MethodPost {
+			return pluginsdk.Fail("/refresh 仅支持 POST 请求")
+		}
 		acc, err := p.refreshAccount(ctx)
 		if err != nil {
 			return pluginsdk.Fail(err.Error())
@@ -392,6 +420,9 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 		}
 		return pluginsdk.OK(map[string]any{"message": msg, "account": acc}, msg)
 	case "/clear":
+		if req.Method != http.MethodPost {
+			return pluginsdk.Fail("/clear 仅支持 POST 请求")
+		}
 		if err := p.clearHistory(ctx); err != nil {
 			return pluginsdk.Fail("清空记录失败: " + err.Error())
 		}
@@ -597,6 +628,21 @@ func cookieFingerprint(raw string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// serverFingerprint 计算规范化站点地址的 SHA-256 指纹；站点地址变化时
+// 必须与 Cookie 变化一样隔离账号缓存、历史记录和重试队列。
+func serverFingerprint(raw string) string {
+	normalized, err := normalizeServer(raw)
+	if err != nil {
+		normalized = strings.TrimRight(strings.TrimSpace(raw), "/")
+	}
+	normalized = strings.ToLower(strings.TrimSpace(normalized))
+	if normalized == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(normalized))
+	return hex.EncodeToString(sum[:])
+}
+
 // configSnapshot 原子读取配置与账号代际，供请求在完成时判断结果是否仍属于当前账号配置。
 func (p *Plugin) configSnapshot() (Config, uint64) {
 	p.mu.RLock()
@@ -637,6 +683,8 @@ func retryOverdue(now time.Time, retry RetryState) bool {
 // saveConfig 合并保存配置：只覆盖请求体中出现的字段，避免 iframe 部分提交清空隐藏字段。
 // 请求体中出现的字段做严格校验（非法值直接拒绝），未出现的字段沿用当前已保存配置。
 func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
+	p.configMu.Lock()
+	defer p.configMu.Unlock()
 	p.mu.RLock()
 	old := p.cfg
 	p.mu.RUnlock()
@@ -647,7 +695,7 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 		// publicConfigMap exposes a fixed mask for an existing Cookie. Treat an
 		// unchanged mask as an omitted field so legacy iframe clients cannot
 		// overwrite the real session with the placeholder.
-		if k == "cookie" && strings.TrimSpace(mapString(body, "cookie", "")) == cookieMask {
+		if k == "cookie" && strings.TrimSpace(mapString(body, "cookie", "")) == cookieMask && !mapBool(body, "cookie_changed", false) {
 			continue
 		}
 		merged[k] = v
@@ -726,7 +774,17 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 		// 待重试任务全部清空并递增账号代际，在途旧请求返回后会被丢弃。
 		p.cookieFP = cookieFingerprint(cfg.Cookie)
 		p.cookieFPKnown = true
+		p.serverFP = serverFingerprint(cfg.Server)
+		p.serverFPKnown = true
 		p.clearAccountScopedStateLocked()
+	}
+	if cfg.HistoryDays != old.HistoryDays {
+		p.trimHistoryLocked(p.now())
+		stateChanged = true
+	}
+	if p.retry.Pending && (cfg.RetryCount <= 0 || cfg.RetryCount < p.retry.Attempts) {
+		p.retry = RetryState{}
+		stateChanged = true
 	}
 	if disabledNow && p.retry.Pending {
 		// 禁用后宿主会清空动态 cron，不再存在重试任务，避免界面继续承诺“待重试”。
@@ -999,6 +1057,9 @@ func (p *Plugin) handleSignInFailure(ctx context.Context, cfg Config, gen uint64
 func (p *Plugin) signedToday(today string) (string, bool) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
+	if p.account.CheckinToday && strings.HasPrefix(strings.TrimSpace(p.account.UpdatedAt), today) {
+		return "站点已签到", true
+	}
 	for _, h := range p.history {
 		if h.Day != today {
 			continue
@@ -1026,6 +1087,8 @@ func (p *Plugin) trimHistoryLocked(now time.Time) {
 
 // refreshAccount 拉取账号信息并写入缓存（/refresh）。
 func (p *Plugin) refreshAccount(ctx context.Context) (AccountInfo, error) {
+	p.runMu.Lock()
+	defer p.runMu.Unlock()
 	cfg, gen := p.configSnapshot()
 	if strings.TrimSpace(cfg.Cookie) == "" {
 		return AccountInfo{}, errors.New("未配置栖影会话 Cookie")
@@ -1070,6 +1133,8 @@ func (p *Plugin) refreshAccount(ctx context.Context) (AccountInfo, error) {
 }
 
 func (p *Plugin) clearHistory(ctx context.Context) error {
+	p.runMu.Lock()
+	defer p.runMu.Unlock()
 	pluginsdk.LogInfo("HDHavenSignIn 清空签到记录", nil)
 	p.ioMu.Lock()
 	defer p.ioMu.Unlock()
@@ -1078,8 +1143,7 @@ func (p *Plugin) clearHistory(ctx context.Context) error {
 	p.runs = []RunItem{}
 	p.retry = RetryState{}
 	p.mu.Unlock()
-	p.flushLocked(ctx)
-	return nil
+	return p.flushLocked(ctx)
 }
 
 // dropStaleRetry 清理过期或禁用态遗留的重试状态（重启后）。
@@ -1124,6 +1188,18 @@ func (p *Plugin) loadKV(ctx context.Context) bool {
 	if host == nil {
 		return false
 	}
+	// Init 可能在同一进程热更新调用；先清空旧内存快照，避免 KV 缺 key 时
+	// 旧账号状态从上一次 Init 复活。
+	p.mu.Lock()
+	p.history = nil
+	p.runs = nil
+	p.account = AccountInfo{}
+	p.retry = RetryState{}
+	p.cookieFP = ""
+	p.cookieFPKnown = false
+	p.serverFP = ""
+	p.serverFPKnown = false
+	p.mu.Unlock()
 	lctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	ok := true
@@ -1182,19 +1258,43 @@ func (p *Plugin) loadKV(ctx context.Context) bool {
 		ok = false
 		pluginsdk.LogWarn("HDHavenSignIn 读取账号绑定指纹失败", map[string]any{"error": err.Error()})
 	}
+	var serverFP string
+	if found, err := host.KVGet(lctx, kvServerFPKey, &serverFP); err == nil && found {
+		p.mu.Lock()
+		p.serverFP = serverFP
+		p.serverFPKnown = true
+		p.mu.Unlock()
+	} else if err != nil {
+		ok = false
+		pluginsdk.LogWarn("HDHavenSignIn 读取站点绑定指纹失败", map[string]any{"error": err.Error()})
+	}
+	if !ok {
+		p.mu.Lock()
+		p.clearAccountScopedStateLocked()
+		p.cookieFP = ""
+		p.cookieFPKnown = false
+		p.serverFP = ""
+		p.serverFPKnown = false
+		p.mu.Unlock()
+	}
 	return ok
 }
 
 // bindCookieFingerprint 将当前 Cookie 与账号状态绑定：指纹变化时清空旧账号状态，
 // 首次升级（尚无指纹）时仅记录当前指纹、保留历史。仅在全部 KV 读取成功时落盘，
 // 避免读取失败后把空状态写回覆盖旧数据。
-func (p *Plugin) bindCookieFingerprint(ctx context.Context, cookie string, stateLoaded bool) bool {
+func (p *Plugin) bindAccountFingerprint(ctx context.Context, cookie, server string, stateLoaded bool) bool {
 	fp := cookieFingerprint(cookie)
+	sfp := serverFingerprint(server)
 	p.mu.Lock()
-	wasKnown := p.cookieFPKnown
-	changed := wasKnown && p.cookieFP != fp
+	wasCookieKnown := p.cookieFPKnown
+	wasServerKnown := p.serverFPKnown
+	changed := (wasCookieKnown && p.cookieFP != fp) || (wasServerKnown && p.serverFP != sfp)
+	wasKnown := wasCookieKnown && wasServerKnown
 	p.cookieFP = fp
 	p.cookieFPKnown = true
+	p.serverFP = sfp
+	p.serverFPKnown = true
 	if changed {
 		p.clearAccountScopedStateLocked()
 	}
@@ -1202,20 +1302,25 @@ func (p *Plugin) bindCookieFingerprint(ctx context.Context, cookie string, state
 	if changed {
 		pluginsdk.LogInfo("HDHavenSignIn 检测到会话 Cookie 变更，已清理旧账号缓存、记录与待重试任务", nil)
 	}
-	if stateLoaded && (changed || !wasKnown) {
+	if changed || !wasKnown || !stateLoaded {
 		p.flush(ctx)
 	}
 	return changed
 }
 
-func (p *Plugin) flush(ctx context.Context) {
+// bindCookieFingerprint 保留旧测试/调用方兼容，默认站点地址不参与旧式调用。
+func (p *Plugin) bindCookieFingerprint(ctx context.Context, cookie string, stateLoaded bool) bool {
+	return p.bindAccountFingerprint(ctx, cookie, DefaultServer, stateLoaded)
+}
+
+func (p *Plugin) flush(ctx context.Context) error {
 	p.ioMu.Lock()
 	defer p.ioMu.Unlock()
-	p.flushLocked(ctx)
+	return p.flushLocked(ctx)
 }
 
 // flushLocked 在 ioMu 已持有的前提下持久化当前状态快照。
-func (p *Plugin) flushLocked(ctx context.Context) {
+func (p *Plugin) flushLocked(ctx context.Context) error {
 	p.mu.RLock()
 	host := p.host
 	hist := append([]HistoryItem(nil), p.history...)
@@ -1224,10 +1329,11 @@ func (p *Plugin) flushLocked(ctx context.Context) {
 	retry := p.retry
 	p.mu.RUnlock()
 	if host == nil {
-		return
+		return nil
 	}
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
 	defer cancel()
+	var errs []error
 	for _, kv := range []struct {
 		key string
 		val any
@@ -1237,17 +1343,26 @@ func (p *Plugin) flushLocked(ctx context.Context) {
 		{kvAccountKey, acc},
 		{kvRetryKey, retry},
 		{kvCookieFPKey, p.cookieFingerprintValue()},
+		{kvServerFPKey, p.serverFingerprintValue()},
 	} {
 		if err := host.KVSet(wctx, kv.key, kv.val); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", kv.key, err))
 			pluginsdk.LogWarn("HDHavenSignIn 写入插件数据失败", map[string]any{"key": kv.key, "error": err.Error()})
 		}
 	}
+	return errors.Join(errs...)
 }
 
 func (p *Plugin) cookieFingerprintValue() string {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.cookieFP
+}
+
+func (p *Plugin) serverFingerprintValue() string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.serverFP
 }
 
 // ==================== 通知与辅助 ====================

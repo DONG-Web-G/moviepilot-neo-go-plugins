@@ -1249,12 +1249,12 @@ func (p *Plugin) UISchema(ctx context.Context) (*pluginsdk.UISchema, error) {
 		{Key: "check_interval_minutes", Label: "检查间隔（分钟）", Type: "number", Default: 30, Min: floatPtr(5), Help: "每分钟唤醒一次，内部按该间隔节流"},
 		{Key: "required_tags", Label: "仅处理包含标签（逗号分隔）", Type: "text", Help: "任务必须同时包含全部标签"},
 		{Key: "exclude_tags", Label: "排除标签（逗号分隔）", Type: "text"},
-		{Key: "cleanup_history_enabled", Label: "移动后联动清理整理历史", Type: "boolean", Default: false, Help: "默认关闭；启用后按下方范围删除已移动任务的本地硬链接整理记录。源文件/STRM 两档当前因宿主缺少安全联动契约而拒绝执行（高危）"},
+		{Key: "cleanup_history_enabled", Label: "移动后联动清理整理历史", Type: "boolean", Default: false, Help: "默认关闭；启用后按下方范围删除已移动任务的本地硬链接整理记录。需要宿主 transfer.history_delete_guard.v1（Neo 1.0.16+）：源文件档不会隐式删种，关联 STRM 需显式删除（高危）"},
 		{Key: "cleanup_delete_scope", Label: "整理历史删除范围", Type: "select", Default: "history_media", ColSpan: 2, Options: []pluginsdk.UIOption{
 			{Label: "仅整理历史记录（不删除任何文件）", Value: "history", Description: "只删除 transferhistory 记录"},
-			{Label: "历史记录 + 入库媒体目标（默认）", Value: "history_media", Description: "删除记录及宿主关联的入库目标文件/STRM，不删保种源"},
-			{Label: "源文件联动（需未来宿主 added_on 联动契约）", Value: "history_source_media", Description: "当前宿主安全降级为不可执行，保留配置兼容"},
-			{Label: "源文件 + STRM 联动（需未来宿主契约）", Value: "history_source_media_strm", Description: "当前宿主安全降级为不可执行，保留配置兼容"},
+			{Label: "历史记录 + 入库媒体目标（默认）", Value: "history_media", Description: "删除记录及宿主关联的入库目标文件与 STRM（显式 delete_strm），不删保种源"},
+			{Label: "源文件 + 入库目标（不删任务/不删 STRM）", Value: "history_source_media", Description: "删除记录、保种源文件与入库目标；宿主安全契约下不隐式删种，也不删除 STRM"},
+			{Label: "源文件 + 入库目标 + STRM 联动", Value: "history_source_media_strm", Description: "删除记录、保种源文件、入库目标与关联 STRM；不隐式删种"},
 		}},
 		{Key: "delete_task_after_move", Label: "移动完成后删除下载器任务（保留文件）", Type: "boolean", Default: false, ColSpan: 2, Help: "高风险，默认关闭。仅在宿主支持 downloader.delete_guard.v1 且任务 added_on>0 时按代际校验删除（delete_files=false，不删磁盘文件）；校验不通过会拒绝，绝不降级为 hash-only"},
 		{Key: "run_once", Label: "保存后立即预演扫描一次", Type: "boolean", Default: false},
@@ -1265,7 +1265,7 @@ func (p *Plugin) UISchema(ctx context.Context) (*pluginsdk.UISchema, error) {
 	capabilityAlert := pluginsdk.UISection{
 		ID: "capability_notice", Kind: pluginsdk.SectionKindAlert, Tone: "warning",
 		Title:       "宿主能力与安全边界",
-		Description: "真实移动由宿主 storage.move.v1 执行（独立高危 storage:move 权限）；目标父目录自动创建并做白名单/符号链接/包含关系二次校验，跨盘使用受控复制校验替换。空源任务目录默认清理：新移动走宿主 cleanup_empty_parents，历史遗留走受控列表+非递归删除。联动清理默认关闭，源文件/STRM 联动因宿主删除整理记录会隐式删种且无 added_on 契约而保持 fail-closed。移动后删任务仅在 added_on 代际校验可用时执行。目标已落位但源清理失败会标记 source_remaining。",
+		Description: "真实移动由宿主 storage.move.v1 执行（独立高危 storage:move 权限）；目标父目录自动创建并做白名单/符号链接/包含关系二次校验，跨盘使用受控复制校验替换。空源任务目录默认清理：新移动走宿主 cleanup_empty_parents，历史遗留走受控列表+非递归删除。联动清理默认关闭，依赖宿主 transfer.history_delete_guard.v1 安全契约（delete_src 不隐式删种、delete_strm 显式删除）；宿主未宣告该能力位时按删除范围 fail-closed。移动后删任务仅在 added_on 代际校验可用时执行。目标已落位但源清理失败会标记 source_remaining。",
 	}
 	overview := pluginsdk.UISection{
 		ID: "overview_table", Title: "运行概览", Kind: pluginsdk.SectionKindDataTable,

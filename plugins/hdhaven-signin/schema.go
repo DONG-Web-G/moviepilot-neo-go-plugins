@@ -136,11 +136,16 @@ func (p *Plugin) panelStateJSON(_ context.Context) map[string]any {
 		break
 	}
 
-	// 今日签到状态：取今日最新一条成功/已签到的历史记录。
-	todaySigned := false
+	// 今日签到状态同时参考站点账号接口与本地历史。仅信任在今天刷新得到的
+	// checkin_today，避免重启后把昨天缓存的账号状态误判为今天已签到。
+	todaySigned := acc.CheckinToday && strings.HasPrefix(strings.TrimSpace(acc.UpdatedAt), today)
 	todayStatus := ""
 	todayMessage := ""
 	todayReward := 0
+	if todaySigned {
+		todayStatus = "站点已签到"
+		todayMessage = "账号接口显示今日已签到"
+	}
 	for _, h := range hist {
 		if h.Day != today {
 			continue
@@ -158,7 +163,7 @@ func (p *Plugin) panelStateJSON(_ context.Context) map[string]any {
 		"pending": false, "attempts": 0, "max": cfg.RetryCount,
 		"next_retry_at": "", "next_retry_in": "",
 	}
-	if retry.Pending && retry.Day == today {
+	if retry.Pending {
 		nextStr, inStr := "", ""
 		if retry.NextRetryAt > 0 {
 			t := time.Unix(retry.NextRetryAt, 0)
@@ -178,7 +183,7 @@ func (p *Plugin) panelStateJSON(_ context.Context) map[string]any {
 	accountView := map[string]any{
 		"configured": acc.Configured, "name": acc.Name, "username": acc.Username,
 		"email": acc.Email, "avatar": acc.Avatar, "points": acc.Points,
-		"level": acc.Level, "is_vip": acc.IsVIP, "checkin_today": acc.CheckinToday || todaySigned,
+		"level": acc.Level, "is_vip": acc.IsVIP, "checkin_today": todaySigned,
 		"last_checkin": acc.LastCheckin, "user_number": acc.UserNumber,
 		"retention_state": acc.RetentionState, "retention_deadline": acc.RetentionDeadline,
 		"updated_at": acc.UpdatedAt,

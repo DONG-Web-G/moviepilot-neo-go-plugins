@@ -3,7 +3,7 @@ runtime: binary
 id: TorrentTransfer
 storage_namespace: TorrentTransfer
 name: 自动转移做种
-version: 1.0.34
+version: 1.0.35
 min_core_version: "1.0.0"
 description: 将 qBittorrent 种子转移到宿主已配置的其它下载器（支持 Transmission/rTorrent 等）：读取源种子、路径映射、校验后自动开始、待跟踪队列、删除源种子与历史记录，复用宿主下载器与通知。
 author: ShowMak3r19 (port of jxxghp)

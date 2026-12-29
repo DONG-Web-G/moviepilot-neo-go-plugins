@@ -45,6 +45,7 @@ type fakeHost struct {
 func newFakeHost() *fakeHost {
 	caps := pluginsdk.HostCapabilitiesResponse{Features: []string{
 		pluginsdk.HostFeatureTransferHistoryDelete,
+		pluginsdk.HostFeatureTransferHistoryDeleteGuard,
 		pluginsdk.HostFeatureStorageDelete,
 		pluginsdk.HostFeatureHistoryRead,
 		pluginsdk.HostFeatureStorageBridge,
@@ -62,6 +63,7 @@ func futureCaps() pluginsdk.HostCapabilitiesResponse {
 	caps := pluginsdk.HostCapabilitiesResponse{Features: []string{
 		pluginsdk.HostFeatureStorageMove,
 		pluginsdk.HostFeatureTransferHistoryDelete,
+		pluginsdk.HostFeatureTransferHistoryDeleteGuard,
 		pluginsdk.HostFeatureStorageDelete,
 		pluginsdk.HostFeatureDownloaderDeleteGuard,
 		pluginsdk.HostFeatureDownloadContext,
@@ -582,7 +584,7 @@ func TestRealMoveWithoutHostCapabilityDegradesClearly(t *testing.T) {
 		t.Fatalf("summary=%+v moveCalls=%d", sum, len(h.moveCalls))
 	}
 	rec := sum.Records[0]
-	if rec.Stage != stageFailed || !strings.Contains(rec.Detail, "storage.move.v1") || !strings.Contains(rec.Detail, "2.0.0") {
+	if rec.Stage != stageFailed || !strings.Contains(rec.Detail, "storage.move.v1") || !strings.Contains(rec.Detail, "1.0.16") {
 		t.Fatalf("record=%+v", rec)
 	}
 	if caps := p.capabilities(context.Background()); caps.StorageMove.Supported {
@@ -757,7 +759,7 @@ func TestCleanupHistoryPreviewThenActualMarksDone(t *testing.T) {
 		t.Fatal("preview must not mark cleanup done")
 	}
 
-	// 2) 真实模式 + history_media：仅删除历史 + 入库目标（DeleteDest=true），先保留源。
+	// 2) 真实模式 + history_media：删除历史 + 入库目标 + STRM（DeleteDest/DeleteSTRM=true），先保留源。
 	p.cfg.DryRun = false
 	p.cfg.CleanupDeleteScope = "history_media"
 	env = decodeAction(t, p.HandleAction(context.Background(), actionRequest("/cleanup_history", map[string]any{"dry_run": false})))
@@ -773,7 +775,7 @@ func TestCleanupHistoryPreviewThenActualMarksDone(t *testing.T) {
 		t.Fatalf("delete calls=%d", len(h.delHistory))
 	}
 	req := h.delHistory[0]
-	if req.ID != 1 || req.DeleteSrc || !req.DeleteDest {
+	if req.ID != 1 || req.DeleteSrc || !req.DeleteDest || !req.DeleteSTRM {
 		t.Fatalf("history_media request=%+v", req)
 	}
 	if p.states[taskKey("qb", "h1")].Cleanup != "done" {
@@ -809,7 +811,7 @@ func TestCleanupHistoryFailureStaysPending(t *testing.T) {
 	if p.states[taskKey("qb", "h1")].Cleanup == "done" {
 		t.Fatal("failed cleanup must stay pending")
 	}
-	if len(h.delHistory) != 1 || h.delHistory[0].DeleteSrc || !h.delHistory[0].DeleteDest {
+	if len(h.delHistory) != 1 || h.delHistory[0].DeleteSrc || !h.delHistory[0].DeleteDest || !h.delHistory[0].DeleteSTRM {
 		t.Fatalf("media flags mismatch: %+v", h.delHistory)
 	}
 }
@@ -828,6 +830,72 @@ func TestCleanupUnsupportedFailsClosed(t *testing.T) {
 	}
 	if len(h.delHistory) != 0 || p.states[taskKey("qb", "h1")].Cleanup == "done" {
 		t.Fatal("unsupported cleanup must not delete/mark")
+	}
+}
+
+// Neo v1.0.16 安全契约：delete_src 不再隐式删种，源文件档在宿主宣告
+// transfer.history_delete_guard.v1 时可用于 source 档场景；STRM 仅在 *_strm 档显式传递。
+func TestCleanupSourceScopesUseDeleteGuardContract(t *testing.T) {
+	for _, tc := range []struct {
+		scope    string
+		wantSTRM bool
+	}{
+		{"history_source_media", false},
+		{"history_source_media_strm", true},
+	} {
+		h := cleanupTestHost()
+		p := NewPlugin()
+		p.host = h
+		installManifest(p, futureManifest())
+		p.cfg = scanConfig(false)
+		p.cfg.CleanupDeleteScope = tc.scope
+		p.states = map[string]TaskState{taskKey("qb", "h1"): cleanupTestState()}
+		env := decodeAction(t, p.HandleAction(context.Background(), actionRequest("/cleanup_history", nil)))
+		if !env.Success {
+			t.Fatalf("scope %s failed: %s", tc.scope, env.Message)
+		}
+		if len(h.delHistory) != 1 {
+			t.Fatalf("scope %s delete calls=%d", tc.scope, len(h.delHistory))
+		}
+		req := h.delHistory[0]
+		if !req.DeleteSrc || !req.DeleteDest || req.DeleteSTRM != tc.wantSTRM {
+			t.Fatalf("scope %s request=%+v", tc.scope, req)
+		}
+	}
+}
+
+// 旧宿主缺少 transfer.history_delete_guard.v1 时，包含源文件/STRM 的范围必须 fail-closed，
+// 但仅删除整理历史记录的 history 档仍可执行。
+func TestCleanupGuardMissingFailsClosedByScope(t *testing.T) {
+	h := cleanupTestHost()
+	h.caps.Features = []string{
+		pluginsdk.HostFeatureTransferHistoryDelete,
+		pluginsdk.HostFeatureStorageDelete,
+		pluginsdk.HostFeatureHistoryRead,
+		pluginsdk.HostFeatureStorageBridge,
+	}
+	p := NewPlugin()
+	p.host = h
+	installManifest(p, futureManifest())
+	p.cfg = scanConfig(false)
+	p.cfg.CleanupDeleteScope = "history_source_media"
+	p.states = map[string]TaskState{taskKey("qb", "h1"): cleanupTestState()}
+	env := decodeAction(t, p.HandleAction(context.Background(), actionRequest("/cleanup_history", nil)))
+	if env.Success || !strings.Contains(env.Message, "transfer.history_delete_guard.v1") {
+		t.Fatalf("missing delete guard must fail closed: %+v", env)
+	}
+	if len(h.delHistory) != 0 {
+		t.Fatalf("missing guard must not call delete: %+v", h.delHistory)
+	}
+
+	// 仅删除记录不涉及源文件/STRM，旧宿主仍可执行。
+	p.cfg.CleanupDeleteScope = "history"
+	env = decodeAction(t, p.HandleAction(context.Background(), actionRequest("/cleanup_history", nil)))
+	if !env.Success {
+		t.Fatalf("history scope should remain supported without guard: %s", env.Message)
+	}
+	if len(h.delHistory) != 1 || h.delHistory[0].DeleteSrc || h.delHistory[0].DeleteDest || h.delHistory[0].DeleteSTRM {
+		t.Fatalf("history scope request=%+v", h.delHistory)
 	}
 }
 

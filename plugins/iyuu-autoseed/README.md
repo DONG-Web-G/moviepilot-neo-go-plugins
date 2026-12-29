@@ -1,6 +1,6 @@
 # IYUU自动辅种（IYUUAutoSeed）
 
-MoviePilot Neo binary 插件，版本 `1.0.34`。
+MoviePilot Neo binary 插件，版本 `1.0.35`。
 
 对接 `2025.iyuu.cn` API，自动查询下载器中已完成种子的可辅站点并执行跨站辅种。
 
@@ -51,3 +51,9 @@ plugins/iyuu-autoseed/
 ## 来源
 
 基于 `jxxghp/MoviePilot-Plugins` V3 `iyuuautoseed` 逻辑移植（原作者 jxxghp / CKun / ShowMak3r19）。
+
+### 1.0.35 宿主联动修复
+
+- 死辅种清理按宿主 `downloader.delete_guard.v1` 向 `DeleteTorrent` 传递 `AddedOn`（`added_on`）代际字段；宿主未宣告该能力位时跳过自动清理并写入运行记录，绝不退化为 hash-only 删除。
+- iframe 桥接兼容：`ui/index.html` 从 URL hash 读取 `mp_bridge_nonce` 并随 `ready`/`resize`/`request` 回传，兼容宿主 v1.0.16 与强制 nonce 的宿主 main。
+- 说明：宿主 v1.0.16 的 `delete_src` 不再隐式删种、`delete_strm` 显式控制 STRM；本插件不涉及整理历史删除。

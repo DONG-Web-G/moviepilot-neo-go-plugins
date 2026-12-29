@@ -139,6 +139,9 @@ func (m *mockHostBridge) handler() http.Handler {
 			m.deleteReqs = append(m.deleteReqs, req)
 			writeJSON(w, 200, pluginsdk.DeleteTorrentResponse{Deleted: true, Message: "ok"})
 			return
+		case r.URL.Path == "/host/v1/capabilities" && r.Method == http.MethodGet:
+			writeJSON(w, 200, pluginsdk.HostCapabilitiesResponse{Features: []string{pluginsdk.HostFeatureDownloaderDeleteGuard}})
+			return
 		case r.URL.Path == "/host/v1/sites/fetch-torrent" && r.Method == http.MethodPost:
 			var req pluginsdk.SiteFetchTorrentRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
@@ -556,6 +559,7 @@ func TestRound3CleanupDeadSeedsOnlyPluginReseeds(t *testing.T) {
 	}
 	p := NewPlugin()
 	p.cfg.LabelsAfterSeed = "已整理,辅种"
+	p.hostFeatures[pluginsdk.HostFeatureDownloaderDeleteGuard] = true
 	p.doneSet[validHexHash(304)] = true
 	p.cleanupDeadSeeds(context.Background(), cli, []*targetDownloader{tgt}, 1)
 

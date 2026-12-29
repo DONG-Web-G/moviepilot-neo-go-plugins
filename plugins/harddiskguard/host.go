@@ -80,7 +80,7 @@ func (p *Plugin) capabilities(ctx context.Context) CapabilitySet {
 	// 真实移动：必须同时满足宿主特性 + 插件声明独立高危权限。
 	switch {
 	case !capabilityFeatureStatus(caps, pluginsdk.HostFeatureStorageMove):
-		set.StorageMove.Reason = "宿主未宣告 storage.move.v1（需要 Neo 2.0.0+）；实际移动暂不可用，当前只能预演"
+		set.StorageMove.Reason = "宿主未宣告 storage.move.v1（需要 Neo 1.0.16+）；实际移动暂不可用，当前只能预演"
 	case !p.permissionAvailable(caps, pluginsdk.PermStorageMove):
 		set.StorageMove.Reason = "宿主支持 storage.move.v1，但当前插件包尚未声明 storage:move 权限"
 	default:
@@ -88,8 +88,11 @@ func (p *Plugin) capabilities(ctx context.Context) CapabilitySet {
 		set.StorageMove.Reason = "宿主受控移动能力已就绪"
 	}
 
-	// 整理历史联动删除：v1.0.15 已有受控接口与特性，插件按配置范围声明权限。
-	needStorageDelete := p.cleanupScope() != "history"
+	// 整理历史联动删除：Neo v1.0.16 起遵循 transfer.history_delete_guard.v1 安全契约
+	// （delete_src 不再隐式删种、关联 STRM 需显式 delete_strm），按配置范围声明权限与守卫要求。
+	cleanupScope := p.cleanupScope()
+	needStorageDelete := cleanupScope != "history"
+	needDeleteGuard := cleanupScope == "history_media" || cleanupScope == "history_source_media" || cleanupScope == "history_source_media_strm"
 	switch {
 	case !capabilityFeatureStatus(caps, pluginsdk.HostFeatureTransferHistoryDelete):
 		set.CleanupHistory.Reason = "宿主未宣告 transfer.history_delete.v1，无法联动删除整理历史"
@@ -97,11 +100,11 @@ func (p *Plugin) capabilities(ctx context.Context) CapabilitySet {
 		set.CleanupHistory.Reason = "当前插件包缺少 transfer:read / transfer:write 权限，无法匹配或删除整理历史"
 	case needStorageDelete && (!capabilityFeatureStatus(caps, pluginsdk.HostFeatureStorageDelete) || !p.permissionAvailable(caps, pluginsdk.PermStorageDelete)):
 		set.CleanupHistory.Reason = "当前删除范围需要宿主 storage.delete.v1 与插件 storage:delete 权限"
-	case needStorageDelete && strings.HasPrefix(scopeForConfig(p.cfg), "history_source_"):
-		set.CleanupHistory.Reason = "源文件联动删除可能触发下载器删种；宿主当前缺少该动作的 added_on 代际契约，插件拒绝自动执行"
+	case needDeleteGuard && !capabilityFeatureStatus(caps, pluginsdk.HostFeatureTransferHistoryDeleteGuard):
+		set.CleanupHistory.Reason = "宿主未宣告 transfer.history_delete_guard.v1；旧宿主会隐式删种或静默忽略 delete_strm，当前删除范围已拒绝自动执行，请升级宿主至 Neo 1.0.16+"
 	default:
 		set.CleanupHistory.Supported = true
-		set.CleanupHistory.Reason = "宿主整理历史受控删除能力已就绪（默认关闭，需显式开启）"
+		set.CleanupHistory.Reason = "宿主整理历史受控删除能力已就绪（delete_src 不删种，关联 STRM 显式删除；默认关闭，需显式开启）"
 	}
 
 	// 移动后删任务：宿主必须支持 added_on 代际校验，且插件声明 downloader:write。
@@ -109,7 +112,7 @@ func (p *Plugin) capabilities(ctx context.Context) CapabilitySet {
 		set.DeleteTaskAfterMove.Supported = true
 		set.DeleteTaskAfterMove.Reason = "宿主已提供 added_on 代际校验"
 	} else if !capabilityFeatureStatus(caps, pluginsdk.HostFeatureDownloaderDeleteGuard) {
-		set.DeleteTaskAfterMove.Reason = "宿主未宣告 downloader.delete_guard.v1（需要 Neo 2.0.0+），当前拒绝自动删任务"
+		set.DeleteTaskAfterMove.Reason = "宿主未宣告 downloader.delete_guard.v1（需要 Neo 1.0.16+），当前拒绝自动删任务"
 	} else {
 		set.DeleteTaskAfterMove.Reason = "宿主已支持代际校验，但当前插件包尚未声明 downloader:write"
 	}

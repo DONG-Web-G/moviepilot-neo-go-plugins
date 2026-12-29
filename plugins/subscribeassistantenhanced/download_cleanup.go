@@ -1297,7 +1297,7 @@ func (p *Plugin) handleDownloadStageHistoryCleanup(ctx context.Context, cfg Conf
 			srcPaths = append(srcPaths, h.Src)
 		}
 		if h.ID > 0 {
-			_ = p.api.DeleteTransferHistory(ctx, h.ID, true, false)
+			_ = p.api.DeleteTransferHistory(ctx, h.ID, true, false, false)
 		}
 	}
 	p.recordAudit(ctx, "订阅清理", formatSubscribe(sub), fmt.Sprintf("已清理 %d 条旧整理记录及源文件", len(matched)), modeLabel)
@@ -1427,7 +1427,8 @@ func (p *Plugin) handleTransferStageHistoryCleanup(ctx context.Context, cfg Conf
 			destPaths = append(destPaths, h.Dest)
 		}
 		if h.ID > 0 {
-			if err := p.api.DeleteTransferHistory(ctx, h.ID, false, true); err != nil {
+			// Neo v1.0.16 起 delete_dest 不再隐式删除 .strm，Stage 2 需显式 delete_strm。
+			if err := p.api.DeleteTransferHistory(ctx, h.ID, false, true, true); err != nil {
 				failed = append(failed, h)
 			}
 		}

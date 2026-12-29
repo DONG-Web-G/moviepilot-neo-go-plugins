@@ -499,6 +499,61 @@ func TestPanelStateShowsLatestRefreshErrorUntilResolved(t *testing.T) {
 	}
 }
 
+func TestStrictlyRejectsEmptyAccountAndCheckinResponses(t *testing.T) {
+	now := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+	p, fh := newTestPlugin(t, map[string]any{"enabled": true, "cookie": "hdh_session=abc"}, now)
+	cfg := p.currentConfig()
+	fh.fetchFn = func(req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error) {
+		if strings.HasSuffix(req.URL, "/api/auth/me") {
+			return &pluginsdk.NetFetchResponse{StatusCode: 200, Body: `{}`}, nil
+		}
+		return &pluginsdk.NetFetchResponse{StatusCode: 200, Body: `{}`}, nil
+	}
+	if _, aerr := p.getAccount(context.Background(), cfg); aerr == nil || aerr.Kind != errKindBadResponse {
+		t.Fatalf("空账号对象必须失败: %+v", aerr)
+	}
+	if _, aerr := p.checkin(context.Background(), cfg, "normal"); aerr == nil || aerr.Kind != errKindCheckinFailed {
+		t.Fatalf("空签到对象必须失败: %+v", aerr)
+	}
+
+	fh.fetchFn = func(req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error) {
+		return &pluginsdk.NetFetchResponse{StatusCode: 502, Body: `{"message":"今日已签到"}`}, nil
+	}
+	if _, aerr := p.checkin(context.Background(), cfg, "normal"); aerr == nil || aerr.Kind != errKindBadResponse {
+		t.Fatalf("5xx 即使包含已签到文案也必须失败: %+v", aerr)
+	}
+}
+
+func TestSensitiveTextRedactionAndProxyOrigin(t *testing.T) {
+	got := redactSensitiveText("Cookie=hdh_session=secret; token=abc123", "hdh_session=secret; foo=bar")
+	if strings.Contains(got, "secret") || strings.Contains(got, "abc123") {
+		t.Fatalf("敏感文本未脱敏: %q", got)
+	}
+	h := buildFetchHeaders("https://hdhaven.com/gateway/", "")
+	if h["Origin"] != "https://hdhaven.com" || h["Referer"] != "https://hdhaven.com/gateway/" {
+		t.Fatalf("反代子路径请求头异常: %+v", h)
+	}
+}
+
+func TestPanelShowsCrossMidnightRetryAndMaskCanBeExplicitValue(t *testing.T) {
+	now := time.Date(2026, 12, 29, 0, 5, 0, 0, time.UTC)
+	p, _ := newTestPlugin(t, map[string]any{"enabled": true, "cookie": "hdh_session=abc"}, now)
+	p.mu.Lock()
+	p.retry = RetryState{Pending: true, Day: "2026-12-28", Attempts: 1, NextRetryAt: now.Add(time.Hour).Unix()}
+	p.mu.Unlock()
+	state := p.panelStateJSON(context.Background())
+	retry, _ := state["retry"].(map[string]any)
+	if retry["pending"] != true {
+		t.Fatalf("跨午夜待重试不应从面板消失: %+v", retry)
+	}
+	if err := p.saveConfig(context.Background(), map[string]any{"cookie": cookieMask, "cookie_changed": true}); err != nil {
+		t.Fatalf("显式保存掩码值失败: %v", err)
+	}
+	if p.currentConfig().Cookie != cookieMask {
+		t.Fatalf("显式 cookie_changed 应允许合法掩码值: %q", p.currentConfig().Cookie)
+	}
+}
+
 func TestNegativeRewardNotifyWording(t *testing.T) {
 	now := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
 	p, fh := newTestPlugin(t, map[string]any{"enabled": true, "cookie": "hdh_session=abc", "notify": true, "mode": "gambler"}, now)

@@ -101,6 +101,19 @@ button:disabled { opacity: .55; cursor: not-allowed; }
    */
 (function () {
   'use strict';
+  // 宿主 v1.0.16 起校验 iframe→宿主消息中的 per-document nonce（来自 URL hash 的 mp_bridge_nonce）。
+  // 仅在脚本启动时解析一次并保存在闭包中：后续 history.replaceState 切换 tab 会改写 hash。
+  var bridgeNonce = (function () {
+    try {
+      var raw = String(location.hash || '').replace(/^#/, '');
+      var m = /(?:^|&)mp_bridge_nonce=([^&]+)/.exec(raw);
+      return m && m[1] ? decodeURIComponent(m[1]).trim() : '';
+    } catch (e) { return ''; }
+  })();
+  function withBridgeNonce(msg) {
+    if (bridgeNonce) msg.nonce = bridgeNonce;
+    return msg;
+  }
   var pending = new Map(), seq = 1;
   function callBridge(method, payload, timeoutMs) {
     var limit = typeof timeoutMs === 'number' ? timeoutMs : 60000;
@@ -108,7 +121,7 @@ button:disabled { opacity: .55; cursor: not-allowed; }
       var id = 'req-' + (seq++);
       var timer = setTimeout(function () { pending.delete(id); reject(new Error('Bridge timeout')); }, limit);
       pending.set(id, { resolve: resolve, reject: reject, timer: timer });
-      window.parent.postMessage({ channel: 'mp-plugin-bridge', version: 1, type: 'request', id: id, method: method, payload: payload || {} }, '*');
+      window.parent.postMessage(withBridgeNonce({ channel: 'mp-plugin-bridge', version: 1, type: 'request', id: id, method: method, payload: payload || {} }), '*');
     });
   }
   window.addEventListener('message', function (e) {
@@ -141,7 +154,7 @@ button:disabled { opacity: .55; cursor: not-allowed; }
     if (Math.abs(h - applied) < 2) return;
     if (h === lastSentHeight && now - lastSentAt < 2000) return;
     lastSentHeight = h; lastSentAt = now;
-    window.parent.postMessage({ channel: 'mp-plugin-bridge', version: 1, type: 'resize', height: h }, '*');
+    window.parent.postMessage(withBridgeNonce({ channel: 'mp-plugin-bridge', version: 1, type: 'resize', height: h }), '*');
   }
   function showToast(msg, isErr) {
     var t = document.getElementById('toast');
@@ -268,7 +281,7 @@ button:disabled { opacity: .55; cursor: not-allowed; }
   document.addEventListener('visibilitychange', function () { if (!document.hidden) setTimeout(notifyResize, 30); });
   setInterval(function () { if (!document.hidden) notifyResize(); }, 1000);
   if (typeof ResizeObserver === 'function') { try { var w = document.querySelector('.wrap'); if (w) new ResizeObserver(function () { notifyResize(); }).observe(w); } catch (e) {} }
-  function handshake(n) { try { window.parent.postMessage({ channel: 'mp-plugin-bridge', version: 1, type: 'ready' }, '*'); } catch (e) {} callBridge('getTheme', {}, 4000).then(function (r) { if (r) applyTheme(r); }).catch(function () {}); if (!themeApplied && n < 6) setTimeout(function () { handshake(n + 1); }, 500); }
+  function handshake(n) { try { window.parent.postMessage(withBridgeNonce({ channel: 'mp-plugin-bridge', version: 1, type: 'ready' }), '*'); } catch (e) {} callBridge('getTheme', {}, 4000).then(function (r) { if (r) applyTheme(r); }).catch(function () {}); if (!themeApplied && n < 6) setTimeout(function () { handshake(n + 1); }, 500); }
   function currentSystemTheme() { return (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark'; }
   function applySystemIfNeeded() {
     if (themeApplied) return;

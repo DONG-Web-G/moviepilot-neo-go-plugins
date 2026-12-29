@@ -22,7 +22,7 @@ import (
 const (
 	manifestID  = "MeowMsg"
 	pluginTitle = "MeoW消息通知"
-	pluginVer   = "1.0.27"
+	pluginVer   = "1.0.28"
 )
 
 // hostAPI 是本插件实际使用的 HostClient 能力子集；*pluginsdk.HostClient 天然实现该接口。
@@ -115,7 +115,7 @@ func builtinManifest() pluginsdk.Manifest {
 		StorageNamespace: manifestID,
 		Name:             pluginTitle,
 		Version:          pluginVer,
-		MinCoreVersion:   "1.0.0",
+		MinCoreVersion:   "1.0.16",
 		Description:      "参考 MeoW 2.13.0 功能在 Neo SDK 上重新设计的 MeoW 通知插件：富文本/HTTPS 图片卡片、413 分档降级、历史统计、消息类型过滤与测试发送",
 		Author:           "DONG-Web-G",
 		AuthorURL:        "https://github.com/DONG-Web-G",
@@ -125,7 +125,7 @@ func builtinManifest() pluginsdk.Manifest {
 		Binary:           "meowmsg",
 		Permissions: []string{
 			pluginsdk.PermConfigRead, pluginsdk.PermConfigWrite, pluginsdk.PermKVRead, pluginsdk.PermKVWrite,
-			pluginsdk.PermNotifyRead, pluginsdk.PermMetadataRead, pluginsdk.PermUIESM,
+			pluginsdk.PermNotifyRead, pluginsdk.PermMetadataRead, pluginsdk.PermNetFetch, pluginsdk.PermUIESM,
 		},
 		UI: pluginsdk.UISpec{Mode: pluginsdk.RenderModeHybrid, IframeEntry: "ui/index.html", MountProtocol: "iframe"},
 		Events: []string{
@@ -369,8 +369,8 @@ func (p *Plugin) capabilityBlockReason() string {
 	if !p.features[strings.ToLower(pluginsdk.HostFeatureNetFetch)] {
 		return "当前宿主不支持 net.fetch.v1 能力，无法推送 MeoW"
 	}
-	if len(p.granted) > 0 && !p.granted[pluginsdk.PermMetadataRead] {
-		return "宿主未授予 metadata:read 权限，无法调用 net/fetch"
+	if len(p.granted) > 0 && !p.granted[pluginsdk.PermNetFetch] {
+		return "宿主未授予 net:fetch 权限，无法调用 net/fetch"
 	}
 	return ""
 }
@@ -1516,8 +1516,10 @@ func (p *Plugin) handleScrapedEvent(ctx context.Context, cfg Config, payload map
 }
 
 // parseNotice 从 notice.message 事件载荷解析通知字段。
+// Neo v1.0.16 起宿主也会附带结构化 content（title/subtitle/summary/fields/blocks/links）；
+// 顶层 title/text 为空时回退到结构化内容，避免纯结构化通知被静默跳过。
 func parseNotice(payload map[string]any) pluginsdk.NoticeMessageEventData {
-	return pluginsdk.NoticeMessageEventData{
+	d := pluginsdk.NoticeMessageEventData{
 		Channel:  toStr(payload["channel"]),
 		MType:    toStr(payload["mtype"]),
 		Title:    toStr(payload["title"]),
@@ -1527,6 +1529,100 @@ func parseNotice(payload map[string]any) pluginsdk.NoticeMessageEventData {
 		UserID:   toStr(payload["userid"]),
 		Username: toStr(payload["username"]),
 	}
+	if content, ok := payload["content"].(map[string]any); ok && content != nil {
+		if strings.TrimSpace(d.Title) == "" {
+			d.Title = firstNonEmptyNoticeText(toStr(content["title"]), toStr(content["subtitle"]))
+		}
+		if strings.TrimSpace(d.Text) == "" {
+			d.Text = noticeContentText(d.Title, content)
+		}
+		if strings.TrimSpace(d.Link) == "" {
+			if links, ok := content["links"].([]any); ok {
+				for _, item := range links {
+					if m, ok := item.(map[string]any); ok {
+						if link := strings.TrimSpace(toStr(m["url"])); link != "" {
+							d.Link = link
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	return d
+}
+
+func firstNonEmptyNoticeText(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func noticeContentText(title string, content map[string]any) string {
+	var parts []string
+	if s := strings.TrimSpace(toStr(content["subtitle"])); s != "" && s != strings.TrimSpace(title) {
+		parts = append(parts, s)
+	}
+	if s := strings.TrimSpace(toStr(content["summary"])); s != "" {
+		parts = append(parts, s)
+	}
+	if fields, ok := content["fields"].([]any); ok {
+		for _, item := range fields {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			label := strings.TrimSpace(toStr(m["label"]))
+			value := strings.TrimSpace(toStr(m["value"]))
+			switch {
+			case label != "" && value != "":
+				parts = append(parts, label+"："+value)
+			case label != "":
+				parts = append(parts, label)
+			case value != "":
+				parts = append(parts, value)
+			}
+		}
+	}
+	if blocks, ok := content["blocks"].([]any); ok {
+		for _, item := range blocks {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			blockTitle := strings.TrimSpace(toStr(m["title"]))
+			blockBody := strings.TrimSpace(toStr(m["text"]))
+			if lines, ok := m["lines"].([]any); ok {
+				var lineTexts []string
+				for _, line := range lines {
+					if s := strings.TrimSpace(toStr(line)); s != "" {
+						lineTexts = append(lineTexts, s)
+					}
+				}
+				if len(lineTexts) > 0 {
+					if blockBody != "" {
+						blockBody += "\n"
+					}
+					blockBody += strings.Join(lineTexts, "\n")
+				}
+			}
+			switch {
+			case blockTitle != "" && blockBody != "":
+				parts = append(parts, blockTitle+"：\n"+blockBody)
+			case blockTitle != "":
+				parts = append(parts, blockTitle)
+			case blockBody != "":
+				parts = append(parts, blockBody)
+			}
+		}
+	}
+	if s := strings.TrimSpace(toStr(content["footer"])); s != "" {
+		parts = append(parts, s)
+	}
+	return strings.Join(parts, "\n")
 }
 
 // ---- 事件载荷类型转换（宿主事件载荷为 JSON 解码后的 map[string]any） ----

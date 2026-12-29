@@ -34,6 +34,7 @@ type mockHostAPI struct {
 		ID   int64
 		Src  bool
 		Dest bool
+		STRM bool
 	}
 	failDeleteTransferDest bool
 	decisions              map[int64]*SubscribeDecisionSummary
@@ -370,7 +371,7 @@ func (m *mockHostAPI) ListTransferHistory(_ context.Context, _ string, _ int) ([
 	return append([]TransferHistoryEntry(nil), m.transferHistory...), nil
 }
 
-func (m *mockHostAPI) DeleteTransferHistory(_ context.Context, id int64, src, dest bool) error {
+func (m *mockHostAPI) DeleteTransferHistory(_ context.Context, id int64, src, dest, strm bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if dest && m.failDeleteTransferDest {
@@ -380,7 +381,8 @@ func (m *mockHostAPI) DeleteTransferHistory(_ context.Context, id int64, src, de
 		ID   int64
 		Src  bool
 		Dest bool
-	}{id, src, dest})
+		STRM bool
+	}{id, src, dest, strm})
 	return nil
 }
 
@@ -879,13 +881,13 @@ func TestTwoStageSubscriptionCleanupAndNotificationsAndUI(t *testing.T) {
 
 	// Stage 1: Download E01 -> deletes src for #901 only, creates Stage-2 snapshot
 	p.handleDownloadStageHistoryCleanup(ctx, p.cfg, sub, "Show.S01E01.2160p", []int{1})
-	if len(mock.deletedTransfers) != 1 || mock.deletedTransfers[0].ID != 901 || !mock.deletedTransfers[0].Src || mock.deletedTransfers[0].Dest {
+	if len(mock.deletedTransfers) != 1 || mock.deletedTransfers[0].ID != 901 || !mock.deletedTransfers[0].Src || mock.deletedTransfers[0].Dest || mock.deletedTransfers[0].STRM {
 		t.Fatalf("Stage 1 must delete only src for E01 (#901), got %+v", mock.deletedTransfers)
 	}
 
 	// Stage 2: TransferComplete E01 -> deletes dest for #901
 	p.handleTransferStageHistoryCleanup(ctx, p.cfg, 600, MediaTypeTV, intPtr(1), intPtr(1), "/lib/Show.S01E01.2160p.mkv")
-	if len(mock.deletedTransfers) != 2 || !mock.deletedTransfers[1].Dest {
+	if len(mock.deletedTransfers) != 2 || !mock.deletedTransfers[1].Dest || !mock.deletedTransfers[1].STRM {
 		t.Fatalf("Stage 2 must delete dest for E01, got %+v", mock.deletedTransfers)
 	}
 

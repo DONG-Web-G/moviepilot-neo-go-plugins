@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
+	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -51,10 +54,12 @@ func newAPIError(kind signinErrorKind, status int, msg string) *apiError {
 // 会话失效、环境验证、Cloudflare 拦截等需要用户干预的错误不盲目重试。
 func (e *apiError) isRetryable() bool {
 	switch e.Kind {
-	case errKindSessionExpired, errKindBrowserRequired, errKindSessionVerify, errKindNotConfigured:
-		return false
-	default:
+	case errKindNetwork, errKindRateLimited, errKindCloudflare:
 		return true
+	case errKindBadResponse:
+		return e.Status >= 500
+	default:
+		return false
 	}
 }
 
@@ -105,12 +110,16 @@ func looksAlreadyCheckedIn(body string) bool {
 // buildFetchHeaders 构造站点要求的类浏览器请求头（站点会校验 sec-ch-ua / sec-fetch-*，缺失返回 BROWSER_REQUIRED）。
 func buildFetchHeaders(server, cookie string) map[string]string {
 	base := strings.TrimRight(server, "/")
+	origin := base
+	if u, err := url.Parse(base); err == nil && u.Scheme != "" && u.Host != "" {
+		origin = u.Scheme + "://" + u.Host
+	}
 	h := map[string]string{
 		"User-Agent":         chromeUA,
 		"Accept":             "*/*",
 		"Accept-Language":    "zh-CN,zh;q=0.9,en;q=0.8",
 		"Referer":            base + "/",
-		"Origin":             base,
+		"Origin":             origin,
 		"sec-ch-ua":          chromeSecChUA,
 		"sec-ch-ua-mobile":   "?0",
 		"sec-ch-ua-platform": `"Windows"`,
@@ -152,7 +161,7 @@ func (p *Plugin) netRequest(ctx context.Context, cfg Config, method, path, body 
 	}
 	resp, ferr := host.NetFetch(ctx, req)
 	if ferr != nil {
-		msg := "请求栖影失败: " + ferr.Error()
+		msg := "请求栖影失败: " + redactSensitiveText(ferr.Error(), cfg.Cookie)
 		if !cfg.UseProxy {
 			msg += "（宿主直连栖影可能超时或被 Cloudflare 拦截，建议开启「使用宿主系统代理」）"
 		}
@@ -165,7 +174,7 @@ func (p *Plugin) netRequest(ctx context.Context, cfg Config, method, path, body 
 }
 
 // classifyHTTPError 把非预期 HTTP 响应映射为带中文说明的 apiError。
-func classifyHTTPError(status int, body, action string) *apiError {
+func classifyHTTPError(status int, body, action, cookie string) *apiError {
 	trimmed := strings.TrimSpace(body)
 	if status == 401 {
 		return newAPIError(errKindSessionExpired, status, "栖影登录会话已失效，请重新登录站点后复制最新 Cookie 到插件配置")
@@ -183,19 +192,36 @@ func classifyHTTPError(status int, body, action string) *apiError {
 		case isHTMLBody(body):
 			return newAPIError(errKindCloudflare, status, "请求被 Cloudflare 安全校验拦截：请检查宿主全局代理设置，或在插件配置中开启「使用宿主系统代理」")
 		}
-		return newAPIError(errKindBadResponse, status, "栖影拒绝访问（HTTP 403）："+shortBodyText(body, 120))
+		return newAPIError(errKindBadResponse, status, "栖影拒绝访问（HTTP 403）："+shortBodyText(redactSensitiveText(body, cookie), 120))
 	}
 	if status >= 500 {
 		return newAPIError(errKindBadResponse, status, fmt.Sprintf("栖影服务异常（HTTP %d），请稍后重试", status))
 	}
 	// 尝试从 JSON 中取 message
-	if msg := jsonMessage(body); msg != "" {
+	if msg := redactSensitiveText(jsonMessage(body), cookie); msg != "" {
 		return newAPIError(errKindBadResponse, status, fmt.Sprintf("%s失败：%s", action, msg))
 	}
 	if trimmed == "" {
 		return newAPIError(errKindBadResponse, status, fmt.Sprintf("%s失败（HTTP %d）", action, status))
 	}
-	return newAPIError(errKindBadResponse, status, fmt.Sprintf("%s失败（HTTP %d）：%s", action, status, shortBodyText(trimmed, 120)))
+	return newAPIError(errKindBadResponse, status, fmt.Sprintf("%s失败（HTTP %d）：%s", action, status, shortBodyText(redactSensitiveText(trimmed, cookie), 120)))
+}
+
+var sensitiveAssignmentRE = regexp.MustCompile(`(?i)(authorization|cookie|token|secret|password|api[_-]?key)\s*([:=])\s*[^\s,;&]+`)
+
+// redactSensitiveText 防止站点错误正文中的 Cookie/token 被写入历史、KV、通知或 UI。
+func redactSensitiveText(raw, cookie string) string {
+	out := raw
+	if c := strings.TrimSpace(cookie); c != "" {
+		out = strings.ReplaceAll(out, c, "[REDACTED]")
+		for _, pair := range strings.Split(c, ";") {
+			pair = strings.TrimSpace(pair)
+			if i := strings.IndexByte(pair, '='); i > 0 {
+				out = strings.ReplaceAll(out, pair[i+1:], "[REDACTED]")
+			}
+		}
+	}
+	return sensitiveAssignmentRE.ReplaceAllString(out, `${1}${2}[REDACTED]`)
 }
 
 func shortBodyText(s string, maxRunes int) string {
@@ -235,6 +261,9 @@ func mapMessage(m map[string]any) string {
 func anyToInt(v any) (int, bool) {
 	switch n := v.(type) {
 	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) || math.Trunc(n) != n {
+			return 0, false
+		}
 		return int(n), true
 	case int:
 		return n, true
@@ -250,6 +279,9 @@ func anyToInt(v any) (int, bool) {
 			return i, true
 		}
 		if f, err := strconv.ParseFloat(s, 64); err == nil {
+			if math.IsNaN(f) || math.IsInf(f, 0) || math.Trunc(f) != f {
+				return 0, false
+			}
 			return int(f), true
 		}
 	}
@@ -291,6 +323,25 @@ func anyToBool(v any) bool {
 	return false
 }
 
+func safeAvatarURL(raw, server string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return ""
+	}
+	base, err := normalizeServer(server)
+	if err == nil {
+		bu, _ := url.Parse(base)
+		if bu != nil && strings.EqualFold(u.Host, bu.Host) {
+			return u.String()
+		}
+	}
+	return ""
+}
+
 // getAccount 查询栖影账号信息（GET /api/auth/me）。
 func (p *Plugin) getAccount(ctx context.Context, cfg Config) (AccountInfo, *apiError) {
 	status, body, aerr := p.netRequest(ctx, cfg, "GET", "/api/auth/me", "")
@@ -298,8 +349,9 @@ func (p *Plugin) getAccount(ctx context.Context, cfg Config) (AccountInfo, *apiE
 		return AccountInfo{}, aerr
 	}
 	if status != 200 {
-		return AccountInfo{}, classifyHTTPError(status, body, "获取账号信息")
+		return AccountInfo{}, classifyHTTPError(status, body, "获取账号信息", cfg.Cookie)
 	}
+	safeBody := redactSensitiveText(body, cfg.Cookie)
 	if isHTMLBody(body) {
 		return AccountInfo{}, htmlBlockedError(status, "获取账号信息")
 	}
@@ -311,16 +363,20 @@ func (p *Plugin) getAccount(ctx context.Context, cfg Config) (AccountInfo, *apiE
 		return AccountInfo{}, newAPIError(errKindBadResponse, status, "栖影账号接口返回空 JSON 响应")
 	}
 	if sv, ok := root["success"]; ok && !anyToBool(sv) {
-		msg := firstNonEmpty(jsonMessage(body), "获取账号信息失败")
+		msg := firstNonEmpty(jsonMessage(safeBody), "获取账号信息失败")
 		return AccountInfo{}, newAPIError(errKindAccountFailed, status, "获取账号信息失败："+msg)
 	}
 	payload := root
 	if inner, ok := root["data"].(map[string]any); ok {
 		if sv, exists := inner["success"]; exists && !anyToBool(sv) {
-			msg := firstNonEmpty(mapMessage(inner), jsonMessage(body), "获取账号信息失败")
+			msg := firstNonEmpty(redactSensitiveText(mapMessage(inner), cfg.Cookie), jsonMessage(safeBody), "获取账号信息失败")
 			return AccountInfo{}, newAPIError(errKindAccountFailed, status, "获取账号信息失败："+msg)
 		}
 		payload = inner
+	}
+	if payload["nickname"] == nil && payload["username"] == nil && payload["email"] == nil &&
+		payload["points"] == nil && payload["user_number"] == nil {
+		return AccountInfo{}, newAPIError(errKindBadResponse, status, "栖影账号接口返回缺少账号字段")
 	}
 	acc := AccountInfo{
 		Configured: true,
@@ -328,7 +384,7 @@ func (p *Plugin) getAccount(ctx context.Context, cfg Config) (AccountInfo, *apiE
 	acc.Name = firstNonEmpty(anyToString(payload["nickname"]), anyToString(payload["username"]), anyToString(payload["email"]))
 	acc.Username = anyToString(payload["username"])
 	acc.Email = anyToString(payload["email"])
-	acc.Avatar = anyToString(payload["avatar_url"])
+	acc.Avatar = safeAvatarURL(anyToString(payload["avatar_url"]), cfg.Server)
 	acc.Points, _ = anyToInt(payload["points"])
 	acc.IsVIP = anyToBool(payload["is_member"])
 	acc.Level = "普通用户"
@@ -375,17 +431,17 @@ func (p *Plugin) checkin(ctx context.Context, cfg Config, mode string) (checkinR
 
 	// 鉴权/风控/限流错误优先于「已签到」文案判断，避免 401/403/429 被误判为已签到。
 	if status == 401 || status == 403 || status == 429 {
-		return checkinResult{}, classifyHTTPError(status, body, label)
+		return checkinResult{}, classifyHTTPError(status, body, label, cfg.Cookie)
 	}
-	// 已签到：409 或响应包含已签到提示
-	if status == 409 || (status >= 400 && looksAlreadyCheckedIn(body)) {
+	// 已签到：409 是明确的幂等响应；部分站点用 400/422 返回业务提示。
+	if status == 409 || ((status == 400 || status == 422) && looksAlreadyCheckedIn(body)) {
 		return checkinResult{
 			Success: true, Already: true, Status: "今日已签到",
 			Message: "今日已" + label + "，无需重复签到", Mode: mode,
 		}, nil
 	}
 	if status != 200 && status != 201 {
-		return checkinResult{}, classifyHTTPError(status, body, label)
+		return checkinResult{}, classifyHTTPError(status, body, label, cfg.Cookie)
 	}
 
 	if isHTMLBody(body) {
@@ -399,7 +455,7 @@ func (p *Plugin) checkin(ctx context.Context, cfg Config, mode string) (checkinR
 				Success: true, Status: label + "成功", Message: label + "成功", Mode: mode,
 			}, nil
 		}
-		return checkinResult{}, newAPIError(errKindCheckinFailed, status, label+"返回非 JSON 响应："+shortBodyText(body, 120))
+		return checkinResult{}, newAPIError(errKindCheckinFailed, status, label+"返回非 JSON 响应："+shortBodyText(redactSensitiveText(body, cfg.Cookie), 120))
 	}
 	if root == nil {
 		return checkinResult{}, newAPIError(errKindBadResponse, status, label+"返回空 JSON 响应")
@@ -407,7 +463,7 @@ func (p *Plugin) checkin(ctx context.Context, cfg Config, mode string) (checkinR
 
 	// 兼容业务层直接返回 success:false 但文案是「已签到」
 	if successVal, ok := root["success"]; ok && !anyToBool(successVal) {
-		msg := firstNonEmpty(jsonMessage(body), label+"失败")
+		msg := firstNonEmpty(redactSensitiveText(jsonMessage(body), cfg.Cookie), label+"失败")
 		if looksAlreadyCheckedIn(msg) {
 			return checkinResult{
 				Success: true, Already: true, Status: "今日已签到",
@@ -420,9 +476,8 @@ func (p *Plugin) checkin(ctx context.Context, cfg Config, mode string) (checkinR
 	if _, hasSuccess := root["success"]; !hasSuccess {
 		if root["data"] == nil && root["earned"] == nil && root["reward"] == nil &&
 			root["points_change"] == nil && root["points"] == nil && root["outcome"] == nil {
-			if msg := jsonMessage(body); msg != "" {
-				return checkinResult{}, newAPIError(errKindCheckinFailed, status, label+"失败："+msg)
-			}
+			msg := firstNonEmpty(redactSensitiveText(jsonMessage(body), cfg.Cookie), label+"返回缺少签到结果字段")
+			return checkinResult{}, newAPIError(errKindCheckinFailed, status, label+"失败："+msg)
 		}
 	}
 
@@ -433,7 +488,7 @@ func (p *Plugin) checkin(ctx context.Context, cfg Config, mode string) (checkinR
 	// Some deployments wrap the business envelope inside data. Handle its
 	// explicit failure before interpreting absent result fields as success.
 	if successVal, ok := inner["success"]; ok && !anyToBool(successVal) {
-		msg := firstNonEmpty(mapMessage(inner), jsonMessage(body), label+"失败")
+		msg := firstNonEmpty(redactSensitiveText(mapMessage(inner), cfg.Cookie), jsonMessage(redactSensitiveText(body, cfg.Cookie)), label+"失败")
 		if looksAlreadyCheckedIn(msg) {
 			return checkinResult{
 				Success: true, Already: true, Status: "今日已签到",
@@ -441,6 +496,10 @@ func (p *Plugin) checkin(ctx context.Context, cfg Config, mode string) (checkinR
 			}, nil
 		}
 		return checkinResult{}, newAPIError(errKindCheckinFailed, status, msg)
+	}
+	if inner["earned"] == nil && inner["reward"] == nil && inner["points_change"] == nil &&
+		inner["gain"] == nil && inner["points"] == nil && inner["outcome"] == nil {
+		return checkinResult{}, newAPIError(errKindCheckinFailed, status, label+"失败：返回缺少签到结果字段")
 	}
 
 	gain, hasGain := pickInt(inner, "earned", "reward", "points_change", "gain")

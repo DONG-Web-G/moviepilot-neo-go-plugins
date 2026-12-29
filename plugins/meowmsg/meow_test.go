@@ -373,7 +373,7 @@ func TestDeliverUnconfiguredAndCapabilityGate(t *testing.T) {
 		}
 	})
 
-	t.Run("missing metadata:read grant blocks", func(t *testing.T) {
+	t.Run("missing net:fetch grant blocks", func(t *testing.T) {
 		p, host := newReadyPlugin(t, nil, now)
 		p.granted = map[string]bool{"config:read": true, "kv:read": true}
 		host.caps = defaultCaps()
@@ -381,7 +381,7 @@ func TestDeliverUnconfiguredAndCapabilityGate(t *testing.T) {
 		cfg := p.config()
 		card := buildCard(cfg, RenderInput{Title: "T", Text: "说明"})
 		out := p.deliverCard(context.Background(), cfg, card, true)
-		if out.OK || host.fetchCount() != 0 || !strings.Contains(out.Detail, "metadata:read") {
+		if out.OK || host.fetchCount() != 0 || !strings.Contains(out.Detail, "net:fetch") {
 			t.Fatalf("授权门禁异常: %+v", out)
 		}
 	})
@@ -398,7 +398,7 @@ func TestDeliverUnconfiguredAndCapabilityGate(t *testing.T) {
 			t.Fatalf("未授权时不应发起推送: %+v fetch=%d", out, host.fetchCount())
 		}
 
-		// 管理员在宿主授权弹窗补授 metadata:read（不重启插件），下一次推送应自动放行。
+		// 管理员在宿主授权弹窗补授 net:fetch（不重启插件），下一次推送应自动放行。
 		host.caps = defaultCaps()
 		out = p.deliverCard(context.Background(), cfg, card, true)
 		if !out.OK || host.fetchCount() != 1 {

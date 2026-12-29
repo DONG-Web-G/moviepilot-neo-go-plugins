@@ -1,10 +1,10 @@
 # 硬盘守卫（HardDiskGuard）
 
 - 插件 ID：`HardDiskGuard`
-- 版本：`0.3.2`
+- 版本：`0.3.3`
 - 类型：Neo binary 插件，`ui.mode: json_schema`（宿主原生渲染，无 iframe/无额外前端资源）
 - 来源：迁移自 CineCircuit `seed-upload-after-seed` 1.7.3（保种到期移到 115 上传目录）
-- 最低宿主：Neo `1.0.16+`（需包含 `storage.move.v1`；当前公开版 `v1.0.15` 不支持本版本）
+- 最低宿主：Neo `1.0.16+`（需包含 `storage.move.v1`、`transfer.history_delete_guard.v1` 等能力；`v1.0.15` 及更早不支持本版本）
 - 作者：`DONG-Web-G`
 
 ## 功能概览
@@ -44,8 +44,10 @@
    - 优先使用 `/host/v1/transfer/history` 的 `download_hash` 过滤；无命中/过滤不可用时回退到游标全量历史（最多 10 页 × 200 条），只保留本地硬链接记录。
    - 删除范围映射到宿主 `DeleteTransferHistory`：
      - `history`：只删整理记录；
-     - `history_media`（默认）：记录 + 入库媒体目标（`delete_dest=true`）；
-     - `history_source_media` / `history_source_media_strm`：配置和匹配逻辑保留，但当前宿主 `delete_src=true` 会隐式删种且无 `added_on` 代际校验（见宿主 Issue #478），在宿主修复前 fail-closed，不调用删除。
+     - `history_media`（默认）：记录 + 入库媒体目标 + 关联 STRM（`delete_dest=true` 且显式 `delete_strm=true`，不删保种源）；
+     - `history_source_media`：记录 + 保种源文件 + 入库目标（`delete_src=true`、`delete_dest=true`；不删 STRM，不隐式删种）；
+     - `history_source_media_strm`：记录 + 保种源文件 + 入库目标 + 关联 STRM（`delete_src=true`、`delete_dest=true`、`delete_strm=true`）。
+   - 上述源文件/STRM 范围依赖宿主 `transfer.history_delete_guard.v1` 安全契约（Neo v1.0.16+：`delete_src` 不再隐式删种，`delete_strm` 需显式传递）；宿主未宣告该能力位时相关范围 fail-closed，仅 `history` 记录删除仍可执行。
    - 预演只统计匹配；真实删除失败保留 pending 重试；只有该任务匹配到的全部历史记录均处理成功才标记 `cleanup=done`；已处理 ID 持久化避免重复删除。
 7. **状态生命周期**
    - 只清理本次成功读取的下载器中已消失的任务状态；读取失败/未选中的下载器状态保留。
@@ -71,7 +73,7 @@
 
 ## 安装与宿主前置条件
 
-1. 宿主需为 **Neo 1.0.16+**，并具备 `storage.move.v1`、`storage.bridge.v1`、`storage.delete.v1`、`history.read.v1`、`transfer.history_delete.v1`、`download.context.v1`、`downloader.delete_guard.v1`、`ui.dashboard_widgets.v1`（主仪表盘组件；插件逐项探测并降级）。`v1.0.15` 及更早宿主不含 `storage.move.v1`/`storage:move`，Manifest 校验会拒绝旧宿主不认识的权限，因此无法安装 0.2.0+，只能留在 0.1.0（仅预演）或先升级宿主。
+1. 宿主需为 **Neo 1.0.16+**，并具备 `storage.move.v1`、`storage.bridge.v1`、`storage.delete.v1`、`history.read.v1`、`transfer.history_delete.v1`、`transfer.history_delete_guard.v1`、`download.context.v1`、`downloader.delete_guard.v1`、`ui.dashboard_widgets.v1`（主仪表盘组件；插件逐项探测并降级）。`v1.0.15` 及更早宿主不含 `storage.move.v1`/`storage:move`，Manifest 校验会拒绝旧宿主不认识的权限，因此无法安装 0.2.0+，只能留在 0.1.0（仅预演）或先升级宿主。
 2. **Neo「目录配置」**中必须能解析出保种目录与上传目录的本地根目录：
    - 白名单根包含已启用下载器的本地下载根，以及 `Directories` 中本地 `DownloadPath` / `LibraryPath` / `StrmPath`；
    - 目录对应左侧（保种根）和右侧（上传根）必须位于这些白名单根内，否则宿主会以安全策略拒绝；
@@ -127,14 +129,21 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=mod -trimpath -ldflags "-s -
 tar -czf harddiskguard-linux-amd64.tar.gz manifest.yaml harddiskguard
 ```
 
-- `go.mod` 通过 `replace` 使用本仓库 `vendor/github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk`；vendor 已同步宿主 main SDK（`storage_move.go`、`downloader_torrent.go`、`hostclient_capability.go`、`dashboard_widget.go`、`manifest.go` 等）。构建时需与本仓库 vendor 一起使用；独立构建插件源码会缺少该替换。
+- `go.mod` 通过 `replace` 使用本仓库 `vendor/github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk`；vendor 已同步宿主 v1.0.16 SDK（含 `storage_move.go`、`downloader_torrent.go`、`hostclient_capability.go`、`dashboard_widget.go`、`transfer.history_delete_guard.v1` 与 `DeleteTransferHistoryRequest.DeleteSTRM` 等）。构建时需与本仓库 vendor 一起使用；独立构建插件源码会缺少该替换。
 - 安装包只包含 `manifest.yaml` 与 `harddiskguard` 二进制，无 iframe 资源。
 - 单元测试均为离线测试，覆盖路径规划/完成与保种回退/媒体类型选行/状态 GC/配置备份恢复/宿主能力降级/移动成功与源残留/删任务代际校验/整理历史清理及游标回退/通知/动作/UI 契约。
 
+## 0.3.3 宿主 v1.0.16 删除契约联动修复
+
+- 适配宿主 v1.0.16 `transfer.history_delete_guard.v1` 安全契约：`delete_strm` 需显式传递，`delete_dest` 不再隐式删除关联 `.strm`。`history_media` 现显式发送 `delete_dest=true` + `delete_strm=true`；`history_source_media` 发送 `delete_src=true` + `delete_dest=true`；`history_source_media_strm` 额外发送 `delete_strm=true`。
+- 宿主宣告 `transfer.history_delete_guard.v1` 时，`history_source_media` / `history_source_media_strm` 不再因旧“隐式删种”风险 fail-closed；缺少该能力位的宿主仍按范围 fail-closed（仅 `history` 记录删除仍可执行）。
+- 修正能力文案中的“需要 Neo 2.0.0+”为“需要 Neo 1.0.16+”，与宿主正式版本号一致。
+- 新增回归测试覆盖：`history_media` 必须同时传 `DeleteDest` 与 `DeleteSTRM`；`history_source_media` / `_strm` 在具备守卫时放行并正确区分 STRM；无守卫时源文件/STRM 档 fail-closed、`history` 档仍可执行。
+
 ## 0.3.2 最低宿主版本修正
 
-- 宿主正式发布标签是 `v1.0.x`（当前最新 `v1.0.15`），但插件此前按源码默认值声明 `min_core_version: "2.0.0"`，导致正式宿主显示“不兼容（需 ≥2.0.0）”。
-- 0.2.0+ 需要宿主 main 上的 `storage.move.v1`、`storage:move` 权限、`downloader.delete_guard.v1`、`storage.move.cleanup_empty_parents` 与 `ui.dashboard_widgets.v1`；这些能力目前未包含在 `v1.0.15`，预期随下一宿主版本 `v1.0.16+` 发布。
+- 宿主正式发布标签是 `v1.0.x`（v1.0.16 已发布），但插件此前按源码默认值声明 `min_core_version: "2.0.0"`，导致正式宿主显示“不兼容（需 ≥2.0.0）”。
+- 0.2.0+ 需要宿主 `storage.move.v1`、`storage:move` 权限、`downloader.delete_guard.v1`、`storage.move.cleanup_empty_parents` 与 `ui.dashboard_widgets.v1`；这些能力已随宿主 `v1.0.16` 发布，`v1.0.15` 及更早不具备。
 - 将 `min_core_version` 修正为 `1.0.16`。`v1.0.15` 及更早宿主仍会显示不兼容（正确行为）：它们缺少 `storage.move.v1`，且 Manifest 权限校验不接受 `storage:move`。升级插件无法解决，需要升级宿主；`0.1.0` 是最后一个可在 `v1.0.15` 安装的版本，但只能预演，不能真实移动。
 
 ## 0.3.1 审查补齐
@@ -152,14 +161,14 @@ tar -czf harddiskguard-linux-amd64.tar.gz manifest.yaml harddiskguard
 - 宿主 PR #477 已落地插件仪表盘组件：本插件使用 `ui.dashboard_widget` + `enabled_config_key: dashboard_widget` 注册声明式卡片，数据动作限定为 `/state`，刷新间隔 60 秒。
 - 宿主 PR #476 已落地空目录回收：新移动使用 `cleanup_empty_parents=true` 与 `preserve_dirs=[seed_root, save_path]`；历史遗留 moved 状态由受控目录读取与非递归删除补齐，清理失败只记录告警，不改变 moved 结果。只有确认清理完成才标记 `parent_checked`；宿主未清理、带告警或目录仍非空时保持待重试，避免目录之后变空却不再回收。
 - 同 hash 任务被重新添加且 `added_on` 变化时，重置旧代际状态，防止旧完成时间/旧清理结果误用到新任务；缺失 `added_on` 时无法区分，保持保守跳过。
-- 整理历史源文件联动删除继续 fail-closed：宿主 `DeleteTransferHistory(delete_src=true)` 会隐式调用 `RemoveTorrents(..., true)` 删除下载器任务，且没有 `added_on` 代际校验，已提交宿主 Issue #478。
+- 整理历史源文件联动删除在旧宿主（无 `transfer.history_delete_guard.v1`）下继续 fail-closed；Neo v1.0.16 起宿主已按 Issue #478 提供安全契约（`delete_src` 不再隐式删种），插件按能力位放行并按范围显式传递 `delete_strm`。
 
 ## 宿主能力与已知限制
 
 - **主仪表盘组件**：宿主 PR #477 已实现 `ui.dashboard_widget` / `dashboard_widgets` 与 `ui.dashboard_widgets.v1`；本插件 0.3.2 已接入。旧宿主不支持该特性时开关仅保存，不显示组件。
 - **空源任务目录**：宿主 PR #476 已实现移动后的 `cleanup_empty_parents` / `preserve_dirs`；本插件另外通过 `storage.bridge.v1` + `storage:read`/`storage:delete` 的受控非递归删除补齐历史遗留目录，不触碰保种根、保存目录或非空目录。
 - **空目录回收取舍**：历史遗留目录只尝试删除“直接任务父目录”；若该父目录下仅剩空子目录（无文件），宿主非递归删除会把它视为非空并拒绝，插件不会递归遍历或强制删除，需人工确认后处理。
-- **整理历史源文件/STRM 联动**：配置与匹配逻辑保留；当前宿主 Issue #478 指出 `DeleteTransferHistory(delete_src=true)` 隐式删种且未做 `added_on` 校验，因此 `history_source_media` / `history_source_media_strm` 暂不执行，避免误删下载器任务或复用 hash 的新任务。
+- **整理历史源文件/STRM 联动**：Neo v1.0.16 已按 Issue #478 提供 `transfer.history_delete_guard.v1`（`delete_src` 只删源文件、不再隐式删种；`delete_strm` 需显式传递），插件据此启用 `history_source_media` / `history_source_media_strm`，并在范围包含 STRM 时显式传 `delete_strm=true`。
 
 此前提出并已在宿主 main 落地的能力缺口（预期随 `v1.0.16+` 发布）已不再降级：
 
@@ -167,6 +176,7 @@ tar -czf harddiskguard-linux-amd64.tar.gz manifest.yaml harddiskguard
 - #470 → PR #471/#472：`DeleteTorrentRequest.added_on` 与 `downloader.delete_guard.v1`。
 - #474 → PR #477：插件主仪表盘组件（声明式卡片 + 自定义 ESM 视图）与 `ui.dashboard_widgets.v1`；
 - #475 → PR #476：`storage.move.cleanup_empty_parents` / `preserve_dirs` 与空源父目录回收。
+- #478 → PR #479：`DeleteTransferHistory` 安全删除守卫（`transfer.history_delete_guard.v1`、`delete_strm` 显式控制 STRM 清理）。
 
 ## 与上游的对应关系
 

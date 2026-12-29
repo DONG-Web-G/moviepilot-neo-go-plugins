@@ -3,8 +3,8 @@ runtime: binary
 id: HDHavenSignIn
 storage_namespace: HDHavenSignIn
 name: 栖影自动签到
-version: 1.2.5
-min_core_version: "1.0.0"
+version: 1.2.6
+min_core_version: "1.0.16"
 description: 栖影 HDHaven（hdhaven.com）每日自动签到：Cookie 鉴权、普通/赌狗签到、失败重试、账号信息、签到记录与数据统计；支持复用宿主代理通过 Cloudflare 校验。
 author: DONG-Web-G
 author_url: https://github.com/DONG-Web-G/moviepilot-neo-go-plugins
@@ -18,7 +18,7 @@ permissions:
   - config:read
   - config:write
   - notify:send
-  - metadata:read
+  - net:fetch
   - ui:esm
 resources:
   max_memory_mb: 128

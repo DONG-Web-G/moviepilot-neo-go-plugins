@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	pluginVersion = "1.0.34"
+	pluginVersion = "1.0.35"
 	iyuuVersion   = "8.2.0"
 	kvHistoryKey  = "history"
 	kvLastRunKey  = "last_run_stats"
@@ -1789,9 +1789,15 @@ func (p *Plugin) cleanupDeadSeeds(ctx context.Context, host *pluginsdk.HostClien
 			if tr.AddedOn <= 0 || now-tr.AddedOn < protectSec {
 				continue
 			}
+			if !p.hostFeature(pluginsdk.HostFeatureDownloaderDeleteGuard) {
+				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Site: "下载器", Torrent: tr.Name, InfoHash: tr.Hash, Status: "跳过清理死辅种：宿主不支持 added_on 代际保护"})
+				continue
+			}
+			addedOn := tr.AddedOn
 			ok, _, derr := host.DeleteTorrent(ctx, pluginsdk.DeleteTorrentRequest{
 				Downloader:  tgt.displayName(),
 				Hash:        tr.Hash,
+				AddedOn:     &addedOn,
 				DeleteFiles: false,
 			})
 			if derr != nil {

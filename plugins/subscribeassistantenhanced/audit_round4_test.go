@@ -674,7 +674,7 @@ func TestRound4MPClientHostFirstPaths(t *testing.T) {
 	if rows, err := mp.ListTransferHistory(ctx, "", 50); err != nil || len(rows) != 1 || rows[0].ID != 41 || rows[0].Src != "/s" {
 		t.Fatalf("ListTransferHistory host-first failed: rows=%#v err=%v", rows, err)
 	}
-	if err := mp.DeleteTransferHistory(ctx, 41, true, true); err != nil {
+	if err := mp.DeleteTransferHistory(ctx, 41, true, true, false); err != nil {
 		t.Fatalf("DeleteTransferHistory host-first failed: %v", err)
 	}
 	if len(mock.deleteReqs) != 1 || mock.deleteReqs[0].ID != 41 || !mock.deleteReqs[0].DeleteSrc || !mock.deleteReqs[0].DeleteDest {
@@ -687,7 +687,7 @@ func TestRound4MPClientHostFirstPaths(t *testing.T) {
 
 	// 宿主删除整理历史失败时回退 REST（同样失败）应合并错误返回，而不是伪成功。
 	mock.deleteErr = true
-	if err := mp.DeleteTransferHistory(ctx, 42, false, false); err == nil {
+	if err := mp.DeleteTransferHistory(ctx, 42, false, false, false); err == nil {
 		t.Fatal("delete transfer history should surface host+REST failure")
 	}
 }

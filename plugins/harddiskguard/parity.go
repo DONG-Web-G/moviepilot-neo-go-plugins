@@ -518,14 +518,17 @@ func historySourceMatches(e pluginsdk.TransferHistoryEntry, st TaskState, seedRo
 	return false
 }
 
-func deleteScopeFlags(scope string) (deleteSrc, deleteDest bool) {
+func deleteScopeFlags(scope string) (deleteSrc, deleteDest, deleteSTRM bool) {
 	switch scope {
-	case "history_source_media", "history_source_media_strm":
-		return true, true
+	case "history_source_media_strm":
+		return true, true, true
+	case "history_source_media":
+		return true, true, false
 	case "history_media":
-		return false, true
+		// Neo v1.0.16 起 delete_strm 需显式传入，delete_dest 不再隐式删除 .strm。
+		return false, true, true
 	default:
-		return false, false
+		return false, false, false
 	}
 }
 

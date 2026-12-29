@@ -144,8 +144,8 @@ func (p *Plugin) deliverCardAtWithAgent(ctx context.Context, cfg Config, card *C
 	agentMode := taskID != "" && cfg.AgentEnabled && strings.TrimSpace(cfg.APIKey) != ""
 
 	reason := p.capabilityBlockReason()
-	if strings.Contains(reason, "metadata:read") {
-		// 管理员可能在插件运行期间补授 metadata:read；命中授权门禁时刷新一次能力，
+	if strings.Contains(reason, "net:fetch") {
+		// 管理员可能在插件运行期间补授 net:fetch；命中授权门禁时刷新一次能力，
 		// 避免沿用 Init 时的旧授权快照一直拦截到手动重载插件。
 		p.refreshCapabilities(ctx)
 		reason = p.capabilityBlockReason()

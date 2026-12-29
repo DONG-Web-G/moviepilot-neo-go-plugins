@@ -1,6 +1,6 @@
 # 栖影自动签到（HDHavenSignIn）
 
-MoviePilot Neo binary 插件，版本 `1.2.5`。
+MoviePilot Neo binary 插件，版本 `1.2.6`。最低宿主：Neo `1.0.16+`（`net:fetch` 权限自 v1.0.16 起可用）。
 
 栖影 HDHaven（<https://hdhaven.com>）每日自动签到插件：使用浏览器会话 Cookie 鉴权，支持普通签到 / 赌狗签到、失败自动重试、结果通知、账号信息与签到记录展示。
 
@@ -62,9 +62,9 @@ MoviePilot Neo binary 插件，版本 `1.2.5`。
 
 ## 权限
 
-`kv:read`、`kv:write`、`config:read`、`config:write`、`notify:send`、`metadata:read`、`ui:esm`
+`kv:read`、`kv:write`、`config:read`、`config:write`、`notify:send`、`net:fetch`、`ui:esm`
 
-- `metadata:read`：宿主 v1.0.15 的 `/host/v1/net/fetch` 与 `/host/v1/metadata/*` 统一权限门禁（宿主实现如此）。宿主 main 已将 `/host/v1/net/fetch` 硬切为独立权限 `net:fetch`；本版本为兼容 v1.0.15 仍只声明 `metadata:read`，待宿主新版本发布后需配套升级清单（旧宿主 SDK 会拒绝未知的 `net:fetch` 权限，无法同时声明）。
+- `net:fetch`：宿主公网 HTTP 代发（Neo v1.0.16+）。
 - `notify:send`：签到结果通知（`/host/v1/notify/send`）。
 - `ui:esm`：hybrid iframe 自定义配置页。
 
@@ -127,6 +127,13 @@ tar -czf hdhaven-signin-linux-amd64.tar.gz manifest.yaml hdhavensignin ui/index.
 ```
 
 ## 说明
+
+### 1.2.6 宿主 v1.0.16 与下一版本联动修复
+
+- `net:fetch` 权限更新与 `min_core_version: 1.0.16`：宿主 v1.0.16 起 `/host/v1/net/fetch` 要求独立 `net:fetch`，旧 `metadata:read` 声明会被 403；旧宿主 v1.0.15 不认识 `net:fetch`，因此最低宿主提升为 1.0.16。
+- iframe 桥接兼容：`ui/index.html` 启动时从 URL hash 读取宿主下发的 `mp_bridge_nonce` 并随 `ready`/`resize`/`request` 消息回传；在 v1.0.16（无 nonce）与宿主 main（强制 nonce）上均可工作，不启用 MessagePort，避免旧宿主不兼容。
+- 账号/签到响应校验收紧：空账号对象、空签到对象、5xx 携带“已签到”文案、缺失字段等不再被误判成功；错误正文统一脱敏 Cookie/token 后再进入历史、KV、通知与 `/state`。
+- Cookie/站点切换按 SHA-256 指纹隔离账号状态；KV 读取失败或缺失时清理并持久化旧状态；刷新、签到、清空之间串行化；副作用动作仅接受 POST；`min_core_version` 与清单权限保持同步。
 
 - 栖影网页接口有 Cloudflare 校验与风控（429 限流），默认通过宿主全局代理访问；若宿主未配置 `PROXY_HOST`，`use_proxy` 会自动回退直连。
 - 登录完全依赖配置里的会话 Cookie：Cookie 失效（401）时插件只提示重新复制，不会走账号密码登录流程。

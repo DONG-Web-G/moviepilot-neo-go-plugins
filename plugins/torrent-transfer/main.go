@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	pluginVersion     = "1.0.34"
+	pluginVersion     = "1.0.35"
 	kvHistoryKey      = "history"
 	kvPendingRemovals = "pending_removals"
 	kvHashAliases     = "hash_aliases"
