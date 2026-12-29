@@ -1,7 +1,7 @@
 {
     "schema_version":  1,
     "name":  "MoviePilot Neo Go 插件",
-    "updated_at":  "2026-12-29T11:01:13Z",
+    "updated_at":  "2026-12-29T11:11:03Z",
     "plugins":  [
                     {
                         "id":  "LibraryScraper",
@@ -152,7 +152,7 @@
                     {
                         "id":  "HDHavenSignIn",
                         "name":  "栖影自动签到",
-                        "version":  "1.2.9",
+                        "version":  "1.2.10",
                         "api_version":  1,
                         "runtime":  "binary",
                         "description":  "栖影 HDHaven（hdhaven.com）每日自动签到：会话 Cookie 鉴权、普通/赌狗签到、失败自动重试、结果通知、账号信息与签到记录展示；经宿主 net/fetch 代发并支持复用宿主代理通过 Cloudflare 校验。",
@@ -161,8 +161,8 @@
                         "artifacts":  {
                                           "linux/amd64":  {
                                                               "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz",
-                                                              "size":  3450166,
-                                                              "sha256":  "0dc0f06c25d04ff42f98f30d8e53632cf7cdf135eae7b20b25f9b53b25072fbc"
+                                                              "size":  3450149,
+                                                              "sha256":  "c74d3fccf3ec5a3db297c04aea35c36eccd3d2976301c30384b00a367a3a104d"
                                                           }
                                       },
                         "permissions":  [

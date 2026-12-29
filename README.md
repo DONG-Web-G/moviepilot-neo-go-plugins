@@ -21,7 +21,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | MeoW消息通知 | `MeowMsg` | `1.0.31` | MeoW 推送、富文本卡片、事件通知（需 Neo 1.0.16+） | `plugins/meowmsg/meowmsg-linux-amd64.tar.gz` |
 | IYUU自动辅种 | `IYUUAutoSeed` | `1.0.42` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
 | 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.29` | 订阅全生命周期自动化管理（需 Neo 1.0.16+） | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
-| 栖影自动签到 | `HDHavenSignIn` | `1.2.9` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计；需 Neo 1.0.16+） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
+| 栖影自动签到 | `HDHavenSignIn` | `1.2.10` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计；需 Neo 1.0.16+） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
 | 硬盘守卫 | `HardDiskGuard` | `0.4.3` | 保种到期后将本地源文件受控移动到 115 上传监控目录（自定义配置/数据统计界面与宿主目录选择；需 Neo 1.0.16+，默认预演） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
 
 > 旧版 `subscribe-assistant-enhanced`（0.1.0）已废弃并从仓库与索引中移除；请使用 `SubscribeAssistantEnhanced`。
@@ -116,7 +116,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 栖影自动签到（HDHavenSignIn）
 
-- 版本：`1.2.9`
+- 版本：`1.2.10`
 - 类型：Neo binary 插件（hybrid iframe 配置页）
 - 站点：栖影 HDHaven（`https://hdhaven.com`）
 - 作者：`DONG-Web-G`
@@ -204,7 +204,7 @@ go test -mod=mod -count=1 ./...
 │   ├── meowmsg/                        MeowMsg 1.0.31
 │   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.42
 │   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.29
-│   ├── hdhaven-signin/                 HDHavenSignIn 1.2.9
+│   ├── hdhaven-signin/                 HDHavenSignIn 1.2.10
 │   └── harddiskguard/                  HardDiskGuard 0.4.3
 ├── main.go / manifest.yaml             早期 MeowNotify 1.0.0 示例（非当前发布插件）
 └── vendor/                             Plugin SDK 依赖
@@ -218,6 +218,11 @@ go test -mod=mod -count=1 ./...
 - 提交信息建议使用 `fix:` / `feat:` / `chore:` 前缀，并注明涉及插件与版本
 
 ## 版本更新记录
+
+### 2026-12-29（HDHavenSignIn 1.2.10：数据统计页置顶并作为默认首屏）
+
+- 页签顺序调整为「数据统计 / 配置 / 运行记录」，打开插件默认展示数据统计页，仍支持通过 `#config` / `#history` 定位。
+- 重建 Linux amd64 安装包并同步 `registry.json` 与 README。
 
 ### 2026-12-29（TorrentTransfer 1.0.39 / IYUUAutoSeed 1.0.42 / HardDiskGuard 0.4.3：运行记录与统计页布局适配）
 

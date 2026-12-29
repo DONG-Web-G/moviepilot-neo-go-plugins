@@ -244,11 +244,11 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
     <button class="close" id="btn-close" type="button" aria-label="关闭">×</button>
   </div>
   <div class="tabs" role="tablist" aria-label="页面">
-    <button class="tab active" id="tab-config" type="button" role="tab" aria-selected="true">配置</button>
+    <button class="tab active" id="tab-stats" type="button" role="tab" aria-selected="true">数据统计</button>
+    <button class="tab" id="tab-config" type="button" role="tab" aria-selected="false">配置</button>
     <button class="tab" id="tab-history" type="button" role="tab" aria-selected="false">运行记录 <span class="tab-count" id="hist-tab-count"></span></button>
-    <button class="tab" id="tab-stats" type="button" role="tab" aria-selected="false">数据统计</button>
   </div>
-  <div class="body" id="page-config" role="tabpanel" aria-labelledby="tab-config">
+  <div class="body" id="page-config" role="tabpanel" aria-labelledby="tab-config" hidden>
     <div id="kpis" class="kpis"></div>
     <div id="refresh-alert" class="refresh-alert" hidden></div>
     <div id="form"></div>
@@ -270,7 +270,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
       <div class="hist-wrap" id="runs"></div>
     </div>
   </div>
-  <div class="body" id="page-stats" role="tabpanel" aria-labelledby="tab-stats" hidden>
+  <div class="body" id="page-stats" role="tabpanel" aria-labelledby="tab-stats">
     <div class="stats-layout">
       <div id="stats-summary" class="stat-grid"></div>
       <div class="stats-row">
@@ -442,7 +442,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
   var seq = 1;
   var state = null;
   var fields = [];
-  var activeTab = 'config';
+  var activeTab = 'stats';
   var COOKIE_MASK = '••••••••';
   var cookieChanged = false;
   var stateLoaded = false;
@@ -1231,8 +1231,9 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
   if (tabCfg) tabCfg.addEventListener('click', function () { setActiveTab('config'); });
   if (tabHis) tabHis.addEventListener('click', function () { setActiveTab('history'); });
   if (tabSta) tabSta.addEventListener('click', function () { setActiveTab('stats'); });
-  if (location.hash === '#history') setActiveTab('history');
-  else if (location.hash === '#stats') setActiveTab('stats');
+  if (location.hash === '#config') setActiveTab('config');
+  else if (location.hash === '#history') setActiveTab('history');
+  else setActiveTab('stats');
 
   document.getElementById('btn-close').addEventListener('click', function () {
     callBridge('navigate', { to: '/plugins' }, 3000).catch(function () {
