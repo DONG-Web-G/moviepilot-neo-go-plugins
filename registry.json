@@ -1,7 +1,7 @@
 {
     "schema_version":  1,
     "name":  "MoviePilot Neo Go 插件",
-    "updated_at":  "2026-12-29T14:15:05Z",
+    "updated_at":  "2026-12-29T15:42:26Z",
     "plugins":  [
                     {
                         "id":  "LibraryScraper",
@@ -212,18 +212,18 @@
                     {
                         "id":  "FengchaoSignin",
                         "name":  "蜂巢论坛签到",
-                        "version":  "1.0.1",
+                        "version":  "1.1.0",
                         "api_version":  1,
                         "runtime":  "binary",
-                        "min_core_version":  "1.0.16",
-                        "description":  "蜂巢论坛（fengchao.chat）每日签到：MP 专用 API Key 鉴权、定时签到与失败重试、PT 人生快照同步、论坛站外通知与身份/勋章/签到日历/记录数据页；PT 同步与论坛通知依赖宿主后续公开能力，当前明确降级提示。需要 Neo 1.0.16+。",
+                        "min_core_version":  "1.0.17",
+                        "description":  "蜂巢论坛（fengchao.chat）每日签到：MP 专用 API Key 鉴权、定时签到与失败重试、PT 人生快照同步（宿主站点用户统计）、论坛站外通知（宿主公开回调路由）、身份/勋章/签到日历/记录数据页；需要 Neo 1.0.17+。",
                         "author":  "DONG-Web-G",
                         "author_url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins",
                         "artifacts":  {
                                           "linux/amd64":  {
                                                               "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/fengchao-signin/fengchao-signin-linux-amd64.tar.gz",
-                                                              "size":  3689552,
-                                                              "sha256":  "b49642f4625c1f7c8515a422bab72d4f5707220c7afc31633af6223bc68fe8d6"
+                                                              "size":  3705413,
+                                                              "sha256":  "4dbf6ce17491e1945219c541e84248754abc0f9000eb7d461ddb16d370c87bae"
                                                           }
                                       },
                         "permissions":  [
@@ -233,25 +233,26 @@
                                             "config:write",
                                             "notify:send",
                                             "net:fetch",
-                                            "site:read",
+                                            "site:userdata:read",
+                                            "public:route",
                                             "ui:esm"
                                         ]
                     },
                     {
                         "id":  "DownloadSiteTag",
                         "name":  "下载任务分类与标签",
-                        "version":  "1.0.1",
+                        "version":  "1.1.0",
                         "api_version":  1,
                         "runtime":  "binary",
-                        "min_core_version":  "1.0.16",
-                        "description":  "自动给下载任务分类与打站点标签、剧名标签：补齐下载历史、监听 download.added 即时打标、qBittorrent/Transmission/rTorrent 标签与分类、媒体标题识别缓存、定时/固定间隔补全与未使用标签清理（宿主缺能力时诚实降级）。需要 Neo 1.0.16+。",
+                        "min_core_version":  "1.0.17",
+                        "description":  "自动给下载任务分类与打站点标签、剧名标签：补齐下载历史、监听 download.added 即时打标、qBittorrent/Transmission/rTorrent 标签与分类、媒体标题识别缓存、定时/固定间隔补全与 qB 未使用标签清理（宿主标签清册/增量）；需要 Neo 1.0.17+。",
                         "author":  "DONG-Web-G",
                         "author_url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins",
                         "artifacts":  {
                                           "linux/amd64":  {
                                                               "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/download-site-tag/download-site-tag-linux-amd64.tar.gz",
-                                                              "size":  3445714,
-                                                              "sha256":  "c706d88713ffaa9b43bc9a43b8885e25583a5bacae9f0dcf0a2f2a14f2fbea78"
+                                                              "size":  3472828,
+                                                              "sha256":  "b529004143d77b42a1925e4df7fa5c4b9c531c50df4451b50fab3ab4b2d23db1"
                                                           }
                                       },
                         "permissions":  [
@@ -270,18 +271,18 @@
                     {
                         "id":  "SubscribeReminder",
                         "name":  "订阅提醒",
-                        "version":  "1.0.1",
+                        "version":  "1.1.0",
                         "api_version":  1,
                         "runtime":  "binary",
-                        "min_core_version":  "1.0.16",
-                        "description":  "推送当天订阅更新内容：按完整媒体身份查询 TMDB 季集与电影上映日期，按订阅类型和 9 类消息类型推送，每条最多 8 项、随机配图、onlyonce 与每日定时；宿主缺 episode_group/release_date 等能力时明确降级。需要 Neo 1.0.16+。",
+                        "min_core_version":  "1.0.17",
+                        "description":  "推送当天订阅更新内容：按完整媒体身份查询 TMDB 季集与电影上映日期，按订阅类型和 9 类消息类型推送，每条最多 8 项、随机配图、onlyonce 与每日定时；支持 episode_group、IMDB 与按季/动态 MediaSource 转换；需要 Neo 1.0.17+。",
                         "author":  "DONG-Web-G",
                         "author_url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins",
                         "artifacts":  {
                                           "linux/amd64":  {
                                                               "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/subscribe-reminder/subscribe-reminder-linux-amd64.tar.gz",
-                                                              "size":  3386518,
-                                                              "sha256":  "b7ad966b761630a0888356229d3f1a667b7022d7de265c0806e88df8a6e587f0"
+                                                              "size":  3420194,
+                                                              "sha256":  "015482513e25cfdac2f5b0222c4553fa5216c59aa68500983c94801719e31c9c"
                                                           }
                                       },
                         "permissions":  [

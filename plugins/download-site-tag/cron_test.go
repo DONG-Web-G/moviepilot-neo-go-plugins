@@ -242,6 +242,10 @@ func TestAPSCronHostTranslationIsSupersetAndParseable(t *testing.T) {
 					t.Fatalf("宿主表达式应只含数字语法，字段 %q 来自 %q", field, hostExpr)
 				}
 			}
+			// 宿主 v1.0.17 的严格校验函数必须接受生成的超集表达式。
+			if err := pluginsdk.ValidateCronExpr(hostExpr); err != nil {
+				t.Fatalf("宿主 pluginsdk.ValidateCronExpr 应接受生成的表达式 %q: %v", hostExpr, err)
+			}
 			vixie, err := parseTestVixieCron(hostExpr)
 			if err != nil {
 				t.Fatalf("宿主数字 Vixie 解析器应能解析 %q: %v", hostExpr, err)
@@ -250,6 +254,44 @@ func TestAPSCronHostTranslationIsSupersetAndParseable(t *testing.T) {
 			checkRange(t, expr, sched, vixie, start, end)
 			checkRange(t, expr, sched, vixie, leapStart, leapEnd)
 		})
+	}
+}
+
+// TestHostVixieValidationContract 固化宿主 v1.0.17 的 Cron 契约（#553 解决结果）：
+// 宿主仍只支持单一标准 5 段 Vixie（DOM/DOW OR、0/7=周日），补齐大小写不敏感英文名称/范围、
+// 严格步长与混用校验，并拒绝 APScheduler 的 last 等扩展；插件继续在插件侧解析 APS 语义。
+func TestHostVixieValidationContract(t *testing.T) {
+	valid := []string{
+		"5 4 * * *",
+		"*/15 * * * *",
+		"5 4 * * 0",
+		"5 4 * * 7",
+		"5 4 * * mon",
+		"5 4 * * MON-FRI",
+		"5 4 * * sat-sun",
+		"5 4 * jan mon",
+		"5 4 * jan,mar *",
+		"5 4 1-5/2 * *",
+	}
+	for _, expr := range valid {
+		if err := pluginsdk.ValidateCronExpr(expr); err != nil {
+			t.Errorf("宿主 v1.0.17 应接受合法 Vixie 表达式 %q: %v", expr, err)
+		}
+	}
+	invalid := []string{
+		"",
+		"not a cron",
+		"5 4 last * *",  // APScheduler 扩展，宿主不支持
+		"5 4 * * mon-5", // 名称与数字混用
+		"*/0 * * * *",   // 步长必须为正
+		"*/60 * * * *",  // 步长超过字段跨度
+		"5 4 * * 1-5/9", // 步长超过区间跨度
+		"5 4 * * 8",     // 星期超出 0..7
+	}
+	for _, expr := range invalid {
+		if err := pluginsdk.ValidateCronExpr(expr); err == nil {
+			t.Errorf("宿主 v1.0.17 应拒绝非法 Vixie 表达式 %q", expr)
+		}
 	}
 }
 

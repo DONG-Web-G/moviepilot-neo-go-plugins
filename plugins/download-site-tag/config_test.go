@@ -491,8 +491,13 @@ func TestBuiltinManifestHasNoSidebarAndRequiredCapabilities(t *testing.T) {
 	if m.ID != "DownloadSiteTag" || m.StorageNamespace != "DownloadSiteTag" || m.Binary != "downloadsitetag" {
 		t.Fatalf("manifest 标识错误: %+v", m)
 	}
-	if m.Name != "下载任务分类与标签" || m.Version != "1.0.1" || m.MinCoreVersion != "1.0.16" {
+	if m.Name != "下载任务分类与标签" || m.Version != "1.1.0" || m.MinCoreVersion != "1.0.17" {
 		t.Fatalf("manifest 名称/版本错误: %+v", m)
+	}
+	for _, text := range []string{m.Description, m.CronJobs[0].Description, m.CronJobs[1].Description} {
+		if strings.Contains(text, "宿主缺口") || strings.Contains(text, "Issue #533") {
+			t.Errorf("宿主 v1.0.17 已解决相关缺口，manifest 文案不应保留旧缺口说明: %q", text)
+		}
 	}
 	if len(m.SidebarNav) != 0 {
 		t.Errorf("上游 get_page() 无详情页，不应声明 sidebar_nav: %+v", m.SidebarNav)

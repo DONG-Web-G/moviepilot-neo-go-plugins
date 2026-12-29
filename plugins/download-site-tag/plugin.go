@@ -53,10 +53,9 @@ type Plugin struct {
 	titleCache       map[string]any
 	titleCacheLoaded bool
 
-	// 未使用标签清理（宿主缺口降级 + 未来可选扩展）的基线/告警状态。
-	delMu       sync.Mutex
-	delSeen     map[string]map[string]struct{}
-	delWarnOnce sync.Once
+	// 未使用标签清理的 qB 增量游标（按下载器记录，对应上游 _del_tags_task_rid）。
+	delMu      sync.Mutex
+	delCursors map[string]int64
 
 	// 测试可注入。
 	onlyOnceDelay time.Duration
@@ -79,7 +78,7 @@ func NewPlugin() *Plugin {
 		lifecycleCtx:    ctx,
 		lifecycleCancel: cancel,
 		titleCache:      map[string]any{},
-		delSeen:         map[string]map[string]struct{}{},
+		delCursors:      map[string]int64{},
 		onlyOnceDelay:   3 * time.Second,
 		loc:             time.Local,
 	}
@@ -122,7 +121,7 @@ func builtinManifest() pluginsdk.Manifest {
 		},
 		Resources: pluginsdk.ResourcesSpec{MaxMemoryMB: 128},
 		CronJobs: []pluginsdk.CronJobSpec{
-			{ID: jobIDDeleteUnusedTag, Name: taskNameDeleteUnusedTag, Expr: cleanupCronExpr, Action: "/cleanup", Description: "每 5 分钟检查 qBittorrent 标签清册并清理未被任何种子使用的标签（宿主缺口见 Issue #533）"},
+			{ID: jobIDDeleteUnusedTag, Name: taskNameDeleteUnusedTag, Expr: cleanupCronExpr, Action: "/cleanup", Description: "每 5 分钟通过 qBittorrent 增量游标检查种子删除并清理未被任何种子使用的标签"},
 			{ID: jobIDDownloadSiteTag, Name: taskNameDownloadSiteTag, Expr: defaultIntervalCron, Action: "/run", Description: "按计划任务补全下载历史缺失的站点标签、剧名标签与分类"},
 		},
 	}
@@ -221,8 +220,8 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 		cfg.TrackerMappingsStr = trackerMappingsDefault
 		dirty = true
 	}
-	// 初始化时重置未使用标签任务的 RID 基线（对应上游 init_plugin 重置 _del_tags_task_rid）。
-	p.resetUnusedTagBaseline()
+	// 初始化时重置未使用标签任务的 RID 游标（对应上游 init_plugin 重置 _del_tags_task_rid）。
+	p.resetUnusedTagCursors()
 
 	p.mu.Lock()
 	p.host = api
@@ -368,7 +367,7 @@ func (p *Plugin) cronJobs() []pluginsdk.CronJobSpec {
 			Name:        taskNameDeleteUnusedTag,
 			Expr:        cleanupCronExpr,
 			Action:      "/cleanup",
-			Description: "每 5 分钟检查 qBittorrent 标签清册并清理未被任何种子使用的标签（宿主缺口见 Issue #533）",
+			Description: "每 5 分钟通过 qBittorrent 增量游标检查种子删除并清理未被任何种子使用的标签",
 		})
 	}
 	if cfg.Interval == "计划任务" {
@@ -385,9 +384,10 @@ func (p *Plugin) cronJobs() []pluginsdk.CronJobSpec {
 	return jobs
 }
 
-func (p *Plugin) resetUnusedTagBaseline() {
+// resetUnusedTagCursors 清空未使用标签任务的增量游标表（对应上游 init_plugin 重置 _del_tags_task_rid）。
+func (p *Plugin) resetUnusedTagCursors() {
 	p.delMu.Lock()
-	p.delSeen = map[string]map[string]struct{}{}
+	p.delCursors = map[string]int64{}
 	p.delMu.Unlock()
 }
 
@@ -621,8 +621,9 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	// 旧的 onlyonce 由 restartFixedIntervalScheduler 取消；本次 onlyonce=true 才重新安排。
 	p.cancelOnlyOnceRun()
 	p.restartFixedIntervalScheduler()
+	// 保存配置等价上游重新 init_plugin：无论是否启用清理任务都先清空游标表。
+	p.resetUnusedTagCursors()
 	if newCfg.EnabledDelTags {
-		p.resetUnusedTagBaseline()
 		if api != nil {
 			go func() {
 				runCtx, cancel := context.WithTimeout(p.lifecycleContext(), 2*time.Minute)

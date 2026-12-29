@@ -29,6 +29,11 @@ const (
 	webhookDeliveryRetention = 7 * 24 * 60 * 60
 	webhookFailureThrottle   = 6 * 60 * 60
 	webhookMaxDeliveryRows   = 200
+
+	// 公开回调协议头与请求体上限（manifest 中 allowed_headers 与 max_body_bytes 与此保持一致）。
+	webhookTokenHeader        = "X-Fengchao-Webhook-Token"
+	webhookIdempotencyHeader  = "Idempotency-Key"
+	webhookPublicMaxBodyBytes = pluginsdk.MaxPublicRouteMaxBodyBytes
 )
 
 var reWebhookTokenMask = regexp.MustCompile(`(?i)(token=)[a-f0-9]{64}`)
@@ -56,39 +61,63 @@ func (p *Plugin) webhookToken(cfg Config) (string, error) {
 	return hex.EncodeToString(mac.Sum(nil)), nil
 }
 
-// webhookCallbackPath 返回论坛回调的插件路由路径；宿主缺口 #532 未补齐时使用上游固定路径。
-// 目前只识别 PublicWebhookPath；Manifest public_routes / feature 不会被自动探测。
-func (p *Plugin) webhookCallbackPath(ctx context.Context) string {
-	host := p.hostClient()
-	if host != nil {
-		if provider, ok := host.(publicWebhookProvider); ok {
-			path, supported, err := provider.PublicWebhookPath(ctx)
-			if err == nil && supported && strings.TrimSpace(path) != "" {
-				path = strings.TrimSpace(path)
-				if !strings.HasPrefix(path, "/") {
-					path = "/" + path
-				}
-				return path
-			}
-		}
-	}
-	return webhookRoutePath
+// webhookPublicRouteState 是宿主公开回调路由能力与授权探测结果。
+type webhookPublicRouteState struct {
+	feature bool
+	granted bool
+	prefix  string
+	err     error
 }
 
-// webhookPublicAvailable 判断宿主是否已通过 PublicWebhookPath 提供可匿名回连的公开路由（缺口 #532）。
-// 注意：Manifest public_routes + 对应 feature 不会被自动识别；若宿主只实现方案 A，需要在宿主
-// 同时实现 PublicWebhookPath，或后续修改本探测逻辑并补测试。
-func (p *Plugin) webhookPublicAvailable(ctx context.Context) bool {
+// probeWebhookPublicRoute 通过 GET /host/v1/capabilities 探测公开回调路由能力与授权：
+//   - plugin.public_routes.v1 能力位（min_core_version 1.0.17 起应始终存在）；
+//   - public:route 高危权限是否已由管理员授予；
+//   - 公开路由前缀（缺省 /api/v1/plugin/public/）。
+func (p *Plugin) probeWebhookPublicRoute(ctx context.Context) webhookPublicRouteState {
+	state := webhookPublicRouteState{}
 	host := p.hostClient()
 	if host == nil {
-		return false
+		state.err = errors.New("宿主能力桥未初始化")
+		return state
 	}
-	provider, ok := host.(publicWebhookProvider)
-	if !ok {
-		return false
+	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	caps, err := host.GetHostCapabilities(cctx)
+	if err != nil {
+		state.err = err
+		return state
 	}
-	path, supported, err := provider.PublicWebhookPath(ctx)
-	return err == nil && supported && strings.TrimSpace(path) != ""
+	if caps == nil {
+		state.err = errors.New("宿主能力探测返回空结果")
+		return state
+	}
+	state.feature = caps.HasFeature(pluginsdk.HostFeaturePublicRoutes)
+	state.granted = caps.HasGrantedPermission(pluginsdk.PermPublicRoute)
+	state.prefix = strings.TrimSpace(caps.PublicRoutePrefix)
+	return state
+}
+
+// webhookCallbackPath 返回宿主公开回调的完整相对路径：
+// /api/v1/plugin/public/FengchaoSignin/fengchao_webhook（前缀优先取 caps.PublicRoutePrefix，
+// 缺省使用 pluginsdk.PublicRoutePathPrefix）。
+func (p *Plugin) webhookCallbackPath(ctx context.Context) string {
+	prefix := p.probeWebhookPublicRoute(ctx).prefix
+	if prefix == "" {
+		prefix = pluginsdk.PublicRoutePathPrefix
+	}
+	if !strings.HasPrefix(prefix, "/") {
+		prefix = "/" + prefix
+	}
+	if !strings.HasSuffix(prefix, "/") {
+		prefix += "/"
+	}
+	return prefix + url.PathEscape(pluginID) + webhookRoutePath
+}
+
+// webhookPublicAvailable 判断宿主是否同时具备公开路由能力并已获管理员授予 public:route。
+func (p *Plugin) webhookPublicAvailable(ctx context.Context) bool {
+	state := p.probeWebhookPublicRoute(ctx)
+	return state.err == nil && state.feature && state.granted
 }
 
 // buildNotificationWebhookURL 对应上游 _build_notification_webhook_url。
@@ -298,16 +327,20 @@ func (p *Plugin) syncNotificationWebhook(ctx context.Context, sendTest bool) boo
 		return true
 	}
 
-	// 宿主缺口 #532：没有公开匿名回调路由时，不能把无法回连的地址注册到论坛。
-	if !p.webhookPublicAvailable(ctx) {
-		gapReason := "宿主缺少社区插件公开 Webhook 回调路由能力（宿主缺口 #532），论坛通知暂不可用"
-		p.saveWebhookStatus(ctx, map[string]any{
-			"enabled": false, "requestedEnabled": true, "configured": false, "verified": false,
-			"tested": false, "testError": "", "events": events, "error": gapReason,
-		})
-		pluginsdk.LogWarn("蜂巢论坛通知未启用：宿主缺少公开回调路由（#532）", map[string]any{"callback_path": p.webhookCallbackPath(ctx)})
-		p.notifyWebhookConfigurationFailure(ctx, gapReason)
-		return false
+	// 公开回调路由前置条件（#532）：先确认宿主能力位，再确认管理员已授予 public:route；
+	// 任一不满足都不能把无法回连的地址注册到论坛，也不能假装已启用。
+	routeState := p.probeWebhookPublicRoute(ctx)
+	if routeState.err != nil {
+		return p.webhookRouteUnavailable(ctx, events,
+			"无法读取宿主能力状态，无法确认公开回调路由与授权："+routeState.err.Error())
+	}
+	if !routeState.feature {
+		return p.webhookRouteUnavailable(ctx, events,
+			"宿主未宣告社区插件公开 Webhook 回调路由能力 plugin.public_routes.v1（需 MoviePilot Neo ≥ 1.0.17），论坛通知暂不可用")
+	}
+	if !routeState.granted {
+		return p.webhookRouteUnavailable(ctx, events,
+			"管理员尚未授予 public:route 权限，公开回调路由不可用；请在插件权限设置中授予 public:route 后重新保存配置")
 	}
 
 	p.mu.RLock()
@@ -387,6 +420,18 @@ func (p *Plugin) syncNotificationWebhook(ctx context.Context, sendTest bool) boo
 	return true
 }
 
+// webhookRouteUnavailable 记录公开回调路由不可用时的状态、告警与节流失败通知（不向论坛发起任何请求）。
+func (p *Plugin) webhookRouteUnavailable(ctx context.Context, events map[string]any, reason string) bool {
+	reason = cleanWebhookText(reason, 500)
+	p.saveWebhookStatus(ctx, map[string]any{
+		"enabled": false, "requestedEnabled": true, "configured": false, "verified": false,
+		"tested": false, "testError": "", "events": events, "error": reason,
+	})
+	pluginsdk.LogWarn("蜂巢论坛通知未启用："+reason, map[string]any{"callback_path": p.webhookCallbackPath(ctx)})
+	p.notifyWebhookConfigurationFailure(ctx, reason)
+	return false
+}
+
 // webhookCandidateFailed 记录候选地址端到端测试失败状态。
 func (p *Plugin) webhookCandidateFailed(ctx context.Context, previousRegistered bool, events map[string]any, err error) bool {
 	p.saveWebhookStatus(ctx, map[string]any{
@@ -462,11 +507,10 @@ func parseWebhookPayload(raw []byte) (map[string]any, bool) {
 }
 
 // handleForumWebhook 对应上游 receive_forum_webhook（含 FastAPI 依赖校验、限流、幂等与通知投递）。
-// 返回 HTTP 状态码与 JSON 响应体。能读取自定义请求头的插件入口是宿主透明代理路径
-// /_proxy/fengchao_webhook（ServeProxyHTTP）；动作入口 /action/fengchao_webhook 只能从
-// query 回退 token/idempotency，仅用于管理员排障。未来若通过公开路由暴露，宿主必须把原始请求
-// （X-Fengchao-Webhook-Token、Idempotency-Key 头、instance 查询参数、原始请求体与方法）转发到
-// 能读取请求头的 /_proxy/fengchao_webhook 入口，而不是动作入口。
+// 返回 HTTP 状态码与 JSON 响应体。公开回调由 ServePublicHTTP（/api/v1/plugin/public/FengchaoSignin/fengchao_webhook）
+// 接收，宿主会透传 instance 查询参数、X-Fengchao-Webhook-Token / Idempotency-Key 白名单头与原始请求体；
+// 管理员透明代理 /_proxy/fengchao_webhook 与动作入口 /action/fengchao_webhook 仍可用于排障
+// （动作入口因宿主网关不透传自定义头，只能从 query 回退 token/idempotency）。
 func (p *Plugin) handleForumWebhook(ctx context.Context, req webhookRequest) (int, map[string]any) {
 	// FastAPI 对 Query/Header 的 min_length/max_length 校验先于依赖与处理器执行。
 	// Idempotency-Key 的 max_length=300 按字符（Unicode code point）计数。
@@ -666,10 +710,47 @@ func firstTruthy(values ...any) any {
 	return nil
 }
 
-// webhookProxyResponse 将 handleForumWebhook 的结果写入 HTTP 响应（供宿主代理与测试使用）。
+// writeWebhookResponse 将 handleForumWebhook 的结果写入 HTTP 响应（供公开回调、代理与测试使用）。
 func (p *Plugin) writeWebhookResponse(w http.ResponseWriter, status int, payload map[string]any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
+}
+
+// ServePublicHTTP 实现 pluginsdk.PublicRoutePlugin：接管宿主 /_public/{path} 透传的公开 Webhook 回调。
+//
+// 宿主已完成 public:route 权限/启用态门控、精确路径与方法校验、请求体上限（413）、边缘限流（429）、
+// 敏感头剥离与 allowed_headers 白名单透传，并去掉 /_public 前缀后再调用本处理器（路径为 /fengchao_webhook）。
+// 插件仍自行完成上游协议校验：instance 只从 query 读取，X-Fengchao-Webhook-Token 与 Idempotency-Key
+// 只从请求头读取（不接受 query token）；后续鉴权/限流/幂等/账号绑定/渲染/投递与管理员入口共用
+// handleForumWebhook，返回与上游一致的状态码与 JSON（成功含 data:null；401/403/422/429/500/503 语义不变）。
+func (p *Plugin) ServePublicHTTP(w http.ResponseWriter, r *http.Request) {
+	if r == nil || r.URL == nil {
+		p.writeWebhookResponse(w, http.StatusBadRequest, map[string]any{"detail": "无效请求"})
+		return
+	}
+	clean := "/" + strings.TrimLeft(strings.TrimSpace(r.URL.Path), "/")
+	if clean != webhookRoutePath {
+		p.writeWebhookResponse(w, http.StatusNotFound, map[string]any{"detail": "Not Found"})
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		p.writeWebhookResponse(w, http.StatusMethodNotAllowed, map[string]any{"detail": "Method Not Allowed"})
+		return
+	}
+	body, err := readLimitedBody(r, webhookPublicMaxBodyBytes)
+	if err != nil {
+		p.writeWebhookResponse(w, http.StatusRequestEntityTooLarge, map[string]any{"detail": err.Error()})
+		return
+	}
+	req := webhookRequest{
+		Instance:       r.URL.Query().Get("instance"),
+		Token:          r.Header.Get(webhookTokenHeader),
+		IdempotencyKey: r.Header.Get(webhookIdempotencyHeader),
+		Body:           body,
+	}
+	status, payload := p.handleForumWebhook(r.Context(), req)
+	p.writeWebhookResponse(w, status, payload)
 }

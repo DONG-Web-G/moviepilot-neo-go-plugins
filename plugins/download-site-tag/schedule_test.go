@@ -387,3 +387,150 @@ func TestInitCancelsPendingOnlyOnce(t *testing.T) {
 		t.Fatalf("重新 Init 应取消旧的 onlyonce 待执行任务: %+v", reqs)
 	}
 }
+
+func waitForCondition(t *testing.T, timeout time.Duration, cond func() bool, msg string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal(msg)
+}
+
+func TestInitRunsUnusedTagCleanupAndResetsCursors(t *testing.T) {
+	host := newFakeHost()
+	host.downloaders = []pluginsdk.DownloaderSnapshot{
+		snapshot("qb", "qbittorrent", torrentRow("abc", "种子A", 100, 1, []string{"站点"}, "", "")),
+	}
+	host.tagLists["qb"] = []string{"站点"}
+	p := NewPlugin()
+	p.delCursors["qb"] = 99 // 旧游标应在 Init 时被清空（对应上游 init_plugin 重置 _del_tags_task_rid）
+	defer func() { _ = p.Stop(context.Background()) }()
+
+	cfg := map[string]any{
+		"enabled":              true,
+		"enabled_tag":          true,
+		"enabled_del_tags":     true,
+		"downloaders":          []any{"qb"},
+		"interval":             "禁用",
+		"tracker_mappings_str": trackerMappingsDefault,
+	}
+	if _, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{Config: cfg}); err != nil {
+		t.Fatalf("Init 失败: %v", err)
+	}
+	waitForCondition(t, 2*time.Second, func() bool {
+		p.delMu.Lock()
+		defer p.delMu.Unlock()
+		_, ok := p.delCursors["qb"]
+		return ok
+	}, "Init 应异步执行一次未使用标签清理任务并保存基线游标")
+
+	host.mu.Lock()
+	syncCalls := append([]pluginsdk.SyncDownloaderChangesRequest{}, host.syncCalls...)
+	host.mu.Unlock()
+	if len(syncCalls) != 1 || syncCalls[0].Downloader != "qb" || syncCalls[0].Cursor != 0 {
+		t.Fatalf("Init 初始化清理应以 cursor=0 建立基线: %+v", syncCalls)
+	}
+	p.delMu.Lock()
+	cursor := p.delCursors["qb"]
+	p.delMu.Unlock()
+	if cursor != 1 {
+		t.Fatalf("Init 基线应保存 next_cursor=1（旧游标 99 已清空），got=%d", cursor)
+	}
+	if len(host.tagListCalls) != 0 || len(host.deleteTags) != 0 {
+		t.Fatalf("初始化首次同步只建立基线，不应清理: lists=%v deletes=%+v", host.tagListCalls, host.deleteTags)
+	}
+}
+
+func TestSaveConfigResetsUnusedTagCursors(t *testing.T) {
+	t.Run("未启用清理时也清空游标", func(t *testing.T) {
+		host := newFakeHost()
+		host.downloaders = []pluginsdk.DownloaderSnapshot{
+			snapshot("qb", "qbittorrent", torrentRow("abc", "种子A", 100, 1, []string{"站点"}, "", "")),
+		}
+		cfg := testConfig()
+		cfg.EnabledDelTags = false
+		p := newTestPlugin(host, cfg)
+		p.delCursors["qb"] = 42
+		if err := p.saveConfig(context.Background(), map[string]any{"enabled": true}); err != nil {
+			t.Fatalf("saveConfig 失败: %v", err)
+		}
+		p.delMu.Lock()
+		n := len(p.delCursors)
+		p.delMu.Unlock()
+		if n != 0 {
+			t.Fatalf("保存配置等价重新初始化，应清空游标表，got=%d", n)
+		}
+		if len(host.syncCalls) != 0 {
+			t.Fatalf("未启用 enabled_del_tags 时不应触发清理任务: %+v", host.syncCalls)
+		}
+	})
+
+	t.Run("启用清理时清空游标并重新建立基线", func(t *testing.T) {
+		host := newFakeHost()
+		host.downloaders = []pluginsdk.DownloaderSnapshot{
+			snapshot("qb", "qbittorrent", torrentRow("abc", "种子A", 100, 1, []string{"站点"}, "", "")),
+		}
+		host.tagLists["qb"] = []string{"站点"}
+		cfg := testConfig()
+		cfg.EnabledDelTags = true
+		p := newTestPlugin(host, cfg)
+		defer func() { _ = p.Stop(context.Background()) }()
+		p.delCursors["qb"] = 42
+		if err := p.saveConfig(context.Background(), map[string]any{"enabled": true}); err != nil {
+			t.Fatalf("saveConfig 失败: %v", err)
+		}
+		waitForCondition(t, 2*time.Second, func() bool {
+			host.mu.Lock()
+			defer host.mu.Unlock()
+			return len(host.syncCalls) >= 1
+		}, "保存配置后应异步执行一次未使用标签清理任务")
+		host.mu.Lock()
+		first := host.syncCalls[0]
+		host.mu.Unlock()
+		if first.Downloader != "qb" || first.Cursor != 0 {
+			t.Fatalf("保存配置后应以 cursor=0 重新建立基线（不用旧游标 42）: %+v", first)
+		}
+		waitForCondition(t, 2*time.Second, func() bool {
+			p.delMu.Lock()
+			defer p.delMu.Unlock()
+			return p.delCursors["qb"] == 1
+		}, "保存配置后的基线应保存 next_cursor=1")
+	})
+}
+
+func TestOnCronCleanupRunsUnusedTagsTask(t *testing.T) {
+	host := newFakeHost()
+	host.downloaders = []pluginsdk.DownloaderSnapshot{
+		snapshot("qb", "qbittorrent", torrentRow("abc", "种子A", 100, 1, []string{"站点"}, "", "")),
+	}
+	host.tagLists["qb"] = []string{"站点", "unused"}
+	host.syncHook = func(req pluginsdk.SyncDownloaderChangesRequest, _ int) (*pluginsdk.SyncDownloaderChangesResponse, error) {
+		return &pluginsdk.SyncDownloaderChangesResponse{
+			Downloader:    req.Downloader,
+			NextCursor:    req.Cursor + 1,
+			FullUpdate:    false,
+			RemovedHashes: []string{"gone"},
+		}, nil
+	}
+	cfg := testConfig()
+	cfg.EnabledDelTags = true
+	p := newTestPlugin(host, cfg)
+	p.delCursors["qb"] = 7 // 已有游标：cron 增量发现删种后触发清理
+
+	if err := p.OnCron(context.Background(), jobIDDeleteUnusedTag); err != nil {
+		t.Fatalf("清理 cron 不应报错: %v", err)
+	}
+	host.mu.Lock()
+	syncCalls := append([]pluginsdk.SyncDownloaderChangesRequest{}, host.syncCalls...)
+	host.mu.Unlock()
+	if len(syncCalls) != 1 || syncCalls[0].Cursor != 7 {
+		t.Fatalf("5 分钟清理任务应使用当前游标 7 拉取增量: %+v", syncCalls)
+	}
+	if len(host.deleteTags) != 1 || !reflect.DeepEqual(host.deleteTags[0].Tags, []string{"unused"}) || !host.deleteTags[0].UnusedOnly {
+		t.Fatalf("cron 发现删种后应清理未使用标签: %+v", host.deleteTags)
+	}
+}

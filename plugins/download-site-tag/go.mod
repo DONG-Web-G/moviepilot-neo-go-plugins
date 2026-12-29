@@ -3,7 +3,7 @@ module github.com/DONG-Web-G/moviepilot-neo-go-plugins/plugins/download-site-tag
 go 1.27
 
 require (
-	github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk v1.0.15
+	github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk v1.0.17
 	gopkg.in/yaml.v3 v3.0.1
 )
 

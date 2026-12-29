@@ -19,11 +19,11 @@ import (
 const (
 	pluginID        = "SubscribeReminder"
 	pluginName      = "订阅提醒"
-	pluginVersion   = "1.0.1"
+	pluginVersion   = "1.1.0"
 	pluginBinary    = "subscribereminder"
 	pluginOrder     = 33
 	pluginAuthLevel = 1
-	minCoreVersion  = "1.0.16"
+	minCoreVersion  = "1.0.17"
 	pluginAuthor    = "DONG-Web-G"
 	authorURL       = "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins"
 	pluginLabel     = "订阅,提醒,通知,TMDB"
@@ -42,10 +42,9 @@ const (
 type hostAPI interface {
 	ConfigSave(ctx context.Context, cfg map[string]any) error
 	ListAllSubscribes(ctx context.Context, username string) ([]pluginsdk.SubscribeItem, error)
-	SearchMedia(ctx context.Context, req pluginsdk.MediaSearchRequest) (*pluginsdk.MediaSearchResponse, error)
-	GetTMDBTVEpisodes(ctx context.Context, tmdbID int, season *int) (*pluginsdk.TMDBTVEpisodesResponse, error)
+	ConvertMediaIdentity(ctx context.Context, req pluginsdk.MediaIdentityConvertRequest) (*pluginsdk.MediaCandidate, error)
+	GetTMDBTVEpisodesWithOptions(ctx context.Context, tmdbID int, opts pluginsdk.TMDBTVEpisodesOptions) (*pluginsdk.TMDBTVEpisodesResponse, error)
 	GetTMDBMetadata(ctx context.Context, mediaType string, tmdbID int, language string) (*pluginsdk.TMDBMetadataResponse, error)
-	MatchTMDBMetadata(ctx context.Context, req pluginsdk.TMDBMatchRequest) (*pluginsdk.TMDBMetadataResponse, error)
 	GetDoubanMetadata(ctx context.Context, doubanID string, mediaType string) (*pluginsdk.DoubanMetadataResponse, error)
 	SendMessage(ctx context.Context, req pluginsdk.NotifyMessageRequest) (*pluginsdk.NotifySendResponse, error)
 }
@@ -215,7 +214,7 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 			p.mu.Lock()
 			p.cfg.OnlyOnce = true
 			p.mu.Unlock()
-			pluginsdk.LogWarn("订阅提醒一次性任务未执行：宿主未连接", nil)
+			logWarn("订阅提醒一次性任务未执行：宿主未连接", nil)
 		default:
 			if err := api.ConfigSave(ctx, cfg.ToMap()); err != nil {
 				// Upstream init_plugin() persists the reset before starting the
@@ -226,9 +225,9 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 				p.mu.Lock()
 				p.cfg.OnlyOnce = true
 				p.mu.Unlock()
-				pluginsdk.LogWarn("订阅提醒复位一次性开关失败，本次不执行: "+err.Error(), nil)
+				logWarn("订阅提醒复位一次性开关失败，本次不执行: "+err.Error(), nil)
 			} else {
-				pluginsdk.LogInfo("订阅提醒服务启动，立即运行一次", nil)
+				logInfo("订阅提醒服务启动，立即运行一次", nil)
 				p.scheduleOnce()
 			}
 		}
@@ -236,10 +235,10 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 
 	if cfg.Enabled {
 		if _, ok := parseHourValue(cfg.Time); !ok {
-			pluginsdk.LogError("订阅提醒时间配置无效："+pyStr(cfg.Time), nil)
+			logError("订阅提醒时间配置无效："+pyStr(cfg.Time), nil)
 		}
 	}
-	pluginsdk.LogInfo("SubscribeReminder 初始化完成", map[string]any{
+	logInfo("SubscribeReminder 初始化完成", map[string]any{
 		"enabled":    cfg.Enabled,
 		"time":       pyStr(cfg.Time),
 		"subtype":    pyStr(cfg.Subtype),
@@ -257,7 +256,7 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 // Stop implements pluginsdk.Plugin. A pending one-time timer is cancelled.
 func (p *Plugin) Stop(context.Context) error {
 	p.cancelOnce()
-	pluginsdk.LogInfo("SubscribeReminder 插件已停止", nil)
+	logInfo("SubscribeReminder 插件已停止", nil)
 	return nil
 }
 
@@ -294,7 +293,7 @@ func (p *Plugin) cronJobsFor(cfg Config) []pluginsdk.CronJobSpec {
 // id; "/run" is accepted as a fallback for action-based dispatchers.
 func (p *Plugin) OnCron(ctx context.Context, jobID string) error {
 	jobID = strings.TrimSpace(jobID)
-	pluginsdk.LogInfo("SubscribeReminder 定时任务触发", map[string]any{"job_id": jobID})
+	logInfo("SubscribeReminder 定时任务触发", map[string]any{"job_id": jobID})
 	cfg := p.currentConfig()
 	if !cfg.Enabled {
 		return nil
@@ -302,7 +301,7 @@ func (p *Plugin) OnCron(ctx context.Context, jobID string) error {
 	switch jobID {
 	case jobDailyID, jobDailyAction:
 		if _, ok := parseHourValue(cfg.Time); !ok {
-			pluginsdk.LogError("订阅提醒时间配置无效："+pyStr(cfg.Time), nil)
+			logError("订阅提醒时间配置无效："+pyStr(cfg.Time), nil)
 			return nil
 		}
 		return p.runReminder(ctx)
@@ -343,7 +342,7 @@ func (p *Plugin) scheduleOnce() {
 			return
 		}
 		if err := p.runReminder(ctx); err != nil {
-			pluginsdk.LogError("订阅提醒一次性执行失败："+err.Error(), nil)
+			logError("订阅提醒一次性执行失败："+err.Error(), nil)
 		}
 		cancel()
 	}()
@@ -413,10 +412,10 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 
 	if cfg.Enabled {
 		if _, ok := parseHourValue(cfg.Time); !ok {
-			pluginsdk.LogError("订阅提醒时间配置无效："+pyStr(cfg.Time), nil)
+			logError("订阅提醒时间配置无效："+pyStr(cfg.Time), nil)
 		}
 	}
-	pluginsdk.LogInfo("SubscribeReminder 配置已保存", map[string]any{
+	logInfo("SubscribeReminder 配置已保存", map[string]any{
 		"enabled":    cfg.Enabled,
 		"time":       pyStr(cfg.Time),
 		"subtype":    pyStr(cfg.Subtype),
@@ -431,9 +430,9 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 			p.mu.Lock()
 			p.cfg.OnlyOnce = true
 			p.mu.Unlock()
-			pluginsdk.LogWarn("订阅提醒一次性任务未执行：宿主未连接", nil)
+			logWarn("订阅提醒一次性任务未执行：宿主未连接", nil)
 		} else {
-			pluginsdk.LogInfo("订阅提醒服务启动，立即运行一次", nil)
+			logInfo("订阅提醒服务启动，立即运行一次", nil)
 			p.scheduleOnce()
 		}
 	}
@@ -489,7 +488,7 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 func (p *Plugin) ServeProxyHTTP(w http.ResponseWriter, r *http.Request) {
 	clean := "/" + strings.TrimLeft(strings.TrimSpace(r.URL.Path), "/")
 	if r.Method == http.MethodPost || r.Method == http.MethodPut {
-		pluginsdk.LogInfo("SubscribeReminder 代理请求", map[string]any{"path": clean, "method": r.Method})
+		logInfo("SubscribeReminder 代理请求", map[string]any{"path": clean, "method": r.Method})
 	}
 	switch {
 	case clean == "/ping" && r.Method == http.MethodGet:

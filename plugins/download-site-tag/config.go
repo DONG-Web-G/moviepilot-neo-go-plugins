@@ -10,12 +10,12 @@ import (
 const (
 	pluginID      = "DownloadSiteTag"
 	pluginName    = "下载任务分类与标签"
-	pluginVersion = "1.0.1"
+	pluginVersion = "1.1.0"
 	pluginBinary  = "downloadsitetag"
-	pluginDesc    = "自动给下载任务分类与打站点标签、剧集名称标签；移植自 jxxghp/MoviePilot-Plugins 的 DownloadSiteTag v3.3.1（上游作者 叮叮当），保留全部配置项、历史补全、事件即时打标签与 qB/Transmission/rTorrent 标签分类行为，宿主缺口部分保留配置并诚实降级。"
+	pluginDesc    = "自动给下载任务分类与打站点标签、剧集名称标签；移植自 jxxghp/MoviePilot-Plugins 的 DownloadSiteTag v3.3.1（上游作者 叮叮当），保留全部配置项、历史补全、事件即时打标签与 qB/Transmission/rTorrent 标签分类行为。"
 	pluginAuthor  = "DONG-Web-G"
 	authorURL     = "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins"
-	minCoreVer    = "1.0.16"
+	minCoreVer    = "1.0.17"
 
 	upstreamRepo   = "jxxghp/MoviePilot-Plugins"
 	upstreamCommit = "10b38db994dfffc3ad1dc712515448cc475603f3"
@@ -39,7 +39,7 @@ const (
 	mediaTitleCacheKVKey = "MediaTitleCacheV2"
 
 	// 上游 _genre_ids_get_cat 使用 settings.ANIME_GENREIDS，MoviePilot 默认 [16]（TMDB Animation）。
-	// Neo 宿主未向插件暴露该配置（internal/config/config.go 仅将其列为废弃 env 键），此处沿用上游默认值。
+	// 宿主已明确（#538）固定使用 TMDB 默认 [16]、不提供自定义配置，此处沿用该固定值。
 	animeGenreID = 16
 
 	// 下载器类型（与宿主 DownloaderSnapshot.Type 约定一致）。

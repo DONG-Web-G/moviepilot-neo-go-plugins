@@ -193,7 +193,8 @@ func effectiveCron(expr, def string) string {
 }
 
 // hostCron 返回交给宿主调度的数字 Vixie 超集表达式（只含数字/*/逗号/空格）。
-// 宿主仍按 Vixie 语义触发；插件在 OnCron 内按 APScheduler 语义再次过滤。
+// 宿主 v1.0.17 虽已支持名称与严格校验，但仍按单一 Vixie 语义触发；
+// 插件在 OnCron 内按 APScheduler 语义再次过滤。
 // 非法表达式返回空串（配置路径已由 safeCron/effectiveCron 保证有效）。
 func hostCron(expr string) string {
 	spec, err := parseAPSCron(expr)

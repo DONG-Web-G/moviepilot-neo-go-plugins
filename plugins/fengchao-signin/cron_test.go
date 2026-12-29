@@ -213,6 +213,10 @@ func TestHostCronSupersetExpression(t *testing.T) {
 		if _, err := parseHostNumericCron(got); err != nil {
 			t.Errorf("宿主数字解析器无法解析 hostExpr(%q)=%q: %v", tc.expr, got, err)
 		}
+		// 宿主 v1.0.17 对静态/动态 Cron 严格执行 ValidateCronExpr；插件生成的宿主表达式必须通过。
+		if err := pluginsdk.ValidateCronExpr(got); err != nil {
+			t.Errorf("宿主 ValidateCronExpr 拒绝 hostExpr(%q)=%q: %v", tc.expr, got, err)
+		}
 	}
 }
 

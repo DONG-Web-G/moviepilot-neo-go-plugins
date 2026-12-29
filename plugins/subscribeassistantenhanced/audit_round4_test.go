@@ -82,6 +82,9 @@ func (m *saeMockHost) handler() http.Handler {
 			m.mu.Lock()
 			features := append([]string(nil), m.features...)
 			m.mu.Unlock()
+			// v1.0.16 宿主已宣告整理历史删除守卫能力；共享 SDK 更新后 DeleteTransferHistory
+			// 会先探测该能力位，测试假宿主需与真实 v1.0.16 宿主保持一致。
+			features = append(features, pluginsdk.HostFeatureTransferHistoryDeleteGuard)
 			_ = json.NewEncoder(w).Encode(pluginsdk.HostCapabilitiesResponse{
 				CoreVersion: "v1.0.16-main", APIVersion: 1, Features: features,
 			})

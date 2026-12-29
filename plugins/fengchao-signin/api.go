@@ -6,10 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"math/rand"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -25,12 +23,9 @@ const (
 	// forumNotificationCardImage 是论坛通知卡片配图（上游常量）。
 	forumNotificationCardImage = "https://cdn.fengchao.chat/site-logo/site-logo-7d1d31b822cddca4.jpg"
 
-	apiConnectTimeoutSeconds = 8
-	apiReadTimeoutSeconds    = 20
-	// netFetchTimeoutSeconds 是交给宿主 NetFetch 的单次超时（宿主上限 30 秒）。
+	// netFetchTimeoutSeconds 是交给宿主 NetFetch 的单次超时（宿主单次超时上限 30 秒；
+	// 上游 requests 的 8 秒建连 / 20 秒读取已合并为单次 20 秒，见 README 已知限制）。
 	netFetchTimeoutSeconds = 20
-	// directRequestMaxBytes 是 PUT 直连回退时的响应体上限，防止异常网关拖垮插件进程。
-	directRequestMaxBytes = 8 << 20
 )
 
 // apiTransportRetryDelays 对应上游 API_TRANSPORT_RETRY_DELAYS_SECONDS。
@@ -48,14 +43,13 @@ var apiRetryableStatusCodes = map[int]bool{
 type apiErrorKind string
 
 const (
-	apiKindConfig         apiErrorKind = "config"
-	apiKindConnectTimeout apiErrorKind = "connect_timeout"
-	apiKindReadTimeout    apiErrorKind = "read_timeout"
-	apiKindConnect        apiErrorKind = "connect"
-	apiKindHost           apiErrorKind = "host"
-	apiKindNonJSON        apiErrorKind = "non_json"
-	apiKindHTTP           apiErrorKind = "http"
-	apiKindFormat         apiErrorKind = "format"
+	apiKindConfig      apiErrorKind = "config"
+	apiKindReadTimeout apiErrorKind = "read_timeout"
+	apiKindConnect     apiErrorKind = "connect"
+	apiKindHost        apiErrorKind = "host"
+	apiKindNonJSON     apiErrorKind = "non_json"
+	apiKindHTTP        apiErrorKind = "http"
+	apiKindFormat      apiErrorKind = "format"
 )
 
 // apiError 保留上游 RuntimeError 的用户可见文案，同时记录分类供重试与测试使用。
@@ -64,7 +58,7 @@ type apiError struct {
 	Message string
 	Status  int
 	Cause   error
-	// Raw 保存宿主网关原始错误文本，用于识别 NetFetch 方法限制等宿主特有错误。
+	// Raw 保存宿主网关原始错误文本，供排障与测试断言（不回显给论坛）。
 	Raw string
 }
 
@@ -76,12 +70,7 @@ type statsNotReadyError struct{ message string }
 
 func (e *statsNotReadyError) Error() string { return e.message }
 
-// statsUnavailableError 表示 Neo 宿主尚未提供站点用户统计能力（#531 缺口），不伪造数据。
-type statsUnavailableError struct{ message string }
-
-func (e *statsUnavailableError) Error() string { return e.message }
-
-// apiTransportRequest / apiTransportResponse 是宿主 NetFetch 与 PUT 直连回退的统一请求响应。
+// apiTransportRequest / apiTransportResponse 是宿主 NetFetch 的统一请求响应。
 type apiTransportRequest struct {
 	Method   string
 	URL      string
@@ -237,7 +226,7 @@ func (p *Plugin) forumRequest(ctx context.Context, method, path string, payload 
 
 		resp, terr := p.doAPITransport(ctx, req)
 		if terr != nil {
-			if terr.Kind == apiKindConnectTimeout || terr.Kind == apiKindReadTimeout || terr.Kind == apiKindConnect {
+			if terr.Kind == apiKindReadTimeout || terr.Kind == apiKindConnect {
 				if retryable && attempt+1 < maxAttempts {
 					delay := apiRetryDelaySeconds(nil, attempt) + time.Duration(p.randomUnit()*0.5*float64(time.Second))
 					pluginsdk.LogWarn("蜂巢 API 传输失败，"+formatFloatSeconds(delay.Seconds())+" 秒后重试（"+strconv.Itoa(attempt+1)+"/"+strconv.Itoa(maxAttempts)+"）："+terr.Message, map[string]any{"error": terr.Message})
@@ -371,59 +360,44 @@ func apiNonJSONError(resp *apiTransportResponse) *apiError {
 	}
 }
 
-// doAPITransport 优先通过宿主 NetFetch 发请求；当前宿主 NetFetch 仅支持 GET/POST，
-// 遇到 PUT 时（上游 PT 人生快照与论坛通知配置必需）回退为插件进程直连固定受信域名。
+// doAPITransport 统一通过宿主 NetFetch 发请求（宿主 v1.0.17 支持 GET/POST/PUT、
+// 请求级关闭重定向与诊断响应头）；插件不再持有直连 HTTP 客户端或回退路径。
 func (p *Plugin) doAPITransport(ctx context.Context, req apiTransportRequest) (*apiTransportResponse, *apiError) {
 	host := p.hostClient()
-	if host != nil {
-		resp, err := p.doNetFetch(ctx, host, req)
-		if err == nil {
-			return resp, nil
-		}
-		if req.Method == http.MethodPut && isNetFetchMethodUnsupportedText(err.Raw+err.Message) {
-			pluginsdk.LogWarn("宿主 NetFetch 不支持 PUT，回退为插件直连（宿主缺口：NetFetch 仅支持 GET/POST）", map[string]any{"url": req.URL})
-			if req.UseProxy {
-				p.proxyFallbackWarnOnce.Do(func() {
-					pluginsdk.LogWarn("已开启使用系统代理，但宿主 NetFetch 不支持 PUT；回退直连无法应用系统代理（见 fengchao_host_gaps.md）", nil)
-				})
-			}
-			return p.doDirectRequest(ctx, req)
-		}
-		return nil, err
+	if host == nil {
+		return nil, &apiError{Kind: apiKindHost, Message: "宿主能力桥未初始化，无法访问蜂巢论坛"}
 	}
-	return p.doDirectRequest(ctx, req)
-}
-
-func isNetFetchMethodUnsupportedText(msg string) bool {
-	return strings.Contains(msg, "仅支持 GET/POST") || strings.Contains(msg, "拒绝 PUT")
+	return p.doNetFetch(ctx, host, req)
 }
 
 // doNetFetch 通过宿主 NetFetch 发起受 SSRF 保护与可选系统代理的请求。
+// 上游 allow_redirects=False 对应请求级 FollowRedirects=false：宿主直接返回 3xx，不跟随重定向；
+// PUT 与 use_proxy 均由宿主 v1.0.17 NetFetch 原生支持，不再需要插件直连回退。
 func (p *Plugin) doNetFetch(ctx context.Context, host hostAPI, req apiTransportRequest) (*apiTransportResponse, *apiError) {
 	started := time.Now()
 	callCtx, cancel := context.WithTimeout(ctx, time.Duration(netFetchTimeoutSeconds+10)*time.Second)
 	defer cancel()
+	followRedirects := false
 	netReq := pluginsdk.NetFetchRequest{
-		Method:         req.Method,
-		URL:            req.URL,
-		Headers:        req.Headers,
-		Body:           string(req.Body),
-		UseProxy:       req.UseProxy,
-		TimeoutSeconds: netFetchTimeoutSeconds,
+		Method:          req.Method,
+		URL:             req.URL,
+		Headers:         req.Headers,
+		Body:            string(req.Body),
+		UseProxy:        req.UseProxy,
+		TimeoutSeconds:  netFetchTimeoutSeconds,
+		FollowRedirects: &followRedirects,
 	}
 	resp, err := host.NetFetch(callCtx, netReq)
 	if err != nil {
 		elapsed := time.Since(started).Seconds()
 		msg := err.Error()
 		switch {
-		case isNetFetchMethodUnsupportedText(msg):
-			return nil, &apiError{Kind: apiKindHost, Message: "宿主 NetFetch 不支持该方法", Raw: msg}
 		case errors.Is(err, pluginsdk.ErrForbidden) || errors.Is(err, pluginsdk.ErrPolicyBlocked):
 			return nil, &apiError{Kind: apiKindHost, Message: "蜂巢 API 请求被宿主能力网关拒绝：" + msg, Raw: msg}
 		case errors.Is(err, context.DeadlineExceeded) || strings.Contains(strings.ToLower(msg), "timeout") || strings.Contains(msg, "deadline exceeded"):
 			return nil, &apiError{
 				Kind:    apiKindReadTimeout,
-				Message: fmt.Sprintf("等待蜂巢论坛响应超时（实际 %s 秒；插件读取上限 %d 秒，可能被本机代理或网络提前中断）", formatFloatSeconds(elapsed), apiReadTimeoutSeconds),
+				Message: fmt.Sprintf("等待蜂巢论坛响应超时（实际 %s 秒；宿主 NetFetch 单次超时 %d 秒，未拆分建连/读取超时，可能被本机代理或网络提前中断）", formatFloatSeconds(elapsed), netFetchTimeoutSeconds),
 				Raw:     msg,
 			}
 		case strings.Contains(msg, "网关未配置"):
@@ -441,94 +415,6 @@ func (p *Plugin) doNetFetch(ctx context.Context, host hostAPI, req apiTransportR
 		Body:        []byte(resp.Body),
 		ContentType: resp.ContentType,
 	}, nil
-}
-
-// doDirectRequest 是 PUT 请求在当前宿主上的等价回退实现：
-// 独立建连超时 8 秒、响应读取上限 20 秒、不跟随重定向、保留全部响应头。
-func (p *Plugin) doDirectRequest(ctx context.Context, req apiTransportRequest) (*apiTransportResponse, *apiError) {
-	started := time.Now()
-	var bodyReader io.Reader
-	if len(req.Body) > 0 {
-		bodyReader = bytes.NewReader(req.Body)
-	}
-	httpReq, err := http.NewRequestWithContext(ctx, req.Method, req.URL, bodyReader)
-	if err != nil {
-		return nil, &apiError{Kind: apiKindFormat, Message: "构造蜂巢 API 请求失败", Cause: err}
-	}
-	for k, v := range req.Headers {
-		httpReq.Header.Set(k, v)
-	}
-	client := p.directClient
-	if client == nil {
-		client = newDirectHTTPClient()
-	}
-	resp, err := client.Do(httpReq)
-	if err != nil {
-		elapsed := time.Since(started).Seconds()
-		low := strings.ToLower(err.Error())
-		isTimeout := errors.Is(err, context.DeadlineExceeded) || strings.Contains(low, "timeout") || strings.Contains(low, "deadline exceeded")
-		if isTimeout {
-			if strings.Contains(low, "dial") || strings.Contains(low, "connect") {
-				return nil, &apiError{
-					Kind:    apiKindConnectTimeout,
-					Message: fmt.Sprintf("连接蜂巢论坛超时（实际 %s 秒；建连上限 %d 秒）", formatFloatSeconds(elapsed), apiConnectTimeoutSeconds),
-				}
-			}
-			return nil, &apiError{
-				Kind:    apiKindReadTimeout,
-				Message: fmt.Sprintf("等待蜂巢论坛响应超时（实际 %s 秒；插件读取上限 %d 秒，可能被本机代理或网络提前中断）", formatFloatSeconds(elapsed), apiReadTimeoutSeconds),
-			}
-		}
-		return nil, &apiError{Kind: apiKindConnect, Message: "无法连接蜂巢论坛，请检查 DNS、IPv4 网络和代理设置", Cause: err}
-	}
-	defer resp.Body.Close()
-	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, directRequestMaxBytes+1))
-	if rerr != nil {
-		elapsed := time.Since(started).Seconds()
-		if errors.Is(rerr, context.DeadlineExceeded) || strings.Contains(strings.ToLower(rerr.Error()), "timeout") {
-			return nil, &apiError{
-				Kind:    apiKindReadTimeout,
-				Message: fmt.Sprintf("等待蜂巢论坛响应超时（实际 %s 秒；插件读取上限 %d 秒，可能被本机代理或网络提前中断）", formatFloatSeconds(elapsed), apiReadTimeoutSeconds),
-			}
-		}
-		return nil, &apiError{Kind: apiKindConnect, Message: "无法连接蜂巢论坛，请检查 DNS、IPv4 网络和代理设置", Cause: rerr}
-	}
-	if len(raw) > directRequestMaxBytes {
-		return nil, &apiError{Kind: apiKindFormat, Message: "蜂巢论坛响应体过大"}
-	}
-	headers := make(map[string]string, len(resp.Header))
-	for k, vals := range resp.Header {
-		if len(vals) > 0 {
-			headers[k] = vals[0]
-		}
-	}
-	return &apiTransportResponse{
-		StatusCode:  resp.StatusCode,
-		Headers:     headers,
-		Body:        raw,
-		ContentType: resp.Header.Get("Content-Type"),
-	}, nil
-}
-
-// newDirectHTTPClient 构造 PUT 直连回退客户端：建连 8s、读取 20s、不跟随重定向。
-func newDirectHTTPClient() *http.Client {
-	dialer := &net.Dialer{Timeout: time.Duration(apiConnectTimeoutSeconds) * time.Second, KeepAlive: 30 * time.Second}
-	transport := &http.Transport{
-		Proxy:                 nil,
-		DialContext:           dialer.DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          10,
-		IdleConnTimeout:       30 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: time.Duration(apiReadTimeoutSeconds) * time.Second,
-	}
-	return &http.Client{
-		Transport: transport,
-		Timeout:   time.Duration(apiConnectTimeoutSeconds+apiReadTimeoutSeconds) * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
 }
 
 // randomUnit 返回 [0,1) 随机数，对应上游 random.uniform(0, ...) 的抖动。

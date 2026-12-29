@@ -390,21 +390,12 @@ func TestSigninStatusRefreshWhenCacheStale(t *testing.T) {
 func TestSigninSuccessWithProviderSnapshot(t *testing.T) {
 	router := signinRouter()
 	router.on("PUT", pathSnapshot, 200, map[string]any{"data": map[string]any{"siteCount": 2}})
-	base := newFakeHost()
-	base.setNetHandler(router.handler())
-	rich := &richFakeHost{
-		fakeHost: base,
-		siteData: []map[string]any{
-			{"name": "站点A", "domain": "a.example", "username": "alice", "userid": "12345", "user_level": "Power User", "join_at": "2020-01-02", "upload": 1073741824, "download": 536870912, "bonus": 1234.5, "seeding": 10, "seeding_size": 2147483648, "updated_at": "2026-12-29T01:00:00Z"},
-			{"name": "站点B", "domain": "b.example", "username": "bob", "userid": "9", "upload": 1, "download": 2, "bonus": 3, "seeding": 4, "seeding_size": 5, "updated_at": "2026-12-29T01:00:00Z"},
-		},
-	}
-	base.sites = []pluginsdk.SiteSummary{
-		// Neo SiteSummary 只有 Domain（无上游 indexer.url）；未过滤的错误行不会进入快照。
-		{ID: 101, Name: "站点A", Domain: "a.example", Enabled: true},
-		{ID: 102, Name: "站点B", Domain: "b.example", Enabled: true},
-	}
-	p := newTestPlugin(t, rich, cfgWith(map[string]any{"api_key": testAPIKey}))
+	base := snapshotHost(router,
+		// 宿主 #531 只提供规范化 Domain（没有上游 indexer.url）；provider 已过滤错误行/未受管站点。
+		pluginsdk.SiteUserDataItem{SiteID: 101, Name: "站点A", Domain: "a.example", SiteUserID: "12345", Username: "alice", UserLevel: "Power User", JoinAt: "2020-01-02", Upload: 1073741824, Download: 536870912, Bonus: 1234.5, Seeding: 10, SeedingSize: 2147483648, UpdatedDay: "2026-12-29"},
+		pluginsdk.SiteUserDataItem{SiteID: 102, Name: "站点B", Domain: "b.example", SiteUserID: "9", Username: "bob", Upload: 1, Download: 2, Bonus: 3, Seeding: 4, SeedingSize: 5, UpdatedDay: "2026-12-29"},
+	)
+	p := newTestPlugin(t, base, cfgWith(map[string]any{"api_key": testAPIKey}))
 	if !p.runSignin(context.Background(), "定时任务", false) {
 		t.Fatal("签到应成功")
 	}
@@ -420,7 +411,7 @@ func TestSigninSuccessWithProviderSnapshot(t *testing.T) {
 	}
 	body := decodeMap(t, snapshotReq.Body)
 	if safeNonnegativeInt(body["schemaVersion"]) != 2 || body["instanceId"] != testInstanceID ||
-		body["pluginVersion"] != "1.0.1" || body["moviePilotVersion"] != "1.0.16" {
+		body["pluginVersion"] != "1.1.0" || body["moviePilotVersion"] != "1.0.17" {
 		t.Errorf("快照元数据异常: %v", body)
 	}
 	batchID, _ := body["clientBatchId"].(string)

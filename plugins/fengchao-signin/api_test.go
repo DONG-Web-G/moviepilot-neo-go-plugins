@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -157,14 +155,17 @@ func TestAPIRequestHeadersAndSuccess(t *testing.T) {
 	if req.Body != "" {
 		t.Errorf("GET 不应带请求体: %q", req.Body)
 	}
+	if req.FollowRedirects == nil || *req.FollowRedirects {
+		t.Errorf("API 请求必须显式 FollowRedirects=false（对齐上游 allow_redirects=False）: %v", req.FollowRedirects)
+	}
 	wantHeaders := map[string]string{
 		"Authorization":               "Bearer " + testAPIKey,
 		"Content-Type":                "application/json",
 		"Accept":                      "application/json",
-		"User-Agent":                  "MoviePilot-FengchaoSignin/1.0.1",
+		"User-Agent":                  "MoviePilot-FengchaoSignin/1.1.0",
 		"X-MoviePilot-Instance-Id":    testInstanceID,
-		"X-MoviePilot-Plugin-Version": "1.0.1",
-		"X-MoviePilot-Version":        "1.0.16",
+		"X-MoviePilot-Plugin-Version": "1.1.0",
+		"X-MoviePilot-Version":        "1.0.17",
 	}
 	for k, v := range wantHeaders {
 		if req.Headers[k] != v {
@@ -302,6 +303,42 @@ func TestAPINonJSONFinalErrorMessage(t *testing.T) {
 	}
 }
 
+// TestAPINonJSONDiagnosticHeaderPriority 验证 NetFetch 回传的诊断响应头按上游顺序读取：
+// X-Request-Id > X-Trace-Id > CF-Ray；均缺失时显示「无」。
+func TestAPINonJSONDiagnosticHeaderPriority(t *testing.T) {
+	cases := []struct {
+		name    string
+		headers map[string]string
+		want    string
+	}{
+		{"request-id", map[string]string{"X-Request-Id": "req-1", "X-Trace-Id": "trace-1", "CF-Ray": "ray-1"}, "请求标识=req-1"},
+		{"trace-id", map[string]string{"X-Trace-Id": "trace-1", "CF-Ray": "ray-1"}, "请求标识=trace-1"},
+		{"cf-ray", map[string]string{"CF-Ray": "ray-1"}, "请求标识=ray-1"},
+		{"none", nil, "请求标识=无"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			headers := map[string]string{"Content-Type": "text/html"}
+			for k, v := range tc.headers {
+				headers[k] = v
+			}
+			router := newForumRouter()
+			router.onWithHeaders("GET", pathMe, 200, headers, `<html>gateway</html>`)
+			host := newFakeHost()
+			host.setNetHandler(router.handler())
+			p := newTestPlugin(t, host, cfgWith(map[string]any{"api_key": testAPIKey}))
+			p.sleepFn = func(time.Duration) {}
+			_, err := p.forumRequest(context.Background(), "GET", pathMe, nil)
+			if err == nil {
+				t.Fatal("非 JSON 应报错")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("错误缺少 %q: %v", tc.want, err)
+			}
+		})
+	}
+}
+
 func TestAPIHTTPBusinessErrors(t *testing.T) {
 	router := newForumRouter()
 	router.on("GET", pathMe, 401, map[string]any{"message": "接口密钥无效"})
@@ -368,7 +405,7 @@ func TestAPITransportRetriesAndClassification(t *testing.T) {
 		t.Errorf("重试退避异常: %v", slept)
 	}
 
-	// 超时分类为读取超时（含耗时与 20 秒上限）。
+	// 超时分类为读取超时（宿主 NetFetch 单次 20 秒，未拆分建连/读取）。
 	host2 := newFakeHost()
 	host2.setNetHandler(func(ctx context.Context, req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error) {
 		return nil, errors.New(`Get "https://x": context deadline exceeded`)
@@ -376,7 +413,7 @@ func TestAPITransportRetriesAndClassification(t *testing.T) {
 	p2 := newTestPlugin(t, host2, cfgWith(map[string]any{"api_key": testAPIKey}))
 	p2.sleepFn = func(time.Duration) {}
 	_, err2 := p2.forumRequest(context.Background(), "GET", pathMe, nil)
-	if err2 == nil || !strings.Contains(err2.Error(), "等待蜂巢论坛响应超时") || !strings.Contains(err2.Error(), "插件读取上限 20 秒") {
+	if err2 == nil || !strings.Contains(err2.Error(), "等待蜂巢论坛响应超时") || !strings.Contains(err2.Error(), "宿主 NetFetch 单次超时 20 秒") {
 		t.Errorf("读取超时文案异常: %v", err2)
 	}
 
@@ -413,119 +450,157 @@ func TestAPITransportRetriesAndClassification(t *testing.T) {
 	}
 }
 
-func TestAPIPutFallsBackToDirectRequest(t *testing.T) {
-	type captured struct {
-		method string
-		path   string
-		auth   string
-		agent  string
-		body   string
-		reqID  string
-	}
-	capturedCh := make(chan captured, 1)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		capturedCh <- captured{
-			method: r.Method, path: r.URL.Path, auth: r.Header.Get("Authorization"),
-			agent: r.Header.Get("User-Agent"), body: string(raw), reqID: r.Header.Get("X-MoviePilot-Request-Id"),
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"code":0,"data":{"siteCount":3}}`))
-	}))
-	defer srv.Close()
-
+// TestAPIPutViaNetFetch 验证 #539：PUT（快照/通知配置）完全经宿主 NetFetch 发送，
+// 请求带 body、FollowRedirects=false（对齐上游 allow_redirects=False）、UseProxy 透传，
+// 请求头/Request-Id/超时与其它方法一致；不再存在插件直连回退。
+func TestAPIPutViaNetFetch(t *testing.T) {
+	var got []pluginsdk.NetFetchRequest
 	host := newFakeHost()
-	netCalls := 0
 	host.setNetHandler(func(ctx context.Context, req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error) {
-		netCalls++
-		return nil, errors.New("宿主返回错误 (502): 仅支持 GET/POST 方法，拒绝 PUT")
+		got = append(got, req)
+		return jsonFetchResponse(200, map[string]any{"code": 0, "data": map[string]any{"siteCount": 3}}), nil
 	})
-	p := newTestPlugin(t, host, cfgWith(map[string]any{"api_key": testAPIKey}))
-	p.apiBaseOverride = srv.URL
+	p := newTestPlugin(t, host, cfgWith(map[string]any{"api_key": testAPIKey, "use_proxy": true}))
 	data, err := p.forumRequest(context.Background(), "PUT", pathSnapshot, map[string]any{"schemaVersion": 2, "sites": []any{}})
 	if err != nil {
-		t.Fatalf("PUT 直连回退应成功: %v", err)
+		t.Fatalf("PUT 经宿主 NetFetch 应成功: %v", err)
 	}
 	if safeNonnegativeInt(data["siteCount"]) != 3 {
 		t.Errorf("data=%v", data)
 	}
-	if netCalls != 1 {
-		t.Errorf("NetFetch 应只尝试一次，实际=%d", netCalls)
+	if len(got) != 1 {
+		t.Fatalf("NetFetch 调用次数=%d，期望 1", len(got))
 	}
-	select {
-	case c := <-capturedCh:
-		if c.method != "PUT" || c.path != pathSnapshot {
-			t.Errorf("直连请求异常: %s %s", c.method, c.path)
+	req := got[0]
+	if req.Method != "PUT" || req.URL != "https://fengchao.test"+pathSnapshot {
+		t.Errorf("PUT 请求异常: %s %s", req.Method, req.URL)
+	}
+	if req.FollowRedirects == nil || *req.FollowRedirects {
+		t.Errorf("PUT 必须显式 FollowRedirects=false（上游 allow_redirects=False）: %v", req.FollowRedirects)
+	}
+	if !req.UseProxy {
+		t.Error("use_proxy=true 必须透传到 PUT 请求（v1.0.17 NetFetch 对 PUT 也生效）")
+	}
+	if req.TimeoutSeconds != netFetchTimeoutSeconds {
+		t.Errorf("TimeoutSeconds=%d，期望 %d", req.TimeoutSeconds, netFetchTimeoutSeconds)
+	}
+	wantHeaders := map[string]string{
+		"Authorization":               "Bearer " + testAPIKey,
+		"Content-Type":                "application/json",
+		"Accept":                      "application/json",
+		"User-Agent":                  "MoviePilot-FengchaoSignin/1.1.0",
+		"X-MoviePilot-Instance-Id":    testInstanceID,
+		"X-MoviePilot-Plugin-Version": "1.1.0",
+		"X-MoviePilot-Version":        "1.0.17",
+	}
+	for k, v := range wantHeaders {
+		if req.Headers[k] != v {
+			t.Errorf("header %s=%q，期望 %q", k, req.Headers[k], v)
 		}
-		if c.auth != "Bearer "+testAPIKey || c.agent != "MoviePilot-FengchaoSignin/1.0.1" {
-			t.Errorf("直连请求头异常: auth=%q agent=%q", c.auth, c.agent)
-		}
-		var body map[string]any
-		if err := json.Unmarshal([]byte(c.body), &body); err != nil {
-			t.Fatalf("直连请求体非法: %v %q", err, c.body)
-		}
-		if safeNonnegativeInt(body["schemaVersion"]) != 2 {
-			t.Errorf("请求体异常: %v", body)
-		}
-		if !strings.HasPrefix(c.reqID, testInstanceID+"-") {
-			t.Errorf("直连请求缺少 Request-Id: %q", c.reqID)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("未收到直连请求")
+	}
+	if !strings.HasPrefix(req.Headers["X-MoviePilot-Request-Id"], testInstanceID+"-") {
+		t.Errorf("PUT 请求缺少 Request-Id: %q", req.Headers["X-MoviePilot-Request-Id"])
+	}
+	body := decodeMap(t, req.Body)
+	if safeNonnegativeInt(body["schemaVersion"]) != 2 {
+		t.Errorf("PUT 请求体异常: %v", body)
 	}
 }
 
-func TestAPIPutFallsBackToDirectRequestNoRedirect(t *testing.T) {
-	targetHits := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case pathSnapshot:
-			http.Redirect(w, r, "/target", http.StatusFound)
-		case "/target":
-			targetHits++
-			_, _ = w.Write([]byte(`{"code":0,"data":{"redirected":true}}`))
-		}
-	}))
-	defer srv.Close()
+// TestAPIHandles3xxWithoutRedirect 验证 #539 请求级 FollowRedirects=false：
+// 宿主 NetFetch 直接返回 3xx；插件按上游 allow_redirects=False 语义把它当作最终响应处理，
+// 不会自行跟随重定向（非 JSON 3xx 走非 JSON 错误，并按 PUT 可重试策略重试；JSON 3xx 直接解析）。
+func TestAPIHandles3xxWithoutRedirect(t *testing.T) {
+	calls := 0
 	host := newFakeHost()
 	host.setNetHandler(func(ctx context.Context, req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error) {
-		return nil, errors.New("仅支持 GET/POST 方法，拒绝 PUT")
+		calls++
+		if req.FollowRedirects == nil || *req.FollowRedirects {
+			t.Errorf("请求必须显式 FollowRedirects=false: %v", req.FollowRedirects)
+		}
+		return &pluginsdk.NetFetchResponse{
+			StatusCode:  http.StatusFound,
+			ContentType: "text/html",
+			Headers:     map[string]string{"Location": "https://elsewhere.example/target"},
+			Body:        "<html>moved</html>",
+		}, nil
 	})
 	p := newTestPlugin(t, host, cfgWith(map[string]any{"api_key": testAPIKey}))
-	p.apiBaseOverride = srv.URL
 	p.sleepFn = func(time.Duration) {}
 	_, err := p.forumRequest(context.Background(), "PUT", pathSnapshot, map[string]any{"a": 1})
 	if err == nil {
-		t.Fatal("302 且响应体非 JSON 应报非 JSON 错误")
+		t.Fatal("302 且响应体非 JSON 应返回错误")
 	}
-	if !strings.Contains(err.Error(), "非 JSON 响应") {
-		t.Errorf("错误类型异常: %v", err)
+	for _, want := range []string{"蜂巢论坛网关返回非 JSON 响应", "HTTP 302", "Content-Type=text/html"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("3xx 非 JSON 错误缺少 %q: %v", want, err)
+		}
 	}
-	if targetHits != 0 {
-		t.Error("上游 allow_redirects=False，不应跟随重定向")
+	// PUT 可重试：302 非 JSON 按上游语义重试 2 次（共 3 次请求），期间不会跟随 Location。
+	if calls != 1+len(apiTransportRetryDelays) {
+		t.Errorf("PUT 3xx 非 JSON 请求次数=%d，期望 %d", calls, 1+len(apiTransportRetryDelays))
+	}
+
+	// 3xx 带合法 JSON 响应时视为最终响应直接处理（不重试、不跟随）。
+	jsonCalls := 0
+	hostJSON := newFakeHost()
+	hostJSON.setNetHandler(func(ctx context.Context, req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error) {
+		jsonCalls++
+		return jsonFetchResponse(http.StatusFound, map[string]any{"code": 0, "data": map[string]any{"ok": true}}), nil
+	})
+	pJSON := newTestPlugin(t, hostJSON, cfgWith(map[string]any{"api_key": testAPIKey}))
+	data, err := pJSON.forumRequest(context.Background(), "PUT", pathSnapshot, map[string]any{"a": 1})
+	if err != nil || data["ok"] != true {
+		t.Errorf("3xx JSON 响应应被直接处理: data=%v err=%v", data, err)
+	}
+	if jsonCalls != 1 {
+		t.Errorf("3xx JSON 不应重试/跟随，实际请求次数=%d", jsonCalls)
 	}
 }
 
-func TestAPIPutRetryableAfterFallback(t *testing.T) {
-	attempts := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		attempts++
-		if attempts == 1 {
-			w.Header().Set("Retry-After", "2")
-			w.WriteHeader(503)
-			_, _ = w.Write([]byte(`{"message":"busy"}`))
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"code":0,"data":{"ok":true}}`))
-	}))
-	defer srv.Close()
+// TestAPIPutDoesNotFallbackToDirect 验证已移除 PUT 直连回退：
+// 宿主 NetFetch 返回任何错误（包括旧宿主的方法限制文案）都直接作为传输错误处理与重试，不再尝试插件直连。
+func TestAPIPutDoesNotFallbackToDirect(t *testing.T) {
+	calls := 0
 	host := newFakeHost()
 	host.setNetHandler(func(ctx context.Context, req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error) {
-		return nil, errors.New("拒绝 PUT")
+		calls++
+		return nil, errors.New("宿主返回错误 (502): 仅支持 GET/POST 方法，拒绝 PUT")
 	})
 	p := newTestPlugin(t, host, cfgWith(map[string]any{"api_key": testAPIKey}))
-	p.apiBaseOverride = srv.URL
+	var slept []time.Duration
+	p.sleepFn = func(d time.Duration) { slept = append(slept, d) }
+	_, err := p.forumRequest(context.Background(), "PUT", pathSnapshot, map[string]any{"a": 1})
+	if err == nil || err.Error() != "无法连接蜂巢论坛，请检查 DNS、IPv4 网络和代理设置" {
+		t.Errorf("宿主方法错误应作为传输错误返回: %v", err)
+	}
+	if calls != 1+len(apiTransportRetryDelays) {
+		t.Errorf("PUT 传输错误应按可重试语义调用 NetFetch 3 次，实际=%d", calls)
+	}
+	if len(slept) != 2 || slept[0] != time.Second || slept[1] != 3*time.Second {
+		t.Errorf("PUT 重试退避异常: %v", slept)
+	}
+}
+
+// TestAPIPutRetryableViaNetFetch 验证 PUT 5xx + Retry-After 仍经 NetFetch 重试且复用 Request-Id。
+func TestAPIPutRetryableViaNetFetch(t *testing.T) {
+	attempts := 0
+	var reqIDs []string
+	host := newFakeHost()
+	host.setNetHandler(func(ctx context.Context, req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error) {
+		attempts++
+		reqIDs = append(reqIDs, req.Headers["X-MoviePilot-Request-Id"])
+		if attempts == 1 {
+			return &pluginsdk.NetFetchResponse{
+				StatusCode:  http.StatusServiceUnavailable,
+				ContentType: "application/json",
+				Headers:     map[string]string{"Retry-After": "2", "X-Request-Id": "req-put-1"},
+				Body:        `{"message":"busy"}`,
+			}, nil
+		}
+		return jsonFetchResponse(200, map[string]any{"code": 0, "data": map[string]any{"ok": true}}), nil
+	})
+	p := newTestPlugin(t, host, cfgWith(map[string]any{"api_key": testAPIKey}))
 	var slept []time.Duration
 	p.sleepFn = func(d time.Duration) { slept = append(slept, d) }
 	if _, err := p.forumRequest(context.Background(), "PUT", pathSnapshot, map[string]any{"a": 1}); err != nil {
@@ -536,6 +611,9 @@ func TestAPIPutRetryableAfterFallback(t *testing.T) {
 	}
 	if len(slept) != 1 || slept[0] != 2*time.Second {
 		t.Errorf("按 Retry-After 重试等待异常: %v", slept)
+	}
+	if len(reqIDs) != 2 || reqIDs[0] == "" || reqIDs[0] != reqIDs[1] {
+		t.Errorf("PUT 重试必须复用同一 Request-Id: %v", reqIDs)
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -114,8 +115,13 @@ const (
 	maxTransferSafetyPages            = 10000
 )
 
-// ErrResponseTooLarge 表示宿主单次 JSON 响应体超过客户端安全读取上限。
+// ErrResponseTooLarge 表示响应体超过安全读取上限（包括宿主侧代理响应体上限拒绝如 net/fetch 8 MiB 上限，以及客户端单次 JSON 读取上限）。
 var ErrResponseTooLarge = errors.New("宿主响应体超过单次读取上限")
+
+// IsResponseTooLarge 判断错误是否表示响应体超过安全读取上限（等价于 errors.Is(err, ErrResponseTooLarge)）。
+func IsResponseTooLarge(err error) bool {
+	return errors.Is(err, ErrResponseTooLarge)
+}
 
 // ErrUnsupportedCapability 表示较老版本宿主尚未实现对应能力探测或桥接端点（如未注册端点 HTTP 404，或 HTTP 405/501）。
 var ErrUnsupportedCapability = errors.New("当前宿主版本不支持该能力端点")
@@ -127,6 +133,48 @@ func IsUnsupportedCapability(err error) bool {
 
 // ErrRateLimited 表示宿主能力桥因站点访问频率流控或上游 HTTP 429 冷却拒绝了本次请求。
 var ErrRateLimited = errors.New("宿主站点访问频率流控已触发")
+
+// ErrConfigConflict 表示插件配置条件写入（If-Match / X-Config-Revision）因版本过期或无效被宿主以 HTTP 412 拒绝。
+var ErrConfigConflict = errors.New("插件配置版本冲突，请重新读取最新配置后再保存")
+
+// ConfigConflictError 表示宿主返回 HTTP 412 Precondition Failed 时的结构化配置版本冲突错误，
+// 携带服务端返回的最新修订版本号（CurrentRevision）与 ETag（CurrentETag）。
+// 支持 errors.Is(err, ErrConfigConflict)、IsConfigConflict(err)、IsHostStatus(err, http.StatusPreconditionFailed) 与 errors.As。
+type ConfigConflictError struct {
+	StatusCode      int
+	CurrentRevision string
+	CurrentETag     string
+	Message         string
+	status          *hostStatusError
+}
+
+func (e *ConfigConflictError) Error() string {
+	if e == nil {
+		return ErrConfigConflict.Error()
+	}
+	if e.status != nil {
+		return e.status.Error()
+	}
+	if strings.TrimSpace(e.Message) != "" {
+		return fmt.Sprintf("宿主返回错误 (%d): %s", e.StatusCode, strings.TrimSpace(e.Message))
+	}
+	return ErrConfigConflict.Error()
+}
+
+func (e *ConfigConflictError) Unwrap() []error {
+	if e == nil {
+		return nil
+	}
+	if e.status == nil {
+		return []error{ErrConfigConflict}
+	}
+	return []error{ErrConfigConflict, e.status}
+}
+
+// IsConfigConflict 判断错误是否表示插件配置 CAS 版本冲突（等价于 errors.Is(err, ErrConfigConflict)）。
+func IsConfigConflict(err error) bool {
+	return errors.Is(err, ErrConfigConflict)
+}
 
 // HostRateLimitError 表示宿主能力桥返回 HTTP 429 限流错误，携带状态码、结构化错误码与解析后的建议重试时长 RetryAfter。
 // 支持 errors.Is(err, ErrRateLimited)、IsRateLimited(err)、IsHostStatus(err, http.StatusTooManyRequests) 与 errors.As。
@@ -231,6 +279,9 @@ type HostClient struct {
 	defaultTimeoutNs    atomic.Int64 // 可选常规 RPC 默认超时覆盖（<=0 时使用 DefaultHostClientTimeout）
 	longOpTimeoutNs     atomic.Int64 // 包内测试覆盖长耗时默认超时用（<=0 时使用 DefaultLongOperationTimeout）
 	proxyFetchTimeoutNs atomic.Int64 // 包内测试覆盖代理抓取默认超时用（<=0 时按宿主超时上限与请求预算自动计算）
+	capMu               sync.RWMutex // 保护宿主静态特性探测缓存（仅缓存成功探测的 Features，不缓存动态授权）
+	hostFeaturesLoaded  bool
+	hostFeatures        []string
 }
 
 // NewHostClient 构造基于 Unix Domain Socket 的受权宿主客户端。
@@ -380,14 +431,24 @@ func (c *HostClient) doJSONLong(ctx context.Context, method, path string, reqBod
 }
 
 func (c *HostClient) doJSONWithHeaders(ctx context.Context, method, path string, headers map[string]string, reqBody any, respOut any) error {
+	_, err := c.doJSONWithHeadersAndResponse(ctx, method, path, headers, reqBody, respOut)
+	return err
+}
+
+func (c *HostClient) doJSONWithHeadersAndResponse(ctx context.Context, method, path string, headers map[string]string, reqBody any, respOut any) (http.Header, error) {
 	cli, reqCtx, cancel := c.requestClientAndContext(ctx, c.effectiveTimeout())
 	defer cancel()
-	return c.doJSONWithClient(reqCtx, cli, method, path, headers, reqBody, respOut)
+	return c.doJSONWithClientAndResponse(reqCtx, cli, method, path, headers, reqBody, respOut)
 }
 
 func (c *HostClient) doJSONWithClient(ctx context.Context, cli *http.Client, method, path string, headers map[string]string, reqBody any, respOut any) error {
+	_, err := c.doJSONWithClientAndResponse(ctx, cli, method, path, headers, reqBody, respOut)
+	return err
+}
+
+func (c *HostClient) doJSONWithClientAndResponse(ctx context.Context, cli *http.Client, method, path string, headers map[string]string, reqBody any, respOut any) (http.Header, error) {
 	if c == nil || c.socketPath == "" {
-		return errors.New("宿主客户端未初始化")
+		return nil, errors.New("宿主客户端未初始化")
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -401,13 +462,13 @@ func (c *HostClient) doJSONWithClient(ctx context.Context, cli *http.Client, met
 	if reqBody != nil {
 		raw, err := json.Marshal(reqBody)
 		if err != nil {
-			return fmt.Errorf("编码请求体失败: %w", err)
+			return nil, fmt.Errorf("编码请求体失败: %w", err)
 		}
 		bodyReader = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, "http://plugin-host"+path, bodyReader)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set(HeaderPluginToken, c.token)
 	req.Header.Set(HeaderMPPluginToken, c.token)
@@ -421,31 +482,32 @@ func (c *HostClient) doJSONWithClient(ctx context.Context, cli *http.Client, met
 	}
 	resp, err := cli.Do(req)
 	if err != nil {
-		return fmt.Errorf("调用宿主 %s %s 失败: %w", method, path, err)
+		return nil, fmt.Errorf("调用宿主 %s %s 失败: %w", method, path, err)
 	}
 	defer resp.Body.Close()
 
+	respHeaders := resp.Header.Clone()
 	limit := c.responseByteLimit()
 	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return fmt.Errorf("读取宿主响应失败: %w", err)
+		return respHeaders, fmt.Errorf("读取宿主响应失败: %w", err)
 	}
 	if int64(len(rawResp)) > limit {
-		return fmt.Errorf("%w: %s %s 响应体超过上限 %d 字节", ErrResponseTooLarge, method, path, limit)
+		return respHeaders, fmt.Errorf("%w: %s %s 响应体超过上限 %d 字节", ErrResponseTooLarge, method, path, limit)
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return formatHostForbiddenError(resp, rawResp)
+		return respHeaders, formatHostForbiddenError(resp, rawResp)
 	}
 	if resp.StatusCode >= 400 {
-		return formatHostStatusError(method, path, resp, rawResp)
+		return respHeaders, formatHostStatusError(method, path, resp, rawResp)
 	}
 	if respOut == nil || len(rawResp) == 0 {
-		return nil
+		return respHeaders, nil
 	}
 	if err := json.Unmarshal(rawResp, respOut); err != nil {
-		return fmt.Errorf("解码宿主响应 %s 失败: %w", path, err)
+		return respHeaders, fmt.Errorf("解码宿主响应 %s 失败: %w", path, err)
 	}
-	return nil
+	return respHeaders, nil
 }
 
 // ---------------- KV（强制绑定插件自身 storage_namespace） ----------------
@@ -482,21 +544,61 @@ func (c *HostClient) KVDelete(ctx context.Context, key string) error {
 
 // ---------------- 插件自身配置 ----------------
 
+func extractConfigRevisionFromHeaders(h http.Header) (revision string, etag string) {
+	if h == nil {
+		return "", ""
+	}
+	etag = strings.TrimSpace(h.Get(HeaderETag))
+	revision = strings.TrimSpace(h.Get(HeaderConfigRevision))
+	if revision == "" {
+		revision = etag
+	}
+	return revision, etag
+}
+
 // ConfigGet 读取宿主保存的插件配置字典。
 func (c *HostClient) ConfigGet(ctx context.Context) (map[string]any, error) {
+	cfg, _, err := c.ConfigGetWithRevision(ctx)
+	return cfg, err
+}
+
+// ConfigGetWithRevision 读取宿主保存的插件配置字典以及当前配置修订版本（优先 X-Config-Revision，缺省回退 ETag）。
+// 返回的 revision 可直接传入 ConfigSaveIfMatch 执行乐观并发控制（CAS）。
+func (c *HostClient) ConfigGetWithRevision(ctx context.Context) (map[string]any, string, error) {
 	var out map[string]any
-	if err := c.doJSON(ctx, http.MethodGet, "/host/v1/config", nil, &out); err != nil {
-		return nil, err
+	respHeaders, err := c.doJSONWithHeadersAndResponse(ctx, http.MethodGet, "/host/v1/config", nil, nil, &out)
+	if err != nil {
+		return nil, "", err
 	}
 	if out == nil {
 		out = map[string]any{}
 	}
-	return out, nil
+	rev, _ := extractConfigRevisionFromHeaders(respHeaders)
+	return out, rev, nil
 }
 
-// ConfigSave 保存插件配置到宿主持久化存储。
+// ConfigSave 保存插件配置到宿主持久化存储（无条件覆盖，保持向后兼容）。
 func (c *HostClient) ConfigSave(ctx context.Context, cfg map[string]any) error {
 	return c.doJSON(ctx, http.MethodPut, "/host/v1/config", cfg, nil)
+}
+
+// ConfigSaveIfMatch 基于 If-Match 条件头执行插件配置乐观锁保存（CAS）：
+//   - ifMatch 不能为空（空白直接返回参数错误，绝不静默退化为无条件覆盖）；支持传入 ConfigGetWithRevision 返回的 revision 或 ETag；
+//   - 保存成功返回推进后的最新 revision；
+//   - 若配置已被其他路径更新或条件非法，宿主返回 HTTP 412，本方法返回 *ConfigConflictError（满足 errors.Is(err, ErrConfigConflict) 且携带服务端当前 revision/ETag）。
+func (c *HostClient) ConfigSaveIfMatch(ctx context.Context, cfg map[string]any, ifMatch string) (string, error) {
+	cond := strings.TrimSpace(ifMatch)
+	if cond == "" {
+		return "", errors.New("ifMatch 不能为空，请先调用 ConfigGetWithRevision 获取最新修订版本")
+	}
+	respHeaders, err := c.doJSONWithHeadersAndResponse(ctx, http.MethodPut, "/host/v1/config", map[string]string{
+		HeaderIfMatch: cond,
+	}, cfg, nil)
+	if err != nil {
+		return "", err
+	}
+	newRev, _ := extractConfigRevisionFromHeaders(respHeaders)
+	return newRev, nil
 }
 
 // ---------------- 下载器受权能力 ----------------
@@ -515,6 +617,37 @@ func (c *HostClient) ListDownloaders(ctx context.Context) ([]DownloaderSnapshot,
 	return out.Downloaders, nil
 }
 
+// requireHostFeature 探测宿主是否宣告指定静态能力特性，并在单次成功探测后于客户端生命周期内复用结果；
+// 探测失败（网络错误/5xx/不支持端点）时不缓存，并 fail-closed 返回错误，避免向旧宿主发出会触发危险默认行为的请求。
+func (c *HostClient) requireHostFeature(ctx context.Context, feature, actionDesc string) error {
+	if c != nil {
+		c.capMu.RLock()
+		loaded := c.hostFeaturesLoaded
+		has := containsFeature(c.hostFeatures, feature)
+		c.capMu.RUnlock()
+		if loaded {
+			if !has {
+				return fmt.Errorf("%w: 宿主不支持 %s，已放弃%s", ErrUnsupportedCapability, feature, actionDesc)
+			}
+			return nil
+		}
+	}
+	caps, err := c.GetHostCapabilities(ctx)
+	if err != nil {
+		return fmt.Errorf("探测宿主%s能力失败，已放弃%s: %w", actionDesc, actionDesc, err)
+	}
+	if c != nil {
+		c.capMu.Lock()
+		c.hostFeatures = append([]string(nil), caps.Features...)
+		c.hostFeaturesLoaded = true
+		c.capMu.Unlock()
+	}
+	if !caps.HasFeature(feature) {
+		return fmt.Errorf("%w: 宿主不支持 %s，已放弃%s", ErrUnsupportedCapability, feature, actionDesc)
+	}
+	return nil
+}
+
 // DeleteTorrent 请求宿主删除指定下载器的指定种子。
 //
 // 当 req.AddedOn 非 nil 时，会先探测宿主是否支持 HostFeatureDownloaderDeleteGuard：旧宿主会静默忽略未知的 added_on 字段
@@ -522,12 +655,8 @@ func (c *HostClient) ListDownloaders(ctx context.Context) ([]DownloaderSnapshot,
 // 代际不匹配不视为错误，返回 deleted=false 与具体原因。
 func (c *HostClient) DeleteTorrent(ctx context.Context, req DeleteTorrentRequest) (bool, string, error) {
 	if req.AddedOn != nil {
-		caps, err := c.GetHostCapabilities(ctx)
-		if err != nil {
-			return false, "", fmt.Errorf("探测宿主删种代际校验能力失败，已放弃删除: %w", err)
-		}
-		if !caps.HasFeature(HostFeatureDownloaderDeleteGuard) {
-			return false, "", fmt.Errorf("%w: 宿主不支持 %s，已放弃删除", ErrUnsupportedCapability, HostFeatureDownloaderDeleteGuard)
+		if err := c.requireHostFeature(ctx, HostFeatureDownloaderDeleteGuard, "删种代际校验"); err != nil {
+			return false, "", err
 		}
 	}
 	var out DeleteTorrentResponse
@@ -552,6 +681,55 @@ func (c *HostClient) ControlTorrents(ctx context.Context, req ControlTorrentsReq
 func (c *HostClient) SetTorrentTags(ctx context.Context, req SetTorrentTagsRequest) (*SetTorrentTagsResponse, error) {
 	var out SetTorrentTagsResponse
 	if err := c.doJSON(ctx, http.MethodPost, "/host/v1/downloaders/tags", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListDownloaderTags 查询指定下载器的全部标签定义清册（仅 qBittorrent 支持，需 downloader:read）。
+// 对不支持该能力的下载器（如 Transmission / rTorrent）或旧版本宿主，返回包装 ErrUnsupportedCapability 的错误。
+func (c *HostClient) ListDownloaderTags(ctx context.Context, downloader string) (*ListDownloaderTagsResponse, error) {
+	q := url.Values{}
+	if dl := strings.TrimSpace(downloader); dl != "" {
+		q.Set("downloader", dl)
+	}
+	path := "/host/v1/downloaders/tags/list"
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	var out ListDownloaderTagsResponse
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// DeleteDownloaderTags 删除指定下载器的标签定义（仅 qBittorrent 支持，需 downloader:write）。
+// 当 req.UnusedOnly 为 true 时，宿主会先核验当前种子占用集合并跳过仍在使用的标签，返回实际删除与跳过清单。
+// 对不支持该能力的下载器（如 Transmission / rTorrent）或旧版本宿主，返回包装 ErrUnsupportedCapability 的错误。
+func (c *HostClient) DeleteDownloaderTags(ctx context.Context, req DeleteDownloaderTagsRequest) (*DeleteDownloaderTagsResponse, error) {
+	var out DeleteDownloaderTagsResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/host/v1/downloaders/tags/delete", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SyncDownloaderChanges 基于隔离游标增量拉取指定下载器的种子删除与变更摘要（仅 qBittorrent 支持，需 downloader:read）。
+// 返回结果经宿主严格白名单投影，仅包含 next_cursor、full_update、removed_hashes、updated_hashes 与 truncated。
+// 对不支持该能力的下载器（如 Transmission / rTorrent）或旧版本宿主，返回包装 ErrUnsupportedCapability 的错误。
+func (c *HostClient) SyncDownloaderChanges(ctx context.Context, req SyncDownloaderChangesRequest) (*SyncDownloaderChangesResponse, error) {
+	q := url.Values{}
+	if dl := strings.TrimSpace(req.Downloader); dl != "" {
+		q.Set("downloader", dl)
+	}
+	q.Set("cursor", strconv.FormatInt(req.Cursor, 10))
+	if req.Limit != 0 {
+		q.Set("limit", strconv.Itoa(req.Limit))
+	}
+	path := "/host/v1/downloaders/changes?" + q.Encode()
+	var out SyncDownloaderChangesResponse
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -1094,23 +1272,39 @@ func (c *HostClient) GetTMDBMetadata(ctx context.Context, mediaType string, tmdb
 // GetTMDBTVEpisodes 查询 TMDB TV 逐集公开元数据（需要 metadata:read 权限）。
 // season 为 nil 时返回全剧各季逐集；非 nil 时仅返回指定季（支持 season=0 特别篇）。
 func (c *HostClient) GetTMDBTVEpisodes(ctx context.Context, tmdbID int, season *int) (*TMDBTVEpisodesResponse, error) {
-	return c.GetTMDBTVEpisodesWithLanguage(ctx, tmdbID, season, "")
+	return c.GetTMDBTVEpisodesWithOptions(ctx, tmdbID, TMDBTVEpisodesOptions{Season: season})
 }
 
 // GetTMDBTVEpisodesWithLanguage 查询 TMDB TV 逐集公开元数据并支持可选语言覆盖（需要 metadata:read 权限）。
 func (c *HostClient) GetTMDBTVEpisodesWithLanguage(ctx context.Context, tmdbID int, season *int, language string) (*TMDBTVEpisodesResponse, error) {
+	return c.GetTMDBTVEpisodesWithOptions(ctx, tmdbID, TMDBTVEpisodesOptions{Season: season, Language: language})
+}
+
+// GetTMDBTVEpisodesWithOptions 查询 TMDB TV 逐集公开元数据并支持可选季、语言与剧集组（episode_group）参数（需要 metadata:read 权限）。
+// 当 opts.EpisodeGroup 非空时，会先探测宿主是否宣告 HostFeatureTMDBEpisodeGroup，避免旧宿主静默忽略 episode_group 返回默认分组导致误判。
+func (c *HostClient) GetTMDBTVEpisodesWithOptions(ctx context.Context, tmdbID int, opts TMDBTVEpisodesOptions) (*TMDBTVEpisodesResponse, error) {
 	if tmdbID <= 0 {
 		return nil, errors.New("tmdb_id 必须为正整数")
 	}
+	cleanGroup, err := ValidateTMDBEpisodeGroup(opts.EpisodeGroup)
+	if err != nil {
+		return nil, err
+	}
 	q := url.Values{}
-	if season != nil {
-		if *season < 0 {
+	if opts.Season != nil {
+		if *opts.Season < 0 {
 			return nil, errors.New("season 必须为非负整数")
 		}
-		q.Set("season", strconv.Itoa(*season))
+		q.Set("season", strconv.Itoa(*opts.Season))
 	}
-	if lang := strings.TrimSpace(language); lang != "" {
+	if lang := strings.TrimSpace(opts.Language); lang != "" {
 		q.Set("language", lang)
+	}
+	if cleanGroup != "" {
+		if err := c.requireHostFeature(ctx, HostFeatureTMDBEpisodeGroup, "TMDB 剧集组查询"); err != nil {
+			return nil, err
+		}
+		q.Set("episode_group", cleanGroup)
 	}
 	path := fmt.Sprintf("/host/v1/metadata/tmdb/tv/%d/episodes", tmdbID)
 	if enc := q.Encode(); enc != "" {
@@ -1152,6 +1346,19 @@ func (c *HostClient) ListSites(ctx context.Context) ([]SiteSummary, error) {
 		return nil, err
 	}
 	return out.Sites, nil
+}
+
+// ListSiteUserData 获取当前受管站点脱敏后的最新每站点用户统计快照（需独立只读权限 site:userdata:read，能力位 site.userdata.v1）。
+// 尚未采集到任何受管站点用户统计时返回 Ready=false 与非 nil 空切片 Items=[]；老宿主不支持时包装 ErrUnsupportedCapability。
+func (c *HostClient) ListSiteUserData(ctx context.Context) (*SiteUserDataResponse, error) {
+	var out SiteUserDataResponse
+	if err := c.doJSON(ctx, http.MethodGet, "/host/v1/sites/user-data", nil, &out); err != nil {
+		return nil, err
+	}
+	if out.Items == nil {
+		out.Items = []SiteUserDataItem{}
+	}
+	return &out, nil
 }
 
 // SiteFetch 请求宿主代表指定站点发起受控 HTTP GET/POST 请求（按 target=web|api 自动注入站点 Cookie 或 API Key、UA 与代理，严格同源/路径边界与 SSRF 校验，凭据永不出宿主）。
@@ -1316,16 +1523,67 @@ func (c *HostClient) GetMetadataOptions(ctx context.Context) (*MetadataOptionsRe
 	return &out, nil
 }
 
-// SearchMedia 复用宿主元数据聚合器按来源/外部 ID/关键词检索标准化影视信息。
+// SearchMedia 复用宿主元数据聚合器按来源/外部 ID/关键词检索标准化影视信息；
+// 支持传入可选 Season 参与非 TMDB 剧集按季匹配（能力位 HostFeatureMetadataIdentityConvertSeason），
+// 以及携带合法插件动态 MediaSource 触发宿主受控跨源转换（能力位 HostFeatureMetadataIdentityConvertDynamic）。
+// 若处于 media.recognize_convert 同步钩子链路中，会自动沿用入站转换深度与链路头以便宿主防重入递归校验。
 func (c *HostClient) SearchMedia(ctx context.Context, req MediaSearchRequest) (*MediaSearchResponse, error) {
 	var out MediaSearchResponse
+	trace := MediaConvertTraceFromContext(ctx)
+	if trace.Depth > 0 || len(trace.VisitedSources) > 0 || len(trace.VisitedPlugins) > 0 {
+		headers := make(map[string]string, 2)
+		if trace.Depth > 0 {
+			headers[HeaderMediaConvertDepth] = strconv.Itoa(trace.Depth)
+		}
+		if trail := FormatMediaConvertTrailHeader(trace); trail != "" {
+			headers[HeaderMediaConvertTrail] = trail
+		}
+		if err := c.doJSONWithHeaders(ctx, http.MethodPost, "/host/v1/metadata/search", headers, req, &out); err != nil {
+			return nil, err
+		}
+		return &out, nil
+	}
 	if err := c.doJSON(ctx, http.MethodPost, "/host/v1/metadata/search", req, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
-// NetFetch 委托宿主代发受 SSRF 防护保护的外网 HTTP GET/POST 请求（可选走宿主全局代理，代理凭据永不出宿主，不携带站点 Cookie；需要 net:fetch 权限）。
+// ConvertMediaIdentity 是 SearchMedia 的轻量跨源身份转换包装，
+// 支持将内置非 TMDB 来源（含可选 Season）或插件动态 MediaSource 转换为标准媒体身份（默认目标 TMDB）。
+func (c *HostClient) ConvertMediaIdentity(ctx context.Context, req MediaIdentityConvertRequest) (*MediaCandidate, error) {
+	if strings.TrimSpace(req.Source) == "" {
+		return nil, errors.New("source 不能为空")
+	}
+	if strings.TrimSpace(req.MediaID) == "" {
+		return nil, errors.New("media_id 不能为空")
+	}
+	if req.Season != nil && *req.Season < 0 {
+		return nil, fmt.Errorf("season 不能为负数 (%d)", *req.Season)
+	}
+	target := strings.ToLower(strings.TrimSpace(req.TargetSource))
+	if target != "" && target != "tmdb" && target != "themoviedb" {
+		return nil, fmt.Errorf("暂不支持目标来源 %q（当前仅支持 tmdb）", req.TargetSource)
+	}
+	res, err := c.SearchMedia(ctx, MediaSearchRequest{
+		Source:  req.Source,
+		MediaID: req.MediaID,
+		Type:    req.Type,
+		Year:    req.Year,
+		Season:  req.Season,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if res == nil || len(res.Items) == 0 {
+		return nil, nil
+	}
+	cand := res.Items[0]
+	return &cand, nil
+}
+
+// NetFetch 委托宿主代发受 SSRF 防护保护的外网 HTTP GET/POST/PUT 请求（可选走宿主全局代理，代理凭据永不出宿主，不携带站点 Cookie；需要 net:fetch 权限）。
+// 可通过 req.FollowRedirects=false 禁用重定向跟随（能力标识 HostFeatureNetFetchNoRedirect），响应头仅返回安全白名单字段（含 X-Request-Id/X-Trace-Id/CF-Ray）。
 // 当 ctx 未设置 Deadline 时，按 req.TimeoutSeconds（宿主默认 18s、上限 30s）预留 10s 余量并与默认超时取较大值（35s~40s，且不低于 SetTimeout）；
 // 手动/交互调用方如需自定义收紧或放宽，请显式传入带 Deadline 的 ctx。
 func (c *HostClient) NetFetch(ctx context.Context, req NetFetchRequest) (*NetFetchResponse, error) {

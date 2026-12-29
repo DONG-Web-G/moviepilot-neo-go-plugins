@@ -12,8 +12,18 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
 )
 
-// statsUnavailableMessage 是宿主缺口 #531 的诚实降级提示（写入日志、通知与页面错误）。
-const statsUnavailableMessage = "Neo 宿主尚未提供站点用户统计读取能力（site.userdata，宿主缺口 #531），PT 人生快照同步暂不可用"
+const (
+	// statsNotReadyMessage 对应上游 _MoviePilotStatsNotReady 的提示：宿主统计尚未加载，可短暂本地重试。
+	statsNotReadyMessage = "MoviePilot 站点统计尚未加载，请稍后重试"
+	// siteUserDataForbiddenMessage 表示缺少独立只读权限 site:userdata:read，本地重试不会恢复。
+	siteUserDataForbiddenMessage = "未获得 site:userdata:read 权限授权，无法读取 MoviePilot 站点用户统计；请在插件权限设置中授予后重试"
+)
+
+// siteUserDataForbiddenError 表示宿主以 ErrForbidden 拒绝 ListSiteUserData：
+// 与“统计尚未加载”不同，不能当作本地未就绪重试，必须明确失败并提示管理员授权。
+type siteUserDataForbiddenError struct{ message string }
+
+func (e *siteUserDataForbiddenError) Error() string { return e.message }
 
 // syncPTLife 对应上游 __sync_pt_life：手动/定时/延迟重试上传 PT 人生快照，并执行通知与重试策略。
 func (p *Plugin) syncPTLife(ctx context.Context, opts syncPTOptions) bool {
@@ -262,61 +272,43 @@ func (p *Plugin) currentBatchIDValue() string {
 	return p.currentBatchID
 }
 
-// apiPushStats 对应上游 __api_push_stats：组装并上传幂等快照。
+// apiPushStats 对应上游 __api_push_stats：把宿主强类型站点用户统计组装为上游快照字段并上传幂等快照。
 //
-// 已知差异（#531 补齐后仍在）：上游 domain 取 indexer 的 url 字段，mpSiteId 取 indexer 的 id；
-// Neo 的 SiteSummary 只有 Domain（域名键/主机名）与 ID，没有 url，因此这里只能用 Domain。
-// 快照字段名与上游一致，但 domain 的值来源不同；不宣称“按上游字段/来源完整还原”。
+// 已知差异：上游 domain 取 indexer 的 url 字段，mpSiteId 取 indexer 的 id；宿主 #531 只提供
+// 规范化 Domain 与 SiteID（不含 indexer url），因此快照 domain 使用宿主 Domain，值语义与上游不同。
 func (p *Plugin) apiPushStats(ctx context.Context) (map[string]any, error) {
-	raw, err := p.getSiteStatistics(ctx)
+	items, err := p.getSiteStatistics(ctx)
 	if err != nil {
 		return nil, err
 	}
-	managed := map[string]pluginsdk.SiteSummary{}
-	if sites, listErr := p.listManagedSites(ctx); listErr == nil {
-		for _, item := range sites {
-			if !item.Enabled {
-				continue
-			}
-			if name := strings.TrimSpace(item.Name); name != "" {
-				managed[name] = item
-			}
-		}
-	}
-	normalized := make([]map[string]any, 0)
-	for i, site := range asMapSlice(raw["sites"]) {
+	// 上游对 raw["sites"] 先截取前 200 条再跳过无名/错误行；宿主 provider 已过滤无名/错误行，
+	// 这里保持相同上限与顺序（先按 updated_day 倒序、SiteID 升序排序，再取前 200）。
+	normalized := make([]map[string]any, 0, min(len(items), 200))
+	for i, item := range items {
 		if i >= 200 {
 			break
 		}
-		name := pyStrOrEmpty(site["name"])
-		if name == "" || pyTruthy(site["error"]) {
+		name := strings.TrimSpace(item.Name)
+		if name == "" {
 			continue
-		}
-		config, ok := managed[name]
-		if !ok {
-			config = pluginsdk.SiteSummary{}
-		}
-		mpSiteID := ""
-		if config.ID > 0 {
-			mpSiteID = strconv.FormatInt(config.ID, 10)
 		}
 		normalized = append(normalized, map[string]any{
 			"name":        name,
-			"domain":      strings.TrimSpace(config.Domain),
-			"mpSiteId":    mpSiteID,
-			"siteUserId":  pyStrOrEmpty(site["userid"]),
-			"username":    pyStrOrEmpty(site["username"]),
-			"userLevel":   pyStrOrEmpty(site["user_level"]),
-			"upload":      safeNonnegativeInt(site["upload"]),
-			"download":    safeNonnegativeInt(site["download"]),
-			"bonus":       safeBonus(site["bonus"]),
-			"seeding":     safeNonnegativeInt(site["seeding"]),
-			"seedingSize": safeNonnegativeInt(site["seeding_size"]),
-			"joinAt":      pyStrOrEmpty(site["join_at"]),
+			"domain":      strings.TrimSpace(item.Domain),
+			"mpSiteId":    siteIDText(item.SiteID),
+			"siteUserId":  item.SiteUserID,
+			"username":    item.Username,
+			"userLevel":   item.UserLevel,
+			"upload":      safeNonnegativeInt64(item.Upload),
+			"download":    safeNonnegativeInt64(item.Download),
+			"bonus":       safeBonus(item.Bonus),
+			"seeding":     safeNonnegativeIntValue(item.Seeding),
+			"seedingSize": safeNonnegativeInt64(item.SeedingSize),
+			"joinAt":      item.JoinAt,
 		})
 	}
 	if len(normalized) == 0 {
-		return nil, &statsNotReadyError{message: "MoviePilot 站点统计尚未加载，请稍后重试"}
+		return nil, &statsNotReadyError{message: statsNotReadyMessage}
 	}
 	nowUTC := p.nowUTC()
 	collectedAt := pythonISOFormat(nowUTC)
@@ -347,137 +339,48 @@ func (p *Plugin) apiPushStats(ctx context.Context) (map[string]any, error) {
 	return result, nil
 }
 
-// listManagedSites 读取宿主受管站点列表（对应上游 SitesHelper().get_indexers()），
-// 并按 SiteSummary.Enabled 只保留启用站点（上游 get_indexers 返回启用站点索引）。
-func (p *Plugin) listManagedSites(ctx context.Context) ([]pluginsdk.SiteSummary, error) {
+// siteIDText 对应上游 str(config.get("id") or "")：仅正数 SiteID 输出十进制字符串。
+func siteIDText(siteID int64) string {
+	if siteID > 0 {
+		return strconv.FormatInt(siteID, 10)
+	}
+	return ""
+}
+
+// getSiteStatistics 对应上游 _get_site_statistics：读取宿主站点用户统计（site.userdata.v1）。
+//
+// 宿主 #531 provider 已按“当前受管站点 + 每站点最新有效快照”去重并过滤失败行/未受管站点，
+// 因此这里不再调用 ListSites、不按 SiteSummary.Enabled 过滤、也不自行按 err_msg/updated_day 去重
+// （上游 get_indexers() 也不按 is_active 过滤，受管范围以宿主 provider 为准）。
+func (p *Plugin) getSiteStatistics(ctx context.Context) ([]pluginsdk.SiteUserDataItem, error) {
 	host := p.hostClient()
 	if host == nil {
-		return nil, fmt.Errorf("宿主能力桥未初始化")
+		return nil, &statsNotReadyError{message: "宿主能力桥未初始化，无法读取 MoviePilot 站点统计"}
 	}
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	sites, err := host.ListSites(cctx)
+	resp, err := host.ListSiteUserData(cctx)
 	if err != nil {
-		return nil, err
-	}
-	managed := make([]pluginsdk.SiteSummary, 0, len(sites))
-	for _, item := range sites {
-		if !item.Enabled {
-			continue
+		if errors.Is(err, pluginsdk.ErrForbidden) {
+			pluginsdk.LogWarn("读取 MoviePilot 站点用户统计被宿主拒绝：" + pyStr(err))
+			return nil, &siteUserDataForbiddenError{message: siteUserDataForbiddenMessage}
 		}
-		managed = append(managed, item)
-	}
-	return managed, nil
-}
-
-// getSiteStatistics 对应上游 _get_site_statistics：读取宿主站点用户统计并投影为站点字典列表。
-// Neo 宿主 main 尚未暴露站点用户统计（#531）：未实现 siteUserDataProvider 时返回清晰错误，
-// 不伪造数据；代码路径保持完整，未来宿主补齐能力后可启用（按 Enabled 过滤；domain 来源差异见 README）。
-func (p *Plugin) getSiteStatistics(ctx context.Context) (map[string]any, error) {
-	host := p.hostClient()
-	if host == nil {
-		return nil, &statsUnavailableError{message: statsUnavailableMessage}
-	}
-	provider, ok := host.(siteUserDataProvider)
-	if !ok {
-		return nil, &statsUnavailableError{message: statsUnavailableMessage}
-	}
-	records, err := provider.ListSiteUserData(ctx)
-	if err != nil {
 		pluginsdk.LogError("获取 MoviePilot 本地站点统计数据出错: " + pyStr(err))
-		return nil, &statsNotReadyError{message: "MoviePilot 站点统计尚未加载，请稍后重试"}
+		return nil, &statsNotReadyError{message: statsNotReadyMessage}
 	}
-	if len(records) == 0 {
-		return nil, &statsNotReadyError{message: "MoviePilot 站点统计尚未加载，请稍后重试"}
+	if resp == nil || !resp.Ready || len(resp.Items) == 0 {
+		return nil, &statsNotReadyError{message: statsNotReadyMessage}
 	}
-	managedList, err := p.listManagedSites(ctx)
-	if err != nil {
-		pluginsdk.LogError("获取 MoviePilot 受管站点列表出错: " + pyStr(err))
-		return nil, &statsNotReadyError{message: "MoviePilot 站点统计尚未加载，请稍后重试"}
-	}
-	managedNames := make(map[string]bool)
-	for _, item := range managedList {
-		if !item.Enabled {
-			continue
+	// 上游按 updated_day 倒序取各站点最新；宿主已按 SiteID 去重，这里再按
+	// “updated_day 倒序、SiteID 升序”稳定排序，使快照顺序与上游尽量一致且可复现。
+	items := append([]pluginsdk.SiteUserDataItem(nil), resp.Items...)
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].UpdatedDay != items[j].UpdatedDay {
+			return items[i].UpdatedDay > items[j].UpdatedDay
 		}
-		if name := strings.TrimSpace(item.Name); name != "" {
-			managedNames[name] = true
-		}
-	}
-	// 上游按 "{updated_day}_{name}" 去重（同日同名后者覆盖），再按 updated_day 倒序取每站点最新一条。
-	order := make([]string, 0, len(records))
-	byKey := make(map[string]map[string]any, len(records))
-	dayByKey := make(map[string]string, len(records))
-	for _, record := range records {
-		if record == nil {
-			continue
-		}
-		name := pyStrOrEmpty(record["name"])
-		if name == "" {
-			name = pyStrOrEmpty(record["site_name"])
-		}
-		if name == "" {
-			continue
-		}
-		day := pyStrOrEmpty(record["updated_day"])
-		if day == "" {
-			day = truncateRunes(pyStrOrEmpty(record["updated_at"]), 10)
-		}
-		key := day + "_" + name
-		if _, exists := byKey[key]; !exists {
-			order = append(order, key)
-		}
-		byKey[key] = normalizeSiteUserRecord(record, name, day)
-		dayByKey[key] = day
-	}
-	sort.SliceStable(order, func(i, j int) bool {
-		return dayByKey[order[i]] > dayByKey[order[j]]
+		return items[i].SiteID < items[j].SiteID
 	})
-	seen := make(map[string]bool)
-	sites := make([]map[string]any, 0)
-	for _, key := range order {
-		item := byKey[key]
-		name := pyStrOrEmpty(item["name"])
-		if name == "" || seen[name] || !managedNames[name] {
-			continue
-		}
-		seen[name] = true
-		sites = append(sites, item)
-	}
-	if len(sites) == 0 {
-		return nil, &statsNotReadyError{message: "MoviePilot 站点统计尚未加载，请稍后重试"}
-	}
-	return map[string]any{"sites": sites}, nil
-}
-
-// normalizeSiteUserRecord 将宿主脱敏站点用户记录投影为上游字段名，并兼容 Neo 的 err_msg/auth_failed。
-// provider 契约：最好只返回每站点最新有效行；若返回错误行，这里会补 error/err_msg 并过滤，
-// 因此可能比上游（只查 site.get("error")）少上传错误站点；此差异属于 Neo 站点模型兼容。
-func normalizeSiteUserRecord(record map[string]any, name, day string) map[string]any {
-	errText := pyStrOrEmpty(record["error"])
-	if errText == "" {
-		errText = pyStrOrEmpty(record["err_msg"])
-	}
-	if pyTruthy(record["auth_failed"]) && errText == "" {
-		errText = "auth_failed"
-	}
-	return map[string]any{
-		"name":         name,
-		"domain":       pyStrOrEmpty(record["domain"]),
-		"username":     pyStrOrEmpty(record["username"]),
-		"userid":       record["userid"],
-		"user_level":   pyStrOrEmpty(record["user_level"]),
-		"join_at":      pyStrOrEmpty(record["join_at"]),
-		"upload":       record["upload"],
-		"download":     record["download"],
-		"bonus":        record["bonus"],
-		"seeding":      record["seeding"],
-		"seeding_size": record["seeding_size"],
-		"error":        errText,
-		"err_msg":      errText,
-		"updated_day":  day,
-		"updated_at":   record["updated_at"],
-	}
+	return items, nil
 }
 
 // syncIfRequested 对应上游 _sync_if_requested：论坛后台要求重新同步时主动上传一次快照。

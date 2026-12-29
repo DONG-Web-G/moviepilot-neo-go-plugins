@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -44,15 +45,18 @@ func (p *Plugin) OnEvent(_ context.Context, ev pluginsdk.PluginEvent) error {
 }
 
 // handleDownloadAdded 是事件处理核心（便于单测同步调用）。
-// 上游从 event.context 直接读取 torrent_info.site_name 与 media_info.{title,type,genre_ids}；
-// Neo 的插件事件 DTO 未透传这些字段（见 Issue #537），此处按以下优先级等价补齐：
-//   - site：payload 可选 site_name → 下载历史 torrent_site → 种子单 tracker 映射（ListSites 失败时告警并保持为空）；
-//   - title：payload title → 下载历史 title → 下载上下文 title；
-//   - type：payload 可选 type → 下载历史 type → 下载上下文 type → 季集字段推断；
-//   - tmdbid：payload → 历史 → 下载上下文；
-//   - genre_ids：payload 显式 genre_ids（含空列表）→ TMDB（tmdbid>0，辅助身份，即使显式 media_source 非 TMDB 也查询）
-//     → 有标题时识别兜底；仍不可得则不写分类（等历史扫描修正，避免把动漫锁成“电视”）。
+// 宿主 v1.0.17 的 download.added 直接透传事件上下文（#537）：
+//   - site：payload site_name →（字段缺失）下载历史 torrent_site → 快照 trackers / 下载上下文 Trackers 映射；
+//   - title：payload title →（缺失）下载历史 title → 下载上下文 title；
+//   - type：payload media_type/type →（缺失）下载历史 type → 下载上下文 type → 季集字段推断；
+//   - 媒体身份：payload media_source/media_id →（缺失）下载历史 media_source/media_id → 下载上下文；
+//     来源/ID 必须成对有效（空或 "0" 同时清空），不再用 tmdbid 推断主身份；
+//   - tmdbid：payload → 历史 → 下载上下文；若 tmdbid==0 且主身份为 TMDB、media_id 为数字，用 media_id 补 tmdbID；
+//   - genre_ids：payload 显式 genre_ids（含空列表，视为已知）→ 字段缺失时在 tmdbid>0 下查 TMDB（仅作题材兜底，
+//     即使显式 media_source 非 TMDB 也查询）→ 仍缺失且有标题时识别兜底（要求 Recognized 且题材非空）；
+//     仍不可得则不写分类（等历史扫描修正，避免把动漫锁成“电视”，B1）。
 //
+// 字段齐全时不再回查历史/下载上下文；TMDB 只补题材，不覆盖事件/历史给出的来源、站点或标题标签。
 // 兜底查询（ListSites/GetDownloadContext/GetTMDBMetadata/RecognizeMedia）失败时记录带 downloader/hash 的 WARN，
 // 不伪造数据；事件处理最终不依赖这些失败值时只写已确定的部分。
 func (p *Plugin) handleDownloadAdded(ctx context.Context, payload map[string]any) {
@@ -86,26 +90,12 @@ func (p *Plugin) handleDownloadAdded(ctx context.Context, payload map[string]any
 		payloadString(payload, "info_hash"),
 	)
 
-	// 下载历史是当前宿主下最可靠的站点/媒体上下文来源；查询失败不致命，继续使用事件字段。
-	var record *historyRecord
-	if hash != "" {
-		rec, err := p.lookupHistoryRecord(ctx, api, map[string]*historyCacheEntry{}, hash)
-		if err != nil {
-			pluginsdk.LogWarn(logTag+"下载添加事件回查下载历史失败，继续使用事件字段: "+err.Error(), eventLogFields(downloader, hash))
-		} else {
-			record = rec
-		}
-	}
-
-	// 上游上下文：torrent_info.site_name。
+	// 上游上下文：torrent_info.site_name（宿主 #537 已透传）。
 	site := firstNonEmptyString(
 		payloadString(payload, "site_name"),
 		payloadString(payload, "site"),
 		payloadString(payload, "torrent_site"),
 	)
-	if site == "" && record != nil {
-		site = record.TorrentSite
-	}
 
 	// 上游上下文：media_info.title / type / genre_ids。
 	mediaTitle := firstNonEmptyString(
@@ -113,42 +103,65 @@ func (p *Plugin) handleDownloadAdded(ctx context.Context, payload map[string]any
 		payloadString(payload, "name"),
 	)
 	mediaType := firstNonEmptyString(
-		payloadString(payload, "type"),
 		payloadString(payload, "media_type"),
+		payloadString(payload, "type"),
 	)
 	tmdbID := payloadInt(payload, "tmdbid", "tmdb_id")
 	genreIDs, genreKnown := payloadGenreIDs(payload)
-	if mediaTitle == "" && record != nil {
-		mediaTitle = record.Title
-	}
-	if mediaType == "" && record != nil {
-		mediaType = record.Type
-	}
-	if tmdbID == 0 && record != nil {
-		tmdbID = record.TMDBID
+	identitySource, identityID := normalizeMediaIdentity(
+		payloadString(payload, "media_source"),
+		payloadString(payload, "media_id", "mediaid"),
+	)
+	// 若 tmdbid 缺失但主身份为 TMDB 且 media_id 为数字，用 media_id 补 tmdbID（仅用于题材兜底）。
+	if tmdbID == 0 && isTMDBSource(identitySource) && identityID != "" {
+		if n, err := strconv.Atoi(identityID); err == nil && n > 0 {
+			tmdbID = n
+		}
 	}
 
-	// 找到对应下载器快照中的种子：仅用于 tracker 兜底解析站点。
+	// 只有 payload 字段缺失时才回查下载历史（字段齐全时事件上下文直接生效）。
+	var record *historyRecord
+	if hash != "" && (site == "" || mediaTitle == "" || mediaType == "" || tmdbID == 0 || identitySource == "" || identityID == "") {
+		rec, err := p.lookupHistoryRecord(ctx, api, map[string]*historyCacheEntry{}, hash)
+		if err != nil {
+			pluginsdk.LogWarn(logTag+"下载添加事件回查下载历史失败，继续使用事件字段: "+err.Error(), eventLogFields(downloader, hash))
+		} else {
+			record = rec
+		}
+	}
+	if record != nil {
+		if site == "" {
+			site = record.TorrentSite
+		}
+		if mediaTitle == "" {
+			mediaTitle = record.Title
+		}
+		if mediaType == "" {
+			mediaType = record.Type
+		}
+		if tmdbID == 0 {
+			tmdbID = record.TMDBID
+		}
+		if identitySource == "" || identityID == "" {
+			if source, id := normalizeMediaIdentity(record.MediaSource, record.MediaID); source != "" && id != "" {
+				identitySource, identityID = source, id
+			}
+		}
+	}
+
+	// 找到对应下载器快照中的种子 trackers：仅用于站点兜底解析。
 	// 写入时不再复用它作为原始标签快照（见下方 setTorrentInfo(..., nil, ...)）。
-	var torrentPtr *torrentView
+	var trackers []string
 	if hash != "" {
 		if tv, found := findTorrentByHash(svc.Snapshot, hash); found {
-			torrentPtr = &tv
+			trackers = append(trackers, tv.Trackers...)
 		}
 	}
 
-	// 站点兜底：种子 trackers → 映射/域名 → 站点名（同历史补全算法）。
-	if site == "" && torrentPtr != nil && len(torrentPtr.Trackers) > 0 {
-		sites, err := api.ListSites(ctx)
-		if err != nil {
-			pluginsdk.LogWarn(logTag+"下载添加事件按 tracker 补站点失败（ListSites）: "+err.Error(), eventLogFields(downloader, hash))
-		} else {
-			site = resolveSiteFromTrackers(buildSiteCatalog(sites), resolveTrackerMappings(cfg.TrackerMappingsStr), torrentPtr.Trackers)
-		}
-	}
-
-	// 宿主 GetDownloadContext 可补齐历史缺失的 title/type/tmdbid（只读脱敏）。
-	if hash != "" && (mediaTitle == "" || mediaType == "" || tmdbID == 0) {
+	// 宿主 GetDownloadContext 补齐事件/历史缺失的 title/type/tmdbid/身份与 trackers（只读脱敏）。
+	needContext := hash != "" && (mediaTitle == "" || mediaType == "" || tmdbID == 0 ||
+		identitySource == "" || identityID == "" || (site == "" && len(trackers) == 0))
+	if needContext {
 		dc, err := api.GetDownloadContext(ctx, hash)
 		if err != nil {
 			pluginsdk.LogWarn(logTag+"下载添加事件查询下载上下文失败（GetDownloadContext）: "+err.Error(), eventLogFields(downloader, hash))
@@ -162,6 +175,30 @@ func (p *Plugin) handleDownloadAdded(ctx context.Context, payload map[string]any
 			if tmdbID == 0 {
 				tmdbID = dc.TMDBID
 			}
+			if identitySource == "" || identityID == "" {
+				if source, id := normalizeMediaIdentity(dc.MediaSource, dc.MediaID); source != "" && id != "" {
+					identitySource, identityID = source, id
+				}
+			}
+			if len(trackers) == 0 {
+				trackers = append(trackers, dc.Trackers...)
+			}
+		}
+	}
+	// 历史/上下文补齐身份后，再次尝试用 TMDB 数值 media_id 补 tmdbID。
+	if tmdbID == 0 && isTMDBSource(identitySource) && identityID != "" {
+		if n, err := strconv.Atoi(identityID); err == nil && n > 0 {
+			tmdbID = n
+		}
+	}
+
+	// 站点兜底：快照 trackers（优先）或下载上下文 trackers → 映射/域名 → 站点名（同历史补全算法）。
+	if site == "" && len(trackers) > 0 {
+		sites, err := api.ListSites(ctx)
+		if err != nil {
+			pluginsdk.LogWarn(logTag+"下载添加事件按 tracker 补站点失败（ListSites）: "+err.Error(), eventLogFields(downloader, hash))
+		} else {
+			site = resolveSiteFromTrackers(buildSiteCatalog(sites), resolveTrackerMappings(cfg.TrackerMappingsStr), trackers)
 		}
 	}
 
@@ -172,7 +209,8 @@ func (p *Plugin) handleDownloadAdded(ctx context.Context, payload map[string]any
 		mediaType = "电视剧"
 	}
 
-	// 题材：仅在需要分类且为电视剧时补齐（上游事件上下文直接带 genre_ids；Neo 需 TMDB/识别补查）。
+	// 题材：仅在需要分类且为电视剧时补齐（宿主 v1.0.17 事件上下文已直接透传 genre_ids；
+	// 仅字段缺失时才用 TMDB/识别兜底）。
 	// genreKnown 表示题材“确定可得”：payload 显式 genre_ids（含空列表）或元数据接口给出了明确题材。
 	// 查询失败/无结论时保持 false，最终不写分类，让后续历史扫描可修正，避免永久锁错分类（B1）。
 	if !genreKnown && cfg.EnabledCategory && normalizeMediaType(mediaType) == "电视剧" {
@@ -200,9 +238,14 @@ func (p *Plugin) handleDownloadAdded(ctx context.Context, payload map[string]any
 			switch {
 			case err != nil:
 				pluginsdk.LogWarn(logTag+"下载添加事件识别题材失败（RecognizeMedia）: "+err.Error(), eventLogFields(downloader, hash))
-			case resp == nil || !mediaRecognizeResponseHasIdentity(resp):
-				// 仅本地解析标题/无身份无题材的识别结果不可用（与 A1 一致）。
-				pluginsdk.LogWarn(logTag+"下载添加事件识别未返回真实身份/题材，跳过分类等待历史补全", eventLogFields(downloader, hash))
+			case resp == nil:
+				pluginsdk.LogWarn(logTag+"下载添加事件识别返回空响应，跳过分类等待历史补全", eventLogFields(downloader, hash))
+			case resp.Degraded:
+				// 元数据瞬时异常/不可用：记录 WARN（含脱敏错误码），不写分类。
+				pluginsdk.LogWarn(logTag+"下载添加事件识别降级（degraded，error_code="+resp.ErrorCode+"），跳过分类等待历史补全", eventLogFields(downloader, hash))
+			case !resp.Recognized:
+				// 仅本地解析/确认无匹配：识别结果不可用（与上游无命中一致）。
+				pluginsdk.LogWarn(logTag+"下载添加事件识别未返回真实身份，跳过分类等待历史补全", eventLogFields(downloader, hash))
 			case len(resp.GenreIDs) > 0:
 				genreIDs = resp.GenreIDs
 				genreKnown = true
@@ -234,7 +277,7 @@ func (p *Plugin) handleDownloadAdded(ctx context.Context, payload map[string]any
 		return
 	}
 	// 上游事件调用 _set_torrent_info 时 _torrent=None（写入前按 hash 重查下载器最新快照）；
-	// 这里同样传 nil：torrentPtr 只用于上面的 tracker 兜底站点解析，不作为写入时的原始标签快照，
+	// 这里同样传 nil：早期快照 trackers 只用于上面的站点兜底解析，不作为写入时的原始标签快照，
 	// 避免覆盖事件处理期间其它插件新增的标签（A3）。TR/rTorrent 的原始标签由 setTorrentInfo 在写入前重查。
 	if err := p.setTorrentInfo(ctx, api, svc, hash, nil, tags, category, nil, false, nil); err != nil {
 		pluginsdk.LogError(logTag+"分析添加下载事件时发生了错误: "+err.Error(), eventLogFields(downloader, hash))

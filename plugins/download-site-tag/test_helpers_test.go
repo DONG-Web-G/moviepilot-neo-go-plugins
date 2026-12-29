@@ -31,6 +31,22 @@ type fakeHost struct {
 	listDownloadersCalls int
 	listDownloadersHook  func(call int, snapshots []pluginsdk.DownloaderSnapshot) ([]pluginsdk.DownloaderSnapshot, error)
 
+	// #533：qB 标签定义清册/删除与增量游标。
+	tagLists     map[string][]string
+	tagListErr   error
+	tagListTrunc bool
+	tagListTotal int
+	tagListCalls []string
+	tagListHook  func(downloader string, call int) (*pluginsdk.ListDownloaderTagsResponse, error)
+
+	deleteTags     []pluginsdk.DeleteDownloaderTagsRequest
+	deleteTagsErr  error
+	deleteTagsHook func(req pluginsdk.DeleteDownloaderTagsRequest, call int) (*pluginsdk.DeleteDownloaderTagsResponse, error)
+
+	syncCalls []pluginsdk.SyncDownloaderChangesRequest
+	syncErr   error
+	syncHook  func(req pluginsdk.SyncDownloaderChangesRequest, call int) (*pluginsdk.SyncDownloaderChangesResponse, error)
+
 	histories  map[string]pluginsdk.DownloadHistoryItem
 	historyErr error
 
@@ -62,6 +78,7 @@ func newFakeHost() *fakeHost {
 	return &fakeHost{
 		cfg:              map[string]any{},
 		kv:               map[string][]byte{},
+		tagLists:         map[string][]string{},
 		histories:        map[string]pluginsdk.DownloadHistoryItem{},
 		tmdb:             map[int]pluginsdk.TMDBMetadataResponse{},
 		downloadContexts: map[string]pluginsdk.DownloadContextResponse{},
@@ -143,6 +160,82 @@ func (f *fakeHost) ListDownloaders(context.Context) ([]pluginsdk.DownloaderSnaps
 		return hook(call, out)
 	}
 	return out, nil
+}
+
+func (f *fakeHost) ListDownloaderTags(_ context.Context, downloader string) (*pluginsdk.ListDownloaderTagsResponse, error) {
+	f.mu.Lock()
+	f.tagListCalls = append(f.tagListCalls, downloader)
+	call := len(f.tagListCalls)
+	hook := f.tagListHook
+	err := f.tagListErr
+	tags := append([]string{}, f.tagLists[downloader]...)
+	truncated := f.tagListTrunc
+	total := f.tagListTotal
+	f.mu.Unlock()
+	if hook != nil {
+		return hook(downloader, call)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if total < len(tags) {
+		total = len(tags)
+	}
+	return &pluginsdk.ListDownloaderTagsResponse{
+		Downloader: downloader,
+		Tags:       tags,
+		Total:      total,
+		Truncated:  truncated,
+	}, nil
+}
+
+func (f *fakeHost) DeleteDownloaderTags(_ context.Context, req pluginsdk.DeleteDownloaderTagsRequest) (*pluginsdk.DeleteDownloaderTagsResponse, error) {
+	f.mu.Lock()
+	f.deleteTags = append(f.deleteTags, req)
+	call := len(f.deleteTags)
+	hook := f.deleteTagsHook
+	err := f.deleteTagsErr
+	f.mu.Unlock()
+	if hook != nil {
+		return hook(req, call)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &pluginsdk.DeleteDownloaderTagsResponse{
+		Success:    true,
+		Downloader: req.Downloader,
+		Deleted:    append([]string{}, req.Tags...),
+		Message:    "ok",
+	}, nil
+}
+
+func (f *fakeHost) SyncDownloaderChanges(_ context.Context, req pluginsdk.SyncDownloaderChangesRequest) (*pluginsdk.SyncDownloaderChangesResponse, error) {
+	f.mu.Lock()
+	f.syncCalls = append(f.syncCalls, req)
+	call := len(f.syncCalls)
+	hook := f.syncHook
+	err := f.syncErr
+	f.mu.Unlock()
+	if hook != nil {
+		return hook(req, call)
+	}
+	if err != nil {
+		return nil, err
+	}
+	// 默认仅模拟首次 cursor=0 建立基线；增量/重置语义由测试通过 syncHook 注入。
+	next := req.Cursor
+	fullUpdate := false
+	if req.Cursor == 0 {
+		next = 1
+		fullUpdate = true
+	}
+	return &pluginsdk.SyncDownloaderChangesResponse{
+		Downloader:    req.Downloader,
+		NextCursor:    next,
+		FullUpdate:    fullUpdate,
+		RemovedHashes: []string{},
+	}, nil
 }
 
 func (f *fakeHost) ListDownloadHistory(_ context.Context, req pluginsdk.ListDownloadHistoryRequest) (*pluginsdk.DownloadHistoryPage, error) {
@@ -256,44 +349,6 @@ func (f *fakeHost) GetMetadataOptions(context.Context) (*pluginsdk.MetadataOptio
 	return &pluginsdk.MetadataOptionsResponse{Downloaders: names}, nil
 }
 
-// fakeCleanerHost 在 fakeHost 基础上实现 tagDefinitionHost（模拟未来宿主扩展；当前宿主未提供）。
-type fakeCleanerHost struct {
-	*fakeHost
-	cleanerMu  sync.Mutex
-	tagLists   map[string][]string
-	deleted    map[string][][]string
-	cleanerErr error
-	listCalls  int
-}
-
-func newFakeCleanerHost() *fakeCleanerHost {
-	return &fakeCleanerHost{
-		fakeHost: newFakeHost(),
-		tagLists: map[string][]string{},
-		deleted:  map[string][][]string{},
-	}
-}
-
-func (f *fakeCleanerHost) ListDownloaderTags(_ context.Context, downloader string) ([]string, error) {
-	f.cleanerMu.Lock()
-	defer f.cleanerMu.Unlock()
-	f.listCalls++
-	if f.cleanerErr != nil {
-		return nil, f.cleanerErr
-	}
-	return append([]string{}, f.tagLists[downloader]...), nil
-}
-
-func (f *fakeCleanerHost) DeleteDownloaderTags(_ context.Context, downloader string, tags []string) error {
-	f.cleanerMu.Lock()
-	defer f.cleanerMu.Unlock()
-	if f.cleanerErr != nil {
-		return f.cleanerErr
-	}
-	f.deleted[downloader] = append(f.deleted[downloader], append([]string{}, tags...))
-	return nil
-}
-
 // ==================== 测试构造辅助 ====================
 
 func torrentRow(hash, name string, size int64, addedOn int64, tags []string, category string, tracker string) map[string]any {
@@ -352,6 +407,14 @@ func historyItem(site, typ, title string, tmdbID int) pluginsdk.DownloadHistoryI
 		Title:       title,
 		TMDBID:      tmdbID,
 	}
+}
+
+// historyItemWithIdentity 构造带显式 media_source/media_id 的下载历史（宿主 v1.0.17 #537 投影）。
+func historyItemWithIdentity(site, typ, title string, tmdbID int, source, mediaID string) pluginsdk.DownloadHistoryItem {
+	item := historyItem(site, typ, title, tmdbID)
+	item.MediaSource = source
+	item.MediaID = mediaID
+	return item
 }
 
 func siteSummaries(names ...string) []pluginsdk.SiteSummary {

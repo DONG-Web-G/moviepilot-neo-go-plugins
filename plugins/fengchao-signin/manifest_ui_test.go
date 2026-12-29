@@ -18,10 +18,10 @@ func TestManifestMatchesBuiltinAndRequirements(t *testing.T) {
 	if m.ID != "FengchaoSignin" || m.StorageNamespace != "FengchaoSignin" {
 		t.Errorf("ID/Namespace 异常: %s/%s", m.ID, m.StorageNamespace)
 	}
-	if m.Name != "蜂巢论坛签到" || m.Version != "1.0.1" || m.Binary != "fengchaosignin" {
+	if m.Name != "蜂巢论坛签到" || m.Version != "1.1.0" || m.Binary != "fengchaosignin" {
 		t.Errorf("名称/版本/二进制异常: %s/%s/%s", m.Name, m.Version, m.Binary)
 	}
-	if m.MinCoreVersion != "1.0.16" || m.Author != "DONG-Web-G" {
+	if m.MinCoreVersion != "1.0.17" || m.Author != "DONG-Web-G" {
 		t.Errorf("min_core_version/author 异常: %s/%s", m.MinCoreVersion, m.Author)
 	}
 	if m.UI.Mode != pluginsdk.RenderModeHybrid || m.UI.IframeEntry != "ui/index.html" || m.UI.MountProtocol != "iframe" {
@@ -30,7 +30,26 @@ func TestManifestMatchesBuiltinAndRequirements(t *testing.T) {
 	if !m.HTTPProxy.Enabled || m.HTTPProxy.MaxBodyMB != 4 || m.HTTPProxy.MaxConcurrency != 4 {
 		t.Errorf("http_proxy 声明异常: %+v", m.HTTPProxy)
 	}
-	wantPerms := []string{"kv:read", "kv:write", "config:read", "config:write", "notify:send", "net:fetch", "site:read", "ui:esm"}
+	if len(m.HTTPProxy.PublicRoutes) != 1 {
+		t.Fatalf("public_routes 数量=%d，期望 1", len(m.HTTPProxy.PublicRoutes))
+	}
+	publicRoute := m.HTTPProxy.PublicRoutes[0]
+	if publicRoute.Path != webhookRoutePath || !reflect.DeepEqual(publicRoute.Methods, []string{"POST"}) || publicRoute.MaxBodyBytes != 1048576 {
+		t.Errorf("public_route 声明异常: %+v", publicRoute)
+	}
+	if publicRoute.RateLimit == nil || publicRoute.RateLimit.RequestsPerMinute != 120 || publicRoute.RateLimit.Burst != 60 {
+		t.Errorf("public_route.rate_limit 异常: %+v", publicRoute.RateLimit)
+	}
+	if want := []string{"X-Fengchao-Webhook-Token", "Idempotency-Key"}; !reflect.DeepEqual(publicRoute.AllowedHeaders, want) {
+		t.Errorf("public_route.allowed_headers=%v，期望 %v", publicRoute.AllowedHeaders, want)
+	}
+	if !publicRoute.AllowsMethod("POST") || publicRoute.AllowsMethod("GET") {
+		t.Errorf("public_route 方法白名单异常: %+v", publicRoute.Methods)
+	}
+	if got := m.PublicRouteURLPath(webhookRoutePath); got != "/api/v1/plugin/public/FengchaoSignin/fengchao_webhook" {
+		t.Errorf("PublicRouteURLPath=%q", got)
+	}
+	wantPerms := []string{"kv:read", "kv:write", "config:read", "config:write", "notify:send", "net:fetch", "site:userdata:read", "public:route", "ui:esm"}
 	if !reflect.DeepEqual(m.Permissions, wantPerms) {
 		t.Errorf("permissions=%v，期望 %v", m.Permissions, wantPerms)
 	}
@@ -50,6 +69,9 @@ func TestManifestMatchesBuiltinAndRequirements(t *testing.T) {
 		t.Errorf("icon/order/auth_level 异常: %s/%d/%d", m.Icon, m.Order, m.AuthLevel)
 	}
 	builtin := builtinManifest()
+	if err := builtin.Validate(); err != nil {
+		t.Errorf("内置清单未通过 SDK 校验: %v", err)
+	}
 	if !reflect.DeepEqual(*m, builtin) {
 		t.Errorf("manifest.yaml 与内置清单不一致\nfile: %+v\nbuiltin: %+v", *m, builtin)
 	}

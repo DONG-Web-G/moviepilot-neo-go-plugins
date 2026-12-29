@@ -27,7 +27,8 @@ var capabilityExactEndpoints = map[capabilityEndpointKey]capabilityEndpointMeta{
 	// 能力探测
 	{http.MethodGet, "/host/v1/capabilities"}: {feature: HostFeatureCapabilitiesEndpoint, alwaysWrap404: true},
 
-	// 站点代发与安全抓种
+	// 站点代发、安全抓种与脱敏用户统计
+	{http.MethodGet, "/host/v1/sites/user-data"}:      {feature: HostFeatureSiteUserData, alwaysWrap404: true},
 	{http.MethodPost, "/host/v1/sites/fetch"}:         {feature: HostFeatureSiteFetch},
 	{http.MethodPost, "/host/v1/sites/fetch-torrent"}: {feature: HostFeatureSiteFetchTorrent},
 
@@ -54,12 +55,15 @@ var capabilityExactEndpoints = map[capabilityEndpointKey]capabilityEndpointMeta{
 	{http.MethodGet, "/host/v1/download/history"}:         {feature: HostFeatureHistoryRead},
 	{http.MethodGet, "/host/v1/transfer/history"}:         {feature: HostFeatureHistoryRead},
 
-	// 下载器高级控制与下载上下文
-	{http.MethodPost, "/host/v1/downloaders/control"}:  {feature: HostFeatureDownloaderControl},
-	{http.MethodPost, "/host/v1/downloaders/tags"}:     {feature: HostFeatureDownloaderControl},
-	{http.MethodPost, "/host/v1/downloaders/add"}:      {feature: HostFeatureDownloaderControl},
-	{http.MethodPost, "/host/v1/downloaders/transfer"}: {feature: HostFeatureDownloaderControl},
-	{http.MethodGet, "/host/v1/download/context"}:      {feature: HostFeatureDownloadContext},
+	// 下载器高级控制、标签清册、增量变更与下载上下文
+	{http.MethodPost, "/host/v1/downloaders/control"}:     {feature: HostFeatureDownloaderControl},
+	{http.MethodPost, "/host/v1/downloaders/tags"}:        {feature: HostFeatureDownloaderControl},
+	{http.MethodGet, "/host/v1/downloaders/tags/list"}:    {feature: HostFeatureDownloaderTagInventory},
+	{http.MethodPost, "/host/v1/downloaders/tags/delete"}: {feature: HostFeatureDownloaderTagInventory},
+	{http.MethodGet, "/host/v1/downloaders/changes"}:      {feature: HostFeatureDownloaderSyncChanges},
+	{http.MethodPost, "/host/v1/downloaders/add"}:         {feature: HostFeatureDownloaderControl},
+	{http.MethodPost, "/host/v1/downloaders/transfer"}:    {feature: HostFeatureDownloaderControl},
+	{http.MethodGet, "/host/v1/download/context"}:         {feature: HostFeatureDownloadContext},
 
 	// 外网代发 / 存储桥 / 受控存储删除
 	{http.MethodPost, "/host/v1/net/fetch"}:           {feature: HostFeatureNetFetch},
@@ -291,6 +295,30 @@ func parseHostRateLimitPayload(rawResp []byte) (code string, message string, ret
 	return code, message, retryAfter
 }
 
+func parseHostConfigConflictPayload(rawResp []byte) (currentRev string, etag string) {
+	trimmed := bytes.TrimSpace(rawResp)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return "", ""
+	}
+	var payload struct {
+		CurrentRevision any    `json:"current_revision"`
+		ETag            string `json:"etag"`
+	}
+	if err := json.Unmarshal(trimmed, &payload); err != nil {
+		return "", ""
+	}
+	etag = strings.TrimSpace(payload.ETag)
+	switch v := payload.CurrentRevision.(type) {
+	case string:
+		currentRev = strings.TrimSpace(v)
+	case float64:
+		if v >= 0 && math.Trunc(v) == v {
+			currentRev = strconv.FormatUint(uint64(v), 10)
+		}
+	}
+	return currentRev, etag
+}
+
 func formatHostStatusError(method, path string, resp *http.Response, rawResp []byte) error {
 	statusCode := 0
 	if resp != nil {
@@ -302,6 +330,35 @@ func formatHostStatusError(method, path string, resp *http.Response, rawResp []b
 		msg = strings.TrimSpace(string(rawResp))
 	}
 	stErr := &hostStatusError{statusCode: statusCode, message: msg}
+
+	if statusCode == http.StatusPreconditionFailed {
+		var hdrRev, hdrETag string
+		if resp != nil {
+			hdrRev = strings.TrimSpace(resp.Header.Get(HeaderConfigRevision))
+			hdrETag = strings.TrimSpace(resp.Header.Get(HeaderETag))
+		}
+		bodyRev, bodyETag := parseHostConfigConflictPayload(rawResp)
+		curRev := hdrRev
+		if curRev == "" {
+			curRev = bodyRev
+		}
+		curETag := hdrETag
+		if curETag == "" {
+			curETag = bodyETag
+		}
+		if curRev == "" {
+			curRev = curETag
+		}
+		if stripPathQuery(path) == "/host/v1/config" || curRev != "" || curETag != "" {
+			return &ConfigConflictError{
+				StatusCode:      statusCode,
+				CurrentRevision: curRev,
+				CurrentETag:     curETag,
+				Message:         msg,
+				status:          stErr,
+			}
+		}
+	}
 
 	if statusCode == http.StatusTooManyRequests {
 		code, rlMsg, retryAfter := parseHostRateLimitPayload(rawResp)
@@ -322,6 +379,10 @@ func formatHostStatusError(method, path string, resp *http.Response, rawResp []b
 			RetryAfter: retryAfter,
 			status:     stErr,
 		}
+	}
+
+	if strings.EqualFold(strings.TrimSpace(apiErr.Code), HostErrorCodeResponseTooLarge) {
+		return fmt.Errorf("%w: %w", ErrResponseTooLarge, stErr)
 	}
 
 	cleanPath := stripPathQuery(path)

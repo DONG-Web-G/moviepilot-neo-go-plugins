@@ -7,9 +7,9 @@ MoviePilot Neo Go binary 插件，移植自 MoviePilot V3 插件「下载任务�
 | 插件 ID | `DownloadSiteTag` |
 | 显示名 | 下载任务分类与标签 |
 | 存储命名空间 | `DownloadSiteTag` |
-| 插件版本 | `1.0.1` |
+| 插件版本 | `1.1.0` |
 | 二进制 | `downloadsitetag`（Linux amd64，静态） |
-| 最低宿主版本 | `1.0.16` |
+| 最低宿主版本 | `1.0.17` |
 | 插件作者（移植） | `DONG-Web-G` |
 | 上游 | `jxxghp/MoviePilot-Plugins` main `10b38db994dfffc3ad1dc712515448cc475603f3`，`plugins.v3/downloadsitetag/__init__.py`，`plugin_version=3.3.1`，上游作者「叮叮当」（`https://github.com/cikezhu`） |
 
@@ -21,28 +21,36 @@ MoviePilot Neo Go binary 插件，移植自 MoviePilot V3 插件「下载任务�
    - 只处理配置的下载器（`downloaders`，对应 V3 的已启用下载器集合）。
    - 按 `added_on`（Transmission/rTorrent 为 `added_date`）升序稳定排序，先处理原始种子；同一 `(size, name)` 的辅种（无下载历史）沿用原始种子的下载历史视图并清空站点名，避免给辅种误打原始站点标签。
    - 站点标签：下载历史 `torrent_site` → 若种子已带任意站点索引名标签则不再添加 → 否则遍历全部 tracker，套用 tracker 映射并按域名反查站点 → 仍无法识别且无媒体身份/未开启识别兜底时跳过。
-   - 剧名标签：下载历史 `title`；无历史且同时开启「自动剧名标签」+「无历史种子识别剧名」时，从资源名识别媒体标题。识别成功必须带有真实媒体身份/元数据；仅本地解析标题（宿主元数据识别失败时仍可能返回）按未识别处理，不缓存、不打标签，下次扫描重试（见功能概览第 3 点）。
-   - 分类（仅 qBittorrent）：`enabled_category` 且种子当前无分类且历史有 `type` 时设置；电影 → 电影分类；其它非空类型 → TMDB 题材含 16 则动漫分类，否则电视分类。仅 TMDB 主身份（`tmdbid>0`）且类型为电视剧时查询 TMDB 题材。历史补全与上游一致：TMDB 查询失败/无数据时题材为空，按“空→电视”写入（这是最终判定路径）；事件路径在题材不可得时不会提前写入，交由历史扫描修正。
+   - 剧名标签：下载历史 `title`；无历史且同时开启「自动剧名标签」+「无历史种子识别剧名」时，从资源名识别媒体标题。识别成功由宿主 `Recognized=true` 确认；仅本地解析/确认无匹配写入 `{}` 负缓存且不打标签（下一轮命中负缓存不再重试），降级/宿主错误不缓存并下一轮重试（见功能概览第 3 点）。
+   - 分类（仅 qBittorrent）：`enabled_category` 且种子当前无分类且历史有 `type` 时设置；电影 → 电影分类；其它非空类型 → TMDB 题材含 16 则动漫分类，否则电视分类。仅 TMDB 主身份（宿主投影的 `media_source` 归一后为 TMDB 且 `media_id` 非空）且类型为电视剧时查询 TMDB 题材；非 TMDB 身份即使带 `tmdbid` 也不查询（与上游 `_DownloadHistoryView.from_record` 一致；旧记录无显式身份时按空处理，不再用 `tmdbid` 推断）。历史补全与上游一致：TMDB 查询失败/无数据时题材为空，按“空→电视”写入（这是最终判定路径）；事件路径在题材不可得时不会提前写入，交由历史扫描修正。
    - 前缀与旧标签迁移：`site_prefix`/`media_prefix` 非空时写入带前缀标签，并清理「裸站点名/裸剧名」这一种明确旧形式（不做 `endswith` 泛化清理，避免误删第三方插件标签，与上游 3.3.1 一致）。
    - 只写入真正变化的标签/分类：先从待写标签中去除种子已有标签；分类与现有分类相同则不写；三者均无变化则跳过。
 2. **新下载事件即时打标签**（上游 `download_added`）
    - 订阅 `download.added`；按事件声明的下载器（不是默认下载器）处理，仅处理配置中且已连接的下载器。
-   - 站点标签、剧名标签与上游事件路径一致；事件路径不检查已存在的标签/分类（上游亦如此）。分类仅在题材“确定可得”时写入，题材不可得时跳过并留给历史扫描修正。
-   - 事件的站点/标题/类型/TMDBID 依赖下载历史、下载上下文、快照 tracker、TMDB 与识别兜底；任一兜底失败都会记录带 `downloader`/`hash` 的 WARN，不伪造数据。题材仅在“确定可得”（payload 显式 `genre_ids`（含空列表）、TMDB 返回题材或识别返回带真实身份/题材）时写分类；否则跳过分类并等待历史扫描修正，避免把动漫永久锁成“电视”。
+   - 宿主 v1.0.17（#537）直接透传事件上下文：`site_name`、`media_type`、`genre_ids`、`media_source`、`media_id`。插件优先直接使用这些字段，仅在字段缺失时回退：站点 → 下载历史 `torrent_site` → 快照 `trackers`（缺失时 `GetDownloadContext.Trackers`）映射；标题 → 下载历史 → 下载上下文；类型 → 下载历史 → 下载上下文 → 季集字段推断；身份 → 下载历史 → 下载上下文（成对有效；空或 `"0"` 同时清空）；`tmdbid` → 历史 → 下载上下文。字段齐全时不回查历史/下载上下文。
+   - 站点标签、剧名标签与上游事件路径一致；事件路径不检查已存在的标签/分类（上游亦如此）。分类仅在题材“确定可得”时写入，题材不可得时跳过并留给历史扫描修正（B1），避免把动漫永久锁成“电视”。
+   - 题材仅在“确定可得”时写分类：payload 显式 `genre_ids`（含空列表，视为已知）→ 字段缺失时在 `tmdbid>0` 下查 TMDB（辅助身份，即使显式 `media_source` 非 TMDB 也查询）→ 仍缺失且有标题时识别兜底（要求 `Recognized=true` 且返回非空 `GenreIDs`；`Degraded=true` 记录 WARN（含 `error_code`）并跳过；仅本地解析/确认无匹配不可用）。若 `tmdbid==0` 且主身份为 TMDB、`media_id` 为数字，用 `media_id` 补 `tmdbID`。TMDB 只补题材，不覆盖事件/历史给出的来源、站点或标题标签。
+   - 任一兜底失败都会记录带 `downloader`/`hash` 的 WARN，不伪造数据。
    - 事件写入 TR/rTorrent 标签时，站点仍用事件快照解析，但写入前会像上游 `_set_torrent_info(_torrent=None)` 一样按 hash 重查下载器最新快照，保留其它插件在事件处理期间新增的标签。qB 走 remove/append/category，不使用原始标签快照。
 3. **媒体标题识别与缓存**（上游 `_recognize_media_title`）
    - 先本地解析资源名的 `name/year/type`，按 Python 兼容键 `["name", "year", "type"]` 存入 KV `MediaTitleCacheV2`。
-   - 未命中时调用宿主 `RecognizeMedia`。**成功判据**：响应必须带有真实媒体身份/元数据（`TMDBID>0`、`IMDBID`/`DoubanID` 非空，或 `OriginalTitle`/`Overview`/`Poster`/`Backdrop`/`Genres`/`GenreIDs`/`VoteAverage`/`NumberOfSeasons`/`Seasons`/`Category`/`Extra` 等元数据字段非空）；仅 `Title`/`EnTitle`/`Year`/`Type`/季集/编码等本地解析字段不算成功。成功时缓存 `{"title": ..., "names": [...]}`。
-   - **未识别/空结果/宿主错误均不写缓存、不打剧名标签，下一轮扫描重试**（宿主当前缺少 `recognized` 信号，无法区分“元数据识别失败但本地解析成功”和“真识别”；为避免把宿主瞬时错误永久负缓存，不恢复上游的 `{}` 空结果缓存；旧版本遗留的空对象缓存条目在读取时会被忽略并重新识别）。宿主识别返回 error 时记录 ERROR 且不缓存。
-   - **KV 读取失败不污染缓存**：`MediaTitleCacheV2` 仅在 `KVGet` 成功（`err==nil`，found 真/假均算成功）后才标记已加载；读取失败时本轮跳过该种子的识别、也不写缓存（对齐上游 `get_data` 异常冒泡跳过该种子），下次扫描重试并重新加载原缓存，避免用仅含新条目的内存 map 覆盖持久缓存。成功识别时仍整份写回缓存。
+   - 未命中时调用宿主 `RecognizeMedia`，直接消费宿主 v1.0.17 的识别信号（#552）：
+     - `Recognized=true`：命中真实元数据身份，缓存 `{"title": ..., "names": [...]}`（`names` 取 `Title`/`EnTitle`/`OriginalTitle` 去重）并返回标题打剧名标签；若已识别但标题为空，按上游缓存 `{}`（避免每轮重复识别），不打标签。
+     - `Recognized=false && Degraded=false`：确认无匹配（包含仅本地解析），写入 `{}` 负缓存并返回空，不打剧名标签（与上游一致）。
+     - `Recognized=false && Degraded=true`：元数据瞬时异常/不可用，记录 WARN（含 `error_code`），不写缓存、返回空，下一轮扫描重试。
+     - 宿主返回 error：记录 ERROR，不写缓存，下一轮扫描重试。
+   - **负缓存已恢复**：命中 `{}`（含旧版本遗留的空对象缓存条目）直接按“无匹配”返回，不删除重识别、不打标签；旧版本已写入的非空标题缓存继续兼容使用（`MediaTitleCacheV2` 键与条目格式不变）。
+   - **KV 读取失败不污染缓存**：`MediaTitleCacheV2` 仅在 `KVGet` 成功（`err==nil`，found 真/假均算成功）后才标记已加载；读取失败时本轮跳过该种子的识别、也不写缓存（对齐上游 `get_data` 异常冒泡跳过该种子），下次扫描重试并重新加载原缓存，避免用仅含新条目的内存 map 覆盖持久缓存。成功识别时仍整份写回缓存；若 `KVSet` 失败，本轮回滚内存条目、跳过该种子且不写标签（对齐上游 `save_data` 异常），下次扫描重新识别并写回，避免未持久化条目冒充已缓存。
    - 命中缓存/新识别后，按 `[title, *names]` 顺序检查种子已有标签（同时检查裸标签与带 `media_prefix` 标签），已有别名则沿用，避免同一媒体重复打多语言标签。
+   - **#538 近似**：宿主明确不扩展 `names` 别名列表与自定义 `ANIME_GENREIDS`，插件用 `Title`/`EnTitle`/`OriginalTitle` 近似别名集合，动漫题材固定 `[16]`（见“已知限制”）。
 4. **qB / Transmission / rTorrent 标签与分类行为**
    - qBittorrent：先按需 `mode=remove` 移除旧标签，再 `mode=append` 追加新标签，最后单独设置分类（仅 `mode=""` + `category`，不触碰标签）。**best-effort**：上游不检查 qB 适配器的 remove/append 返回值（适配器吞错继续），本插件同样在 remove/append 失败时记录 WARN 并继续执行剩余步骤，最终返回首个错误供上层日志（不阻止后续步骤）。分类失败时记录上游同款告警并重试一次；宿主在 qB 返回 409 时会自动创建分类再重试，等价上游 `createCategory` 兜底。
    - Transmission / rTorrent：按「原始标签 ∪ 新标签 − 待删标签」整体 `mode=set` 写回；原始标签在写入前按 hash 从下载器最新快照读取（事件路径同样重查，避免覆盖并发新增标签）；不设置分类（上游非 qB 分支忽略 `_cat`）。
 5. **自动删除未使用标签**（上游 `_task_del_unused_tags` / `_del_unused_tags`）
-   - 保留 `enabled_del_tags` 配置、每 5 分钟清理任务、初始化调用与每轮扫描后清理路径。
-   - **当前宿主缺口（Issue #533）**：无标签定义清册/删除与 qB 增量事件 API。插件诚实降级：只输出一次明确告警，不伪造删除、不静默关闭功能；代码内保留可选扩展接口 `tagDefinitionHost`（`ListDownloaderTags`/`DeleteDownloaderTags`）与基于种子快照差集的 RID 等价触发路径，该路径只在测试 fake 上可达。
-   - **启用条件（更正）**：`tagDefinitionHost` 是插件编译时定义的接口，运行时 `api` 是编译进插件的 vendored `*pluginsdk.HostClient`。宿主仅新增桥接路由不会让类型断言成功；必须由宿主 SDK 增加这两个方法（或等价能力）、宿主提供对应桥接/权限，并**重新构建插件**后才能启用——并非“宿主补齐后直接启用、无需改配置”。
+   - 宿主 v1.0.17（#533）已提供标签清册/删除与 qB 增量语义；插件**完整启用**该功能，不再有降级路径。复用已声明的 `downloader:read`/`downloader:write` 权限（无需新增权限），**仅 qBittorrent 可用**：非 qB 下载器直接跳过（宿主对非 qB 返回 `501` / `ErrUnsupportedCapability`）。`enabled_del_tags` 默认仍为 `false`。
+   - 触发结构保持上游一致：`DeleteUnusedTags` 每 5 分钟 cron（`*/5 * * * *`）、`Init` 与保存配置后各异步调用一次、每轮历史补全结束后对每个已扫描下载器调用一次。
+   - **增量游标（对应上游 `_del_tags_task_rid`）**：按下载器保存宿主 `SyncDownloaderChanges` 的 `next_cursor`；`Init`/保存配置时清空游标表（等价上游 `init_plugin` 重置）。首次（无游标）调用 `cursor=0` 建立基线（`full_update=true`）并保存 `next_cursor`，记录初始化日志，不清理；之后用上次游标拉取，先更新 `next_cursor`；`full_update=true` 时记录重置并跳过；仅 `removed_hashes` 非空时记录“发现删除种子”并触发清理；单个下载器出错记录 ERROR 并继续其它下载器。
+   - **清理**：`ListDownloaderTags` 取全部标签定义（空则记录“当前没有任何标签，跳过”）；重新 `ListDownloaders` 取该下载器最新快照（取不到/无种子则记录“查询不到任何种子”并跳过）；收集种子 `tags` 计算未使用集合；调用 `DeleteDownloaderTags{Downloader, Tags: unused, UnusedOnly: true}`（宿主会保护在用标签）；记录 `deleted`/`skipped` 结果，错误记录 ERROR。
 6. **配置界面**
    - 逐项复刻上游 `get_form()` 的 Vuetify 组件树：字段顺序、VRow/VCol 的 `cols/md` 比例、VSwitch/VCheckboxBtn/VTextField/VSelect/VTextarea/VAlert 的 label/placeholder/hint/items/默认值、3 处 VAlert 文案与位置、tracker 映射默认文本均一致。
    - 上游 `get_page()` 返回 `None`，本插件**没有**详情页/页头/导航/页签；iframe 内只渲染配置表单与 V3 配置页外层的「取消/保存」动作栏。
@@ -58,13 +66,13 @@ MoviePilot Neo Go binary 插件，移植自 MoviePilot V3 插件「下载任务�
 | `enabled_media_tag` | bool | `false` | 自动剧名标签 |
 | `enabled_category` | bool | `false` | 自动设置分类 |
 | `onlyonce` | bool | `false` | 补全下载历史的标签与分类（一次性任务）；保存/启动后复位并立即执行一次，旧待执行任务会被取消 |
-| `enabled_del_tags` | bool | `false` | 自动删除未使用标签（当前宿主降级，见 Issue #533） |
+| `enabled_del_tags` | bool | `false` | 自动删除未使用标签（仅 qB；宿主 v1.0.17 可用，复用 `downloader:read`/`downloader:write`） |
 | `enabled_media_recognize` | bool | `false` | 无历史种子识别剧名 |
 | `site_prefix` | string | `""` | 站点标签前缀 |
 | `media_prefix` | string | `""` | 剧名标签前缀 |
 | `downloaders` | string[] | `[]` | 下载器（多选；仅已启用下载器会出现在选项） |
 | `interval` | string | `计划任务` | 定时任务：`禁用` / `计划任务` / `固定间隔` |
-| `interval_cron` | string | `5 4 * * *` | 计划任务设置（5 段 Cron，APScheduler `from_crontab` 语义；支持名称/`last`/数字星期 0=周一，详见调度说明） |
+| `interval_cron` | string | `5 4 * * *` | 计划任务设置（5 段 Cron，APScheduler `from_crontab` 语义；支持名称/`last`/数字星期 0=周一，插件翻译为宿主 v1.0.17 标准 Vixie 超集并二次过滤，详见调度说明） |
 | `interval_time` | string | `"6"` | 固定间隔设置（每 N 小时/分钟；分钟最小 5） |
 | `interval_unit` | string | `小时` | 单位：`小时` / `分钟` |
 | `category_movie` | string | `电影` | 电影分类名称 |
@@ -103,14 +111,15 @@ tracker.cinefiles.info -> audiences.me
 | `get_service` | `plugin.go:cronJobs` + `restartFixedIntervalScheduler` + `cron.go`（计划任务经 APScheduler 语义校验/翻译后走宿主 cron，固定间隔走进程内定时器） |
 | `get_api` / `get_command` | 上游为空；额外提供 `/config`、`/state`、`/options`、`/ping`、`/run`（手动补全，不经 OnCron 命中过滤）供 iframe 与宿主使用 |
 | `_complemented_history` | `history.go:runComplementedHistory`、`processHistoryTorrent` |
+| `_DownloadHistoryView.from_record` | `history.go:historyViewFromRecord`（`media_source`/`media_id` 成对归一，接受宿主 `tmdb` 与 V3 `themoviedb`，不再用 `tmdbid` 推断身份） |
 | `_generate_site_tag` / `_generate_media_tag` | `torrent.go` |
-| `_recognize_media_title` | `history.go:recognizeMediaTitle` + `meta.go` 本地解析；成功判据见 `mediaRecognizeResponseHasIdentity`（A1 过渡） |
+| `_recognize_media_title` | `history.go:recognizeMediaTitle` + `meta.go` 本地解析；直接消费 `Recognized`/`Degraded`/`ErrorCode`（#552），恢复 `{}` 负缓存 |
 | `_genre_ids_get_cat` | `torrent.go:genreIDsGetCat` |
 | `_parse_tracker_mappings` | `tracker.go:parseTrackerMappings`/`resolveTrackerMappings` |
 | `_torrent_key` / `_torrents_sort` / `_get_hash` / `_get_trackers` / `_get_label` / `_get_category` | `torrent.go` |
 | `_set_torrent_info` | `history.go:setTorrentInfo`（qB remove/append best-effort；TR/rTorrent 写入前按 hash 重查原始标签） |
-| `_task_del_unused_tags` / `_del_unused_tags` | `history.go:taskDelUnusedTags`/`delUnusedTags`（宿主缺口降级 + 可选扩展） |
-| `download_added` | `event.go:OnEvent`/`handleDownloadAdded`（异步） |
+| `_task_del_unused_tags` / `_del_unused_tags` | `history.go:taskDelUnusedTags`/`delUnusedTags`（`SyncDownloaderChanges` 游标 + `ListDownloaderTags`/`DeleteDownloaderTags(UnusedOnly)`） |
+| `download_added` | `event.go:OnEvent`/`handleDownloadAdded`（异步；直读 payload 上下文，缺失才回退） |
 | `get_form` | `ui/index.html` 内嵌 `UPSTREAM_FORM_TREE` + `UPSTREAM_FORM_DEFAULTS` 与最小 Vuetify 渲染器 |
 | `get_page` | 无（上游 `pass`，不创建详情页/侧栏） |
 | `stop_service` | `plugin.go:Stop`（停止定时器、取消待执行 onlyonce 并取消在途扫描/事件） |
@@ -120,7 +129,7 @@ tracker.cinefiles.info -> audiences.me
 
 ## 调度实现说明
 
-宿主 `pluginhost/cron.go` 只支持数字 5 段 Vixie cron（`0/7=周日`、`1=周一`；DOM 与 DOW 同时受限时为 OR；不支持名称/`last`/`?`；宿主 tick 解析失败会静默跳过）。上游 `interval_cron` 则由 APScheduler 3.x `CronTrigger.from_crontab()` 解析。为在 Neo 上保持上游计划语义，插件分两层处理。
+宿主 v1.0.17 的 `pluginhost/cron.go` 使用单一标准 5 段 Vixie cron（`0/7=周日`、`1=周一`；DOM 与 DOW 同时受限时为 OR），补齐大小写不敏感英文名称（`jan..dec`、`sun..sat`，含 `sat-sun` 等范围）、严格步长/混用校验与 `pluginsdk.ValidateCronExpr`；非法/空表达式在 Init/心跳/tick 明确报错并去重告警（不再静默跳过），但仍不提供 APScheduler 3.x 双轨语义（`0=周一`、DOM/DOW AND、`last`、`?`/`L`）。上游 `interval_cron` 则由 APScheduler 3.x `CronTrigger.from_crontab()` 解析。为在 Neo 上保持上游计划语义，插件分两层处理。
 
 ### 计划任务（`interval=计划任务`）
 
@@ -130,12 +139,13 @@ tracker.cinefiles.info -> audiences.me
    - `*`/`*/step` 的 `step <= MAX-MIN`（分 59、时 23、日 30、月 11、周 6）；`first[-last][/step]` 满足 `first>=MIN`、`last<=MAX`、`first<=last`、`step <= (last 或 MAX)-first`。例如 `*/59`、`0-59/59` 合法，`*/60`、`59/2` 非法。
    - `day` 支持单独的 `last`（当月最后一天，可与其他表达式用逗号并列）；**DOM 与 DOW 同时受限时为 AND**（APScheduler 字段逐项匹配）。
    - 不支持 `1st mon` 等带空格的 APS 扩展（`from_crontab` 会切成 6 段而非法），也不支持 `?`/`L`。有意差异：APScheduler 正则未锚定会容忍 `janfoo`/`lastly` 之类尾随内容，这里按文档化语法严格校验。
-   - **非法/空白表达式**：记录一次 ERROR（同一表达式去重）且**不注册主 cron**；`OnCron` 也不执行。注意仅显式空串 `""` 在配置解析时按上游 `or 默认值` 回退为 `5 4 * * *`；`" "` 按非法处理并告警。`interval` 本身为空白时既不匹配“计划任务”也不匹配“固定间隔”，不注册/不启动主任务。
+   - **非法/空白表达式**：记录一次 ERROR（同一表达式去重）且**不注册主 cron**；`OnCron` 也不执行。注意仅显式空串 `""` 在配置解析时按上游 `or 默认值` 回退为 `5 4 * * *`；`" "` 按非法处理并告警。`interval` 本身为空白时既不匹配“计划任务”也不匹配“固定间隔”，不注册/不启动主任务。宿主 v1.0.17 也会校验/报告其收到的表达式，但本插件只下发翻译后的标准 Vixie 表达式。
 2. **翻译为宿主数字 Vixie 超集（`hostVixieExpr`）**
    - 分/时与纯数字月/日原样保留；名称字段转数字（`jan..dec` → 1..12）。
    - 星期统一按 APScheduler 集合映射到宿主：APS 0=周一 → 宿主 1，…，APS 6=周日 → 宿主 0。例如 `5 4 * * 1` 在 APS 是周二，宿主表达式为 `5 4 * * 2`；`5 4 * * mon` → `5 4 * * 1`。
    - 日期含 `last` 时并入 `28-31`；日期与星期同时受限时宿主星期用 `*`（避免宿主 DOM/DOW 的 OR 语义），由插件过滤；全集合用 `*`。
    - 因此宿主表达式可能比 APScheduler **多触发**（如 `0 12 1 * mon` 翻译为 `0 12 1 * *`），但不会漏触发。
+   - 生成的宿主数字表达式在测试中通过宿主 `pluginsdk.ValidateCronExpr` 严格校验（`TestAPSCronHostTranslationIsSupersetAndParseable`）。
 3. **OnCron 精确过滤**
    - 宿主动态 cron（job ID `DownloadSiteTag`）经 `/_internal/cron/{jobID}` 调用 `OnCron`。计划任务模式下，`OnCron` 先用 APScheduler 匹配器判断 `nowLocal()` 当前本地分钟是否命中；未命中直接返回，命中才执行。`OnCron` 的 `"/run"` 兼容分支同样受此过滤（宿主 cron 动作路径不是手动入口）。
    - **手动动作 `/run`**：`POST /api/v1/plugin/DownloadSiteTag/action/run`（`HandleAction`）直接执行补全，不经 `OnCron`/命中过滤，也不要求 `interval=计划任务`；固定间隔/禁用模式下仍可用。若调用宿主 `TriggerCron` 或 `/_internal/cron/...` 手动触发 cron 本身，仍会进入 `OnCron` 并被过滤。
@@ -151,7 +161,8 @@ tracker.cinefiles.info -> audiences.me
 
 ### 删除未使用标签
 
-- `enabled_del_tags` 时注册 `DeleteUnusedTags`（`*/5 * * * *`），初始化时也会调用一次。宿主 cron 在整 5 分钟边界（00/05/10/…，再叠加 tick 相位）触发，而非上游“自注册起每 5 分钟”；因当前宿主无标签清册能力，实际只输出一次降级告警。
+- `enabled_del_tags` 时注册 `DeleteUnusedTags`（`*/5 * * * *`），初始化/保存配置时也会调用一次，每轮扫描下载器结束后还会按配置清理。宿主 cron 在整 5 分钟边界（00/05/10/…，再叠加 tick 相位）触发，而非上游“自注册起每 5 分钟”。
+- 启用后使用 qB 增量游标发现删种并清理未使用标签定义；首次（或重新初始化/保存配置后）只建立基线、不清理。详细语义见功能概览第 5 点。
 
 ### 一次性任务（`onlyonce`）
 
@@ -160,22 +171,21 @@ tracker.cinefiles.info -> audiences.me
 
 - 动态 cron 通过 `InitResponse.CronJobs` 与 `RuntimeStatus` 以三态语义上报（禁用时返回非 nil 空切片清空动态任务）；宿主在插件通过能力桥更新配置后会立即同步运行态。
 
-## 宿主能力适配与缺口（Issue 关联）
+## 宿主 v1.0.17 能力接入与剩余差异
 
-完整证据与建议契约见 `_port-upstream/downloadsitetag_host_gaps.md`。相关 Issue：**#533**（标签清册/清理与 qB 增量）、**#537**（tracker 列表 / `download.added` 上下文 / 下载历史媒体身份）、**#538**（识别别名与动漫题材配置）、**#552**（`RecognizeMedia` 识别信号；维护者已评估采纳 `recognized`/`media_source`/`media_id`/`degraded`，实现中）、**#553**（动态 Cron 的 APScheduler 语义；已由宿主 PR #554 关闭——宿主保持单一 Vixie 语义并补齐名称/校验/错误可见性，插件侧转换与过滤继续保留）。链接：[#533](https://github.com/4Nest/moviepilot-neo-go/issues/533)、[#537](https://github.com/4Nest/moviepilot-neo-go/issues/537)、[#538](https://github.com/4Nest/moviepilot-neo-go/issues/538)、[#552](https://github.com/4Nest/moviepilot-neo-go/issues/552)、[#553](https://github.com/4Nest/moviepilot-neo-go/issues/553)。
+相关 Issue：**#533**（标签清册/清理与 qB 增量）、**#537**（tracker 列表 / `download.added` 上下文 / 下载历史媒体身份）、**#538**（识别别名与动漫题材配置；宿主明确不扩展）、**#552**（`RecognizeMedia` 识别信号）、**#553**（动态 Cron；宿主保持单一 Vixie 并补齐名称/校验/错误可见性）。链接：[#533](https://github.com/4Nest/moviepilot-neo-go/issues/533)、[#537](https://github.com/4Nest/moviepilot-neo-go/issues/537)、[#538](https://github.com/4Nest/moviepilot-neo-go/issues/538)、[#552](https://github.com/4Nest/moviepilot-neo-go/issues/552)、[#553](https://github.com/4Nest/moviepilot-neo-go/issues/553)。完整历史证据见 `_port-upstream/downloadsitetag_host_gaps.md`。
 
-| 缺口 | Issue | 本插件降级/适配 |
+| 能力/差异 | Issue | 本插件接入与剩余边界 |
 |---|---|---|
-| qB 标签定义清册/清理与 `sync_maindata` 增量能力 | #533 | 保留配置、5 分钟任务、扫描后清理与初始化调用；当前宿主无能力时只记录一次明确降级告警；保留可选扩展接口与快照差集触发路径，不伪造成功。该扩展是插件编译时接口，需宿主 SDK 增加 `ListDownloaderTags`/`DeleteDownloaderTags`（及桥接/权限）并**重新构建插件**后才生效，仅宿主新增路由不够 |
-| 下载器快照完整 tracker 列表（rTorrent 当前无 tracker） | #537 | 优先使用宿主单 `tracker`；若未来快照提供 `trackers` 数组（字符串或 `{url|announce,tier}`）自动遍历全部 tracker；无 tracker 时回退历史/已有标签 |
-| `download.added` 缺少 `site_name`/`media_type`/`genre_ids`（领域 payload 有 site/type，但插件 DTO 白名单丢弃；`genre_ids` 领域 payload 也没有） | #537 | 站点：payload 可选字段 → 下载历史 `torrent_site` → 快照 tracker 映射；标题：payload → 历史 → 下载上下文；类型：payload → 历史 → 下载上下文 → 季集字段推断；题材：payload 显式 `genre_ids`（含空列表）→ TMDB（`tmdbid>0`，辅助身份）→ 有标题时识别兜底；仍不可得则**不写分类**等待历史补全（不锁错分类）；各兜底失败记录带 `downloader`/`hash` 的 WARN。事件处理异步，避免 2 秒事件投递超时；TR/rTorrent 写入前按 hash 重查快照 |
-| 下载历史缺少 `media_source`/`media_id` | #537 | 历史路径以 `tmdbid>0` 推断 TMDB 主身份；仅 `tmdbid>0 && type==电视剧` 时查询 TMDB 题材。事件路径把 `tmdbid>0` 视为辅助身份补题材（即使显式 `media_source` 非 TMDB 也允许查询），但不会用 TMDB 结果覆盖显式来源的站点/标题标签；只有站点/标题标签取事件/历史/上下文，不用 TMDB 元数据改写 |
-| `MediaRecognizeResponse` 缺少 `recognized` 信号（元数据识别失败时宿主仍返回本地解析标题） | [#552](https://github.com/4Nest/moviepilot-neo-go/issues/552)（已评估采纳 `recognized`/`media_source`/`media_id`/`degraded`，实现中） | 插件侧过渡：仅当响应含真实媒体身份/元数据（`TMDBID`/`IMDBID`/`DoubanID` 或 `OriginalTitle`/`Overview`/`Poster`/`Backdrop`/`Genres`/`GenreIDs`/`VoteAverage`/`NumberOfSeasons`/`Seasons`/`Category`/`Extra` 等）才视为识别成功；仅本地解析标题不缓存、不打标签、下次重试。`RecognizeMedia` 与上游 `recognize_media` **不等价**（上游无命中返回 `None`；目标宿主无命中时仍可能返回 `Title+Type`）。事件识别题材兜底同样要求真实身份/题材 |
-| `MediaRecognizeResponse` 缺少 `names` 别名列表 | #538 | 以 `[title, en_title, original_title]` 作为别名集合沿用；无法覆盖的港台/其他译名回退标准标题 |
-| `ANIME_GENREIDS` 系统配置不可见 | #538 | 固定使用上游默认 `[16]`（TMDB Animation）；不新增非上游配置项 |
-| 动态 Cron 的 APScheduler 3.x 语义（0=周一、DOM/DOW AND、`last`、名称）与宿主 Vixie 差异 | [#553](https://github.com/4Nest/moviepilot-neo-go/issues/553)（已由 PR #554 关闭） | 插件按 APScheduler 语义校验/匹配并翻译为宿主数字 Vixie 超集，`OnCron` 二次精确过滤；非法表达式记录 ERROR 且不注册；手动 `HandleAction /run` 绕过过滤。宿主 PR #554 保持单一 Vixie 语义、补齐名称/校验/错误可见性；本插件发送纯数字表达式保持兼容 |
-| 本地 `MetaInfo` 解析 | 非宿主缺口 | Neo 无独立本地解析 API；插件用轻量解析器近似 `MetaInfo.name/year/type` 决定缓存身份，并把解析出的年份/类型作为 `RecognizeMedia` 的提示（`Year`/`MediaType`）。因此近似解析不仅影响缓存键/命中（多一次识别或缓存未命中），也可能影响传给识别接口的提示，进而影响极端资源名的识别结果与标签；常规资源名与上游等价 |
-| 站点/域名匹配 | 非缺口 | `ListSites` 返回全部已配置站点（含停用），等价上游 `get_indexers()` 的「全部已配置站点」用法；tracker 域名按精确域名或标签边界子域匹配（近似上游 `get_url_domain` 归一效果） |
+| qB 标签定义清册/删除与增量游标 | #533（已解决） | `ListDownloaderTags`、`DeleteDownloaderTags`（`UnusedOnly=true`）、`SyncDownloaderChanges`；复用 `downloader:read`/`downloader:write`，仅 qB，非 qB 跳过。首次仅建立基线、`full_update` 重置跳过、`removed_hashes` 非空才清理；5 分钟 cron、初始化/保存调用与扫描后清理均保留 |
+| 完整 tracker 列表 | #537（已解决） | 快照与 `GetDownloadContext` 的 `trackers []string` 优先使用；单 `tracker` 仅兼容回退；事件站点兜底在快照缺失时使用上下文 `Trackers` |
+| `download.added` 上下文 | #537（已解决） | 直读 `site_name`、`media_type`、`genre_ids`、`media_source`、`media_id`、`tmdbid`；仅字段缺失时回退历史/上下文/快照 tracker/TMDB/识别 |
+| 下载历史媒体身份 | #537（已解决） | 读取 `DownloadHistoryItem.media_source`/`media_id`，成对归一（接受 `tmdb`/`themoviedb`，空或 `"0"` 同时清空）；分类仅在 TMDB 显式身份且 `media_id` 非空、类型为电视剧时查询 TMDB；旧记录无身份按空处理 |
+| `RecognizeMedia` 识别信号 | #552（已解决） | 直接消费 `Recognized`/`Degraded`/`ErrorCode`：正缓存、`{}` 负缓存、降级/宿主错误不缓存并下轮重试；事件识别兜底要求 `Recognized` 且题材非空 |
+| 动态 Cron | #553（已解决） | 保留 APScheduler 解析 + 宿主数字 Vixie 超集 + `OnCron` 精确过滤；生成表达式通过 `pluginsdk.ValidateCronExpr` 校验（宿主 v1.0.17 仍为单一 Vixie 语义） |
+| 识别别名 `names` / `ANIME_GENREIDS` | #538（宿主明确不扩展） | 近似使用 `[title, en_title, original_title]` 作为别名；动漫题材固定 16；不再作为待解决缺口 |
+| 本地 `MetaInfo` 解析 | 实现近似 | 轻量解析器近似 `name/year/type` 决定缓存身份，并将 `Year`/`MediaType` 作为识别提示；见“已知限制” |
+| 站点/域名匹配 | 实现近似 | `ListSites` 返回全部已配置站点；tracker 域名按精确域名或标签边界子域匹配（近似上游 `get_url_domain` 归一效果） |
 
 ### 明确未声明的权限
 
@@ -204,7 +214,7 @@ download-site-tag/
 ├─ meta.go                 # 本地资源名解析（缓存身份近似 MetaInfo）
 ├─ history.go              # 历史补全算法、setTorrentInfo、识别缓存、未使用标签清理
 ├─ event.go                # download.added 事件异步处理
-├─ host.go                 # hostAPI 接口、下载器服务视图、可选标签清册扩展接口
+├─ host.go                 # hostAPI 接口、下载器服务视图
 ├─ *_test.go               # 配置/映射/解析/历史/事件/调度/HTTP/UI/manifest 测试
 ├─ manifest.yaml
 ├─ ui/index.html
@@ -231,26 +241,27 @@ $env:GOOS='linux'; $env:GOARCH='amd64'
 Pop-Location
 ```
 
-本次交付验证结果：
+本轮（宿主 v1.0.17 升级）验证结果：
 
-- `go test -mod=mod -count=1 -timeout=300s -v ./...`：**119 个顶层测试函数（另有 184 个子用例，合计 303 项）PASS / 0 FAIL / 0 SKIP**
+- `go test -mod=mod -count=1 -timeout=300s -v ./...`：**137 个顶层测试函数（另有 205 个子用例，合计 342 项）PASS / 0 FAIL / 0 SKIP**
 - `go vet -mod=mod ./...`：通过；`gofmt -l .`：为空
-- 本版本已重建 Linux amd64 `downloadsitetag`（ELF64 x86-64）与安装包 `download-site-tag-linux-amd64.tar.gz`（版本 `1.0.1`）
+- 已重建 Linux amd64 `downloadsitetag`（ELF64 x86-64，`CGO_ENABLED=0`）与 `download-site-tag-linux-amd64.tar.gz`（含 `manifest.yaml`、二进制与 `ui/` 资源）；`registry.json` 已同步版本、大小与 sha256；插件版本 `1.1.0`，`min_core_version` 为 `1.0.17`
 - UI：既有组件树 JSON/JS 语法/Bridge 测试随 `go test` 套件通过（本次未改 UI）
 
-测试覆盖：配置默认值与解析/回写（含缺失/`null` `enabled_tag`、原始未知键与 `interval_*` 形态保留、空白值）、tracker 映射解析/合并/顺序、域名与站点目录、排序/去重/辅种、站点标签/剧名标签/分类生成与旧标签迁移、动漫分类、无历史识别（TMDBID/元数据成功缓存、仅本地解析不缓存不打标签、空结果/异常不缓存并重试、缓存读取失败不覆盖、旧 `{}` 条目忽略、别名/前缀）、qB remove/append best-effort 与分类重试、TR 事件写入前按 hash 重查、事件字段与历史/tracker/TMDB/识别兜底（成功与失败路径、题材不可得跳过分类且历史可修正）、禁用/计划任务/固定间隔/清理任务、`onlyonce` 最新请求与取消（保存/重初始化/Stop）、APScheduler Cron 解析/匹配/非法表达式/数字星期/`last`/DOM+DOW AND/宿主数字超集翻译与解析、`OnCron` 过滤与手动 `/run`、HTTP `/state`/`/config`/`/options`、UI 布局与 Bridge 契约、manifest 与 YAML 一致性。
+测试覆盖：配置默认值与解析/回写（含缺失/`null` `enabled_tag`、原始未知键与 `interval_*` 形态保留、空白值）、tracker 映射解析/合并/顺序、域名与站点目录、`trackers` 数组优先与单 `tracker` 回退、排序/去重/辅种、站点标签/剧名标签/分类生成与旧标签迁移、动漫分类与 TMDB 显式身份条件（`tmdb`/`themoviedb` 兼容、非 TMDB + `tmdbid` 不查、无身份/`media_id=0`/非数字不查）、无历史识别（`Recognized` 成功缓存、`{}` 负缓存命中不重试、`Degraded` 不缓存重试、宿主错误不缓存、旧 `{}` 负缓存、旧非空缓存兼容、缓存读取失败不覆盖、缓存写入失败回滚并重试、别名/前缀）、qB remove/append best-effort 与分类重试、TR 事件写入前按 hash 重查、事件新上下文直读与历史/上下文/tracker/TMDB/识别回退（失败路径、题材不可得跳过分类且历史可修正、`media_id` 补 `tmdbID`、上下文 `Trackers` 回退、rTorrent 多 tracker）、qB 标签清册清理（首次基线/`removed_hashes` 触发/`full_update` 重置/无标签/无种子/非 qB/List 与 Delete 错误/`UnusedOnly`/初始化调用/保存配置重置/5 分钟 cron/扫描后清理）、禁用/计划任务/固定间隔/清理任务、`onlyonce` 最新请求与取消（保存/重初始化/Stop）、APScheduler Cron 解析/匹配/非法表达式/数字星期/`last`/DOM+DOW AND/宿主数字超集翻译/`pluginsdk.ValidateCronExpr` 宿主契约、`OnCron` 过滤与手动 `/run`、HTTP `/state`/`/config`/`/options`、UI 布局与 Bridge 契约、manifest 与 YAML 一致性。
 
 ## 已知限制与风险
 
-1. **标签清册清理不可用**（Issue #533）：当前宿主下 `enabled_del_tags` 只记录降级告警；需要宿主 SDK 增加 `ListDownloaderTags`/`DeleteDownloaderTags`（或等价能力）、宿主提供桥接/权限，并重新构建插件后才能启用（仅宿主新增路由不够）。
-2. **事件上下文依赖回查**（Issue #537）：`download.added` 的站点/类型依赖下载历史、下载上下文、快照 tracker 与 TMDB/识别兜底；极端情况下（历史与上下文均不可用、无 tracker）可能少打站点标签；题材查询失败/无结论时事件路径**不写分类**（避免锁成电视），留待后续历史扫描修正。各兜底失败记录带 `downloader`/`hash` 的 WARN（按事件逐次记录，不做全局节流）。事件为异步处理且宿主投递为至多一次（2 秒硬超时），极端并发下仍可能因队列满丢事件（宿主语义）。
-   - 另：宿主事件脱敏在 `title` 为空时会回退为 `torrent_title`；若上游 `media_info.title` 为空，上游不会打剧名标签，而本插件可能按宿主 DTO 把资源名当作标题。该边界来源于宿主 DTO 语义，已在缺口报告记录。
-3. **完整 tracker 列表缺失**（Issue #537）：当前只对 qB 单 `tracker`/TR 单 tracker 生效，rTorrent 完全无 tracker；多 tracker 种子可能无法命中站点。
-4. **媒体身份推断与事件题材**（Issue #537）：历史路径以 `tmdbid>0` 近似 `media_source == TMDB`，仅此身份且类型为电视剧时查 TMDB 题材；事件路径把 `tmdbid>0` 当辅助身份补题材（即使显式 `media_source` 非 TMDB 也可查），但不会用 TMDB 元数据覆盖显式来源的站点/标题标签。
-5. **识别别名与动漫题材配置**（Issue #538）：仅用 `title/en_title/original_title` 做别名沿用；`ANIME_GENREIDS` 固定 16。
-6. **识别成功判据为过渡启发式**（宿主契约缺口）：目标宿主 `RecognizeMedia` 在元数据识别失败时仍返回本地解析标题，与上游 `recognize_media` 返回 `None` 不等价；插件以“真实身份/元数据字段非空”近似识别成功。宿主补齐 `recognized` 信号后应改为直接使用该信号。无身份/空结果/异常均不缓存，因此未识别种子每轮扫描都会重试识别（可能增加识别调用/触发限流）；旧版 `{}` 空缓存条目会被忽略并重试。纯本地解析结果不再被打成剧名标签。**迁移边界**：旧版本已写入的非空标题缓存无法回溯区分是否来自“仅本地解析”，仍按命中使用（保持 `MediaTitleCacheV2` 键与条目兼容，未自动清空/重验）；如需彻底清理，可清空该 KV 后重新识别。
+1. **标签清册/清理的范围与宿主上限**（#533 已解决，不再降级）：仅 qBittorrent；非 qB 跳过。宿主标签清册默认上限 2000 条（`truncated=true` 时插件记录 WARN 并仅按返回的标签清理）、单次删除上限 500 条（超过时宿主拒绝，插件记录 ERROR，不做部分删除）。qB 增量游标在插件重新初始化/保存配置、进程重启或宿主游标失效时只重建基线（`full_update=true`），基线建立前/停机期间的删种不会事后补触发基于增量游标的清理（但启用清理时，历史扫描结束后的清理仍会按当前占用集合清理未使用标签）；首次调用只建立基线、不清理（与上游一致）。清理按当前种子占用集合 + `UnusedOnly=true`，不会删除在用标签。
+2. **事件上下文与回退**（#537 已解决）：宿主 v1.0.17 直接透传 `site_name`/`media_type`/`genre_ids`/`media_source`/`media_id`；仅字段缺失时回退下载历史、下载上下文、快照 tracker、TMDB 与识别。极端情况下（历史/上下文/快照/事件字段均缺失）仍可能少打站点标签；题材不可得时事件路径**不写分类**（避免锁成电视），留待后续历史扫描修正。各兜底失败记录带 `downloader`/`hash` 的 WARN（按事件逐次记录，不做全局节流）。事件为异步处理且宿主投递为至多一次（2 秒硬超时），极端并发下仍可能因队列满丢事件（宿主语义）。
+   - 另：宿主事件脱敏在 `title` 为空时会回退为 `torrent_title`；若上游 `media_info.title` 为空，上游不会打剧名标签，而本插件可能按宿主 DTO 把资源名当作标题。该边界来源于宿主 DTO 语义，无法从插件侧完全消除。
+3. **tracker 与站点匹配**（#537 已解决）：快照/下载上下文的 `trackers []string` 已覆盖 qBittorrent、Transmission 与 rTorrent（宿主脱敏为 `scheme://host[:port]`）；单 `tracker` 仅作为兼容回退。多 tracker 通过映射/域名匹配；极端域名（`www.`、多级域名、嵌套站点域名等）仍为近似匹配，可能与上游 `get_url_domain` 归一效果略有差异。
+4. **媒体身份与事件题材**（#537 已解决）：历史分类严格按 TMDB 显式身份（`media_source` 归一后为 TMDB 且 `media_id` 非空）且类型为电视剧时查询 TMDB，非 TMDB 身份即使带 `tmdbid` 也不查；事件路径在 payload 缺 `genre_ids` 时仍可用 `tmdbid`（或 TMDB 身份的数字 `media_id`）作为辅助身份查 TMDB 题材，但 TMDB 只补题材，不覆盖来源、站点或标题标签。
+5. **识别别名与动漫题材配置**（#538 宿主明确不扩展）：`names` 近似取 `[title, en_title, original_title]`，无法覆盖的港台/其他译名回退标准标题；`ANIME_GENREIDS` 固定 16（TMDB Animation）。
+6. **识别与负缓存语义**（#552 已解决）：直接使用宿主 `Recognized`/`Degraded`/`ErrorCode`；确认无匹配缓存 `{}`（负缓存），降级/宿主错误不缓存并下轮重试。旧版 `{}` 条目直接作为负缓存命中（不再删除重识别）；旧版非空标题缓存无法回溯区分是否来自旧启发式，仍按命中使用（`MediaTitleCacheV2` 键与条目格式保持兼容）；如需彻底重验可清空该 KV 后重新识别。
 7. **本地解析近似**：复杂/非标准资源名可能与 MoviePilot `MetaInfo` 结果不同，既影响 `MediaTitleCacheV2` 缓存键/命中（多一次识别或缓存未命中），也影响传给 `RecognizeMedia` 的 `Year`/`MediaType` 提示，极端资源名可能进一步影响识别结果与标签；通常不影响常规资源名。
 8. **固定间隔调度**：由插件进程内定时器实现（非宿主 cron），插件进程重启会重新开始一个完整间隔；与上游 APScheduler 在 V3 进程内的行为等价但宿主侧不可见为 cron 任务。`onlyonce` 待执行任务可被再次保存/重初始化/`Stop` 取消，已开始的扫描由生命周期上下文取消。
-9. **计划任务语义与限制**：插件按 APScheduler 3.x `CronTrigger.from_crontab` 语义校验/匹配并翻译为宿主数字 Vixie 超集，再在 `OnCron` 精确过滤；支持名称、数字星期（0=周一…6=周日）、`last`、DOM/DOW AND。宿主已通过 PR #554（#553）明确保持单一 Vixie 语义并补齐名称/校验/错误可见性，本插件发送纯数字超集表达式保持兼容，APScheduler 语义转换继续在插件侧完成。`1st mon`、`?`、`L` 等不在 5 段 `from_crontab` 子集；`last/2`、`janfoo` 等 APScheduler 正则未锚定容忍的写法在本插件按严格语法处理。非法/空白 `interval_cron` 不注册并记录 ERROR。宿主 tick 相位/跨分钟边界可能导致单分钟精确表达式延迟或漏触发（不补跑）；时区为进程本地时区。手动 `HandleAction /run` 不受计划过滤，`TriggerCron`/`OnCron` 仍受过滤。
+9. **计划任务语义与限制**：插件按 APScheduler 3.x `CronTrigger.from_crontab` 语义校验/匹配并翻译为宿主数字 Vixie 超集，再在 `OnCron` 精确过滤；支持名称、数字星期（0=周一…6=周日）、`last`、DOM/DOW AND。宿主 v1.0.17（#553）保持单一标准 Vixie 语义（0/7=周日、DOM/DOW OR），但已补齐名称/范围（大小写不敏感）、严格校验与非法/空表达式的错误可见性；本插件发送纯数字超集表达式，APScheduler 语义转换继续在插件侧完成。`1st mon`、`?`、`L` 等不在 5 段 `from_crontab` 子集；`last/2`、`janfoo` 等 APScheduler 正则未锚定容忍的写法在本插件按严格语法处理。非法/空白 `interval_cron` 不注册并记录 ERROR。宿主 tick 相位/跨分钟边界可能导致单分钟精确表达式延迟或漏触发（不补跑）；时区为进程本地时区。手动 `HandleAction /run` 不受计划过滤，`TriggerCron`/`OnCron` 仍受过滤。
 10. **qB 写入 best-effort**：remove/append 失败会继续剩余步骤并返回首个错误，可能出现部分成功状态（旧标签未删/新标签未加但分类已设）；后续历史扫描在 qB 可写时通常可收敛。分类失败仍保留告警+重试一次；分类自动创建由宿主 `SetTorrentCategory` 在 409 时处理（插件不再直接调用 `createCategory`）。
 11. **配置回写差异**：内部保存保留未知键与原始 `interval_*` 形态，但 `/config` 与 `GET /state` 返回 18 键规范化表单（iframe 约定）；部分保存以最近原始配置为基底合并，不会补齐原始配置缺失的键。`interval`/`interval_cron`/`interval_unit` 不做 TrimSpace，空白值按上游语义处理。
+12. **初始化/保存触发的清理为异步**：`Init`/保存配置后调用一次未使用标签任务改为异步 goroutine（2 分钟超时）以避免阻塞 `Init` 响应；上游在 `init_plugin` 中同步调用。异步执行可能与 3 秒后的 `onlyonce` 或 5 分钟 cron 交错；游标表由互斥锁保护、清理本身受 `UnusedOnly=true` 保护，但并发触发时同一下载器的增量同步可能重复执行。

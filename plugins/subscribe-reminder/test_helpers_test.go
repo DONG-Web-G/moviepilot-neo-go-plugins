@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -10,8 +11,9 @@ import (
 )
 
 type tmdbEpisodeCall struct {
-	ID     int
-	Season *int
+	ID           int
+	Season       *int
+	EpisodeGroup string
 }
 
 type fakeHost struct {
@@ -27,16 +29,12 @@ type fakeHost struct {
 	subs      []pluginsdk.SubscribeItem
 	listCalls int
 
-	// search
-	searchFn    func(req pluginsdk.MediaSearchRequest) (*pluginsdk.MediaSearchResponse, error)
-	searchCalls []pluginsdk.MediaSearchRequest
-
-	// season-aware TMDB match fallback
-	matchFn    func(req pluginsdk.TMDBMatchRequest) (*pluginsdk.TMDBMetadataResponse, error)
-	matchCalls []pluginsdk.TMDBMatchRequest
+	// identity conversion (ConvertMediaIdentity)
+	convertFn    func(req pluginsdk.MediaIdentityConvertRequest) (*pluginsdk.MediaCandidate, error)
+	convertCalls []pluginsdk.MediaIdentityConvertRequest
 
 	// episodes
-	episodesFn   func(tmdbID int, season *int) (*pluginsdk.TMDBTVEpisodesResponse, error)
+	episodesFn   func(tmdbID int, opts pluginsdk.TMDBTVEpisodesOptions) (*pluginsdk.TMDBTVEpisodesResponse, error)
 	episodeCalls []tmdbEpisodeCall
 
 	// metadata
@@ -81,24 +79,24 @@ func (f *fakeHost) ListAllSubscribes(_ context.Context, _ string) ([]pluginsdk.S
 	return append([]pluginsdk.SubscribeItem(nil), f.subs...), nil
 }
 
-func (f *fakeHost) SearchMedia(_ context.Context, req pluginsdk.MediaSearchRequest) (*pluginsdk.MediaSearchResponse, error) {
+func (f *fakeHost) ConvertMediaIdentity(_ context.Context, req pluginsdk.MediaIdentityConvertRequest) (*pluginsdk.MediaCandidate, error) {
 	f.mu.Lock()
-	f.searchCalls = append(f.searchCalls, req)
-	fn := f.searchFn
+	f.convertCalls = append(f.convertCalls, req)
+	fn := f.convertFn
 	f.mu.Unlock()
 	if fn != nil {
 		return fn(req)
 	}
-	return &pluginsdk.MediaSearchResponse{Items: []pluginsdk.MediaCandidate{}}, nil
+	return nil, nil
 }
 
-func (f *fakeHost) GetTMDBTVEpisodes(_ context.Context, tmdbID int, season *int) (*pluginsdk.TMDBTVEpisodesResponse, error) {
+func (f *fakeHost) GetTMDBTVEpisodesWithOptions(_ context.Context, tmdbID int, opts pluginsdk.TMDBTVEpisodesOptions) (*pluginsdk.TMDBTVEpisodesResponse, error) {
 	f.mu.Lock()
-	f.episodeCalls = append(f.episodeCalls, tmdbEpisodeCall{ID: tmdbID, Season: season})
+	f.episodeCalls = append(f.episodeCalls, tmdbEpisodeCall{ID: tmdbID, Season: opts.Season, EpisodeGroup: opts.EpisodeGroup})
 	fn := f.episodesFn
 	f.mu.Unlock()
 	if fn != nil {
-		return fn(tmdbID, season)
+		return fn(tmdbID, opts)
 	}
 	return &pluginsdk.TMDBTVEpisodesResponse{TMDBID: tmdbID}, nil
 }
@@ -112,17 +110,6 @@ func (f *fakeHost) GetTMDBMetadata(_ context.Context, _ string, tmdbID int, _ st
 		return fn("movie", tmdbID)
 	}
 	return &pluginsdk.TMDBMetadataResponse{TMDBID: tmdbID}, nil
-}
-
-func (f *fakeHost) MatchTMDBMetadata(_ context.Context, req pluginsdk.TMDBMatchRequest) (*pluginsdk.TMDBMetadataResponse, error) {
-	f.mu.Lock()
-	f.matchCalls = append(f.matchCalls, req)
-	fn := f.matchFn
-	f.mu.Unlock()
-	if fn != nil {
-		return fn(req)
-	}
-	return &pluginsdk.TMDBMetadataResponse{}, nil
 }
 
 func (f *fakeHost) GetDoubanMetadata(_ context.Context, doubanID string, mediaType string) (*pluginsdk.DoubanMetadataResponse, error) {
@@ -181,16 +168,10 @@ func (f *fakeHost) listCallCount() int {
 	return f.listCalls
 }
 
-func (f *fakeHost) searchRequests() []pluginsdk.MediaSearchRequest {
+func (f *fakeHost) convertRequests() []pluginsdk.MediaIdentityConvertRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]pluginsdk.MediaSearchRequest(nil), f.searchCalls...)
-}
-
-func (f *fakeHost) matchRequests() []pluginsdk.TMDBMatchRequest {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]pluginsdk.TMDBMatchRequest(nil), f.matchCalls...)
+	return append([]pluginsdk.MediaIdentityConvertRequest(nil), f.convertCalls...)
 }
 
 func (f *fakeHost) episodeRequests() []tmdbEpisodeCall {
@@ -209,6 +190,77 @@ func (f *fakeHost) doubanRequests() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.doubanCalls...)
+}
+
+// capturedLog records one structured plugin log line emitted through the
+// logInfo/logWarn/logError indirection.
+type capturedLog struct {
+	Level  string
+	Msg    string
+	Fields map[string]any
+}
+
+// logCapture swaps the plugin log sinks for in-memory collectors so tests can
+// assert WARN ("无法转换为有效 TMDB 身份") vs ERROR ("订阅 X 更新查询失败")
+// classification.
+type logCapture struct {
+	mu   sync.Mutex
+	logs []capturedLog
+}
+
+func capturePluginLogs(t *testing.T) *logCapture {
+	t.Helper()
+	cap := &logCapture{}
+	record := func(level string) func(string, ...map[string]any) {
+		return func(msg string, fields ...map[string]any) {
+			var merged map[string]any
+			if len(fields) > 0 && fields[0] != nil {
+				merged = make(map[string]any, len(fields[0]))
+				for k, v := range fields[0] {
+					merged[k] = v
+				}
+			}
+			cap.mu.Lock()
+			cap.logs = append(cap.logs, capturedLog{Level: level, Msg: msg, Fields: merged})
+			cap.mu.Unlock()
+		}
+	}
+	origInfo, origWarn, origError := logInfo, logWarn, logError
+	logInfo, logWarn, logError = record("INFO"), record("WARN"), record("ERROR")
+	t.Cleanup(func() {
+		logInfo, logWarn, logError = origInfo, origWarn, origError
+	})
+	return cap
+}
+
+func (c *logCapture) entries() []capturedLog {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]capturedLog(nil), c.logs...)
+}
+
+// has reports whether any captured log at the given level contains substr.
+func (c *logCapture) has(level, substr string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, entry := range c.logs {
+		if entry.Level == level && strings.Contains(entry.Msg, substr) {
+			return true
+		}
+	}
+	return false
+}
+
+// anyMessageContaining reports whether any level logged substr.
+func (c *logCapture) anyMessageContaining(substr string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, entry := range c.logs {
+		if strings.Contains(entry.Msg, substr) {
+			return true
+		}
+	}
+	return false
 }
 
 func intPtr(v int) *int { return &v }

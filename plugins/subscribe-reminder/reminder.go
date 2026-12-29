@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"net/http"
 	"sort"
 	"strings"
 	"time"
@@ -27,10 +28,34 @@ type reminderItem struct {
 	Image   string
 }
 
-// errInvalidIdentityConversion marks a completed conversion that did not
-// produce a usable TMDB ID (upstream logs "无法转换为有效 TMDB 身份" and skips),
-// as opposed to a transport/host error during conversion.
+// errInvalidIdentityConversion marks a conversion that did not produce a usable
+// TMDB ID (upstream logs "无法转换为有效 TMDB 身份" and skips), as opposed to a
+// transport/host failure during conversion.
 var errInvalidIdentityConversion = errors.New("媒体身份转换未得到有效 TMDB ID")
+
+// isUnresolvedIdentityError reports whether err means the subscribed identity
+// could not be resolved to a TMDB entry (invalid input, no match, or no
+// converter for a dynamic MediaSource) rather than a transient host/metadata
+// failure. Host 400/404 and unsupported capability map to the upstream
+// "invalid identity" (TV) / "no mediainfo" (movie) paths; every other error is
+// reported as a per-subscription query failure.
+func isUnresolvedIdentityError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if pluginsdk.IsHostStatus(err, http.StatusBadRequest, http.StatusNotFound) ||
+		errors.Is(err, pluginsdk.ErrUnsupportedCapability) {
+		return true
+	}
+	// v1.0.17 host: built-in non-IMDB SearchMedia no-match surfaces
+	// metadata.ErrNoMetadataResult through the bridge as HTTP 500 instead of
+	// 404/empty (host issue tracked separately). Treat those explicit
+	// no-result messages as unresolved identity so TV takes the upstream
+	// "无法转换为有效 TMDB 身份" WARN path and movies skip silently.
+	msg := err.Error()
+	return strings.Contains(msg, "所有元数据来源均未返回结果") ||
+		strings.Contains(msg, "未匹配到对应影视条目")
+}
 
 func (p *Plugin) currentDate() string {
 	now := time.Now()
@@ -75,13 +100,13 @@ func (p *Plugin) sendReminder(ctx context.Context) error {
 		return fmt.Errorf("获取订阅列表失败: %w", err)
 	}
 	if len(subscribes) == 0 {
-		pluginsdk.LogInfo("当前没有订阅，跳过处理", nil)
+		logInfo("当前没有订阅，跳过处理", nil)
 		return nil
 	}
 
 	types := selectedTypes(p.currentConfig().Subtype)
 	if len(types) == 0 {
-		pluginsdk.LogWarn("订阅类型不能为空", nil)
+		logWarn("订阅类型不能为空", nil)
 		return nil
 	}
 
@@ -98,7 +123,7 @@ func (p *Plugin) sendReminder(ctx context.Context) error {
 			}
 			item, itemErr := p.tvReminder(ctx, host, &subscribe, currentDate)
 			if itemErr != nil {
-				pluginsdk.LogError(fmt.Sprintf("订阅 %s 更新查询失败：%v", subscribe.Name, itemErr), nil)
+				logError(fmt.Sprintf("订阅 %s 更新查询失败：%v", subscribe.Name, itemErr), nil)
 				continue
 			}
 			if item != nil {
@@ -110,7 +135,7 @@ func (p *Plugin) sendReminder(ctx context.Context) error {
 			}
 			item, itemErr := p.movieReminder(ctx, host, &subscribe, currentDate)
 			if itemErr != nil {
-				pluginsdk.LogError(fmt.Sprintf("订阅 %s 更新查询失败：%v", subscribe.Name, itemErr), nil)
+				logError(fmt.Sprintf("订阅 %s 更新查询失败：%v", subscribe.Name, itemErr), nil)
 				continue
 			}
 			if item != nil {
@@ -132,33 +157,12 @@ func (p *Plugin) sendReminder(ctx context.Context) error {
 	return nil
 }
 
-// tvMatchNames returns the candidate names used for the season-aware TMDB
-// fallback, mirroring V3's projection matching that passes the subscription
-// season into TMDB matching.
-func tvMatchNames(candidate *pluginsdk.MediaCandidate) []string {
-	if candidate == nil {
-		return nil
-	}
-	names := make([]string, 0, 2)
-	for _, value := range []string{candidate.Title, candidate.OriginalTitle} {
-		name := strings.TrimSpace(value)
-		if name == "" {
-			continue
-		}
-		duplicate := false
-		for _, existing := range names {
-			if existing == name {
-				duplicate = true
-				break
-			}
-		}
-		if !duplicate {
-			names = append(names, name)
-		}
-	}
-	return names
-}
-
+// convertTVToTMDB resolves the TMDB ID for a TV subscription. Upstream passes
+// the complete identity plus the subscription season to
+// async_convert_media_identity; Neo mirrors that with ConvertMediaIdentity,
+// which accepts Season for built-in non-TMDB sources and dispatches the
+// media.recognize_convert hook for dynamic MediaSources. The host performs the
+// season-aware matching, so no manual MatchTMDBMetadata fallback is needed.
 func (p *Plugin) convertTVToTMDB(ctx context.Context, host hostAPI, source, mediaID string, season *int) (int, error) {
 	if source == "themoviedb" {
 		if id, ok := parsePositiveID(mediaID); ok {
@@ -166,109 +170,58 @@ func (p *Plugin) convertTVToTMDB(ctx context.Context, host hostAPI, source, medi
 		}
 		return 0, errInvalidIdentityConversion
 	}
-	resp, err := host.SearchMedia(ctx, pluginsdk.MediaSearchRequest{
-		Source:  source,
-		MediaID: mediaID,
-		Type:    mediaTypeTV,
+	candidate, err := host.ConvertMediaIdentity(ctx, pluginsdk.MediaIdentityConvertRequest{
+		Source:       source,
+		MediaID:      mediaID,
+		TargetSource: "tmdb",
+		Type:         mediaTypeTV,
+		Season:       season,
 	})
 	if err != nil {
+		if isUnresolvedIdentityError(err) {
+			return 0, fmt.Errorf("%w: %w", errInvalidIdentityConversion, err)
+		}
 		return 0, err
 	}
-	if resp == nil || len(resp.Items) == 0 {
+	if candidate == nil || candidate.TMDBID <= 0 {
 		return 0, errInvalidIdentityConversion
 	}
-	var candidate *pluginsdk.MediaCandidate
-	for i := range resp.Items {
-		if resp.Items[i].TMDBID > 0 {
-			candidate = &resp.Items[i]
-			break
-		}
-	}
-	if candidate == nil {
-		candidate = &resp.Items[0]
-	}
-	// V3's async_convert_media_identity receives the subscription season and
-	// uses it for Douban/Bangumi/AniList -> TMDB projection matching. Neo's
-	// SearchMedia has no season parameter (host gap), so use the host's
-	// season-aware MatchTMDBMetadata for those sources, and as a fallback when
-	// SearchMedia produced no TMDB ID.
-	if season != nil {
-		seasonAware := source == "douban" || source == "bangumi" || source == "anilist"
-		if seasonAware || candidate.TMDBID <= 0 {
-			var matchErr error
-			for _, name := range tvMatchNames(candidate) {
-				matched, err := host.MatchTMDBMetadata(ctx, pluginsdk.TMDBMatchRequest{
-					Name:      name,
-					Year:      candidate.Year,
-					MediaType: mediaTypeTV,
-					Season:    season,
-				})
-				if err != nil {
-					matchErr = err
-					continue
-				}
-				if matched != nil && matched.TMDBID > 0 {
-					return matched.TMDBID, nil
-				}
-			}
-			if candidate.TMDBID <= 0 {
-				if matchErr != nil {
-					return 0, fmt.Errorf("%w: %v", errInvalidIdentityConversion, matchErr)
-				}
-				return 0, errInvalidIdentityConversion
-			}
-			if matchErr != nil {
-				pluginsdk.LogWarn("媒体身份按季匹配 TMDB 失败，回退到来源候选", map[string]any{
-					"source": source, "error": matchErr.Error(),
-				})
-			}
-		}
-	}
-	if candidate.TMDBID > 0 {
-		return candidate.TMDBID, nil
-	}
-	return 0, errInvalidIdentityConversion
+	return candidate.TMDBID, nil
 }
 
-// tvReminder mirrors __tv_reminder. Host-side episode_group support is tracked
-// in 4Nest/moviepilot-neo-go#534; non-empty groups degrade to standard season
-// order with an explicit WARN per subscription rather than fabricating data.
+// tvReminder mirrors __tv_reminder: resolve the TMDB ID, query the requested
+// season (passing the subscription episode_group so the host returns the
+// grouped season/episode layout), and merge episodes airing today.
 func (p *Plugin) tvReminder(ctx context.Context, host hostAPI, subscribe *pluginsdk.SubscribeItem, currentDate string) (*reminderItem, error) {
 	if subscribe.Season == nil {
 		return nil, nil
 	}
 	source, mediaID := resolveMediaIdentity(subscribe.MediaSource, subscribe.MediaID)
 	if source == "" || mediaID == "" {
-		pluginsdk.LogWarn(fmt.Sprintf("订阅 %s 缺少有效媒体身份，跳过电视剧提醒", subscribe.Name), nil)
+		logWarn(fmt.Sprintf("订阅 %s 缺少有效媒体身份，跳过电视剧提醒", subscribe.Name), nil)
 		return nil, nil
 	}
 	tmdbID, convErr := p.convertTVToTMDB(ctx, host, source, mediaID, subscribe.Season)
 	if convErr != nil {
-		if source == "imdb" || errors.Is(convErr, errInvalidIdentityConversion) {
-			fields := map[string]any{"source": source, "error": convErr.Error()}
-			if source == "imdb" {
-				fields["host_issue"] = "https://github.com/4Nest/moviepilot-neo-go/issues/536"
-			}
-			pluginsdk.LogWarn(fmt.Sprintf("订阅 %s 无法转换为有效 TMDB 身份，跳过电视剧提醒", subscribe.Name), fields)
+		if errors.Is(convErr, errInvalidIdentityConversion) {
+			logWarn(fmt.Sprintf("订阅 %s 无法转换为有效 TMDB 身份，跳过电视剧提醒", subscribe.Name), map[string]any{
+				"source": source,
+				"error":  convErr.Error(),
+			})
 			return nil, nil
 		}
 		// Upstream lets conversion exceptions bubble up to the per-subscription
 		// try/except, which logs "订阅 X 更新查询失败：...". Return the error so
-		// sendReminder does the same; only a completed-but-invalid conversion
-		// keeps the WARN path above.
+		// sendReminder does the same; only an unresolvable identity keeps the
+		// WARN path above.
 		return nil, fmt.Errorf("电视剧媒体身份转换失败（来源 %s）: %w", source, convErr)
-	}
-	if tmdbID <= 0 {
-		pluginsdk.LogWarn(fmt.Sprintf("订阅 %s 无法转换为有效 TMDB 身份，跳过电视剧提醒", subscribe.Name), map[string]any{"source": source})
-		return nil, nil
-	}
-
-	if group := strings.TrimSpace(subscribe.EpisodeGroup); group != "" {
-		pluginsdk.LogWarn(fmt.Sprintf("订阅 %s 配置了 episode_group=%s；当前宿主 TMDB 季集接口不支持 episode_group（宿主 Issue #534），已降级为标准季顺序，季集编号可能错位", subscribe.Name, group), nil)
 	}
 
 	season := *subscribe.Season
-	resp, err := host.GetTMDBTVEpisodes(ctx, tmdbID, &season)
+	resp, err := host.GetTMDBTVEpisodesWithOptions(ctx, tmdbID, pluginsdk.TMDBTVEpisodesOptions{
+		Season:       &season,
+		EpisodeGroup: strings.TrimSpace(subscribe.EpisodeGroup),
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -306,8 +259,13 @@ func (p *Plugin) tvReminder(ctx context.Context, host hostAPI, subscribe *plugin
 }
 
 // episodesForSeason extracts the requested season's episodes from a host
-// response. The host single-season query returns a flat Episodes slice, while
-// the all-seasons form also populates Seasons; both shapes are accepted.
+// response. The single-season query and the grouped (episode_group) query both
+// populate Seasons with the requested season plus a flat Episodes slice, while
+// the all-seasons form may populate several Seasons; all shapes are accepted.
+// Grouped responses are already filtered by the host using the group's season
+// numbers, so the same extraction applies; the Season entry is preferred so
+// group-renumbered episodes are kept even when an item carries a different
+// season_number.
 func episodesForSeason(resp *pluginsdk.TMDBTVEpisodesResponse, season int) []pluginsdk.TMDBEpisodeItem {
 	if resp == nil {
 		return nil
@@ -346,16 +304,21 @@ func episodesForSeason(resp *pluginsdk.TMDBTVEpisodesResponse, season int) []plu
 	return nil
 }
 
+// releaseDateFromTMDB prefers the normalized structured ReleaseDate
+// (YYYY-MM-DD) and falls back to Raw aliases. Empty or blank values are skipped
+// so an empty first key never blocks the alias fallback.
 func releaseDateFromTMDB(meta *pluginsdk.TMDBMetadataResponse) string {
-	if meta == nil || meta.Raw == nil {
+	if meta == nil {
+		return ""
+	}
+	if strings.TrimSpace(meta.ReleaseDate) != "" {
+		return meta.ReleaseDate
+	}
+	if meta.Raw == nil {
 		return ""
 	}
 	for _, key := range []string{"release_date", "releaseDate", "ReleaseDate", "premiere_date"} {
-		value, ok := meta.Raw[key]
-		if !ok {
-			continue
-		}
-		if text, ok := value.(string); ok && strings.TrimSpace(text) != "" {
+		if text, ok := meta.Raw[key].(string); ok && strings.TrimSpace(text) != "" {
 			return text
 		}
 	}
@@ -363,9 +326,11 @@ func releaseDateFromTMDB(meta *pluginsdk.TMDBMetadataResponse) string {
 }
 
 // movieReleaseDate resolves the movie's release date without fabricating a
-// fallback. Douban has a native ReleaseDate field; TMDB and other identities
-// read Raw["release_date"], which the current host does not populate yet
-// (4Nest/moviepilot-neo-go#534), so a missing value becomes an honest skip.
+// fallback. Douban has a native ReleaseDate field; TMDB exposes the normalized
+// ReleaseDate (with Raw aliases as fallback); every other identity (including
+// IMDB and dynamic MediaSources) is converted to TMDB first via
+// ConvertMediaIdentity, then read through GetTMDBMetadata. A missing value
+// becomes a silent skip, matching upstream __movie_reminder.
 func (p *Plugin) movieReleaseDate(ctx context.Context, host hostAPI, source, mediaID string) (string, error) {
 	switch source {
 	case "douban":
@@ -394,67 +359,43 @@ func (p *Plugin) movieReleaseDate(ctx context.Context, host hostAPI, source, med
 		}
 		return releaseDateFromTMDB(meta), nil
 	default:
-		resp, err := host.SearchMedia(ctx, pluginsdk.MediaSearchRequest{
-			Source:  source,
-			MediaID: mediaID,
-			Type:    mediaTypeMovie,
+		candidate, err := host.ConvertMediaIdentity(ctx, pluginsdk.MediaIdentityConvertRequest{
+			Source:       source,
+			MediaID:      mediaID,
+			TargetSource: "tmdb",
+			Type:         mediaTypeMovie,
 		})
 		if err != nil {
-			if source == "imdb" {
-				return "", fmt.Errorf("IMDB 身份转换当前不可用（宿主 Issue #536）: %w", err)
+			if isUnresolvedIdentityError(err) {
+				// Upstream __movie_reminder skips silently when no mediainfo is
+				// returned; host 400/404 and dynamic sources without a converter
+				// are treated as "no result" rather than failures.
+				return "", nil
 			}
 			return "", fmt.Errorf("电影媒体身份转换失败（来源 %s）: %w", source, err)
 		}
-		if resp == nil || len(resp.Items) == 0 {
-			if source == "imdb" {
-				return "", errors.New("IMDB 身份转换当前不可用（宿主 Issue #536）：未返回 TMDB 候选")
-			}
-			return "", errors.New("电影媒体身份无法转换为有效 TMDB 身份")
+		if candidate == nil || candidate.TMDBID <= 0 {
+			return "", nil
 		}
-		converted := false
-		for i := range resp.Items {
-			if resp.Items[i].TMDBID <= 0 {
-				continue
-			}
-			converted = true
-			meta, metaErr := host.GetTMDBMetadata(ctx, "movie", resp.Items[i].TMDBID, "")
-			if metaErr != nil {
-				return "", metaErr
-			}
-			return releaseDateFromTMDB(meta), nil
+		meta, metaErr := host.GetTMDBMetadata(ctx, "movie", candidate.TMDBID, "")
+		if metaErr != nil {
+			return "", metaErr
 		}
-		if source == "imdb" && !converted {
-			return "", errors.New("IMDB 身份转换当前不可用（宿主 Issue #536）：候选缺少 TMDB ID")
-		}
-		return "", errors.New("电影媒体身份无法转换为有效 TMDB 身份")
+		return releaseDateFromTMDB(meta), nil
 	}
 }
 
-// movieReminder mirrors __movie_reminder.
+// movieReminder mirrors __movie_reminder. A missing or non-matching release
+// date is skipped silently (upstream has no mediainfo or a different date).
 func (p *Plugin) movieReminder(ctx context.Context, host hostAPI, subscribe *pluginsdk.SubscribeItem, currentDate string) (*reminderItem, error) {
 	source, mediaID := resolveMediaIdentity(subscribe.MediaSource, subscribe.MediaID)
 	if source == "" || mediaID == "" {
-		pluginsdk.LogWarn(fmt.Sprintf("订阅 %s 缺少有效媒体身份，跳过电影提醒", subscribe.Name), nil)
+		logWarn(fmt.Sprintf("订阅 %s 缺少有效媒体身份，跳过电影提醒", subscribe.Name), nil)
 		return nil, nil
 	}
 	releaseDate, err := p.movieReleaseDate(ctx, host, source, mediaID)
 	if err != nil {
 		return nil, err
-	}
-	if releaseDate == "" {
-		fields := map[string]any{"source": source}
-		var message string
-		switch source {
-		case "douban":
-			message = fmt.Sprintf("订阅 %s 未获取到上映日期（豆瓣未返回 release_date），跳过电影提醒", subscribe.Name)
-		case "imdb":
-			fields["host_issue"] = "https://github.com/4Nest/moviepilot-neo-go/issues/536"
-			message = fmt.Sprintf("订阅 %s 无法获取电影上映日期（IMDB 身份转换不可用，见 Issue #536），跳过电影提醒", subscribe.Name)
-		default:
-			message = fmt.Sprintf("订阅 %s 无法获取电影上映日期（宿主尚未提供 TMDB release_date，见 Issue #534），跳过电影提醒", subscribe.Name)
-		}
-		pluginsdk.LogWarn(message, fields)
-		return nil, nil
 	}
 	if !dateMatches(releaseDate, currentDate) {
 		return nil, nil
@@ -508,14 +449,14 @@ func (p *Plugin) sendBatches(ctx context.Context, host hostAPI, items []reminder
 			// Upstream post_message() does not return a delivery result and
 			// keeps sending subsequent batches; log the host-reported reason
 			// instead of claiming delivery, and keep the same flow.
-			pluginsdk.LogWarn(fmt.Sprintf("推送%s未送达：%s", title, reason), map[string]any{
+			logWarn(fmt.Sprintf("推送%s未送达：%s", title, reason), map[string]any{
 				"mtype": mtype,
 				"batch": offset/reminderBatchSize + 1,
 				"title": title,
 			})
 			continue
 		}
-		pluginsdk.LogInfo(fmt.Sprintf("推送%s：%s", title, payload), nil)
+		logInfo(fmt.Sprintf("推送%s：%s", title, payload), nil)
 	}
 	return nil
 }

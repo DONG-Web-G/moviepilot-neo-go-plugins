@@ -1,20 +1,22 @@
 # 订阅提醒（SubscribeReminder）
 
-MoviePilot Neo binary 插件，版本 `1.0.1`。最低宿主：Neo `1.0.16+`。
+MoviePilot Neo binary 插件，版本 `1.1.0`。最低宿主：Neo `1.0.17+`（`min_core_version: "1.0.17"`）。
 
 - 上游：`thsrite/MoviePilot-Plugins` 的 `plugins.v3/subscribereminder/__init__.py`（`SubscribeReminder` v2.0.0，上游作者 `thsrite`，commit `50e27d53134f9f2879fd1c53ffcf67b4284934cd`）
 - 插件 ID：`SubscribeReminder`
 - 二进制：`subscribereminder`（Linux amd64）
 - 作者：`DONG-Web-G`
-- 宿主能力缺口：[#534](https://github.com/4Nest/moviepilot-neo-go/issues/534)、[#535](https://github.com/4Nest/moviepilot-neo-go/issues/535)、[#536](https://github.com/4Nest/moviepilot-neo-go/issues/536)、[#551](https://github.com/4Nest/moviepilot-neo-go/issues/551)
+- 接入的宿主 v1.0.17 能力：TMDB `episode_group` 与电影 `release_date`（#534）、V3 消息分类（#535）、IMDB 身份转换（#536）、按季非 TMDB 转换与动态 `MediaSource`（#551）。插件不再保留针对旧宿主的能力探测/降级回退与缺口提示。
 
 ## 功能
 
 按配置时间读取订阅并推送「当天更新」：
 
-- 电视剧订阅：按 `media_source/media_id` 解析完整媒体身份，非 TMDB 身份先转换到 TMDB，再查询配置季的逐集元数据；合并当天播出的集号（`E03-E04`）。转换时对豆瓣/Bangumi/AniList（以及无 TMDB 候选的其它来源）使用宿主 `MatchTMDBMetadata` 做按季匹配回退（宿主 `SearchMedia` 暂不收季号，见 #551）。
-- 电影订阅：按完整媒体身份读取上映日期，仅当上映日期为当天时推送。
-- 按「订阅类型」筛选 `movie` / `tv`；按「消息类型」透传 V3 `MessageType` 的 9 个分类。
+- 电视剧订阅：按 `media_source/media_id` 解析完整媒体身份。TMDB 身份直接使用其 ID；非 TMDB 身份（`douban`/`bangumi`/`anilist`/`tvdb`/`imdb` 及动态 `MediaSource`）通过宿主 `ConvertMediaIdentity` 转换为 TMDB，并传入订阅季号 `Season` 参与按季匹配。随后调用 `GetTMDBTVEpisodesWithOptions` 查询该季逐集元数据，并原样透传 `episode_group`（空则省略）；宿主已按请求季对分组结果做过滤，插件从响应中提取分组季的集合并合并当天播出的集号（`E03-E04`）。
+- 电视剧无效身份判定：转换返回 `400`/`404`（非法参数、未命中、动态来源无转换插件等）、`ErrUnsupportedCapability`、空候选或候选 `TMDBID<=0`、TMDB 直连 ID 非正整数时，记录「订阅 X 无法转换为有效 TMDB 身份，跳过电视剧提醒」WARN 并跳过；其它转换/宿主机异常按逐条订阅失败处理（返回错误，由 `sendReminder` 记录「订阅 X 更新查询失败」）。
+- 电影订阅：按完整媒体身份读取上映日期，仅当上映日期为当天时推送。豆瓣身份走 `GetDoubanMetadata` 的 `ReleaseDate`；TMDB 身份走 `GetTMDBMetadata("movie", tmdbID)`，优先使用规范化的 `ReleaseDate`（`YYYY-MM-DD`），为空时回退 `Raw` 别名 `release_date`/`releaseDate`/`ReleaseDate`/`premiere_date`（空首键继续回退）；其它来源（含 IMDB 与动态 `MediaSource`）先 `ConvertMediaIdentity` 得到 TMDB 候选，再 `GetTMDBMetadata("movie", candidate.TMDBID)`。
+- 电影无结果/缺日期：上映日期缺失或非当天时静默跳过（与上游 `__movie_reminder` 无 `mediainfo` 或无日期时一致），不再输出 #534/#536 缺口 WARN；转换返回 `400`/`404`/`ErrUnsupportedCapability` 或候选无有效 `TMDBID` 也按「无结果」静默跳过；其它转换异常、豆瓣接口错误/限流、TMDB 元数据错误按逐条订阅失败记录。
+- 按「订阅类型」筛选 `movie` / `tv`；按「消息类型」透传 V3 `MessageType` 的 9 个分类（中文 `MType` 值保持不变）。
 - 每条消息最多 8 项；电视剧在标题下列出 `SxxExx`，电影仅列标题；每批从非空图片中随机选一张。
 - 空订阅、空订阅类型按上游语义记录并提前返回；订阅列表读取失败终止本轮（与上游列表异常传播一致）；单条订阅查询异常逐条隔离并继续；宿主通知返回 `Success=false` 时记录未送达 WARN，并继续后续批次（上游 `post_message` 不返回投递结果）。
 - 「立即运行一次」在保存后 3 秒执行（与上游 APScheduler `date` 任务一致），执行前先复位并持久化 `onlyonce=false`；无宿主或复位持久化失败时保留 pending、不执行。
@@ -55,36 +57,32 @@ MoviePilot Neo binary 插件，版本 `1.0.1`。最低宿主：Neo `1.0.16+`。
 
 ## 与上游的对应关系与差异
 
-已保持：配置键/默认值、`onlyonce` 3 秒延迟与复位持久化、动态 cron 表达式与服务 ID/名称、订阅类型归一化、消息类型 9 项映射、身份解析与 TMDB 转换（含按季匹配回退）、TMDB 季集查询、当天日期匹配、电视剧 E 集合并、电影上映日期判断、8 项分批、通知标题「电视剧更新」/「电影更新」、前缀 `📺︎`/`📽︎`、随机图片、逐条异常隔离与日志文案。
+已保持：配置键/默认值、`onlyonce` 3 秒延迟与复位持久化、动态 cron 表达式与服务 ID/名称、订阅类型归一化、消息类型 9 项映射、完整媒体身份解析（不回退 `tmdbid`）、非 TMDB 身份转换（含 `season`）、IMDB 走通用转换、TMDB `episode_group` 透传、当天日期匹配、电视剧 `E` 集合并、电影上映日期判断、8 项分批、通知标题「电视剧更新」/「电影更新」、前缀 `📺︎`/`📽︎`、随机图片、逐条异常隔离与日志文案、通知 `Success=false` 未送达 WARN。
 
-宿主/框架差异：
+v1.0.17 宿主能力接入（原 #534/#535/#536/#551 缺口已关闭）：
 
-- **TMDB `episode_group`（宿主 #534）**：宿主季集接口不接受 `episode_group`，插件只能读取该字段并逐条 WARN；非空组（包括 `standard`）按标准季顺序查询，季集编号可能与上游不一致。空组不受影响。
-- **电影 `release_date`（宿主 #534）**：当前宿主 `GetTMDBMetadata` 不填充 `Raw`，也没有 `release_date` 字段。插件优先使用豆瓣原生 `ReleaseDate`（`GetDoubanMetadata`）；豆瓣未返回日期时按「豆瓣未返回」WARN 跳过；TMDB/其它身份读取 `TMDBMetadataResponse.Raw` 的 `release_date`/`releaseDate`/`ReleaseDate`/`premiere_date`（空字符串会继续尝试别名键），无法取得时明确 WARN 并跳过，**不伪造日期**。
-- **IMDB 身份转换（宿主 #536）**：宿主 `SearchMedia/GetDetail` 不支持 `imdb`。电视剧按宿主不支持的转换分支 WARN 跳过；电影无论宿主返回错误还是空候选，都返回带 `#536` 的明确错误并计入单条查询失败日志。其余 `douban`/`bangumi`/`anilist`/`tvdb` 身份可正常转换。
-- **季号感知转换与动态来源（宿主 #551）**：V3 转换会传 `season`，并支持插件扩展 `MediaSource`。Neo `SearchMedia` 不收季号，插件对 Douban/Bangumi/AniList 及无候选 TMDB ID 的来源改用 `MatchTMDBMetadata(Season)` 回退，并在宿主首轮匹配失败时保留来源候选；动态来源仍无法转换，电视剧会作为逐条查询失败、电影作为单条失败记录。详见缺口报告。
-- **消息分类（宿主 #535）**：插件按上游值原样发送 `MType`。Neo 后端可识别「资源下载/整理入库/订阅/站点/115风控/媒体服务器/手动处理/插件/系统」，没有「智能体」；「其它」被归一为「系统」；默认 `Plugin`（插件）在前端无对应场景，若渠道 `switchs` 显式配置且不含「插件」，可能无法送达。宿主会在 `NotifySendResponse.Success=false/Message` 返回未送达原因，插件记录未送达 WARN（不中止后续批次），不再宣称已送达。详见宿主 Issue #535 与 `_port-upstream/subscribereminder_host_gaps.md`。
+- **#534 `episode_group` 与 `release_date`**：电视剧提醒通过 `GetTMDBTVEpisodesWithOptions(Season, EpisodeGroup)` 透传订阅的 `episode_group`，不再有降级 WARN；宿主返回的分组响应（`Season`/`Seasons`/`Episodes`）按匹配分季条目取集。电影优先读取 `TMDBMetadataResponse.ReleaseDate`，保留空首键回退的 `Raw` 别名兼容；缺日期静默跳过。
+- **#535 消息分类**：插件仍按上游值原样发送中文 `MType`。v1.0.17 宿主行为：前端场景新增「插件」（默认 `admin`，旧配置未含时继承「系统」）；后端 9 项独立归一化，`插件`/`智能体`/`手动处理` 未显式配置时回退「系统」；`其它`→「系统」；全局或渠道 `off` 仍硬拦截；前端不新增「智能体」「手动处理」独立开关。因此默认 `Plugin`（插件）消息不再因渠道未勾选「插件」而被静默丢弃；插件继续消费 `Success=false` 并记录未送达 WARN，不中止后续批次。
+- **#536 IMDB 身份转换**：`imdb` 不再有特殊分支、`host_issue` 字段或「IMDB 身份转换不可用」错误；电视剧与电影均走 `ConvertMediaIdentity`（宿主 `SearchMedia` 支持 `source=imdb`），失败按无效身份/无结果或逐条失败分类。
+- **#551 按季/动态来源转换**：非 TMDB 电视剧在 `ConvertMediaIdentity` 中传 `Season`，由宿主按季匹配；不再手动调用 `MatchTMDBMetadata` 做回退。动态 `MediaSource` 由宿主 `media.recognize_convert` 钩子派发到来源插件实现，本插件只消费转换结果，不声明 hooks、不实现转换处理器；未安装对应转换插件时宿主返回 404，电视剧按无效身份 WARN 跳过、电影按无结果静默跳过。
+
+剩余框架/实现差异：
+
 - **框架级通知附加信息**：V3 `post_message` 会自动补插件页链接与图标；Neo `SendMessage` 无插件图标/MP 域名，插件仅发送核心 `mtype/title/text/image`。
 - **订阅列表范围**：`ListAllSubscribes` 返回 N/R/H/S/P 未归档订阅（含暂停/待定）；V3 `async_list()` 返回订阅表全部行，差异仅在已归档完成订阅，影响极小。
-- **主身份投影（关联 #534）**：宿主 `SubscribeItem.MediaSource/MediaID` 按 `TMDBID > DoubanID > BangumiID > 原始身份` 解析后投影；V3 使用订阅主身份。电视剧最终仍查同一 TMDB ID；电影在“豆瓣主身份 + 辅助 TMDBID”时会走 TMDB 路径，在 #534 修复前可能因缺少 `release_date` 而 WARN 跳过（不跨源伪造）。详见缺口报告「主身份投影」小节。
-- **一次性任务持久化失败**：上游在 `update_config` 抛异常时会因持久化早于 `scheduler.start` 而中止，一次性任务同样不会执行；本插件显式 fail-closed（不调度、保留 `onlyonce=true`、`Init` 仍返回 OK），并在无宿主时与 `Init` 保持一致。若仅返回非异常失败标记，上游代码不再检查，本插件更严格。
-- **转换异常日志分类**：电视剧转换的传输/宿主异常按上游冒泡到逐条订阅异常，记录「订阅 X 更新查询失败：…」；只有「转换完成但结果无效」（或无匹配）才记录「无法转换为有效 TMDB 身份」WARN 并跳过。IMDB 保留宿主缺口 WARN。
+- **主身份投影**：宿主 `SubscribeItem.MediaSource/MediaID` 按 `TMDBID > DoubanID > BangumiID > 原始身份` 解析后投影；V3 使用订阅主身份。电视剧最终仍查同一 TMDB ID；电影在“豆瓣主身份 + 辅助 TMDBID”时会走 TMDB 路径，v1.0.17 已能读取 TMDB `release_date`，仅当豆瓣与 TMDB 上映日期不一致时结果可能不同。
+- **一次性任务持久化失败**：上游按“先 `add_job` 再 `update_config`”执行，持久化抛异常时不会启动 scheduler；本插件显式 fail-closed（不调度、保留 `onlyonce=true`、`Init` 仍返回 OK），并在无宿主时与 `Init` 保持一致。若上游仅返回非异常失败标记，上游代码不再检查，本插件更严格。
+- **转换/查询异常日志分类**：电视剧转换的宿主机/传输异常按上游冒泡到逐条订阅异常，记录「订阅 X 更新查询失败：…」；只有「非法输入/未命中/无转换器/空候选」才记录「无法转换为有效 TMDB 身份」WARN 并跳过。电影转换的同类错误按无结果静默跳过，其它错误走逐条失败。
+- **`episode_number<=0`**：上游跳过 `episode_number is None`；Go DTO 无法区分缺省与 `0`，且 TMDB 集号从 1 开始，故 `<=0` 一律跳过。上游不对返回集再按 `season_number` 过滤；本插件按匹配分季条目取集（宿主已按请求季/分组季过滤），避免分组响应中的季号差异。
+- **`time` 数值**：JSON 整数值浮点按整数处理（见「调度与执行」），`"9.0"`/`9.5` 仍拒绝。
 - **时间来源**：使用宿主注入的 `TZ` 环境变量（宿主 `internal/pluginhost/process.go` 已注入），缺失时回退系统本地时区；上游使用 `settings.TZ`。
-
-## 宿主能力缺口
-
-详细证据、影响与建议契约见仓库根 `_port-upstream/subscribereminder_host_gaps.md`（基于宿主 main `5110cde5c0855113ada72a0f10a71dfa1b31b8dc`）：
-
-- `#534` TMDB `episode_group` 与电影 `release_date`
-- `#535` V3 `MessageType` 分类（含「智能体」）与默认「插件」送达
-- `#536` IMDB 身份转换
-- `#551` 季号感知的非 TMDB 身份转换与插件扩展 `MediaSource` 转换
+- **`#538` 不适用**：宿主不扩展 `names` 别名与 `ANIME_GENREIDS`，本插件未使用这两个字段，无行为影响。
 
 ## 权限
 
 `config:read`、`config:write`、`subscribe:read`、`metadata:read`、`notify:send`、`ui:esm`。
 
-不申请 `kv`、`net:fetch`、`event`、`transfer` 等权限；插件无独立持久化缓存需求。
+不申请 `kv`、`net:fetch`、`event`、`transfer` 等权限，也不声明 `hooks`/`events`；插件无独立持久化缓存需求。
 
 ## 构建与测试
 
@@ -95,13 +93,17 @@ go vet -mod=mod ./...
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=mod -trimpath -ldflags "-s -w" -o subscribereminder .
 ```
 
-本版本结果：35 个顶层测试函数（含子用例共 103 项）全部通过、`go vet` 通过；Linux amd64 二进制为 ELF64 x86-64。
+本版本结果：39 个顶层测试函数（含子用例共 146 项）全部通过、`go vet` 通过、`gofmt -l .` 无输出；Linux amd64 二进制为 ELF64 x86-64。其中包含基于真实 `pluginsdk.HostClient` 的 Unix domain socket 宿主桥测试，覆盖转换错误 400/404/不支持能力与 503/500 的分类、分组季集请求与电影 `ReleaseDate` 读取路径。
 
 ## 已知限制
 
-1. 当前宿主缺少 `episode_group` 与 TMDB `release_date` 时，对应订阅按上文降级/跳过（见 #534）。
-2. 仅 IMDB 主身份且无 TMDB 的订阅无法转换（见 #536）。
-3. 默认消息类型「插件」与「智能体」在 Neo 渠道开关下的可达性依赖宿主修复（见 #535）。
-4. 已归档完成订阅不会出现在提醒范围内（与上游差异极小，已记录）。
-5. 动态/插件扩展 `MediaSource` 当前无法转换；非 TMDB 电视剧首轮 `SearchMedia` 仍无法接收季号，插件以 `MatchTMDBMetadata` 做回退（见 #551）。
-6. 宿主通知返回 `Success=false` 时只记录未送达 WARN 并继续后续批次；若需将未送达视为失败，可在后续版本根据运维需求调整。
+1. 已归档完成订阅不会出现在提醒范围内（与上游差异极小，已记录）。
+2. 通知不附带 V3 的插件页链接与图标（框架无等价输入）。
+3. `/run` 不检查 `enabled` 与时间配置，是手动排障入口；`Stop` 不等待已进入运行中的提醒任务结束。
+4. `Init`（完整配置）与 `/config`（部分合并）的配置语义不同；一次性任务复位持久化失败时 fail-closed 保留开关等待重试。
+5. 宿主按 `TMDBID > DoubanID > BangumiID` 投影订阅主身份；极少数情况下（主身份为豆瓣且辅助 TMDBID 的上映日期与豆瓣不同）电影提醒结果可能与上游不同。
+6. 动态 `MediaSource` 转换依赖宿主 `media.recognize_convert` 钩子及对应来源插件；未安装时电视剧按无效身份 WARN 跳过、电影按无结果静默跳过。
+7. 宿主 #538 不提供 `names` 别名与可配置动漫类型编号；本插件未使用，若未来引入相关需求需重新评估。
+8. 宿主前端不新增「智能体」「手动处理」独立开关：这两类 `msgtype` 在未显式配置时按「系统」回退生效（插件仍完整透传 9 项值）；「其它」在宿主侧归一为「系统」。
+9. 宿主通知返回 `Success=false` 时只记录未送达 WARN 并继续后续批次；若需将未送达视为失败，可在后续版本根据运维需求调整。
+10. 宿主 v1.0.17 当前对内置非 IMDB 来源（douban/bangumi/anilist/tvdb）的 `SearchMedia` 无匹配返回 HTTP 500（`metadata.ErrNoMetadataResult` 未映射，宿主 Issue #558）；插件按错误文案“所有元数据来源均未返回结果/未匹配到对应影视条目”过渡识别为无结果，保证电视剧 WARN 跳过、电影静默跳过。宿主修复后应改为仅依赖 400/404 状态码并移除该特判。

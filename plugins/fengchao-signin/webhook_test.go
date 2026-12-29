@@ -6,12 +6,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
 )
 
 // assertWebhookDataNull 验证成功响应包含 data:null（与 MoviePilot V3.4 schemas.Response 对齐）。
@@ -91,7 +95,7 @@ func TestWebhookTokenURLAndFingerprint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantURL := "https://mp.example.com:8443/mp/api/v1/plugin/FengchaoSignin/fengchao_webhook?instance=" + testInstanceID + "#token=" + token
+	wantURL := "https://mp.example.com:8443/mp/api/v1/plugin/public/FengchaoSignin/fengchao_webhook?instance=" + testInstanceID + "#token=" + token
 	if url != wantURL {
 		t.Errorf("webhook URL 异常:\nwant: %s\ngot:  %s", wantURL, url)
 	}
@@ -99,7 +103,7 @@ func TestWebhookTokenURLAndFingerprint(t *testing.T) {
 	cfg2 := cfg
 	cfg2.WebhookPublicURL = "https://mp.example.com"
 	url2, _ := p.buildNotificationWebhookURL(context.Background(), cfg2)
-	if !strings.HasPrefix(url2, "https://mp.example.com/api/v1/plugin/FengchaoSignin/fengchao_webhook?instance=") {
+	if !strings.HasPrefix(url2, "https://mp.example.com/api/v1/plugin/public/FengchaoSignin/fengchao_webhook?instance=") {
 		t.Errorf("无路径前缀 URL=%q", url2)
 	}
 
@@ -154,27 +158,77 @@ func TestWebhookTokenURLAndFingerprint(t *testing.T) {
 		t.Errorf("关闭态指纹异常: got=%s want=%s", fp3, sha256Hex(expectedDisabled))
 	}
 
-	// 宿主提供公开路由时使用宿主路径。
+	// 宿主能力返回自定义 public_route_prefix 时使用该前缀（缺省回退 pluginsdk.PublicRoutePathPrefix）。
 	baseHost := newFakeHost()
-	rich := &richFakeHost{fakeHost: baseHost, publicPath: "/custom/hook", publicOK: true}
-	p2 := newTestPlugin(t, rich, webhookConfig(nil))
+	baseHost.caps.PublicRoutePrefix = "/custom/public/"
+	p2 := newTestPlugin(t, baseHost, webhookConfig(nil))
 	url3, err := p2.buildNotificationWebhookURL(context.Background(), p2.currentConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(url3, "https://mp.example.com:8443/mp/custom/hook?instance=") {
-		t.Errorf("应使用宿主提供的公开回调路径: %q", url3)
+	if !strings.HasPrefix(url3, "https://mp.example.com:8443/mp/custom/public/FengchaoSignin/fengchao_webhook?instance=") {
+		t.Errorf("应使用宿主返回的 public_route_prefix: %q", url3)
+	}
+	// caps 未返回前缀时回退默认 /api/v1/plugin/public/。
+	emptyPrefixHost := newFakeHost()
+	emptyPrefixHost.caps.PublicRoutePrefix = ""
+	p3 := newTestPlugin(t, emptyPrefixHost, webhookConfig(nil))
+	url4, err := p3.buildNotificationWebhookURL(context.Background(), p3.currentConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(url4, "https://mp.example.com:8443/mp/api/v1/plugin/public/FengchaoSignin/fengchao_webhook?instance=") {
+		t.Errorf("缺省前缀回调路径异常: %q", url4)
 	}
 }
 
-func TestWebhookSyncDegradesWithoutPublicRoute(t *testing.T) {
-	host := newFakeHost() // 不实现 publicWebhookProvider（#532 缺口）
+// TestWebhookPublicRouteProbe 验证 #532 能力/授权探测：必须同时具备 plugin.public_routes.v1
+// 能力位与管理员授予的 public:route 权限，回调路径使用宿主 public_route_prefix。
+func TestWebhookPublicRouteProbe(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name     string
+		features []string
+		grants   []string
+		want     bool
+	}{
+		{"feature-and-grant", []string{pluginsdk.HostFeaturePublicRoutes}, []string{pluginsdk.PermPublicRoute}, true},
+		{"feature-only", []string{pluginsdk.HostFeaturePublicRoutes}, nil, false},
+		{"grant-only", nil, []string{pluginsdk.PermPublicRoute}, false},
+		{"neither", nil, nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			host := newFakeHost()
+			host.caps.Features = tc.features
+			host.caps.GrantedPermissions = tc.grants
+			p := newWebhookPlugin(t, host, nil)
+			if got := p.webhookPublicAvailable(ctx); got != tc.want {
+				t.Errorf("webhookPublicAvailable=%v，期望 %v", got, tc.want)
+			}
+		})
+	}
+	host := newFakeHost()
+	host.caps.Features = []string{pluginsdk.HostFeaturePublicRoutes}
+	host.caps.GrantedPermissions = []string{pluginsdk.PermPublicRoute}
+	p := newWebhookPlugin(t, host, nil)
+	if got := p.webhookCallbackPath(ctx); got != "/api/v1/plugin/public/FengchaoSignin/fengchao_webhook" {
+		t.Errorf("callback path=%q", got)
+	}
+}
+
+// TestWebhookSyncUnavailableWithoutFeature 验证宿主缺少公开路由能力时（不应出现在 v1.0.17）：
+// 不请求论坛、写入可读错误、发送一次失败提醒。
+func TestWebhookSyncUnavailableWithoutFeature(t *testing.T) {
+	host := newFakeHost()
+	host.caps.Features = []string{pluginsdk.HostFeatureSiteUserData} // 缺 plugin.public_routes.v1
+	host.caps.GrantedPermissions = []string{pluginsdk.PermPublicRoute}
 	p := newWebhookPlugin(t, host, nil)
 	if ok := p.syncNotificationWebhook(context.Background(), true); ok {
-		t.Fatal("无公开回调路由时应降级失败")
+		t.Fatal("缺少公开路由能力时应失败")
 	}
 	if len(host.netRequestsCopy()) != 0 {
-		t.Error("缺口场景不应向论坛注册不可回连的地址")
+		t.Error("缺少公开路由能力时不得向论坛注册不可回连的地址")
 	}
 	p.mu.RLock()
 	status := p.webhookStatus
@@ -184,17 +238,51 @@ func TestWebhookSyncDegradesWithoutPublicRoute(t *testing.T) {
 		t.Errorf("webhook_status 异常: %#v", status)
 	}
 	errText, _ := status["error"].(string)
-	if !strings.Contains(errText, "#532") {
-		t.Errorf("webhook_status.error 应说明 #532 缺口: %q", errText)
+	if !strings.Contains(errText, "plugin.public_routes.v1") || !strings.Contains(errText, "1.0.17") {
+		t.Errorf("webhook_status.error 应说明宿主公开路由能力缺失: %q", errText)
 	}
 	if registered {
-		t.Error("缺口场景不应标记为已注册")
+		t.Error("未启用时不应标记为已注册")
 	}
 	msgs := host.messagesCopy()
 	if len(msgs) != 1 || msgs[0].Title != "【⚠️ 蜂巢论坛通知连接失败】" {
 		t.Fatalf("应发送一次失败提醒: %+v", msgs)
 	}
-	mustContain(t, msgs[0].Text, "#532")
+	mustContain(t, msgs[0].Text, "plugin.public_routes.v1")
+	mustContain(t, msgs[0].Text, "论坛通知尚未连通")
+}
+
+// TestWebhookSyncUnavailableWithoutPermission 验证管理员未授予 public:route 时：
+// 明确提示授予、不请求论坛，并按同一原因 6 小时节流失败提醒。
+func TestWebhookSyncUnavailableWithoutPermission(t *testing.T) {
+	host := newFakeHost()
+	host.caps.GrantedPermissions = []string{pluginsdk.PermSiteUserDataRead} // 缺 public:route
+	p := newWebhookPlugin(t, host, nil)
+	if ok := p.syncNotificationWebhook(context.Background(), true); ok {
+		t.Fatal("未授予 public:route 时应失败")
+	}
+	if len(host.netRequestsCopy()) != 0 {
+		t.Error("未授予 public:route 时不得请求论坛注册")
+	}
+	p.mu.RLock()
+	status := p.webhookStatus
+	registered := p.webhookRegistered
+	p.mu.RUnlock()
+	if status == nil || status["enabled"] != false || status["requestedEnabled"] != true || status["verified"] != false {
+		t.Errorf("webhook_status 异常: %#v", status)
+	}
+	errText, _ := status["error"].(string)
+	if !strings.Contains(errText, "public:route") || !strings.Contains(errText, "授予") {
+		t.Errorf("webhook_status.error 应明确提示授予 public:route: %q", errText)
+	}
+	if registered {
+		t.Error("未授予时不应标记为已注册")
+	}
+	msgs := host.messagesCopy()
+	if len(msgs) != 1 || msgs[0].Title != "【⚠️ 蜂巢论坛通知连接失败】" {
+		t.Fatalf("应发送一次失败提醒: %+v", msgs)
+	}
+	mustContain(t, msgs[0].Text, "public:route")
 	mustContain(t, msgs[0].Text, "论坛通知尚未连通")
 	// 同一原因 6 小时内不重复提醒。
 	if ok := p.syncNotificationWebhook(context.Background(), true); ok {
@@ -211,30 +299,26 @@ func TestWebhookSyncDegradesWithoutPublicRoute(t *testing.T) {
 	}
 }
 
-// TestWebhookPublicRouteFeatureIsNotAutoDetected 固化当前实现边界：
-// 插件只识别 PublicWebhookPath；宿主仅声明 plugin.public_routes.v1 feature 时仍按 #532 缺口降级。
-func TestWebhookPublicRouteFeatureIsNotAutoDetected(t *testing.T) {
-	base := newFakeHost()
-	base.caps.Features = []string{"plugin.public_routes.v1"}
-	p := newWebhookPlugin(t, base, nil)
-	ctx := context.Background()
-	if p.webhookPublicAvailable(ctx) {
-		t.Fatal("仅 feature 不应被识别为公开回调能力（当前只识别 PublicWebhookPath）")
+// TestWebhookSyncCapabilitiesProbeFailure 验证能力探测失败时诚实失败且不请求论坛。
+func TestWebhookSyncCapabilitiesProbeFailure(t *testing.T) {
+	host := newFakeHost()
+	host.capErr = errors.New("capabilities bridge down")
+	p := newWebhookPlugin(t, host, nil)
+	if ok := p.syncNotificationWebhook(context.Background(), true); ok {
+		t.Fatal("能力探测失败时应失败")
 	}
-	if got := p.webhookCallbackPath(ctx); got != webhookRoutePath {
-		t.Errorf("缺口时回调路径应回退上游固定路径，实际=%q", got)
-	}
-	if ok := p.syncNotificationWebhook(ctx, true); ok {
-		t.Fatal("仅 feature 时配置同步应诚实降级失败")
-	}
-	if len(base.netRequestsCopy()) != 0 {
-		t.Errorf("缺口场景不应向论坛注册: %+v", base.netRequestsCopy())
+	if len(host.netRequestsCopy()) != 0 {
+		t.Error("能力探测失败不得请求论坛")
 	}
 	p.mu.RLock()
 	status := p.webhookStatus
 	p.mu.RUnlock()
-	if status == nil || status["enabled"] != false || status["requestedEnabled"] != true {
-		t.Errorf("webhook_status 应保持缺口降级: %#v", status)
+	errText, _ := status["error"].(string)
+	if !strings.Contains(errText, "无法读取宿主能力状态") || !strings.Contains(errText, "capabilities bridge down") {
+		t.Errorf("webhook_status.error 异常: %q", errText)
+	}
+	if len(host.messagesCopy()) != 1 || host.messagesCopy()[0].Title != "【⚠️ 蜂巢论坛通知连接失败】" {
+		t.Errorf("应发送一次失败提醒: %+v", host.messagesCopy())
 	}
 }
 
@@ -245,8 +329,7 @@ func TestWebhookSyncEnabledSuccessAndDisable(t *testing.T) {
 	router.on("PUT", pathNotificationWebhook, 200, map[string]any{"data": map[string]any{"configured": true}})
 	base := newFakeHost()
 	base.setNetHandler(router.handler())
-	rich := &richFakeHost{fakeHost: base, publicPath: webhookRoutePath, publicOK: true}
-	p := newWebhookPlugin(t, rich, nil)
+	p := newWebhookPlugin(t, base, nil)
 	if ok := p.syncNotificationWebhook(context.Background(), true); !ok {
 		t.Fatal("启用流程应成功")
 	}
@@ -257,8 +340,13 @@ func TestWebhookSyncEnabledSuccessAndDisable(t *testing.T) {
 	if reqs[0].Method != "GET" || reqs[1].Method != "POST" || reqs[2].Method != "PUT" {
 		t.Errorf("请求顺序异常: %s %s %s", reqs[0].Method, reqs[1].Method, reqs[2].Method)
 	}
+	for _, req := range reqs {
+		if req.Method == "PUT" && (req.FollowRedirects == nil || *req.FollowRedirects) {
+			t.Errorf("PUT 请求必须显式 FollowRedirects=false: %+v", req)
+		}
+	}
 	callbackToken := testWebhookToken(testInstanceID, testMPAPIKey)
-	callbackURL := "https://mp.example.com:8443/mp" + webhookRoutePath + "?instance=" + testInstanceID + "#token=" + callbackToken
+	callbackURL := "https://mp.example.com:8443/mp/api/v1/plugin/public/FengchaoSignin/fengchao_webhook?instance=" + testInstanceID + "#token=" + callbackToken
 	postBody := decodeMap(t, reqs[1].Body)
 	if postBody["url"] != callbackURL {
 		t.Errorf("候选测试 URL 异常: %v", postBody["url"])
@@ -327,8 +415,7 @@ func TestWebhookSyncCandidateFailureAndSaveFailure(t *testing.T) {
 	router.on("POST", pathNotificationWebhook, 502, map[string]any{"message": "callback unreachable"})
 	base := newFakeHost()
 	base.setNetHandler(router.handler())
-	rich := &richFakeHost{fakeHost: base, publicPath: webhookRoutePath, publicOK: true}
-	p := newWebhookPlugin(t, rich, nil)
+	p := newWebhookPlugin(t, base, nil)
 	if ok := p.syncNotificationWebhook(context.Background(), true); ok {
 		t.Fatal("候选测试失败应返回 false")
 	}
@@ -353,8 +440,7 @@ func TestWebhookSyncCandidateFailureAndSaveFailure(t *testing.T) {
 	router2.on("PUT", pathNotificationWebhook, 500, map[string]any{"message": "save failed"})
 	base2 := newFakeHost()
 	base2.setNetHandler(router2.handler())
-	rich2 := &richFakeHost{fakeHost: base2, publicPath: webhookRoutePath, publicOK: true}
-	p2 := newWebhookPlugin(t, rich2, nil)
+	p2 := newWebhookPlugin(t, base2, nil)
 	p2.sleepFn = func(time.Duration) {}
 	if ok := p2.syncNotificationWebhook(context.Background(), true); ok {
 		t.Fatal("保存配置失败应返回 false")
@@ -834,5 +920,144 @@ func TestWebhookConcurrentDeliveriesSerializeKVWrites(t *testing.T) {
 	}
 	if len(host.messagesCopy()) != deliveries {
 		t.Errorf("并发投递消息数=%d，期望 %d", len(host.messagesCopy()), deliveries)
+	}
+}
+
+// TestServePublicHTTP 验证 #532 公开回调入口：
+// 只接受 /fengchao_webhook + POST；instance 来自 query，token/Idempotency-Key 来自白名单请求头；
+// 原始 body 交给 handleForumWebhook，返回与管理员入口完全一致的协议（成功 data:null、401/403/422/429 等）。
+// query token 不被公开入口接受（仅动作入口保留管理员排障回退）。
+func TestServePublicHTTP(t *testing.T) {
+	host := newFakeHost()
+	p := newWebhookPlugin(t, host, nil)
+	p.mu.Lock()
+	p.webhookForumUserID = 12345
+	p.mu.Unlock()
+
+	do := func(method, path, body string, headers map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		// 模拟宿主公开路由入口覆写的权威头（宿主 UDS 转发时设置）。
+		req.Header.Set("X-MP-Public-Route", "true")
+		req.Header.Set("X-MP-Client-IP", "203.0.113.9")
+		req.Header.Set("X-MP-Plugin-ID", pluginID)
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		p.ServePublicHTTP(rec, req)
+		return rec
+	}
+
+	token := testWebhookToken(testInstanceID, testMPAPIKey)
+	publicPath := webhookRoutePath + "?instance=" + testInstanceID
+	body := string(webhookBody("system.notification.created", systemPayload("pub-1", "标题", "正文")))
+	validHeaders := map[string]string{
+		webhookTokenHeader:       token,
+		webhookIdempotencyHeader: "idem-public-1",
+	}
+
+	// 成功：读取 query/header/body 并投递，成功体含 data:null。
+	rec := do(http.MethodPost, publicPath, body, validHeaders)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("公开回调成功状态=%d body=%s", rec.Code, rec.Body.String())
+	}
+	payload := decodeMap(t, rec.Body.String())
+	if payload["success"] != true || payload["message"] != "通知已提交" {
+		t.Errorf("公开回调响应异常: %v", payload)
+	}
+	assertWebhookDataNull(t, payload)
+	if len(host.messagesCopy()) != 1 || host.messagesCopy()[0].Title != "🔔 蜂巢论坛 · 系统通知" {
+		t.Fatalf("公开回调未投递通知: %+v", host.messagesCopy())
+	}
+
+	// 相同事件重复投递 → 幂等（Idempotency-Key 从 header 读取）。
+	rec = do(http.MethodPost, publicPath, body, validHeaders)
+	payload = decodeMap(t, rec.Body.String())
+	if rec.Code != http.StatusOK || payload["message"] != "通知已处理" {
+		t.Errorf("幂等重复响应异常: %d %v", rec.Code, payload)
+	}
+	assertWebhookDataNull(t, payload)
+	if len(host.messagesCopy()) != 1 {
+		t.Error("重复投递不应重复触发通知")
+	}
+
+	// 不接受 query token：缺少白名单 header 时即便 query 带合法 token 也按参数校验失败（422）。
+	rec = do(http.MethodPost, publicPath+"&token="+token, body, nil)
+	payload = decodeMap(t, rec.Body.String())
+	if rec.Code != http.StatusUnprocessableEntity || payload["detail"] != "Webhook 参数校验失败" {
+		t.Errorf("query token 不应被公开回调接受: %d %v", rec.Code, payload)
+	}
+	if len(host.messagesCopy()) != 1 {
+		t.Error("鉴权失败不应投递")
+	}
+
+	// 错误 token → 401。
+	rec = do(http.MethodPost, publicPath, body, map[string]string{webhookTokenHeader: strings.Repeat("a", 64)})
+	if rec.Code != http.StatusUnauthorized || decodeMap(t, rec.Body.String())["detail"] != "Webhook 鉴权失败" {
+		t.Errorf("错误 token 响应异常: %d %s", rec.Code, rec.Body.String())
+	}
+	// instance 不匹配 → 401。
+	rec = do(http.MethodPost, webhookRoutePath+"?instance=22222222-2222-4222-8222-222222222222", body, validHeaders)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("instance 不匹配应 401: %d %s", rec.Code, rec.Body.String())
+	}
+	// 请求体不合法 → 422。
+	rec = do(http.MethodPost, publicPath, `{"event":`, validHeaders)
+	if rec.Code != http.StatusUnprocessableEntity || decodeMap(t, rec.Body.String())["detail"] != "Webhook 请求体校验失败" {
+		t.Errorf("非法请求体响应异常: %d %s", rec.Code, rec.Body.String())
+	}
+	// 账号绑定不一致 → 403。
+	mismatchBody := string(webhookBody("system.notification.created", map[string]any{
+		"recipient":    map[string]any{"userId": 999},
+		"notification": map[string]any{"id": "pub-2"},
+	}))
+	rec = do(http.MethodPost, publicPath, mismatchBody, validHeaders)
+	if rec.Code != http.StatusForbidden || decodeMap(t, rec.Body.String())["detail"] != "Webhook 接收账号与论坛绑定不一致" {
+		t.Errorf("账号绑定不一致响应异常: %d %s", rec.Code, rec.Body.String())
+	}
+	// 未支持的 event → 422。
+	rec = do(http.MethodPost, publicPath, string(webhookBody("unknown.event", map[string]any{})), validHeaders)
+	if rec.Code != http.StatusUnprocessableEntity || decodeMap(t, rec.Body.String())["detail"] != "不支持的论坛通知类型" {
+		t.Errorf("未知事件响应异常: %d %s", rec.Code, rec.Body.String())
+	}
+	// 通知投递失败 → 500（上游未捕获异常），且不写入幂等记录；协议与管理员入口一致。
+	host.messageErr = errors.New("notify chain down")
+	failBody := string(webhookBody("integration.webhook.test", map[string]any{"notification": map[string]any{"id": "pub-fail"}}))
+	rec = do(http.MethodPost, publicPath, failBody, validHeaders)
+	if rec.Code != http.StatusInternalServerError || decodeMap(t, rec.Body.String())["detail"] != "通知投递失败" {
+		t.Errorf("投递失败响应异常: %d %s", rec.Code, rec.Body.String())
+	}
+	host.messageErr = nil
+	// 插件内限流 → 429（宿主另有边缘限流，插件保留上游 60s/120 次语义）。
+	p.webhookLock.Lock()
+	p.webhookRateWindowStart = p.timeNow()
+	p.webhookRateCount = webhookRateLimitCount
+	p.webhookLock.Unlock()
+	rec = do(http.MethodPost, publicPath, body, validHeaders)
+	if rec.Code != http.StatusTooManyRequests || decodeMap(t, rec.Body.String())["detail"] != "Webhook 请求过于频繁" {
+		t.Errorf("限流响应异常: %d %s", rec.Code, rec.Body.String())
+	}
+	p.webhookLock.Lock()
+	p.webhookRateWindowStart = time.Time{}
+	p.webhookRateCount = 0
+	p.webhookLock.Unlock()
+
+	// 非 POST → 405 且 Allow: POST（宿主也会在边缘先拒绝，插件侧仍防御）。
+	rec = do(http.MethodGet, publicPath, "", nil)
+	if rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != http.MethodPost {
+		t.Errorf("非 POST 响应异常: %d allow=%q body=%s", rec.Code, rec.Header().Get("Allow"), rec.Body.String())
+	}
+	// 非声明路径 → 404。
+	rec = do(http.MethodPost, "/other", body, validHeaders)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("未知公开路径应 404: %d %s", rec.Code, rec.Body.String())
+	}
+	// 未启用 → 503（与上游/代理入口协议一致）。
+	p.mu.Lock()
+	p.cfg.WebhookEnabled = false
+	p.mu.Unlock()
+	rec = do(http.MethodPost, publicPath, body, map[string]string{webhookTokenHeader: token})
+	if rec.Code != http.StatusServiceUnavailable || decodeMap(t, rec.Body.String())["detail"] != "蜂巢论坛通知未启用" {
+		t.Errorf("未启用响应异常: %d %s", rec.Code, rec.Body.String())
 	}
 }

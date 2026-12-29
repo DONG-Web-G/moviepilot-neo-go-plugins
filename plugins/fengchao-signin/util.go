@@ -265,6 +265,22 @@ func safeNonnegativeInt(value any) int {
 	return int(f)
 }
 
+// safeNonnegativeInt64 对强类型 int64 执行非负归一化（对应上游 _safe_nonnegative_int）。
+func safeNonnegativeInt64(value int64) int64 {
+	if value < 0 {
+		return 0
+	}
+	return value
+}
+
+// safeNonnegativeIntValue 对强类型 int 执行非负归一化（对应上游 _safe_nonnegative_int）。
+func safeNonnegativeIntValue(value int) int {
+	if value < 0 {
+		return 0
+	}
+	return value
+}
+
 // safePositiveInt 对应上游严格的正整数标识解析（webhook 账号绑定）。
 func safePositiveInt(value any) int {
 	switch x := value.(type) {

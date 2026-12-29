@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"testing"
@@ -11,11 +14,15 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
 )
 
-func providerHost(router *forumRouter, sites []pluginsdk.SiteSummary, records []map[string]any) (*fakeHost, *richFakeHost) {
-	base := newFakeHost()
-	base.setNetHandler(router.handler())
-	base.sites = sites
-	return base, &richFakeHost{fakeHost: base, siteData: records}
+// snapshotHost 构造一个已就绪的站点用户统计宿主；items 原样作为 #531 provider 返回
+// （宿主已按受管站点/每站点最新有效快照去重，插件不再按 SiteSummary.Enabled 过滤）。
+func snapshotHost(router *forumRouter, items ...pluginsdk.SiteUserDataItem) *fakeHost {
+	host := newFakeHost()
+	if router != nil {
+		host.setNetHandler(router.handler())
+	}
+	host.setSiteUserData(&pluginsdk.SiteUserDataResponse{Ready: true, Items: items})
+	return host
 }
 
 func findForumRequest(reqs []pluginsdk.NetFetchRequest, method, path string) *pluginsdk.NetFetchRequest {
@@ -27,17 +34,21 @@ func findForumRequest(reqs []pluginsdk.NetFetchRequest, method, path string) *pl
 	return nil
 }
 
-func TestSyncPTLifeGapHonestDegradation(t *testing.T) {
+func TestSyncPTLifeForbiddenPermissionFailsExplicitly(t *testing.T) {
 	host := newFakeHost()
+	host.siteUserDataErr = fmt.Errorf("%w: 缺少 site:userdata:read", pluginsdk.ErrForbidden)
 	p := newTestPlugin(t, host, cfgWith(map[string]any{
 		"api_key": testAPIKey, "timed_update_retry_count": 1, "timed_update_retry_interval": 2,
 	}))
 	ok := p.syncPTLife(context.Background(), syncPTOptions{IsScheduledRun: true})
 	if ok {
-		t.Fatal("宿主缺少 site.userdata 时 PT 同步应失败")
+		t.Fatal("缺少 site:userdata:read 授权时 PT 同步应失败")
 	}
 	if len(host.netRequestsCopy()) != 0 {
-		t.Fatal("缺口场景不得伪造请求或上传空快照")
+		t.Fatal("权限错误不得请求论坛或上传空快照")
+	}
+	if _, pending := p.nextRun(jobLocalStatsRetry); pending {
+		t.Error("权限错误不是站点统计未就绪，不应安排 30/90/180 秒本地重试")
 	}
 	if p.timedUpdateCurrentRetry != 1 {
 		t.Errorf("同步重试计数=%d，期望 1", p.timedUpdateCurrentRetry)
@@ -56,24 +67,32 @@ func TestSyncPTLifeGapHonestDegradation(t *testing.T) {
 	if msgs[0].Title != "【❌ 蜂巢信息定时更新失败】" {
 		t.Errorf("标题=%q", msgs[0].Title)
 	}
-	wantText := "📢 执行结果\n━━━━━━━━━━\n🕐 时间：2026-12-29 10:00:00\n❌ 状态：PT 人生同步失败\n💬 原因：" + statsUnavailableMessage + "\n━━━━━━━━━━\n🔄 重试信息\n• 下次重试：2026-12-29 12:00:00\n• 重试进度：1/1\n━━━━━━━━━━\n"
+	wantText := "📢 执行结果\n━━━━━━━━━━\n🕐 时间：2026-12-29 10:00:00\n❌ 状态：PT 人生同步失败\n💬 原因：" + siteUserDataForbiddenMessage + "\n━━━━━━━━━━\n🔄 重试信息\n• 下次重试：2026-12-29 12:00:00\n• 重试进度：1/1\n━━━━━━━━━━\n"
 	if msgs[0].Text != wantText {
 		t.Errorf("失败通知正文异常:\nwant: %q\ngot:  %q", wantText, msgs[0].Text)
 	}
-	mustContain(t, msgs[0].Text, "#531")
+	mustContain(t, msgs[0].Text, "site:userdata:read")
 }
 
 func TestSyncPTLifeManualFailureNoRetryButNotifies(t *testing.T) {
-	host := newFakeHost()
+	router := newForumRouter()
+	router.on("PUT", pathSnapshot, 500, map[string]any{"message": "snapshot down"})
+	host := snapshotHost(router, pluginsdk.SiteUserDataItem{
+		SiteID: 1, Name: "站点A", Domain: "a.example", UpdatedDay: "2026-12-29",
+	})
 	p := newTestPlugin(t, host, cfgWith(map[string]any{"api_key": testAPIKey}))
+	p.sleepFn = func(time.Duration) {} // PUT 5xx 按上游重试 3 次，测试跳过退避
 	if p.syncPTLife(context.Background(), syncPTOptions{}) {
 		t.Fatal("应立即失败")
 	}
 	if _, pending := p.nextRun(jobInfoRetry); pending {
 		t.Error("非定时触发的失败不应安排定时重试")
 	}
+	if _, pending := p.nextRun(jobLocalStatsRetry); pending {
+		t.Error("快照上传失败不是统计未就绪，不应安排本地统计重试")
+	}
 	msgs := host.messagesCopy()
-	if len(msgs) != 1 || !strings.Contains(msgs[0].Text, "#531") {
+	if len(msgs) != 1 || !strings.Contains(msgs[0].Text, "snapshot down") {
 		t.Fatalf("立即同步失败通知异常: %+v", msgs)
 	}
 	if strings.Contains(msgs[0].Text, "重试信息") {
@@ -82,10 +101,12 @@ func TestSyncPTLifeManualFailureNoRetryButNotifies(t *testing.T) {
 }
 
 func TestSyncPTLifeNotReadyLocalRetryChain(t *testing.T) {
-	router := newForumRouter()
-	_, rich := providerHost(router, nil, nil)
-	rich.siteData = []map[string]any{}
-	p := newTestPlugin(t, rich, cfgWith(map[string]any{
+	host := newFakeHost()
+	// Ready=false 但 Items 非空仍视为未就绪（宿主约定：未采集到受管站点统计时 ready=false）。
+	host.setSiteUserData(&pluginsdk.SiteUserDataResponse{Ready: false, Items: []pluginsdk.SiteUserDataItem{
+		{SiteID: 1, Name: "未就绪站点", Domain: "not-ready.example", UpdatedDay: "2026-12-29"},
+	}})
+	p := newTestPlugin(t, host, cfgWith(map[string]any{
 		"api_key": testAPIKey, "timed_update_retry_count": 1, "timed_update_retry_interval": 2,
 	}))
 	ctx := context.Background()
@@ -94,7 +115,7 @@ func TestSyncPTLifeNotReadyLocalRetryChain(t *testing.T) {
 	if p.syncPTLife(ctx, syncPTOptions{IsScheduledRun: true}) {
 		t.Fatal("空统计应视为未就绪")
 	}
-	if len(rich.messagesCopy()) != 0 {
+	if len(host.messagesCopy()) != 0 {
 		t.Fatal("未就绪本地重试不应发送失败通知")
 	}
 	due, pending := p.nextRun(jobLocalStatsRetry)
@@ -107,6 +128,9 @@ func TestSyncPTLifeNotReadyLocalRetryChain(t *testing.T) {
 	if _, pending := p.nextRun(jobInfoRetry); pending {
 		t.Error("未就绪重试阶段不应安排同步重试")
 	}
+
+	// Ready=true 但 Items 为空同样视为未就绪。
+	host.setSiteUserData(&pluginsdk.SiteUserDataResponse{Ready: true, Items: []pluginsdk.SiteUserDataItem{}})
 
 	// 第 2/3 次本地重试：90s、180s。
 	if p.syncPTLife(ctx, syncPTOptions{IsScheduledRun: true, IsRetry: true, RetryBatchID: "batch-x", LocalRetryAttempt: 1}) {
@@ -123,7 +147,7 @@ func TestSyncPTLifeNotReadyLocalRetryChain(t *testing.T) {
 	if !due.Equal(time.Date(2026, 12, 29, 10, 3, 0, 0, time.UTC)) {
 		t.Errorf("第三次本地重试时间=%v", due)
 	}
-	if len(rich.messagesCopy()) != 0 {
+	if len(host.messagesCopy()) != 0 {
 		t.Fatal("本地重试阶段不应发送失败通知")
 	}
 
@@ -137,79 +161,250 @@ func TestSyncPTLifeNotReadyLocalRetryChain(t *testing.T) {
 	if _, pending := p.nextRun(jobInfoRetry); !pending {
 		t.Error("应安排同步重试")
 	}
-	msgs := rich.messagesCopy()
+	msgs := host.messagesCopy()
 	if len(msgs) != 1 || msgs[0].Title != "【❌ 蜂巢信息定时更新失败】" {
 		t.Fatalf("耗尽本地重试后通知异常: %+v", msgs)
 	}
-	if len(rich.netRequestsCopy()) != 0 {
+	if len(host.netRequestsCopy()) != 0 {
 		t.Error("统计未就绪阶段不应请求论坛")
 	}
 }
 
-func TestSyncPTLifeSuccessWithProviderAndFiltering(t *testing.T) {
+// TestGetSiteStatisticsErrorMapping 验证 #531 错误映射：
+// ErrForbidden 是明确的 site:userdata:read 未授权（不是本地未就绪）；其他宿主错误与空/未就绪仍是本地重试。
+func TestGetSiteStatisticsErrorMapping(t *testing.T) {
+	ctx := context.Background()
+
+	hostForbidden := newFakeHost()
+	hostForbidden.siteUserDataErr = fmt.Errorf("%w: 未授权", pluginsdk.ErrForbidden)
+	pForbidden := newTestPlugin(t, hostForbidden, cfgWith(map[string]any{"api_key": testAPIKey}))
+	_, err := pForbidden.getSiteStatistics(ctx)
+	var forbidden *siteUserDataForbiddenError
+	if !errors.As(err, &forbidden) {
+		t.Fatalf("ErrForbidden 应映射为 siteUserDataForbiddenError: %v", err)
+	}
+	var notReady *statsNotReadyError
+	if errors.As(err, &notReady) {
+		t.Errorf("ErrForbidden 不应被当作本地未就绪重试: %v", err)
+	}
+	mustContain(t, err.Error(), "site:userdata:read")
+
+	hostOther := newFakeHost()
+	hostOther.siteUserDataErr = errors.New("bridge 500")
+	pOther := newTestPlugin(t, hostOther, cfgWith(map[string]any{"api_key": testAPIKey}))
+	_, err = pOther.getSiteStatistics(ctx)
+	notReady = nil
+	if !errors.As(err, &notReady) {
+		t.Errorf("其他宿主错误应返回本地未就绪错误: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		resp *pluginsdk.SiteUserDataResponse
+	}{
+		{"ready-false", &pluginsdk.SiteUserDataResponse{Ready: false, Items: []pluginsdk.SiteUserDataItem{{SiteID: 1, Name: "A"}}}},
+		{"ready-true-empty", &pluginsdk.SiteUserDataResponse{Ready: true, Items: []pluginsdk.SiteUserDataItem{}}},
+		{"host-no-data", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := newFakeHost()
+			host.setSiteUserData(tc.resp)
+			p := newTestPlugin(t, host, cfgWith(map[string]any{"api_key": testAPIKey}))
+			_, err := p.getSiteStatistics(ctx)
+			var nr *statsNotReadyError
+			if !errors.As(err, &nr) {
+				t.Errorf("应返回 statsNotReadyError: %v", err)
+			}
+		})
+	}
+}
+
+// TestApiPushStatsFieldMappingAndOrder 验证 #531 强类型字段投影、排序（updated_day 倒序 + SiteID 升序）
+// 与 domain 取宿主 Domain（已知差异：上游取 indexer.url，宿主不提供该字段）。
+func TestApiPushStatsFieldMappingAndOrder(t *testing.T) {
 	router := newForumRouter()
-	router.on("PUT", pathSnapshot, 200, map[string]any{"data": map[string]any{"siteCount": 1}})
-	router.on("GET", pathStatus, 200, map[string]any{"data": map[string]any{"ptCircle": false, "active": true, "connected": true}})
-	sites := []pluginsdk.SiteSummary{
-		// Neo SiteSummary 只有 Domain（域名键/主机名），没有上游 indexer.url；见 README 已知差异。
-		{ID: 101, Name: "站点A", Domain: "a.example", Enabled: true},
-		{ID: 102, Name: "站点B", Domain: "b.example", Enabled: true},
-		{ID: 103, Name: "站点C", Domain: "c.example", Enabled: false}, // 停用站点，不应进入快照
+	router.on("PUT", pathSnapshot, 200, map[string]any{"data": map[string]any{"siteCount": 4}})
+	items := []pluginsdk.SiteUserDataItem{
+		// 乱序输入：C 较早、A/B 同日（A 的 SiteID 更小）、D 无 updated_day（排最后）。
+		{SiteID: 103, Name: "站点C", Domain: "c.example", SiteUserID: "u3", Username: "carol", UserLevel: "User", JoinAt: "2021-03-04", Bonus: 0, Upload: 30, Download: 40, Seeding: 5, SeedingSize: 500, UpdatedDay: "2026-12-28"},
+		{SiteID: 102, Name: "站点B", Domain: "b.example", SiteUserID: "u2", Username: "bob", UserLevel: "Power User", JoinAt: "2020-02-03", Bonus: 5.0, Upload: 20, Download: 30, Seeding: 4, SeedingSize: 400, UpdatedDay: "2026-12-29"},
+		{SiteID: 101, Name: "站点A", Domain: "a.example", SiteUserID: "u1", Username: "alice", UserLevel: "Administrator", JoinAt: "2019-01-02", Bonus: 1234.5, Upload: 1073741824, Download: 536870912, Seeding: 10, SeedingSize: 2147483648, UpdatedDay: "2026-12-29"},
+		{SiteID: 100, Name: "站点D", Domain: "d.example", SiteUserID: "u4", Username: "dave", UserLevel: "Member", JoinAt: "2022-05-06", Bonus: 7, Upload: 1, Download: 2, Seeding: 3, SeedingSize: 4, UpdatedDay: ""},
 	}
-	records := []map[string]any{
-		{"name": "站点A", "domain": "old.example", "username": "old", "userid": "1", "upload": 1, "updated_at": "2026-12-28T01:00:00Z"},
-		{"name": "站点D", "domain": "d.example", "username": "d", "userid": "4", "upload": 4, "updated_at": "2026-12-29T01:00:00Z"},
-		{"name": "站点B", "domain": "b.example", "username": "bob", "userid": "2", "upload": 2, "err_msg": "auth failed", "updated_at": "2026-12-29T01:00:00Z"},
-		{"name": "站点C", "domain": "c.example", "username": "carol", "userid": "3", "upload": 3, "updated_at": "2026-12-29T01:00:00Z"},
-		{"name": "站点A", "domain": "a.example", "username": "alice", "userid": "12345", "user_level": "Power User", "join_at": "2020-01-02", "upload": 1073741824, "download": 536870912, "bonus": 1234.5, "seeding": 10, "seeding_size": 2147483648, "updated_at": "2026-12-29T01:00:00Z"},
+	host := snapshotHost(router, items...)
+	p := newTestPlugin(t, host, cfgWith(map[string]any{"api_key": testAPIKey}))
+	p.mu.Lock()
+	p.currentBatchID = "fixed-batch-id"
+	p.mu.Unlock()
+	data, err := p.apiPushStats(context.Background())
+	if err != nil {
+		t.Fatalf("apiPushStats: %v", err)
 	}
-	base, rich := providerHost(router, sites, records)
-	p := newTestPlugin(t, rich, cfgWith(map[string]any{"api_key": testAPIKey}))
-	if !p.syncPTLife(context.Background(), syncPTOptions{IsScheduledRun: true}) {
-		t.Fatal("同步应成功")
+	if safeNonnegativeInt(data["siteCount"]) != 4 {
+		t.Errorf("data=%v", data)
 	}
-	reqs := router.requestsCopy()
-	snap := findForumRequest(reqs, "PUT", pathSnapshot)
+	snap := findForumRequest(router.requestsCopy(), "PUT", pathSnapshot)
 	if snap == nil {
 		t.Fatal("缺少快照上传请求")
 	}
+	// v1.0.17 NetFetch：PUT 由宿主原生支持，且必须显式禁止重定向。
+	if snap.Method != "PUT" || snap.FollowRedirects == nil || *snap.FollowRedirects {
+		t.Errorf("快照请求应走 NetFetch PUT 且 FollowRedirects=false: method=%s follow=%v", snap.Method, snap.FollowRedirects)
+	}
 	body := decodeMap(t, snap.Body)
 	if safeNonnegativeInt(body["schemaVersion"]) != 2 || body["instanceId"] != testInstanceID ||
-		body["pluginVersion"] != "1.0.1" || body["moviePilotVersion"] != "1.0.16" {
+		body["pluginVersion"] != "1.1.0" || body["moviePilotVersion"] != "1.0.17" {
 		t.Errorf("快照元数据异常: %v", body)
 	}
 	if body["collectedAt"] != "2026-12-29T10:00:00+00:00" {
 		t.Errorf("collectedAt=%v", body["collectedAt"])
 	}
-	batchID, _ := body["clientBatchId"].(string)
-	if !strings.HasPrefix(batchID, testInstanceID+"-") || len(batchID) != 64 {
-		t.Errorf("clientBatchId=%q", batchID)
+	if body["clientBatchId"] != "fixed-batch-id" {
+		t.Errorf("clientBatchId=%v", body["clientBatchId"])
 	}
 	siteList := body["sites"].([]any)
-	if len(siteList) != 1 {
-		t.Fatalf("归一化站点数量=%d，期望 1（只保留启用、受管且最新有效的站点 A）: %v", len(siteList), siteList)
+	if len(siteList) != 4 {
+		t.Fatalf("快照站点数量=%d，期望 4（provider 返回的站点全部上传，不再按 SiteSummary.Enabled 过滤）: %v", len(siteList), siteList)
 	}
-	site := siteList[0].(map[string]any)
+	gotNames := make([]string, 0, len(siteList))
+	for _, raw := range siteList {
+		gotNames = append(gotNames, raw.(map[string]any)["name"].(string))
+	}
+	wantNames := []string{"站点A", "站点B", "站点C", "站点D"} // updated_day 倒序、同日 SiteID 升序
+	if strings.Join(gotNames, ",") != strings.Join(wantNames, ",") {
+		t.Errorf("快照站点顺序=%v，期望 %v", gotNames, wantNames)
+	}
+	first := siteList[0].(map[string]any)
 	wantStrings := map[string]string{
-		// domain 取 Neo SiteSummary.Domain（已知差异：上游取 indexer.url）。
-		"name": "站点A", "domain": "a.example", "mpSiteId": "101", "siteUserId": "12345",
-		"username": "alice", "userLevel": "Power User", "bonus": "1234.5", "joinAt": "2020-01-02",
+		// domain 取宿主 #531 记录中的 Domain（已知差异：上游取 indexer.url）。
+		"name": "站点A", "domain": "a.example", "mpSiteId": "101", "siteUserId": "u1",
+		"username": "alice", "userLevel": "Administrator", "bonus": "1234.5", "joinAt": "2019-01-02",
 	}
 	for k, want := range wantStrings {
-		if site[k] != want {
-			t.Errorf("site.%s=%#v，期望 %q", k, site[k], want)
+		if first[k] != want {
+			t.Errorf("site[0].%s=%#v，期望 %q", k, first[k], want)
 		}
 	}
-	if safeNonnegativeInt(site["upload"]) != 1073741824 || safeNonnegativeInt(site["download"]) != 536870912 ||
-		safeNonnegativeInt(site["seeding"]) != 10 || safeNonnegativeInt(site["seedingSize"]) != 2147483648 {
-		t.Errorf("site 数值字段异常: %v", site)
+	if safeNonnegativeInt(first["upload"]) != 1073741824 || safeNonnegativeInt(first["download"]) != 536870912 ||
+		safeNonnegativeInt(first["seeding"]) != 10 || safeNonnegativeInt(first["seedingSize"]) != 2147483648 {
+		t.Errorf("site[0] 数值字段异常: %v", first)
+	}
+	second := siteList[1].(map[string]any)
+	if second["mpSiteId"] != "102" || second["bonus"] != "5.0" || second["username"] != "bob" {
+		t.Errorf("site[1] 异常: %v", second)
+	}
+	third := siteList[2].(map[string]any)
+	if third["mpSiteId"] != "103" || third["bonus"] != "0" || third["domain"] != "c.example" {
+		t.Errorf("site[2] 异常: %v", third)
+	}
+	fourth := siteList[3].(map[string]any)
+	if fourth["mpSiteId"] != "100" || fourth["bonus"] != "7.0" || fourth["domain"] != "d.example" {
+		t.Errorf("site[3]（无 updated_day，应排最后）异常: %v", fourth)
+	}
+}
+
+// TestApiPushStatsBonusBoundaries 验证 bonus 按上游 _safe_bonus / str(float) 语义格式化：
+// 非负有限数值字符串，最多 4 位小数；NaN/Inf/负数/超精度 → "0"；整数浮点保留 ".0"（与 Python str(float) 一致）。
+func TestApiPushStatsBonusBoundaries(t *testing.T) {
+	router := newForumRouter()
+	router.on("PUT", pathSnapshot, 200, map[string]any{"data": map[string]any{"siteCount": 9}})
+	cases := []struct {
+		bonus float64
+		want  string
+	}{
+		{math.NaN(), "0"},
+		{math.Inf(1), "0"},
+		{math.Inf(-1), "0"},
+		{-1, "0"},
+		{5.12345, "0"},
+		{5.1234, "5.1234"},
+		{100, "100.0"},
+		{0, "0"},
+		{1234.5, "1234.5"},
+	}
+	items := make([]pluginsdk.SiteUserDataItem, 0, len(cases))
+	for i, tc := range cases {
+		items = append(items, pluginsdk.SiteUserDataItem{
+			SiteID: int64(i + 1), Name: fmt.Sprintf("S%02d", i), Domain: "x.example",
+			Bonus: tc.bonus, UpdatedDay: "2026-12-29",
+		})
+	}
+	host := snapshotHost(router, items...)
+	p := newTestPlugin(t, host, cfgWith(map[string]any{"api_key": testAPIKey}))
+	p.mu.Lock()
+	p.currentBatchID = "batch-bonus"
+	p.mu.Unlock()
+	if _, err := p.apiPushStats(context.Background()); err != nil {
+		t.Fatalf("apiPushStats: %v", err)
+	}
+	snap := findForumRequest(router.requestsCopy(), "PUT", pathSnapshot)
+	if snap == nil {
+		t.Fatal("缺少快照上传请求")
+	}
+	siteList := decodeMap(t, snap.Body)["sites"].([]any)
+	if len(siteList) != len(cases) {
+		t.Fatalf("快照站点数量=%d，期望 %d", len(siteList), len(cases))
+	}
+	for i, tc := range cases {
+		site := siteList[i].(map[string]any)
+		if site["bonus"] != tc.want {
+			t.Errorf("bonus(%v)=%#v，期望 %q", tc.bonus, site["bonus"], tc.want)
+		}
+	}
+}
+
+// TestApiPushStatsLimitsTo200Sites 验证上游 200 条上限（排序后取前 200）。
+func TestApiPushStatsLimitsTo200Sites(t *testing.T) {
+	router := newForumRouter()
+	router.on("PUT", pathSnapshot, 200, map[string]any{"data": map[string]any{"siteCount": 200}})
+	items := make([]pluginsdk.SiteUserDataItem, 0, 205)
+	for i := 1; i <= 205; i++ {
+		items = append(items, pluginsdk.SiteUserDataItem{
+			SiteID: int64(i), Name: fmt.Sprintf("站点%03d", i), Domain: fmt.Sprintf("s%03d.example", i),
+			UpdatedDay: "2026-12-29",
+		})
+	}
+	host := snapshotHost(router, items...)
+	p := newTestPlugin(t, host, cfgWith(map[string]any{"api_key": testAPIKey}))
+	p.mu.Lock()
+	p.currentBatchID = "batch-200"
+	p.mu.Unlock()
+	if _, err := p.apiPushStats(context.Background()); err != nil {
+		t.Fatalf("apiPushStats: %v", err)
+	}
+	snap := findForumRequest(router.requestsCopy(), "PUT", pathSnapshot)
+	if snap == nil {
+		t.Fatal("缺少快照上传请求")
+	}
+	siteList := decodeMap(t, snap.Body)["sites"].([]any)
+	if len(siteList) != 200 {
+		t.Fatalf("快照站点数量=%d，期望 200", len(siteList))
+	}
+	first := siteList[0].(map[string]any)
+	last := siteList[199].(map[string]any)
+	if first["mpSiteId"] != "1" || last["mpSiteId"] != "200" {
+		t.Errorf("200 条上限应保留排序后的前 200 个站点: first=%v last=%v", first["mpSiteId"], last["mpSiteId"])
+	}
+}
+
+func TestSyncPTLifeSuccessNotificationAndRetryReset(t *testing.T) {
+	router := newForumRouter()
+	router.on("PUT", pathSnapshot, 200, map[string]any{"data": map[string]any{"siteCount": 2}})
+	router.on("GET", pathStatus, 200, map[string]any{"data": map[string]any{"ptCircle": false, "active": true, "connected": true}})
+	host := snapshotHost(router,
+		pluginsdk.SiteUserDataItem{SiteID: 102, Name: "站点B", Domain: "b.example", Bonus: 3, UpdatedDay: "2026-12-29"},
+		pluginsdk.SiteUserDataItem{SiteID: 101, Name: "站点A", Domain: "a.example", Bonus: 1234.5, UpdatedDay: "2026-12-29"},
+	)
+	p := newTestPlugin(t, host, cfgWith(map[string]any{"api_key": testAPIKey}))
+	if !p.syncPTLife(context.Background(), syncPTOptions{IsScheduledRun: true}) {
+		t.Fatal("同步应成功")
 	}
 	// 成功通知 + 状态落盘；status 无圈子 → 不产生圈子通知。
-	msgs := base.messagesCopy()
-	if len(msgs) != 1 || msgs[0].Title != "【✅ 蜂巢 PT 人生同步成功】" || msgs[0].Text != "已上传 1 个站点的最新快照。" {
+	msgs := host.messagesCopy()
+	if len(msgs) != 1 || msgs[0].Title != "【✅ 蜂巢 PT 人生同步成功】" || msgs[0].Text != "已上传 2 个站点的最新快照。" {
 		t.Fatalf("成功通知异常: %+v", msgs)
 	}
-	if got, ok := base.kvValue(kvLastPushTime); !ok || got != `"2026-12-29 10:00:00"` {
+	if got, ok := host.kvValue(kvLastPushTime); !ok || got != `"2026-12-29 10:00:00"` {
 		t.Errorf("last_push_time=%q ok=%v", got, ok)
 	}
 	if p.timedUpdateCurrentRetry != 0 {
@@ -227,10 +422,10 @@ func TestSyncPTLifeReusesProvidedBatchID(t *testing.T) {
 	router := newForumRouter()
 	router.on("PUT", pathSnapshot, 200, map[string]any{"data": map[string]any{"siteCount": 1}})
 	router.on("GET", pathStatus, 200, map[string]any{"data": map[string]any{"ptCircle": false, "active": true}})
-	sites := []pluginsdk.SiteSummary{{ID: 1, Name: "A", Domain: "a.example", Enabled: true}}
-	records := []map[string]any{{"name": "A", "username": "u", "userid": "1", "upload": 10, "updated_at": "2026-12-29T01:00:00Z"}}
-	_, rich := providerHost(router, sites, records)
-	p := newTestPlugin(t, rich, cfgWith(map[string]any{"api_key": testAPIKey}))
+	host := snapshotHost(router, pluginsdk.SiteUserDataItem{
+		SiteID: 1, Name: "A", Domain: "a.example", Username: "u", SiteUserID: "1", Upload: 10, UpdatedDay: "2026-12-29",
+	})
+	p := newTestPlugin(t, host, cfgWith(map[string]any{"api_key": testAPIKey}))
 	if !p.syncPTLife(context.Background(), syncPTOptions{IsScheduledRun: true, IsRetry: true, RetryBatchID: "fixed-batch-id"}) {
 		t.Fatal("同步应成功")
 	}
@@ -275,10 +470,9 @@ func TestApiSyncSuccessAndStatusReadFailure(t *testing.T) {
 	router := newForumRouter()
 	router.on("PUT", pathSnapshot, 200, map[string]any{"data": map[string]any{"siteCount": 1, "totalUpload": 10}})
 	router.on("GET", pathStatus, 200, map[string]any{"data": map[string]any{"ptCircle": false, "active": true}})
-	sites := []pluginsdk.SiteSummary{{ID: 7, Name: "A", Domain: "a.example", Enabled: true}}
-	records := []map[string]any{{"name": "A", "username": "u", "userid": "1", "upload": 10, "updated_at": "2026-12-29T01:00:00Z"}}
-	base, rich := providerHost(router, sites, records)
-	p := newTestPlugin(t, rich, cfgWith(map[string]any{"api_key": testAPIKey}))
+	items := []pluginsdk.SiteUserDataItem{{SiteID: 7, Name: "A", Domain: "a.example", Username: "u", SiteUserID: "1", Upload: 10, UpdatedDay: "2026-12-29"}}
+	host := snapshotHost(router, items...)
+	p := newTestPlugin(t, host, cfgWith(map[string]any{"api_key": testAPIKey}))
 	result, err := p.apiSync(context.Background())
 	if err != nil {
 		t.Fatalf("手动同步应成功: %v", err)
@@ -290,7 +484,7 @@ func TestApiSyncSuccessAndStatusReadFailure(t *testing.T) {
 	if len(paths) != 2 || paths[0] != "PUT "+pathSnapshot || paths[1] != "GET "+pathStatus {
 		t.Errorf("请求序列=%v", paths)
 	}
-	if len(base.messagesCopy()) != 0 {
+	if len(host.messagesCopy()) != 0 {
 		t.Error("手动同步 api_sync 不应发送结果通知")
 	}
 
@@ -298,8 +492,8 @@ func TestApiSyncSuccessAndStatusReadFailure(t *testing.T) {
 	router2 := newForumRouter()
 	router2.on("PUT", pathSnapshot, 200, map[string]any{"data": map[string]any{"siteCount": 1}})
 	router2.on("GET", pathStatus, 500, map[string]any{"message": "status down"})
-	_, rich2 := providerHost(router2, sites, records)
-	p2 := newTestPlugin(t, rich2, cfgWith(map[string]any{"api_key": testAPIKey}))
+	host2 := snapshotHost(router2, items...)
+	p2 := newTestPlugin(t, host2, cfgWith(map[string]any{"api_key": testAPIKey}))
 	p2.sleepFn = func(time.Duration) {} // GET /status 的 5xx 会按上游语义重试 3 次，测试跳过退避等待
 	_, err = p2.apiSync(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "status down") {
@@ -323,10 +517,10 @@ func TestApiSyncSecondStatusReadFailureStillSucceeds(t *testing.T) {
 		}
 		return 500, map[string]string{"Content-Type": "application/json"}, `{"message":"status down"}`
 	})
-	sites := []pluginsdk.SiteSummary{{ID: 7, Name: "A", Domain: "a.example", Enabled: true}}
-	records := []map[string]any{{"name": "A", "username": "u", "userid": "1", "upload": 10, "updated_at": "2026-12-29T01:00:00Z"}}
-	base, rich := providerHost(router, sites, records)
-	p := newTestPlugin(t, rich, cfgWith(map[string]any{"api_key": testAPIKey}))
+	host := snapshotHost(router, pluginsdk.SiteUserDataItem{
+		SiteID: 7, Name: "A", Domain: "a.example", Username: "u", SiteUserID: "1", Upload: 10, UpdatedDay: "2026-12-29",
+	})
+	p := newTestPlugin(t, host, cfgWith(map[string]any{"api_key": testAPIKey}))
 	p.sleepFn = func(time.Duration) {} // 第二次 GET 的 5xx 会按上游语义重试 3 次，跳过退避等待
 
 	resp := p.HandleAction(context.Background(), &pluginsdk.ActionRequest{Method: http.MethodPost, Action: "/fengchao_sync"})
@@ -352,7 +546,7 @@ func TestApiSyncSecondStatusReadFailureStillSucceeds(t *testing.T) {
 		t.Errorf("last_sync_request 未保存: %q ok=%v", got, ok)
 	}
 	// notifyStatusTransition 仍基于首次 status 执行：previous 无圈子 → 首次圈子认证通过通知。
-	msgs := base.messagesCopy()
+	msgs := host.messagesCopy()
 	if len(msgs) != 1 || msgs[0].Title != "【✅ 蜂巢 PT 圈子认证通过】" {
 		t.Fatalf("应基于首次 status 执行 notifyStatusTransition: %+v", msgs)
 	}
@@ -361,54 +555,16 @@ func TestApiSyncSecondStatusReadFailureStillSucceeds(t *testing.T) {
 	}
 }
 
-// TestSyncPTLifeSkipsDisabledSites 验证 #531 预留路径按 SiteSummary.Enabled 过滤：
-// 停用站点即使有用户统计，也不进入受管快照。
-func TestSyncPTLifeSkipsDisabledSites(t *testing.T) {
-	router := newForumRouter()
-	router.on("PUT", pathSnapshot, 200, map[string]any{"data": map[string]any{"siteCount": 1}})
-	router.on("GET", pathStatus, 200, map[string]any{"data": map[string]any{"ptCircle": false, "active": true}})
-	sites := []pluginsdk.SiteSummary{
-		{ID: 1, Name: "启用站", Domain: "enabled.example", Enabled: true},
-		{ID: 2, Name: "停用站", Domain: "disabled.example", Enabled: false},
-	}
-	records := []map[string]any{
-		{"name": "启用站", "username": "on", "userid": "1", "upload": 10, "updated_at": "2026-12-29T01:00:00Z"},
-		{"name": "停用站", "username": "off", "userid": "2", "upload": 20, "updated_at": "2026-12-29T01:00:00Z"},
-	}
-	base, rich := providerHost(router, sites, records)
-	p := newTestPlugin(t, rich, cfgWith(map[string]any{"api_key": testAPIKey}))
-	if !p.syncPTLife(context.Background(), syncPTOptions{IsScheduledRun: true}) {
-		t.Fatal("同步应成功")
-	}
-	snap := findForumRequest(router.requestsCopy(), "PUT", pathSnapshot)
-	if snap == nil {
-		t.Fatal("缺少快照上传请求")
-	}
-	body := decodeMap(t, snap.Body)
-	siteList := body["sites"].([]any)
-	if len(siteList) != 1 {
-		t.Fatalf("快照站点数=%d，期望 1（停用站点被过滤）: %v", len(siteList), siteList)
-	}
-	site := siteList[0].(map[string]any)
-	if site["name"] != "启用站" || site["mpSiteId"] != "1" || site["domain"] != "enabled.example" {
-		t.Errorf("快照站点异常: %v", site)
-	}
-	if strings.Contains(snap.Body, "停用站") || strings.Contains(snap.Body, "disabled.example") {
-		t.Error("停用站点不应出现在快照请求中")
-	}
-	_ = base
-}
-
 func TestSyncIfRequestedUploadsAndRecordsRequest(t *testing.T) {
 	router := newForumRouter()
 	router.on("PUT", pathSnapshot, 200, map[string]any{"data": map[string]any{"siteCount": 1}})
 	router.onFunc("GET", pathStatus, func(req pluginsdk.NetFetchRequest) (int, map[string]string, string) {
 		return 200, map[string]string{"Content-Type": "application/json"}, `{"data":{"ptCircle":true,"active":true,"syncRequest":null}}`
 	})
-	sites := []pluginsdk.SiteSummary{{ID: 7, Name: "A", Domain: "a.example", Enabled: true}}
-	records := []map[string]any{{"name": "A", "username": "u", "userid": "1", "upload": 10, "updated_at": "2026-12-29T01:00:00Z"}}
-	_, rich := providerHost(router, sites, records)
-	p := newTestPlugin(t, rich, cfgWith(map[string]any{"api_key": testAPIKey}))
+	host := snapshotHost(router, pluginsdk.SiteUserDataItem{
+		SiteID: 7, Name: "A", Domain: "a.example", Username: "u", SiteUserID: "1", Upload: 10, UpdatedDay: "2026-12-29",
+	})
+	p := newTestPlugin(t, host, cfgWith(map[string]any{"api_key": testAPIKey}))
 
 	status := map[string]any{"syncRequest": map[string]any{"requestedAt": "2026-12-29T09:30:00Z"}, "ptCircle": true}
 	updated := p.syncIfRequested(context.Background(), status)
@@ -441,7 +597,8 @@ func (p *Plugin) fakeKVLastSyncRequest() (string, bool) {
 }
 
 func TestSyncIfRequestedPushFailureKeepsStatus(t *testing.T) {
-	host := newFakeHost() // 无站点统计能力 → 快照上传失败
+	host := newFakeHost()
+	host.siteUserDataErr = fmt.Errorf("%w: 未授权", pluginsdk.ErrForbidden) // 快照读取被拒 → 上传失败
 	p := newTestPlugin(t, host, cfgWith(map[string]any{"api_key": testAPIKey}))
 	status := map[string]any{"syncRequest": map[string]any{"requestedAt": "2026-12-29T09:30:00Z"}, "ptCircle": true}
 	updated := p.syncIfRequested(context.Background(), status)

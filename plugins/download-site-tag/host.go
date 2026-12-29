@@ -15,6 +15,9 @@ type hostAPI interface {
 	KVGet(ctx context.Context, key string, dst any) (bool, error)
 	KVSet(ctx context.Context, key string, value any) error
 	ListDownloaders(ctx context.Context) ([]pluginsdk.DownloaderSnapshot, error)
+	ListDownloaderTags(ctx context.Context, downloader string) (*pluginsdk.ListDownloaderTagsResponse, error)
+	DeleteDownloaderTags(ctx context.Context, req pluginsdk.DeleteDownloaderTagsRequest) (*pluginsdk.DeleteDownloaderTagsResponse, error)
+	SyncDownloaderChanges(ctx context.Context, req pluginsdk.SyncDownloaderChangesRequest) (*pluginsdk.SyncDownloaderChangesResponse, error)
 	ListDownloadHistory(ctx context.Context, req pluginsdk.ListDownloadHistoryRequest) (*pluginsdk.DownloadHistoryPage, error)
 	ListSites(ctx context.Context) ([]pluginsdk.SiteSummary, error)
 	SetTorrentTags(ctx context.Context, req pluginsdk.SetTorrentTagsRequest) (*pluginsdk.SetTorrentTagsResponse, error)
@@ -22,13 +25,6 @@ type hostAPI interface {
 	GetTMDBMetadata(ctx context.Context, mediaType string, tmdbID int, language string) (*pluginsdk.TMDBMetadataResponse, error)
 	GetDownloadContext(ctx context.Context, hash string) (*pluginsdk.DownloadContextResponse, error)
 	GetMetadataOptions(ctx context.Context) (*pluginsdk.MetadataOptionsResponse, error)
-}
-
-// tagDefinitionHost 是“未使用标签清理”所需、但当前宿主尚未提供的可选扩展。
-// 宿主实现后（建议契约见 Issue #533），插件无需改配置即可启用；当前宿主未实现时诚实降级。
-type tagDefinitionHost interface {
-	ListDownloaderTags(ctx context.Context, downloader string) ([]string, error)
-	DeleteDownloaderTags(ctx context.Context, downloader string, tags []string) error
 }
 
 // downloaderService 对应上游 service_infos 中的单个下载器服务（仅已配置且已连接）。

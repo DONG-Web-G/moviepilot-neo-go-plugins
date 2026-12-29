@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,7 +17,7 @@ import (
 const (
 	pluginID        = "FengchaoSignin"
 	pluginName      = "蜂巢论坛签到"
-	pluginVersion   = "1.0.1"
+	pluginVersion   = "1.1.0"
 	pluginBinary    = "fengchaosignin"
 	pluginOrder     = 24
 	pluginAuthLevel = 2
@@ -46,8 +45,9 @@ const (
 	signinJitterSeconds = 1800
 	infoJitterSeconds   = 7200
 
-	// 本插件没有 get_sidebar_nav()，不注册侧栏入口。
-	webhookRoutePath = "/api/v1/plugin/FengchaoSignin/fengchao_webhook"
+	// webhookRoutePath 是 manifest.http_proxy.public_routes 声明的公开回调相对路径；
+	// 完整回调路径由宿主 /api/v1/plugin/public/{id}{path} 前缀拼接（见 webhook.go）。
+	webhookRoutePath = "/fengchao_webhook"
 )
 
 // KV 键与上游 save_data/get_data 使用的键名保持一致。
@@ -77,24 +77,7 @@ type hostAPI interface {
 	NetFetch(ctx context.Context, req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error)
 	SendMessage(ctx context.Context, req pluginsdk.NotifyMessageRequest) (*pluginsdk.NotifySendResponse, error)
 	GetHostCapabilities(ctx context.Context) (*pluginsdk.HostCapabilitiesResponse, error)
-	ListSites(ctx context.Context) ([]pluginsdk.SiteSummary, error)
-}
-
-// siteUserDataProvider 是宿主缺口 #531 的预留能力入口。
-// 宿主 main（5110cde5）尚未提供；一旦 SDK 增加等价的 ListSiteUserData 方法，只需让
-// *HostClient 实现该签名（返回脱敏最新站点用户数据）即可自动启用本插件的 PT 人生同步。
-type siteUserDataProvider interface {
-	ListSiteUserData(ctx context.Context) ([]map[string]any, error)
-}
-
-// publicWebhookProvider 是宿主缺口 #532 的预留能力入口。
-// 宿主需返回可匿名访问的公开路由路径，并把原始请求（含 X-Fengchao-Webhook-Token、
-// Idempotency-Key 头与 instance 查询参数）转发到本插件能读取请求头的 /_proxy/fengchao_webhook
-// 入口；动作入口 /action/fengchao_webhook 只能从 query 回退 token，不满足上游 header 鉴权。
-// 目前只识别 PublicWebhookPath；Manifest public_routes / feature 不会被自动探测。
-// 未实现时插件不会调用论坛注册接口，而是诚实降级并提示。
-type publicWebhookProvider interface {
-	PublicWebhookPath(ctx context.Context) (path string, supported bool, err error)
+	ListSiteUserData(ctx context.Context) (*pluginsdk.SiteUserDataResponse, error)
 }
 
 // JobOptions 描述延迟任务的触发来源。
@@ -105,7 +88,7 @@ type syncPTOptions struct {
 	LocalRetryAttempt int
 }
 
-// Plugin 实现 pluginsdk.Plugin / CronPlugin / RuntimeStatusPlugin / HTTPProxyPlugin。
+// Plugin 实现 pluginsdk.Plugin / CronPlugin / RuntimeStatusPlugin / HTTPProxyPlugin / PublicRoutePlugin。
 type Plugin struct {
 	mu          sync.RWMutex
 	host        hostAPI
@@ -155,7 +138,6 @@ type Plugin struct {
 	loc             *time.Location
 	sleepFn         func(time.Duration)
 	randFloat       func() float64
-	directClient    *http.Client
 	apiBaseOverride string
 
 	manualDelay      time.Duration
@@ -163,9 +145,8 @@ type Plugin struct {
 	signinJitterMax  time.Duration
 	infoJitterMax    time.Duration
 
-	proxyFallbackWarnOnce sync.Once
-	manifestOnce          sync.Once
-	manifest              pluginsdk.Manifest
+	manifestOnce sync.Once
+	manifest     pluginsdk.Manifest
 }
 
 var (
@@ -173,6 +154,7 @@ var (
 	_ pluginsdk.CronPlugin          = (*Plugin)(nil)
 	_ pluginsdk.RuntimeStatusPlugin = (*Plugin)(nil)
 	_ pluginsdk.HTTPProxyPlugin     = (*Plugin)(nil)
+	_ pluginsdk.PublicRoutePlugin   = (*Plugin)(nil)
 )
 
 // NewPlugin 构造蜂巢论坛签到插件实例。
@@ -181,7 +163,6 @@ func NewPlugin() *Plugin {
 	p := &Plugin{
 		now:              time.Now,
 		loc:              loc,
-		directClient:     newDirectHTTPClient(),
 		apiBaseOverride:  strings.TrimSpace(os.Getenv("FENGCHAO_API_BASE")),
 		manualDelay:      3 * time.Second,
 		webhookSyncDelay: 5 * time.Second,
@@ -270,7 +251,7 @@ func builtinManifest() pluginsdk.Manifest {
 		StorageNamespace: pluginID,
 		Name:             pluginName,
 		Version:          pluginVersion,
-		MinCoreVersion:   "1.0.16",
+		MinCoreVersion:   "1.0.17",
 		Description:      "蜂巢论坛签到（移植自 madrays/MoviePilot-Plugins V3 插件 FengchaoSignin 3.1.10）：MP 专用 API Key 鉴权、每日签到、PT 人生快照同步、结果通知、论坛站外通知 Webhook、身份卡/能力画像/勋章/签到日历与签到历史。",
 		Author:           "DONG-Web-G",
 		AuthorURL:        "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins",
@@ -283,10 +264,22 @@ func builtinManifest() pluginsdk.Manifest {
 			pluginsdk.PermKVRead, pluginsdk.PermKVWrite,
 			pluginsdk.PermConfigRead, pluginsdk.PermConfigWrite,
 			pluginsdk.PermNotifySend, pluginsdk.PermNetFetch,
-			pluginsdk.PermSiteRead, pluginsdk.PermUIESM,
+			pluginsdk.PermSiteUserDataRead,
+			pluginsdk.PermPublicRoute, pluginsdk.PermUIESM,
 		},
-		UI:        pluginsdk.UISpec{Mode: pluginsdk.RenderModeHybrid, IframeEntry: "ui/index.html", MountProtocol: "iframe"},
-		HTTPProxy: pluginsdk.HTTPProxySpec{Enabled: true, MaxBodyMB: 4, MaxConcurrency: 4},
+		UI: pluginsdk.UISpec{Mode: pluginsdk.RenderModeHybrid, IframeEntry: "ui/index.html", MountProtocol: "iframe"},
+		HTTPProxy: pluginsdk.HTTPProxySpec{
+			Enabled: true, MaxBodyMB: 4, MaxConcurrency: 4,
+			PublicRoutes: []pluginsdk.PublicRouteSpec{
+				{
+					Path:           webhookRoutePath,
+					Methods:        []string{"POST"},
+					MaxBodyBytes:   1048576,
+					RateLimit:      &pluginsdk.PublicRouteRateLimitSpec{RequestsPerMinute: 120, Burst: 60},
+					AllowedHeaders: []string{"X-Fengchao-Webhook-Token", "Idempotency-Key"},
+				},
+			},
+		},
 		Resources: pluginsdk.ResourcesSpec{MaxMemoryMB: 128},
 		CronJobs: []pluginsdk.CronJobSpec{
 			{ID: jobSigninCron, Name: "蜂巢签到", Expr: defaultCron, Action: "/" + jobSigninCron, Description: "每日定时执行蜂巢签到（触发后另加 0-30 分钟随机错峰）"},
@@ -389,18 +382,14 @@ func (p *Plugin) historyCount() int {
 	return len(p.history)
 }
 
-// Stop 取消全部延迟任务并释放连接（对应上游 stop_service）。
+// Stop 取消全部延迟任务（对应上游 stop_service）。
 func (p *Plugin) Stop(context.Context) error {
 	p.mu.Lock()
 	scheduler := p.scheduler
 	p.scheduler = nil
-	client := p.directClient
 	p.mu.Unlock()
 	if scheduler != nil {
 		scheduler.close()
-	}
-	if client != nil {
-		client.CloseIdleConnections()
 	}
 	pluginsdk.LogInfo("FengchaoSignin 插件已停止", nil)
 	return nil
@@ -434,8 +423,9 @@ func (p *Plugin) cronJobs() []pluginsdk.CronJobSpec {
 }
 
 // OnCron 处理宿主按“数字 Vixie 超集表达式”触发的签到/PT 人生周期任务。
-// 宿主只理解 Vixie 语义（0=周日、DOM/DOW 为 OR），无法表达 APScheduler 的数字星期、
-// DOM/DOW AND 与 last；因此这里先按当前配置的 APScheduler 语义判断当前分钟是否真正命中，
+// 宿主 v1.0.17 虽已补齐英文名称、严格校验与错误可见性，但仍坚持单一 Vixie 语义
+// （0/7=周日、DOM/DOW 为 OR），不提供 APScheduler 数字星期、DOM/DOW AND 与 last；
+// 因此这里先按当前配置的 APScheduler 语义判断当前分钟是否真正命中，
 // 不命中直接跳过，命中后才按上游 jitter 语义延迟随机时间再执行。
 func (p *Plugin) OnCron(ctx context.Context, jobID string) error {
 	return p.handleCronTrigger(ctx, jobID, false)

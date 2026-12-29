@@ -3,8 +3,8 @@ runtime: binary
 id: SubscribeReminder
 storage_namespace: SubscribeReminder
 name: 订阅提醒
-version: 1.0.1
-min_core_version: "1.0.16"
+version: 1.1.0
+min_core_version: "1.0.17"
 description: 推送当天订阅更新内容：按订阅类型与消息类型推送当天播出的电视剧集与上映电影；移植自 thsrite/MoviePilot-Plugins 的 SubscribeReminder v2.0.0（上游作者 thsrite）。
 author: DONG-Web-G
 author_url: https://github.com/DONG-Web-G/moviepilot-neo-go-plugins

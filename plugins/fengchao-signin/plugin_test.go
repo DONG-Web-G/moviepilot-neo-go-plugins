@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -113,6 +114,11 @@ func TestCronJobsReflectConfigAndDisabledState(t *testing.T) {
 	}
 	if jobs[1].ID != jobInfoCron || jobs[1].Expr != defaultTimedUpdateCron {
 		t.Errorf("PT 同步 cron 异常: %+v", jobs[1])
+	}
+	for _, job := range jobs {
+		if err := pluginsdk.ValidateCronExpr(job.Expr); err != nil {
+			t.Errorf("宿主 v1.0.17 ValidateCronExpr 拒绝 %s 表达式 %q: %v", job.ID, job.Expr, err)
+		}
 	}
 	enabled, nav, crons := p.RuntimeStatus(context.Background())
 	if !enabled || nav != nil || len(crons) != 2 {
@@ -253,7 +259,7 @@ func TestHandleActionStateConfigAndPublicEndpoints(t *testing.T) {
 	if pageNodes, ok := data["page"].([]any); !ok || len(pageNodes) != 2 {
 		t.Errorf("state.page 异常: %v", data["page"])
 	}
-	if data["version"] != "1.0.1" {
+	if data["version"] != "1.1.0" {
 		t.Errorf("version=%v", data["version"])
 	}
 
@@ -366,14 +372,15 @@ func TestConfigSaveRotatesKeyAndClearsCaches(t *testing.T) {
 	}
 }
 
-func TestHandleActionSyncGapAndWebhook(t *testing.T) {
-	// /fengchao_sync 在宿主缺口下诚实失败。
+func TestHandleActionSyncPermissionFailureAndWebhook(t *testing.T) {
+	// /fengchao_sync 在缺少 site:userdata:read 授权时给出明确失败原因，不上传空快照。
 	host := newFakeHost()
+	host.siteUserDataErr = fmt.Errorf("%w: 未授权", pluginsdk.ErrForbidden)
 	p := newTestPlugin(t, host, cfgWith(map[string]any{"api_key": testAPIKey}))
 	resp := p.HandleAction(context.Background(), &pluginsdk.ActionRequest{Method: http.MethodPost, Action: "/fengchao_sync"})
 	body := actionJSON(t, resp)
-	if body["success"] != false || !strings.Contains(pyStr(body["message"]), "#531") {
-		t.Errorf("fengchao_sync 缺口应诚实失败: %v", body)
+	if body["success"] != false || !strings.Contains(pyStr(body["message"]), "site:userdata:read") {
+		t.Errorf("fengchao_sync 权限错误应明确失败: %v", body)
 	}
 
 	// /fengchao_webhook 动作路由（管理员鉴权；token 通过 query 传入）。

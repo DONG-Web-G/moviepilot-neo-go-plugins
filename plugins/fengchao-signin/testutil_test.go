@@ -25,24 +25,24 @@ type kvWriteRecord struct {
 	Value string
 }
 
-// fakeHost 实现 hostAPI 的最小内存版本；不实现 siteUserDataProvider / publicWebhookProvider。
+// fakeHost 实现 hostAPI 的最小内存版本（含 v1.0.17 的 ListSiteUserData 与能力探测）。
 type fakeHost struct {
-	mu           sync.Mutex
-	kv           map[string]json.RawMessage
-	kvWrites     []kvWriteRecord
-	kvSetHook    func(key string)
-	config       map[string]any
-	configSaves  []map[string]any
-	netRequests  []pluginsdk.NetFetchRequest
-	netHandler   func(ctx context.Context, req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error)
-	messages     []pluginsdk.NotifyMessageRequest
-	messageErr   error
-	sites        []pluginsdk.SiteSummary
-	sitesErr     error
-	caps         *pluginsdk.HostCapabilitiesResponse
-	capErr       error
-	kvErrors     map[string]error
-	messageCalls int
+	mu              sync.Mutex
+	kv              map[string]json.RawMessage
+	kvWrites        []kvWriteRecord
+	kvSetHook       func(key string)
+	config          map[string]any
+	configSaves     []map[string]any
+	netRequests     []pluginsdk.NetFetchRequest
+	netHandler      func(ctx context.Context, req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error)
+	messages        []pluginsdk.NotifyMessageRequest
+	messageErr      error
+	siteUserData    *pluginsdk.SiteUserDataResponse
+	siteUserDataErr error
+	caps            *pluginsdk.HostCapabilitiesResponse
+	capErr          error
+	kvErrors        map[string]error
+	messageCalls    int
 }
 
 func newFakeHost() *fakeHost {
@@ -50,7 +50,19 @@ func newFakeHost() *fakeHost {
 		kv:       map[string]json.RawMessage{},
 		config:   map[string]any{},
 		kvErrors: map[string]error{},
-		caps:     &pluginsdk.HostCapabilitiesResponse{CoreVersion: "1.0.16", APIVersion: 1},
+		caps: &pluginsdk.HostCapabilitiesResponse{
+			CoreVersion: "1.0.17",
+			APIVersion:  1,
+			Features: []string{
+				pluginsdk.HostFeatureSiteUserData,
+				pluginsdk.HostFeaturePublicRoutes,
+				pluginsdk.HostFeatureNetFetchPut,
+				pluginsdk.HostFeatureNetFetchNoRedirect,
+				pluginsdk.HostFeatureNetFetchResponseHeaders,
+			},
+			GrantedPermissions: []string{pluginsdk.PermSiteUserDataRead, pluginsdk.PermPublicRoute},
+			PublicRoutePrefix:  pluginsdk.PublicRoutePathPrefix,
+		},
 	}
 }
 
@@ -162,15 +174,31 @@ func (f *fakeHost) GetHostCapabilities(_ context.Context) (*pluginsdk.HostCapabi
 	return f.caps, nil
 }
 
-func (f *fakeHost) ListSites(_ context.Context) ([]pluginsdk.SiteSummary, error) {
+func (f *fakeHost) ListSiteUserData(_ context.Context) (*pluginsdk.SiteUserDataResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.sitesErr != nil {
-		return nil, f.sitesErr
+	if f.siteUserDataErr != nil {
+		return nil, f.siteUserDataErr
 	}
-	out := make([]pluginsdk.SiteSummary, len(f.sites))
-	copy(out, f.sites)
-	return out, nil
+	if f.siteUserData == nil {
+		return &pluginsdk.SiteUserDataResponse{Ready: false, Items: []pluginsdk.SiteUserDataItem{}}, nil
+	}
+	out := *f.siteUserData
+	out.Items = append([]pluginsdk.SiteUserDataItem{}, f.siteUserData.Items...)
+	return &out, nil
+}
+
+// setSiteUserData 设置 ListSiteUserData 的强类型响应（nil 表示未就绪空统计）。
+func (f *fakeHost) setSiteUserData(resp *pluginsdk.SiteUserDataResponse) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if resp == nil {
+		f.siteUserData = nil
+		return
+	}
+	cp := *resp
+	cp.Items = append([]pluginsdk.SiteUserDataItem{}, resp.Items...)
+	f.siteUserData = &cp
 }
 
 func (f *fakeHost) setNetHandler(h func(ctx context.Context, req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error)) {
@@ -213,31 +241,6 @@ func (f *fakeHost) configSavesCopy() []map[string]any {
 	return out
 }
 
-// richFakeHost 在 fakeHost 之上实现可选能力（站点用户统计 / 公开 Webhook 路径）。
-type richFakeHost struct {
-	*fakeHost
-	siteData    []map[string]any
-	siteDataErr error
-	publicPath  string
-	publicOK    bool
-	publicErr   error
-}
-
-func (r *richFakeHost) ListSiteUserData(_ context.Context) ([]map[string]any, error) {
-	if r.siteDataErr != nil {
-		return nil, r.siteDataErr
-	}
-	out := make([]map[string]any, 0, len(r.siteData))
-	for _, item := range r.siteData {
-		out = append(out, cloneJSONMap(item))
-	}
-	return out, nil
-}
-
-func (r *richFakeHost) PublicWebhookPath(_ context.Context) (string, bool, error) {
-	return r.publicPath, r.publicOK, r.publicErr
-}
-
 func jsonFetchResponse(status int, payload any) *pluginsdk.NetFetchResponse {
 	body := ""
 	if payload != nil {
@@ -270,7 +273,7 @@ func newTestPlugin(t *testing.T, host hostAPI, cfg map[string]any) *Plugin {
 	_, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{
 		PluginID:         pluginID,
 		StorageNamespace: pluginID,
-		CoreVersion:      "1.0.16",
+		CoreVersion:      "1.0.17",
 		Config:           cfg,
 	})
 	if err != nil {

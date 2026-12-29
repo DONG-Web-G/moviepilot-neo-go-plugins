@@ -42,7 +42,7 @@ func TestNewTorrentViewParsesSnapshotFields(t *testing.T) {
 	if !reflect.DeepEqual(tv.Trackers, wantTrackers) {
 		t.Errorf("trackers 解析错误: got=%#v want=%#v", tv.Trackers, wantTrackers)
 	}
-	// 当前宿主快照：单 tracker 字段。
+	// 旧宿主/缺 trackers 数组时的单 tracker 兼容回退。
 	single := newTorrentView(map[string]any{
 		"hash":    "h",
 		"name":    "n",
@@ -74,6 +74,30 @@ func TestSortTorrentsByAddedOnIsStableAscending(t *testing.T) {
 	want := []string{"d", "a", "b", "c"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("排序错误: got=%v want=%v", got, want)
+	}
+}
+
+func TestParseTorrentTrackersPrefersArrayAndFallsBackToSingle(t *testing.T) {
+	// 宿主 v1.0.17：快照/上下文提供 trackers []string（rTorrent/多 tracker 统一投影），优先使用。
+	withArray := parseTorrentTrackers(map[string]any{
+		"trackers": []string{"https://tracker.a.example/announce", "https://tracker.b.example/announce"},
+		"tracker":  "https://legacy.example/announce",
+	})
+	wantArray := []string{"https://tracker.a.example/announce", "https://tracker.b.example/announce"}
+	if !reflect.DeepEqual(withArray, wantArray) {
+		t.Fatalf("应优先使用 trackers 数组并忽略单 tracker 回退: got=%#v want=%#v", withArray, wantArray)
+	}
+	// 数组缺失/为空时回退单 tracker（旧宿主兼容）。
+	for _, row := range []map[string]any{
+		{"tracker": "https://legacy.example/announce"},
+		{"trackers": []string{}, "tracker": "https://legacy.example/announce"},
+	} {
+		if got := parseTorrentTrackers(row); !reflect.DeepEqual(got, []string{"https://legacy.example/announce"}) {
+			t.Errorf("数组缺失/为空时应回退单 tracker: got=%#v", got)
+		}
+	}
+	if got := parseTorrentTrackers(map[string]any{}); len(got) != 0 {
+		t.Errorf("无 tracker 字段时应为空: %#v", got)
 	}
 }
 

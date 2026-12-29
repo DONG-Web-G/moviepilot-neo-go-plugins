@@ -24,9 +24,10 @@ import (
 //     LastDayOfMonthExpression 正则未锚定，from_crontab 实际会按前缀接受 mon-5（=mon）、
 //     jan/2（=jan）、mon-fri/2（=mon-fri）、last/2（=last）等；本实现按审计/任务约定判为非法并回退默认。
 //
-// 宿主 pluginhost/cron.go 只支持数字 5 段 Vixie（0=周日、1=周一、DOM/DOW 同时受限时 OR），
-// 因此这里生成一个“宿主超集”数字表达式交给宿主触发，再由插件用 APScheduler 匹配器过滤。
-// 宿主没有改动，也不应被描述为支持 APScheduler 语法。
+// 宿主 v1.0.17 的 pluginhost/cron.go 已补齐英文名称（jan..dec/sun..sat）、严格步长/混用校验、
+// pluginsdk.ValidateCronExpr 与非法表达式错误可见性，但仍坚持单一标准 5 段 Vixie 语义
+// （0/7=周日、1=周一、DOM/DOW 同时受限时 OR），不提供 APScheduler 兼容模式或结构化 Trigger。
+// 因此这里仍生成一个“宿主超集”数字表达式交给宿主触发，再由插件用 APScheduler 匹配器过滤。
 
 // apsFieldSpec 描述单个 Cron 字段的合法范围与可用的英文名称表。
 type apsFieldSpec struct {
@@ -360,7 +361,7 @@ func (s *apsCronSpec) next(after time.Time, loc *time.Location) time.Time {
 //   - DOM 含 last 时把 28-31 并入（宿主无法表达“最后一天”），由插件精确过滤；
 //     若 DOM 集合覆盖 1..31，则视为无限制。
 //
-// 生成结果只含数字、*、逗号与空格，宿主 parseCronExpr 可直接解析；宿主按 Vixie 语义触发，
+// 生成结果只含数字、*、逗号与空格，宿主 v1.0.17 严格校验可直接通过；宿主按 Vixie 语义触发，
 // 可能比 APScheduler 多触发（超集），但绝不会漏掉 APScheduler 会触发的时刻。
 func (s *apsCronSpec) hostExpr() string {
 	minutes := apsFieldValues(s.minutes, 0, 59, 0)

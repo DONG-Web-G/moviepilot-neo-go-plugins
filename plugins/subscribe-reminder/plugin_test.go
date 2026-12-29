@@ -573,6 +573,9 @@ func TestManifestMatchesPackagedYAML(t *testing.T) {
 	if m.Runtime != pluginsdk.RuntimeBinary || m.MinCoreVersion != minCoreVersion {
 		t.Fatalf("运行时/最低宿主不一致: %+v", m)
 	}
+	if minCoreVersion != "1.0.17" || m.MinCoreVersion != "1.0.17" || b.MinCoreVersion != "1.0.17" {
+		t.Fatalf("应接入 v1.0.17 宿主能力并把 min_core_version 提到 1.0.17: builtin=%q yaml=%q", b.MinCoreVersion, m.MinCoreVersion)
+	}
 	if m.Order != pluginOrder || m.AuthLevel != pluginAuthLevel {
 		t.Fatalf("排序/鉴权级别不一致: order=%d auth=%d", m.Order, m.AuthLevel)
 	}
@@ -591,8 +594,10 @@ func TestManifestMatchesPackagedYAML(t *testing.T) {
 	if m.Resources.MaxMemoryMB != 128 {
 		t.Fatalf("resources 声明不正确: %+v", m.Resources)
 	}
-	if len(m.SidebarNav) != 0 || len(m.Events) != 0 {
-		t.Fatalf("上游无 get_page/事件，不应声明 sidebar_nav/events: nav=%v events=%v", m.SidebarNav, m.Events)
+	if len(m.SidebarNav) != 0 || len(m.Events) != 0 || len(m.Hooks) != 0 {
+		// 本插件只消费宿主身份转换能力；动态 MediaSource 转换由来源插件的
+		// media.recognize_convert 钩子提供，因此不声明 hooks/events/sidebar_nav。
+		t.Fatalf("不应声明 sidebar_nav/events/hooks: nav=%v events=%v hooks=%v", m.SidebarNav, m.Events, m.Hooks)
 	}
 	if len(m.CronJobs) != 1 || m.CronJobs[0].ID != jobDailyID || m.CronJobs[0].Expr != "0 9 * * *" || m.CronJobs[0].Action != jobDailyAction || m.CronJobs[0].Name != jobDailyName {
 		t.Fatalf("manifest 默认 cron 不正确: %#v", m.CronJobs)
