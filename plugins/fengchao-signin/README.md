@@ -212,7 +212,7 @@ MoviePilot Neo binary 插件，版本 `1.0.1`。最低宿主：Neo `1.0.16+`（`
 
 ## 宿主能力缺口与降级
 
-证据、行号与建议契约见 `_port-upstream/fengchao_host_gaps.md`。相关宿主 Issue：**#531**、**#532**、**#539**、**#553**（Cron 语义）。以下为面向用户的降级说明。
+证据、行号与建议契约见 `_port-upstream/fengchao_host_gaps.md`。相关宿主 Issue：**#531**、**#532**、**#539**、**#553**（Cron 语义；已由宿主 PR #554 关闭——宿主保持单一 Vixie 语义并补齐名称/校验/错误可见性，插件侧 APScheduler 转换与过滤继续保留）。以下为面向用户的降级说明。
 
 ### #531 站点用户统计（`site.userdata`）
 
@@ -352,7 +352,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=mod -trimpath -ldflags "-s -
    - 名称大小写不敏感、不可与数字混用、不支持步长；`*/step` 与范围步长按 APScheduler 上限校验（与宿主/旧实现不同）；
    - 有意收紧：APScheduler 3.11.3 的月/周名称与 `last` 正则未锚定，`from_crontab` 实际会按前缀接受 `mon-5`（=mon）、`jan/2`（=jan）、`mon-fri/2`（=mon-fri）、`last/2`（=last）等；本插件按审计/任务约定将这些写法判为非法并回退默认，不复制该正则前缀行为（如需 bug-for-bug 兼容可放宽名称/`last` 解析）；
    - `from_crontab` 按空白切 5 段，不支持带空格的 `1st mon` 等位置表达式；
-   - 宿主本身不支持 APScheduler 语法，且未改动宿主；超集表达式可能多触发，由 `OnCron` 过滤；`logPlan` 的“下次”按 APScheduler 语义计算；
+   - 宿主通过 PR #554（#553）明确保持单一标准 Vixie 语义并补齐名称/校验/错误可见性；本插件仍按 APScheduler 语义转换/过滤，发送纯数字超集表达式保持兼容；超集表达式可能多触发，由 `OnCron` 过滤；`logPlan` 的“下次”按 APScheduler 语义计算；
    - 宿主 Cron 与插件必须使用同一运行时区（`TZ`），否则过滤可能漏触发。
 9. **Webhook 接收契约**：成功体 `data:null`、`Idempotency-Key` >300 字符 422、尾随多余 JSON 422、投递失败 500 已与上游对齐；仍存在差异：`message` 不做上游的请求语言本地化；422 的 `detail` 为简化字符串而非 FastAPI 校验错误数组；动作入口仅支持 query token/idempotency 回退（token 可能进入 URL/访问日志，仅供排障）；公开路由只识别 `PublicWebhookPath`（见 #532）。
 10. **单 iframe 承载**：两个 V3 弹窗改为「配置/数据」页签，配置页底部提供「查看数据 / 保存」操作；这是为适应 Neo 单 iframe 的必要容器调整，未改动上游内容结构。

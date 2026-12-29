@@ -189,7 +189,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 - UI：Bridge v2/v1 nonce 自动协商、主题令牌、resize、pagehide unload、`--mp-panel-available-height`；页签容器为适配 Neo 单 iframe 的必要调整，页内组件树与上游一致；无外链脚本/样式/字体
 - 验证：100 个顶层测试函数（含子用例共 121 项）PASS、0 FAIL/SKIP；`go vet` 通过；Linux amd64 二进制 ELF64 x86-64
 
-宿主能力缺口：`#531` 站点用户统计、`#532` 社区插件公开 Webhook 回调路由、`#539` NetFetch PUT / 禁止重定向 / 诊断响应头、`#553` 动态 Cron 的 APScheduler 语义（插件已适配）。详见 `plugins/fengchao-signin/README.md` 与 `_port-upstream/fengchao_host_gaps.md`。
+宿主能力缺口：`#531` 站点用户统计、`#532` 社区插件公开 Webhook 回调路由、`#539` NetFetch PUT / 禁止重定向 / 诊断响应头、`#553` 动态 Cron 的 APScheduler 语义（宿主已通过 PR #554 明确保持单一 Vixie 语义并补齐名称/校验/错误可见性，插件侧按 APScheduler 语义转换与过滤继续保留）。详见 `plugins/fengchao-signin/README.md` 与 `_port-upstream/fengchao_host_gaps.md`。
 
 ### 下载任务分类与标签（DownloadSiteTag）
 
@@ -210,7 +210,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 - UI：Bridge v2/v1、主题令牌、resize、pagehide unload、`--mp-panel-available-height`；无页头/页签/详情页，仅保留 V3 配置页外层取消/保存动作栏；无外链、无 `window.confirm/alert/prompt`、无 localStorage/sessionStorage
 - 验证：119 个顶层测试函数（含子用例共 303 项）PASS、0 FAIL/SKIP；`go vet` 通过；Linux amd64 二进制 ELF64 x86-64
 
-宿主能力缺口：`#533` 标签清册/清理与 qB 增量、`#537` 完整 tracker 列表 / `download.added` 上下文 / 下载历史媒体身份、`#538` 识别别名与动漫题材配置、`#552` `RecognizeMedia` 识别信号、`#553` 动态 Cron 的 APScheduler 语义（插件已适配）。详见 `plugins/download-site-tag/README.md` 与 `_port-upstream/downloadsitetag_host_gaps.md`。
+宿主能力缺口：`#533` 标签清册/清理与 qB 增量、`#537` 完整 tracker 列表 / `download.added` 上下文 / 下载历史媒体身份、`#538` 识别别名与动漫题材配置、`#552` `RecognizeMedia` 识别信号、`#553` 动态 Cron 的 APScheduler 语义（宿主已通过 PR #554 明确保持单一 Vixie 语义并补齐名称/校验/错误可见性，插件侧按 APScheduler 语义转换与过滤继续保留）。详见 `plugins/download-site-tag/README.md` 与 `_port-upstream/downloadsitetag_host_gaps.md`。
 
 ### 订阅提醒（SubscribeReminder）
 
@@ -292,7 +292,7 @@ go test -mod=mod -count=1 ./...
   - `FengchaoSignin`：APScheduler 3.x Cron 语义（数字星期 0=周一…6=周日、DOM/DOW AND、`last`、名称/步长校验）与宿主数字 Vixie 超集适配（`OnCron` 精确过滤、手动 Cron 动作绕过）；`/fengchao_sync` 二次 status 读取失败按上游吞错；`cachedStatus` 深拷贝与 Webhook 投递锁内落盘；API base 日志脱敏；`_format_reward` 按 Python 舍入/`%g`；Webhook 成功体 `data:null`、`Idempotency-Key` 300 字符、拒绝尾部 JSON、投递失败 500；#531 预留路径按 `Enabled` 过滤并记录 `domain`/`url` 差异。
   - `DownloadSiteTag`：识别成功需真实身份/元数据（仅本地解析不再缓存/打标签）；`onlyonce` 可取消；事件 TR/rTorrent 写入前按 hash 重查；KV 读取失败不覆盖缓存；qB remove/append best-effort；配置缺键/原始键保留；事件兜底查询 WARN；`interval_cron` APScheduler 校验与超集过滤；事件题材不可得时不锁定分类，保留历史扫描修正能力。
   - `SubscribeReminder`：非 TMDB 电视剧按季 `MatchTMDBMetadata` 回退；消费 `SendMessage.Success=false` 记录未送达 WARN；转换异常分类；`release_date` 空首键回退；无宿主 `onlyonce` 保留 pending；缺 `episode_number` 跳过；补充 `Init`/`Stop` 取消 pending 测试。
-- 新增宿主 Issue：`#551` 季号感知转换与动态 `MediaSource`、`#552` `RecognizeMedia` 识别信号、`#553` 动态 Cron 的 APScheduler 语义；并在 `#531`/`#532` 补充 `url`/`Enabled` 与公开路由入口细节。
+- 新增宿主 Issue：`#551` 季号感知转换与动态 `MediaSource`（待处理）、`#552` `RecognizeMedia` 识别信号（维护者已评估采纳 `recognized`/`media_source`/`media_id`/`degraded`，实现中）、`#553` 动态 Cron 的 APScheduler 语义（已由 PR #554 关闭：宿主保持单一 Vixie 语义并补齐名称/校验/错误可见性，V3 表达式继续由插件侧转换）；并在 `#531`/`#532` 补充 `url`/`Enabled` 与公开路由入口细节。
 - 验证：三插件全量 Go 测试通过（顶层测试函数 100 / 119 / 35，含子用例共 121 / 303 / 103 项 PASS，0 FAIL/SKIP）、`go vet` 通过、`gofmt` 无差异；重建 Linux amd64 二进制与安装包，README 与 `registry.json` 已同步。
 - 版本：FengchaoSignin 1.0.1、DownloadSiteTag 1.0.1、SubscribeReminder 1.0.1。
 
