@@ -173,6 +173,9 @@ func TestOnCronGatingAndDispatch(t *testing.T) {
 	cfg.Interval = "计划任务"
 	cfg.EnabledTag = true
 	p := newTestPlugin(host, cfg)
+	// 计划任务默认 5 4 * * *；注入命中 04:05 的本地时间，OnCron 按 APScheduler 语义匹配。
+	p.loc = time.UTC
+	p.nowFunc = func() time.Time { return time.Date(2026, 1, 5, 4, 5, 30, 0, time.UTC) }
 
 	// 固定间隔模式下残留的 DownloadSiteTag 任务不应执行。
 	fixedCfg := cfg
@@ -269,4 +272,118 @@ func TestScheduleOnlyOnceRunExecutesOnce(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("onlyonce 任务未在 2 秒内执行")
+}
+
+func onlyOnceTestHost() *fakeHost {
+	host := newFakeHost()
+	host.sites = siteSummaries("站点")
+	host.histories["abc"] = historyItem("站点", "", "", 0)
+	host.downloaders = []pluginsdk.DownloaderSnapshot{
+		snapshot("qb", "qbittorrent", torrentRow("abc", "种子A", 100, 1, nil, "", "")),
+	}
+	return host
+}
+
+func TestOnlyOnceCanceledByLaterSaveConfig(t *testing.T) {
+	host := onlyOnceTestHost()
+	p := newTestPlugin(host, testConfig())
+	p.onlyOnceDelay = 150 * time.Millisecond
+	defer func() { _ = p.Stop(context.Background()) }()
+
+	if err := p.saveConfig(context.Background(), map[string]any{"enabled": true, "onlyonce": true}); err != nil {
+		t.Fatalf("第一次保存失败: %v", err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	// 3 秒（测试缩短为 150ms）内再次保存并关闭：旧 onlyonce 应被取消（上游第二次 init 的 stop_service）。
+	if err := p.saveConfig(context.Background(), map[string]any{"enabled": false, "onlyonce": false}); err != nil {
+		t.Fatalf("第二次保存失败: %v", err)
+	}
+	time.Sleep(260 * time.Millisecond)
+	if reqs := setTagRequests(host); len(reqs) != 0 {
+		t.Fatalf("旧 onlyonce 任务应被后续保存取消，不应执行: %+v", reqs)
+	}
+}
+
+func TestOnlyOnceOnlyLatestRequestRuns(t *testing.T) {
+	host := onlyOnceTestHost()
+	p := newTestPlugin(host, testConfig())
+	p.onlyOnceDelay = 180 * time.Millisecond
+	defer func() { _ = p.Stop(context.Background()) }()
+
+	if err := p.saveConfig(context.Background(), map[string]any{"enabled": true, "onlyonce": true}); err != nil {
+		t.Fatalf("第一次保存失败: %v", err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	p.onlyOnceDelay = 40 * time.Millisecond
+	if err := p.saveConfig(context.Background(), map[string]any{"enabled": true, "onlyonce": true}); err != nil {
+		t.Fatalf("第二次保存失败: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(setTagRequests(host)) > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := len(setTagRequests(host)); got != 1 {
+		t.Fatalf("连续两次 onlyonce 只应执行最新请求一次，got=%d", got)
+	}
+	// 等到第一次请求原定的 180ms 之后，确认旧任务不会补跑。
+	time.Sleep(240 * time.Millisecond)
+	if got := len(setTagRequests(host)); got != 1 {
+		t.Fatalf("被替换的旧 onlyonce 任务不应补跑，got=%d", got)
+	}
+}
+
+func TestStopCancelsOnlyOnce(t *testing.T) {
+	host := onlyOnceTestHost()
+	p := newTestPlugin(host, testConfig())
+	p.onlyOnceDelay = 120 * time.Millisecond
+
+	if err := p.saveConfig(context.Background(), map[string]any{"enabled": true, "onlyonce": true}); err != nil {
+		t.Fatalf("保存失败: %v", err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if err := p.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop 失败: %v", err)
+	}
+	time.Sleep(220 * time.Millisecond)
+	if reqs := setTagRequests(host); len(reqs) != 0 {
+		t.Fatalf("Stop 应取消待执行的 onlyonce 任务: %+v", reqs)
+	}
+}
+
+func TestInitCancelsPendingOnlyOnce(t *testing.T) {
+	host := onlyOnceTestHost()
+	p := NewPlugin()
+	p.onlyOnceDelay = 150 * time.Millisecond
+	defer func() { _ = p.Stop(context.Background()) }()
+
+	firstCfg := map[string]any{
+		"enabled":              true,
+		"onlyonce":             true,
+		"enabled_tag":          true,
+		"downloaders":          []any{"qb"},
+		"interval":             "禁用",
+		"tracker_mappings_str": trackerMappingsDefault,
+	}
+	if _, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{Config: firstCfg}); err != nil {
+		t.Fatalf("第一次 Init 失败: %v", err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	secondCfg := map[string]any{
+		"enabled":              true,
+		"onlyonce":             false,
+		"enabled_tag":          true,
+		"downloaders":          []any{"qb"},
+		"interval":             "禁用",
+		"tracker_mappings_str": trackerMappingsDefault,
+	}
+	if _, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{Config: secondCfg}); err != nil {
+		t.Fatalf("第二次 Init 失败: %v", err)
+	}
+	time.Sleep(260 * time.Millisecond)
+	if reqs := setTagRequests(host); len(reqs) != 0 {
+		t.Fatalf("重新 Init 应取消旧的 onlyonce 待执行任务: %+v", reqs)
+	}
 }

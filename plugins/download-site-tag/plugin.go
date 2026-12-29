@@ -24,9 +24,10 @@ var (
 
 // Plugin 是 DownloadSiteTag 的插件实例。
 type Plugin struct {
-	mu   sync.RWMutex
-	cfg  Config
-	host hostAPI
+	mu     sync.RWMutex
+	cfg    Config
+	host   hostAPI
+	rawCfg map[string]any // 最近一次收到的原始配置字典（保留未知键/原始值形态，供内部回写）
 
 	// 生命周期：Stop 时取消在途事件/定时器扫描。
 	lifeMu          sync.Mutex
@@ -37,6 +38,10 @@ type Plugin struct {
 	runMu   sync.Mutex // _complemented_history
 	saveMu  sync.Mutex // saveConfig
 	eventMu sync.Mutex // download.added 事件串行
+
+	// onlyonce 待执行任务（可通过重初始化/保存/Stop 取消；只保留最新一次请求）。
+	onceMu     sync.Mutex
+	onceCancel chan struct{}
 
 	// 固定间隔模式（上游 interval=固定间隔）在插件进程内按真正 interval 语义触发；
 	// 宿主 cron 仅支持 5 段 cron，无法表达任意 N 分钟/小时。
@@ -55,6 +60,12 @@ type Plugin struct {
 
 	// 测试可注入。
 	onlyOnceDelay time.Duration
+	loc           *time.Location // 调度/匹配时区；nil 时使用 time.Local
+	nowFunc       func() time.Time
+
+	// interval_cron 非法告警去重（同一表达式只告警一次，修复后再次非法可重新告警）。
+	cronWarnMu     sync.Mutex
+	cronWarnedExpr string
 
 	manifestOnce sync.Once
 	manifest     pluginsdk.Manifest
@@ -70,6 +81,7 @@ func NewPlugin() *Plugin {
 		titleCache:      map[string]any{},
 		delSeen:         map[string]map[string]struct{}{},
 		onlyOnceDelay:   3 * time.Second,
+		loc:             time.Local,
 	}
 }
 
@@ -156,6 +168,12 @@ func (p *Plugin) currentConfigAndHost() (Config, hostAPI) {
 	return p.cfg, p.host
 }
 
+func (p *Plugin) currentRawConfig() map[string]any {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return cloneConfigMap(p.rawCfg)
+}
+
 func (p *Plugin) ensureLifecycle() context.Context {
 	p.lifeMu.Lock()
 	defer p.lifeMu.Unlock()
@@ -189,10 +207,13 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 		ctx = context.Background()
 	}
 	p.ensureLifecycle()
+	// 新的初始化会替换旧调度：先取消尚未触发的 onlyonce（对应上游 init_plugin 内的 stop_service）。
+	p.cancelOnlyOnceRun()
 
-	// 读取配置：base 为上游默认值；config 缺 tracker_mappings_str 时首次植入默认文本（上游兼容迁移）。
+	// 读取配置：空配置沿用表单默认值；非空配置缺失布尔键按上游 config.get(key) 为假（enabled_tag 关闭）。
+	// config 缺 tracker_mappings_str 时首次植入默认文本（上游兼容迁移）。
 	rawConfig := req.Config
-	cfg, trackerMappingsPresent := applyConfigMap(defaultConfig(), rawConfig)
+	cfg, trackerMappingsPresent := applyInitConfig(rawConfig)
 	onlyOnce := cfg.OnlyOnce
 	cfg.OnlyOnce = false
 	dirty := onlyOnce
@@ -206,16 +227,34 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 	p.mu.Lock()
 	p.host = api
 	p.cfg = cfg
+	p.rawCfg = cloneConfigMap(rawConfig)
 	p.mu.Unlock()
 
 	if api != nil && dirty {
-		if err := api.ConfigSave(ctx, configToMap(cfg)); err != nil {
+		// 与上游 update_config(config) 一致：在收到的原始配置字典上修改（保留未知键、原始 interval_* 形态），
+		// 不用仅含 18 个已知键的规范化表单 map 覆盖宿主配置。
+		rawToSave := cloneConfigMap(rawConfig)
+		if rawToSave == nil {
+			rawToSave = configToMap(cfg)
+		}
+		if len(rawConfig) > 0 && !trackerMappingsPresent {
+			rawToSave["tracker_mappings_str"] = trackerMappingsDefault
+		}
+		if onlyOnce {
+			rawToSave["onlyonce"] = false
+		}
+		if err := api.ConfigSave(ctx, rawToSave); err != nil {
 			// 上游 update_config 不抛出；这里记录告警，不阻塞插件启动。
 			pluginsdk.LogWarn(logTag+"初始化时保存配置失败: "+err.Error(), nil)
+		} else {
+			p.mu.Lock()
+			p.rawCfg = cloneConfigMap(rawToSave)
+			p.mu.Unlock()
 		}
 	}
 
-	// 停止旧调度并按当前配置启动（上游 init_plugin 会先 stop_service 再重新登记任务）。
+	// 停止旧调度并按当前配置启动（上游 init_plugin 会先 stop_service 再重新登记任务）；
+	// restartFixedIntervalScheduler 同时取消旧的 onlyonce 待执行任务。
 	p.restartFixedIntervalScheduler()
 	if cfg.EnabledDelTags && api != nil {
 		// 上游在 init_plugin 中会同步调用一次 _task_del_unused_tags；这里异步执行避免阻塞 Init 响应。
@@ -249,6 +288,7 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 // Stop 对应上游 stop_service + 进程退出：停止固定间隔定时器并取消在途任务上下文。
 func (p *Plugin) Stop(context.Context) error {
 	p.stopFixedIntervalScheduler()
+	p.cancelOnlyOnceRun()
 	p.lifeMu.Lock()
 	cancel := p.lifecycleCancel
 	p.lifeMu.Unlock()
@@ -267,6 +307,10 @@ func (p *Plugin) RuntimeStatus(context.Context) (bool, []pluginsdk.SidebarNavIte
 }
 
 // OnCron 处理宿主动态 cron（按 job ID 精确派发）。
+//
+// 主任务只由宿主计划任务触发：先按 APScheduler 语义判断当前本地分钟是否命中 interval_cron，
+// 未命中直接返回（宿主表达式是超集，可能多触发）；命中才执行。手动动作 /run 走 HandleAction，
+// 不经过这里，因此不受该过滤影响。
 func (p *Plugin) OnCron(ctx context.Context, jobID string) error {
 	jobID = strings.TrimSpace(jobID)
 	cfg := p.currentConfig()
@@ -288,6 +332,15 @@ func (p *Plugin) OnCron(ctx context.Context, jobID string) error {
 		if cfg.Interval != "计划任务" {
 			return nil
 		}
+		sched, _, err := p.resolveMainCron(cfg)
+		if err != nil {
+			// 非法表达式的告警由 resolveMainCron 去重记录；不执行（与上游注册失败一致）。
+			return nil
+		}
+		if !sched.Matches(p.nowLocal()) {
+			// 宿主数字 Vixie 表达式是超集（例如 DOM/DOW 同时受限时丢弃了宿主星期），这里精确过滤。
+			return nil
+		}
 		if ctx == nil {
 			ctx = context.Background()
 		}
@@ -299,7 +352,8 @@ func (p *Plugin) OnCron(ctx context.Context, jobID string) error {
 
 // cronJobs 按配置生成宿主动态 cron：
 //   - enabled_del_tags：每 5 分钟清理未使用标签（上游 interval=5 分钟）；
-//   - interval=计划任务：按 interval_cron 执行补全；
+//   - interval=计划任务：把 interval_cron 按 APScheduler 语义解析并翻译为宿主数字 Vixie 超集；
+//     非法/空白表达式记录 ERROR 且不注册主 cron（与上游注册失败一致）；
 //   - 固定间隔：由插件进程内定时器执行（宿主 cron 无法表达任意间隔），不注册主 cron；
 //   - 禁用/未知间隔：不注册主 cron。
 func (p *Plugin) cronJobs() []pluginsdk.CronJobSpec {
@@ -318,14 +372,13 @@ func (p *Plugin) cronJobs() []pluginsdk.CronJobSpec {
 		})
 	}
 	if cfg.Interval == "计划任务" {
-		expr := strings.TrimSpace(cfg.IntervalCron)
-		if expr != "" {
+		if _, expr, err := p.resolveMainCron(cfg); err == nil {
 			jobs = append(jobs, pluginsdk.CronJobSpec{
 				ID:          jobIDDownloadSiteTag,
 				Name:        taskNameDownloadSiteTag,
 				Expr:        expr,
 				Action:      "/run",
-				Description: "按计划任务补全下载历史缺失的站点标签、剧名标签与分类",
+				Description: "按计划任务补全下载历史缺失的站点标签、剧名标签与分类（APScheduler interval_cron 语义，经宿主数字 cron 超集 + 插件精确过滤执行）",
 			})
 		}
 	}
@@ -338,8 +391,21 @@ func (p *Plugin) resetUnusedTagBaseline() {
 	p.delMu.Unlock()
 }
 
+// cancelOnlyOnceRun 取消尚未触发的 onlyonce 任务（重复调用安全）。
+// 对应上游 init_plugin/stop_service 移除旧的 date 作业；已开始执行的扫描由 lifecycle/ctx 取消。
+func (p *Plugin) cancelOnlyOnceRun() {
+	p.onceMu.Lock()
+	if p.onceCancel != nil {
+		close(p.onceCancel)
+		p.onceCancel = nil
+	}
+	p.onceMu.Unlock()
+}
+
 // scheduleOnlyOnceRun 对应上游 onlyonce：延迟 3 秒后执行一次补全历史任务。
+// 每次安排都会替换旧任务（旧任务被取消）；只有仍为当前 generation 的定时器才能开始执行。
 func (p *Plugin) scheduleOnlyOnceRun() {
+	p.cancelOnlyOnceRun()
 	if p.currentHost() == nil {
 		return
 	}
@@ -348,18 +414,77 @@ func (p *Plugin) scheduleOnlyOnceRun() {
 		delay = 3 * time.Second
 	}
 	lifecycle := p.lifecycleContext()
+	cancel := make(chan struct{})
+	p.onceMu.Lock()
+	p.onceCancel = cancel
+	p.onceMu.Unlock()
 	go func() {
 		timer := time.NewTimer(delay)
 		defer timer.Stop()
 		select {
 		case <-lifecycle.Done():
 			return
+		case <-cancel:
+			return
 		case <-timer.C:
 		}
+		// 到点后先确认自己仍是最新请求；若期间被新的保存/初始化/Stop 替换则直接退出。
+		p.onceMu.Lock()
+		if p.onceCancel != cancel {
+			p.onceMu.Unlock()
+			return
+		}
+		p.onceCancel = nil
+		p.onceMu.Unlock()
 		runCtx, cancel := context.WithTimeout(lifecycle, 30*time.Minute)
 		defer cancel()
 		_ = p.runComplementedHistory(runCtx)
 	}()
+}
+
+// nowLocal 返回调度匹配使用的本地时间（秒忽略）；loc/nowFunc 可由测试注入，默认进程本地时区。
+func (p *Plugin) nowLocal() time.Time {
+	now := time.Now()
+	if p.nowFunc != nil {
+		now = p.nowFunc()
+	}
+	loc := p.loc
+	if loc == nil {
+		loc = time.Local
+	}
+	return now.In(loc)
+}
+
+// resolveMainCron 解析 interval_cron（APScheduler from_crontab 语义）并生成宿主数字 Vixie 超集。
+// 非法/空白表达式记录一次 ERROR 并返回错误，调用方不注册/不执行主任务。
+func (p *Plugin) resolveMainCron(cfg Config) (*apsCronSchedule, string, error) {
+	sched, err := parseAPSCronFromCrontab(cfg.IntervalCron)
+	if err != nil {
+		p.warnInvalidCronOnce(cfg.IntervalCron, err)
+		return nil, "", err
+	}
+	p.clearCronWarn()
+	return sched, sched.hostVixieExpr(), nil
+}
+
+// warnInvalidCronOnce 对同一非法 interval_cron 只告警一次（RuntimeStatus 心跳会反复调用 cronJobs）。
+func (p *Plugin) warnInvalidCronOnce(expr string, err error) {
+	p.cronWarnMu.Lock()
+	if p.cronWarnedExpr == expr {
+		p.cronWarnMu.Unlock()
+		return
+	}
+	p.cronWarnedExpr = expr
+	p.cronWarnMu.Unlock()
+	pluginsdk.LogError(logTag+"interval_cron 非法，未注册主定时任务（与上游注册失败一致）: "+err.Error(), map[string]any{
+		"interval_cron": expr,
+	})
+}
+
+func (p *Plugin) clearCronWarn() {
+	p.cronWarnMu.Lock()
+	p.cronWarnedExpr = ""
+	p.cronWarnMu.Unlock()
 }
 
 // ==================== 固定间隔调度 ====================
@@ -391,9 +516,11 @@ func (p *Plugin) stopFixedIntervalScheduler() {
 	p.timerMu.Unlock()
 }
 
-// restartFixedIntervalScheduler 按当前配置重置固定间隔定时器（首次等待一个完整间隔，与 APScheduler interval 一致）。
+// restartFixedIntervalScheduler 按当前配置重置固定间隔定时器（首次等待一个完整间隔，与 APScheduler interval 一致），
+// 同时作为统一重调度入口取消旧的 onlyonce 待执行任务；调用方若本次 onlyonce=true 会在其后重新安排。
 func (p *Plugin) restartFixedIntervalScheduler() {
 	p.stopFixedIntervalScheduler()
+	p.cancelOnlyOnceRun()
 	cfg := p.currentConfig()
 	if !cfg.Enabled || cfg.Interval != "固定间隔" {
 		return
@@ -457,9 +584,21 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	}
 
 	oldCfg, api := p.currentConfigAndHost()
+	oldRaw := p.currentRawConfig()
 	newCfg, _ := applyConfigMap(oldCfg, body)
 	onlyOnce := newCfg.OnlyOnce
 	newCfg.OnlyOnce = false
+
+	// 持久化时尽量保留收到的原始配置字典：未知键、原始 interval_time/unit/cron 形态与未出现的键都不丢；
+	// 只覆盖 body 中出现的键，并把 onlyonce 复位为 false。响应/表单仍返回 18 键规范化配置（见 README）。
+	newRaw := cloneConfigMap(oldRaw)
+	if newRaw == nil {
+		newRaw = configToMap(oldCfg)
+	}
+	for k, v := range body {
+		newRaw[k] = v
+	}
+	newRaw["onlyonce"] = false
 
 	// 先更新内存配置再持久化：宿主在 /host/v1/config 返回后可能立即拉取 /_internal/health，
 	// 必须在同步运行态之前让 RuntimeStatus/cronJobs 看到新配置；失败则回滚。
@@ -467,15 +606,20 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	p.cfg = newCfg
 	p.mu.Unlock()
 	if api != nil {
-		if err := api.ConfigSave(ctx, configToMap(newCfg)); err != nil {
+		if err := api.ConfigSave(ctx, newRaw); err != nil {
 			p.mu.Lock()
 			p.cfg = oldCfg
 			p.mu.Unlock()
 			return err
 		}
 	}
+	p.mu.Lock()
+	p.rawCfg = cloneConfigMap(newRaw)
+	p.mu.Unlock()
 
 	// 重新安排定时/一次性/标签清理基线（等价上游配置保存后重新 init_plugin 的安排）。
+	// 旧的 onlyonce 由 restartFixedIntervalScheduler 取消；本次 onlyonce=true 才重新安排。
+	p.cancelOnlyOnceRun()
 	p.restartFixedIntervalScheduler()
 	if newCfg.EnabledDelTags {
 		p.resetUnusedTagBaseline()
@@ -541,6 +685,12 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 		ctx = context.Background()
 	}
 	switch req.Action {
+	case "/run":
+		// 手动动作直接执行补全，不经 OnCron 的 APScheduler 命中过滤（与上游无计划任务也允许手动补全一致）。
+		if err := p.runComplementedHistory(ctx); err != nil {
+			return pluginsdk.Fail("执行补全下载历史失败: " + err.Error())
+		}
+		return pluginsdk.OK(map[string]any{"message": "补全下载历史已完成"}, "补全下载历史已完成")
 	case "/config":
 		if req.Method == http.MethodPost || req.Method == http.MethodPut {
 			if len(req.Body) == 0 {

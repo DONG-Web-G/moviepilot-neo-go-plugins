@@ -155,7 +155,14 @@ func headerValue(headers map[string]string, key string) string {
 	return ""
 }
 
+// resolveAPIBaseWarn 是 resolveAPIBase 的告警出口（测试可替换以断言日志脱敏）。
+// 默认写入插件结构化日志；告警只输出通用文案，绝不包含未经校验的候选地址（可能含凭据/查询参数）。
+var resolveAPIBaseWarn = func(msg string, fields ...map[string]any) {
+	pluginsdk.LogWarn(msg, fields...)
+}
+
 // resolveAPIBase 对应上游 _resolve_api_base：允许 HTTPS 或显式 HTTP 端点，拒绝可疑地址。
+// 与上游一致，非法地址只记录通用告警，不输出 candidate；明文 HTTP 告警也不携带 base 值。
 func resolveAPIBase(override string) string {
 	candidate := strings.TrimRight(strings.TrimSpace(override), "/")
 	if candidate == "" {
@@ -170,11 +177,11 @@ func resolveAPIBase(override string) string {
 		parsed.RawQuery == "" &&
 		(parsed.Path == "" || parsed.Path == "/")
 	if !trusted {
-		pluginsdk.LogWarn("蜂巢 API 地址不是受信任端点，回退到内置地址", map[string]any{"candidate": candidate})
+		resolveAPIBaseWarn("蜂巢 API 地址不是受信任端点，回退到内置地址")
 		return strings.TrimRight(moviePilotAPIBase, "/")
 	}
 	if parsed.Scheme != "https" {
-		pluginsdk.LogWarn("蜂巢 API 使用明文 HTTP（IP 直连测试）；正式环境应使用 HTTPS", map[string]any{"base": candidate})
+		resolveAPIBaseWarn("蜂巢 API 使用明文 HTTP（IP 直连测试）；正式环境应使用 HTTPS")
 	}
 	return candidate
 }

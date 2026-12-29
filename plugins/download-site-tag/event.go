@@ -46,11 +46,15 @@ func (p *Plugin) OnEvent(_ context.Context, ev pluginsdk.PluginEvent) error {
 // handleDownloadAdded 是事件处理核心（便于单测同步调用）。
 // 上游从 event.context 直接读取 torrent_info.site_name 与 media_info.{title,type,genre_ids}；
 // Neo 的插件事件 DTO 未透传这些字段（见 Issue #537），此处按以下优先级等价补齐：
-//   - site：payload 可选 site_name → 下载历史 torrent_site → 种子单 tracker 映射；
+//   - site：payload 可选 site_name → 下载历史 torrent_site → 种子单 tracker 映射（ListSites 失败时告警并保持为空）；
 //   - title：payload title → 下载历史 title → 下载上下文 title；
 //   - type：payload 可选 type → 下载历史 type → 下载上下文 type → 季集字段推断；
 //   - tmdbid：payload → 历史 → 下载上下文；
-//   - genre_ids：payload 可选字段 → TMDB（tmdbid>0）→ 无 tmdbid 时识别兜底。
+//   - genre_ids：payload 显式 genre_ids（含空列表）→ TMDB（tmdbid>0，辅助身份，即使显式 media_source 非 TMDB 也查询）
+//     → 有标题时识别兜底；仍不可得则不写分类（等历史扫描修正，避免把动漫锁成“电视”）。
+//
+// 兜底查询（ListSites/GetDownloadContext/GetTMDBMetadata/RecognizeMedia）失败时记录带 downloader/hash 的 WARN，
+// 不伪造数据；事件处理最终不依赖这些失败值时只写已确定的部分。
 func (p *Plugin) handleDownloadAdded(ctx context.Context, payload map[string]any) {
 	if ctx == nil || ctx.Err() != nil {
 		return
@@ -87,7 +91,7 @@ func (p *Plugin) handleDownloadAdded(ctx context.Context, payload map[string]any
 	if hash != "" {
 		rec, err := p.lookupHistoryRecord(ctx, api, map[string]*historyCacheEntry{}, hash)
 		if err != nil {
-			pluginsdk.LogWarn(logTag+"下载添加事件回查下载历史失败，继续使用事件字段: "+err.Error(), nil)
+			pluginsdk.LogWarn(logTag+"下载添加事件回查下载历史失败，继续使用事件字段: "+err.Error(), eventLogFields(downloader, hash))
 		} else {
 			record = rec
 		}
@@ -113,8 +117,7 @@ func (p *Plugin) handleDownloadAdded(ctx context.Context, payload map[string]any
 		payloadString(payload, "media_type"),
 	)
 	tmdbID := payloadInt(payload, "tmdbid", "tmdb_id")
-	genreIDs := payloadIntSlice(payload["genre_ids"])
-	mediaSource := strings.TrimSpace(payloadString(payload, "media_source"))
+	genreIDs, genreKnown := payloadGenreIDs(payload)
 	if mediaTitle == "" && record != nil {
 		mediaTitle = record.Title
 	}
@@ -125,7 +128,8 @@ func (p *Plugin) handleDownloadAdded(ctx context.Context, payload map[string]any
 		tmdbID = record.TMDBID
 	}
 
-	// 找到对应下载器快照中的种子（用于 tracker 兜底与 setTorrentInfo 的原始标签）。
+	// 找到对应下载器快照中的种子：仅用于 tracker 兜底解析站点。
+	// 写入时不再复用它作为原始标签快照（见下方 setTorrentInfo(..., nil, ...)）。
 	var torrentPtr *torrentView
 	if hash != "" {
 		if tv, found := findTorrentByHash(svc.Snapshot, hash); found {
@@ -135,14 +139,20 @@ func (p *Plugin) handleDownloadAdded(ctx context.Context, payload map[string]any
 
 	// 站点兜底：种子 trackers → 映射/域名 → 站点名（同历史补全算法）。
 	if site == "" && torrentPtr != nil && len(torrentPtr.Trackers) > 0 {
-		if sites, err := api.ListSites(ctx); err == nil {
+		sites, err := api.ListSites(ctx)
+		if err != nil {
+			pluginsdk.LogWarn(logTag+"下载添加事件按 tracker 补站点失败（ListSites）: "+err.Error(), eventLogFields(downloader, hash))
+		} else {
 			site = resolveSiteFromTrackers(buildSiteCatalog(sites), resolveTrackerMappings(cfg.TrackerMappingsStr), torrentPtr.Trackers)
 		}
 	}
 
 	// 宿主 GetDownloadContext 可补齐历史缺失的 title/type/tmdbid（只读脱敏）。
 	if hash != "" && (mediaTitle == "" || mediaType == "" || tmdbID == 0) {
-		if dc, err := api.GetDownloadContext(ctx, hash); err == nil && dc != nil {
+		dc, err := api.GetDownloadContext(ctx, hash)
+		if err != nil {
+			pluginsdk.LogWarn(logTag+"下载添加事件查询下载上下文失败（GetDownloadContext）: "+err.Error(), eventLogFields(downloader, hash))
+		} else if dc != nil {
 			if mediaTitle == "" {
 				mediaTitle = strings.TrimSpace(dc.Title)
 			}
@@ -163,20 +173,41 @@ func (p *Plugin) handleDownloadAdded(ctx context.Context, payload map[string]any
 	}
 
 	// 题材：仅在需要分类且为电视剧时补齐（上游事件上下文直接带 genre_ids；Neo 需 TMDB/识别补查）。
-	if genreIDs == nil && cfg.EnabledCategory && normalizeMediaType(mediaType) == "电视剧" {
-		allowTMDB := mediaSource == "" || isTMDBSource(mediaSource)
-		if allowTMDB && tmdbID > 0 {
-			if info, err := api.GetTMDBMetadata(ctx, "tv", tmdbID, ""); err == nil && info != nil {
+	// genreKnown 表示题材“确定可得”：payload 显式 genre_ids（含空列表）或元数据接口给出了明确题材。
+	// 查询失败/无结论时保持 false，最终不写分类，让后续历史扫描可修正，避免永久锁错分类（B1）。
+	if !genreKnown && cfg.EnabledCategory && normalizeMediaType(mediaType) == "电视剧" {
+		// tmdbid 仅作为辅助身份补题材：即使显式 media_source 非 TMDB 也查询 TMDB 题材，
+		// 但不会用 TMDB 结果改写事件/历史给出的站点与标题标签。
+		if tmdbID > 0 {
+			info, err := api.GetTMDBMetadata(ctx, "tv", tmdbID, "")
+			switch {
+			case err != nil:
+				pluginsdk.LogWarn(logTag+"下载添加事件查询 TMDB 题材失败: "+err.Error(), eventLogFields(downloader, hash, map[string]any{"tmdbid": tmdbID}))
+			case info == nil:
+				pluginsdk.LogWarn(logTag+"下载添加事件未查询到 TMDB 题材，跳过分类等待历史补全", eventLogFields(downloader, hash, map[string]any{"tmdbid": tmdbID}))
+			case len(info.GenreIDs) > 0:
 				genreIDs = info.GenreIDs
+				genreKnown = true
+			default:
+				pluginsdk.LogWarn(logTag+"下载添加事件 TMDB 未返回题材，跳过分类等待历史补全", eventLogFields(downloader, hash, map[string]any{"tmdbid": tmdbID}))
 			}
 		}
-		if genreIDs == nil && tmdbID == 0 && strings.TrimSpace(mediaTitle) != "" {
-			// 无 TMDB 主身份时，参考上游事件上下文的 genre_ids，用识别结果补一次题材。
-			if resp, err := api.RecognizeMedia(ctx, pluginsdk.MediaRecognizeRequest{
+		if !genreKnown && strings.TrimSpace(mediaTitle) != "" {
+			resp, err := api.RecognizeMedia(ctx, pluginsdk.MediaRecognizeRequest{
 				Title:     mediaTitle,
 				MediaType: "电视剧",
-			}); err == nil && resp != nil {
+			})
+			switch {
+			case err != nil:
+				pluginsdk.LogWarn(logTag+"下载添加事件识别题材失败（RecognizeMedia）: "+err.Error(), eventLogFields(downloader, hash))
+			case resp == nil || !mediaRecognizeResponseHasIdentity(resp):
+				// 仅本地解析标题/无身份无题材的识别结果不可用（与 A1 一致）。
+				pluginsdk.LogWarn(logTag+"下载添加事件识别未返回真实身份/题材，跳过分类等待历史补全", eventLogFields(downloader, hash))
+			case len(resp.GenreIDs) > 0:
 				genreIDs = resp.GenreIDs
+				genreKnown = true
+			default:
+				pluginsdk.LogWarn(logTag+"下载添加事件识别未返回题材，跳过分类等待历史补全", eventLogFields(downloader, hash))
 			}
 		}
 	}
@@ -191,26 +222,36 @@ func (p *Plugin) handleDownloadAdded(ctx context.Context, payload map[string]any
 	}
 	category := ""
 	if cfg.EnabledCategory && mediaType != "" {
-		category = genreIDsGetCat(cfg, mediaType, genreIDs)
+		if normalizeMediaType(mediaType) == "电影" || genreKnown {
+			category = genreIDsGetCat(cfg, mediaType, genreIDs)
+		} else {
+			// 题材不可得：不写分类，等待下次历史扫描（此时 TMDB/识别恢复后可正确判定动漫）。
+			pluginsdk.LogWarn(logTag+"下载添加事件题材信息不可得，跳过分类等待历史补全", eventLogFields(downloader, hash))
+		}
 	}
 
 	if hash == "" || (len(tags) == 0 && category == "") {
 		return
 	}
-	// 上游事件调用 _set_torrent_info 时 _torrent=None（内部按 hash 再查一次）；
-	// 这里已有快照种子时直接复用（hasOriginalTags=false 仍会从该种子读取原始标签，等价于内部查询结果）。
-	if err := p.setTorrentInfo(ctx, api, svc, hash, torrentPtr, tags, category, nil, false, nil); err != nil {
-		pluginsdk.LogError(logTag+"分析添加下载事件时发生了错误: "+err.Error(), nil)
+	// 上游事件调用 _set_torrent_info 时 _torrent=None（写入前按 hash 重查下载器最新快照）；
+	// 这里同样传 nil：torrentPtr 只用于上面的 tracker 兜底站点解析，不作为写入时的原始标签快照，
+	// 避免覆盖事件处理期间其它插件新增的标签（A3）。TR/rTorrent 的原始标签由 setTorrentInfo 在写入前重查。
+	if err := p.setTorrentInfo(ctx, api, svc, hash, nil, tags, category, nil, false, nil); err != nil {
+		pluginsdk.LogError(logTag+"分析添加下载事件时发生了错误: "+err.Error(), eventLogFields(downloader, hash))
 	}
 }
 
-func isTMDBSource(raw string) bool {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "themoviedb", "tmdb":
-		return true
-	default:
-		return false
+func eventLogFields(downloader, hash string, extra ...map[string]any) map[string]any {
+	fields := map[string]any{
+		"downloader": downloader,
+		"hash":       hash,
 	}
+	for _, item := range extra {
+		for k, v := range item {
+			fields[k] = v
+		}
+	}
+	return fields
 }
 
 func payloadString(payload map[string]any, keys ...string) string {
@@ -237,10 +278,14 @@ func payloadInt(payload map[string]any, keys ...string) int {
 	return 0
 }
 
-func payloadIntSlice(v any) []int {
+// payloadGenreIDs 读取事件 payload 的 genre_ids，并返回该键是否“显式提供”（含空列表）。
+// 显式空列表视为已知题材（无动漫题材 → 电视）；键缺失或 null 视为未知，需要 TMDB/识别兜底。
+func payloadGenreIDs(payload map[string]any) ([]int, bool) {
+	v, ok := payload["genre_ids"]
+	if !ok || v == nil {
+		return nil, false
+	}
 	switch x := v.(type) {
-	case nil:
-		return nil
 	case []int:
 		out := make([]int, 0, len(x))
 		for _, n := range x {
@@ -248,10 +293,7 @@ func payloadIntSlice(v any) []int {
 				out = append(out, n)
 			}
 		}
-		if len(out) == 0 {
-			return nil
-		}
-		return out
+		return out, true
 	case []any:
 		out := make([]int, 0, len(x))
 		for _, item := range x {
@@ -259,10 +301,7 @@ func payloadIntSlice(v any) []int {
 				out = append(out, int(n))
 			}
 		}
-		if len(out) == 0 {
-			return nil
-		}
-		return out
+		return out, true
 	case []float64:
 		out := make([]int, 0, len(x))
 		for _, f := range x {
@@ -270,12 +309,9 @@ func payloadIntSlice(v any) []int {
 				out = append(out, int(f))
 			}
 		}
-		if len(out) == 0 {
-			return nil
-		}
-		return out
+		return out, true
 	default:
-		return nil
+		return nil, false
 	}
 }
 

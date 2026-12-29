@@ -127,46 +127,128 @@ func TestSafeCronAcceptsNamesAndKeepsOriginalValue(t *testing.T) {
 	if cfg.Cron != "0 3 * * MON-FRI" {
 		t.Errorf("cron 应保留用户原始写法: %q", cfg.Cron)
 	}
-	if got := hostCron(cfg.Cron); got != "0 3 * * 1-5" {
-		t.Errorf("hostCron 规范化=%q，期望 0 3 * * 1-5", got)
+	// APScheduler 3.x: mon-fri = 0-4（周一至周五），映射到宿主 1=周一…6=周六、0=周日。
+	if got := hostCron(cfg.Cron); got != "0 3 * * 1,2,3,4,5" {
+		t.Errorf("hostCron 宿主超集表达式=%q，期望 0 3 * * 1,2,3,4,5", got)
 	}
 	if got := hostCron(cfg.TimedUpdateCron); got != "15 2 * 1,12 *" {
-		t.Errorf("hostCron 规范化=%q，期望 15 2 * 1,12 *", got)
+		t.Errorf("hostCron 宿主超集表达式=%q，期望 15 2 * 1,12 *", got)
 	}
 }
 
+// TestSafeCronUsesAPSchedulerSemantics 覆盖 from_crontab 的数值星期、last、名称/步长校验与回退。
+// 注意 APScheduler 3.x 的历史语义：数字星期 0=周一、1=周二 … 6=周日，7 非法。
+func TestSafeCronUsesAPSchedulerSemantics(t *testing.T) {
+	cases := []struct {
+		expr      string
+		wantValid bool
+	}{
+		{"0 8 * * 1", true},
+		{"0 8 * * 1-5", true},
+		{"0 8 * * 0", true},
+		{"0 8 * * 7", false},
+		{"0 8 1 * 0", true},
+		{"0 8 last * *", true},
+		{"0 8 * * sat-sun", true},
+		{"0 8 * * */7", false},
+		{"*/60 * * * *", false},
+		{"0 8 * * mon-5", false},
+		{"0 8 * * 1/2", true},
+		{"0 3 * * MON-FRI", true},
+		{"15 2 * jan,dec *", true},
+		{"", false},
+		{"0 3 * *", false},
+	}
+	for _, tc := range cases {
+		got, warn := safeCron(tc.expr, defaultCron)
+		if tc.wantValid {
+			if warn != "" || got != tc.expr {
+				t.Errorf("safeCron(%q) 应保留原值且无告警，实际=%q warn=%q", tc.expr, got, warn)
+			}
+			continue
+		}
+		if warn == "" || got != defaultCron {
+			t.Errorf("safeCron(%q) 应回退默认 %q 并告警，实际=%q warn=%q", tc.expr, defaultCron, got, warn)
+		}
+	}
+}
+
+// TestCronSpecNextAndDomDowSemantics 验证 APScheduler 语义：
+// 数字星期 0=周一、1=周二…6=周日；DOM 与 DOW 同时受限时为 AND；last 仅在月末；步长/范围按 APS 校验。
 func TestCronSpecNextAndDomDowSemantics(t *testing.T) {
-	base := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
-	spec, err := parseCronExpr("30 8 * * *")
-	if err != nil {
-		t.Fatal(err)
+	utc := time.UTC
+	base := time.Date(2026, 12, 29, 10, 0, 0, 0, utc) // 2026-12-29 是周二
+	parse := func(expr string) *apsCronSpec {
+		t.Helper()
+		spec, err := parseAPSCron(expr)
+		if err != nil {
+			t.Fatalf("parse %q: %v", expr, err)
+		}
+		return spec
 	}
-	if got := spec.next(base, time.UTC); !got.Equal(time.Date(2026, 12, 30, 8, 30, 0, 0, time.UTC)) {
-		t.Fatalf("next=%v", got)
+	nextCases := []struct {
+		expr string
+		want time.Time
+	}{
+		{"0 8 * * 1", time.Date(2027, 1, 5, 8, 0, 0, 0, utc)},       // APS 1=周二 → 下周二
+		{"0 8 * * 1-5", time.Date(2026, 12, 30, 8, 0, 0, 0, utc)},   // 周二至周六 → 周三
+		{"0 8 * * 0", time.Date(2027, 1, 4, 8, 0, 0, 0, utc)},       // APS 0=周一
+		{"0 8 1 * 0", time.Date(2027, 2, 1, 8, 0, 0, 0, utc)},       // 1 日且周一
+		{"0 8 1 * 1", time.Date(2027, 6, 1, 8, 0, 0, 0, utc)},       // 1 日且周二（APS 1=周二）
+		{"0 8 last * *", time.Date(2026, 12, 31, 8, 0, 0, 0, utc)},  // 月末
+		{"0 8 * * sat-sun", time.Date(2027, 1, 2, 8, 0, 0, 0, utc)}, // 周六
+		{"0 8 * * 1/2", time.Date(2026, 12, 31, 8, 0, 0, 0, utc)},   // 周二起每 2 天：周二/四/六
+		{"30 8 * * *", time.Date(2026, 12, 30, 8, 30, 0, 0, utc)},
 	}
-	// 2026-12-29 是周二；每天 03:00 的下一次是 12-30 03:00。
-	spec2, _ := parseCronExpr("0 3 * * *")
-	if got := spec2.next(base, time.UTC); !got.Equal(time.Date(2026, 12, 30, 3, 0, 0, 0, time.UTC)) {
-		t.Fatalf("next=%v", got)
+	for _, tc := range nextCases {
+		if got := parse(tc.expr).next(base, utc); !got.Equal(tc.want) {
+			t.Errorf("next(%q, %v)=%v，期望 %v", tc.expr, base, got, tc.want)
+		}
 	}
-	// 日与周同时非通配：按 Vixie Cron 逻辑或。
-	spec3, err := parseCronExpr("0 12 15 * 1")
-	if err != nil {
-		t.Fatal(err)
+
+	// LAST 与 1 日 + 周几（AND）的精确命中。
+	matches := []struct {
+		expr string
+		at   time.Time
+		want bool
+	}{
+		{"0 8 1 * 0", time.Date(2026, 12, 1, 8, 0, 0, 0, utc), false}, // 1 日但是周二
+		{"0 8 1 * 0", time.Date(2027, 2, 1, 8, 0, 0, 0, utc), true},   // 1 日且周一
+		{"0 8 1 * 1", time.Date(2026, 12, 1, 8, 0, 0, 0, utc), true},  // 1 日且周二
+		{"0 8 1 * 1", time.Date(2027, 2, 1, 8, 0, 0, 0, utc), false},  // 1 日但周一
+		{"0 8 last * *", time.Date(2026, 12, 30, 8, 0, 0, 0, utc), false},
+		{"0 8 last * *", time.Date(2026, 12, 31, 8, 0, 0, 0, utc), true},
+		{"0 8 last * *", time.Date(2027, 1, 31, 8, 0, 0, 0, utc), true},
+		{"0 8 last * *", time.Date(2028, 2, 28, 8, 0, 0, 0, utc), false},
+		{"0 8 last * *", time.Date(2028, 2, 29, 8, 0, 0, 0, utc), true},  // 闰年 2 月末
+		{"0 8 * * 1/2", time.Date(2026, 12, 29, 8, 0, 0, 0, utc), true},  // 周二
+		{"0 8 * * 1/2", time.Date(2026, 12, 30, 8, 0, 0, 0, utc), false}, // 周三
+		{"0 8 * * 1/2", time.Date(2026, 12, 31, 8, 0, 0, 0, utc), true},  // 周四
+		{"0 8 * * sat-sun", time.Date(2027, 1, 2, 8, 0, 0, 0, utc), true},
+		{"0 8 * * sat-sun", time.Date(2027, 1, 3, 8, 0, 0, 0, utc), true},
+		{"0 8 * * sat-sun", time.Date(2027, 1, 4, 8, 0, 0, 0, utc), false}, // 周一
+		// 旧 Vixie OR 预期：2026-12-15 是周二（15 日）且 1=周二 → APS AND 命中；
+		// 2026-12-22 是周二但非 15 日 → 不命中。
+		{"0 12 15 * 1", time.Date(2026, 12, 15, 12, 0, 0, 0, utc), true},
+		{"0 12 15 * 1", time.Date(2026, 12, 22, 12, 0, 0, 0, utc), false},
+		// 1=周二，所以 2026-12-15（周二，15 日）对 DOW=0（周一）的表达式不命中。
+		{"0 12 15 * 0", time.Date(2026, 12, 15, 12, 0, 0, 0, utc), false},
+		{"0 12 15 * 0", time.Date(2027, 2, 15, 12, 0, 0, 0, utc), true},  // 周一且 15 日
+		{"0 12 15 * 0", time.Date(2027, 1, 18, 12, 0, 0, 0, utc), false}, // 周一但非 15 日
 	}
-	if !spec3.matches(time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)) { // 15 号周二
-		t.Error("dom 命中应匹配")
+	for _, tc := range matches {
+		if got := parse(tc.expr).matches(tc.at); got != tc.want {
+			t.Errorf("matches(%q, %v)=%v，期望 %v", tc.expr, tc.at, got, tc.want)
+		}
 	}
-	if !spec3.matches(time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)) { // 周一
-		t.Error("dow 命中应匹配")
-	}
-	if spec3.matches(time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)) {
-		t.Error("非 15 号且非周一不应匹配")
-	}
-	if _, err := parseCronExpr("60 * * * *"); err == nil {
-		t.Error("非法分钟应被拒绝")
-	}
-	if _, err := normalizeCronExpr("0 3 * *"); err == nil {
-		t.Error("4 段 cron 应被拒绝")
+
+	// from_crontab 按空白切 5 段，因此带空格的 "1st mon"、7 等写法会被拒绝。
+	for _, bad := range []string{
+		"0 8 * * 7", "0 8 * * */7", "*/60 * * * *", "0 8 * * mon-5",
+		"0 8 * * sat-sun/2", "0 8 * jan/2 *", "0 8 * * 1st mon", "60 * * * *", "0 3 * *",
+	} {
+		if _, err := parseAPSCron(bad); err == nil {
+			t.Errorf("%q 应被 APScheduler 校验拒绝", bad)
+		}
 	}
 }

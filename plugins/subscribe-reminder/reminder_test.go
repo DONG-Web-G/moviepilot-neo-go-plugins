@@ -112,6 +112,180 @@ func TestTVReminderTMDBDirectAndSingleEpisodeText(t *testing.T) {
 	}
 }
 
+func TestTVReminderSkipsMissingEpisodeNumber(t *testing.T) {
+	f := newFakeHost()
+	f.episodesFn = func(_ int, _ *int) (*pluginsdk.TMDBTVEpisodesResponse, error) {
+		season := 1
+		return &pluginsdk.TMDBTVEpisodesResponse{
+			Season: &season,
+			Episodes: []pluginsdk.TMDBEpisodeItem{
+				{SeasonNumber: 1, EpisodeNumber: 0, AirDate: testDate},
+				{SeasonNumber: 1, EpisodeNumber: 2, AirDate: testDate},
+			},
+		}, nil
+	}
+	p := newTestPlugin(f, testNow())
+	sub := &pluginsdk.SubscribeItem{
+		Name: "缺集号", Year: "2026", Type: mediaTypeTV,
+		MediaSource: "themoviedb", MediaID: "100", Season: intPtr(1),
+	}
+	item, err := p.tvReminder(context.Background(), f, sub, testDate)
+	if err != nil {
+		t.Fatalf("tvReminder 返回错误: %v", err)
+	}
+	if item == nil || item.Episode != "E02" {
+		t.Fatalf("缺少 episode_number 的集应跳过，仅保留 E02: %#v", item)
+	}
+}
+
+func TestTVReminderSeasonAwareConversionFallback(t *testing.T) {
+	t.Run("douban conversion matches with season", func(t *testing.T) {
+		f := newFakeHost()
+		f.searchFn = func(req pluginsdk.MediaSearchRequest) (*pluginsdk.MediaSearchResponse, error) {
+			return &pluginsdk.MediaSearchResponse{Items: []pluginsdk.MediaCandidate{{
+				Title: "示例剧", OriginalTitle: "Example Show", Year: "2026", TMDBID: 1399,
+			}}}, nil
+		}
+		f.matchFn = func(req pluginsdk.TMDBMatchRequest) (*pluginsdk.TMDBMetadataResponse, error) {
+			return &pluginsdk.TMDBMetadataResponse{TMDBID: 1400}, nil
+		}
+		f.episodesFn = func(id int, _ *int) (*pluginsdk.TMDBTVEpisodesResponse, error) {
+			season := 2
+			return &pluginsdk.TMDBTVEpisodesResponse{
+				Season:   &season,
+				Episodes: []pluginsdk.TMDBEpisodeItem{{SeasonNumber: 2, EpisodeNumber: 5, AirDate: testDate}},
+			}, nil
+		}
+		p := newTestPlugin(f, testNow())
+		sub := &pluginsdk.SubscribeItem{
+			Name: "示例剧", Year: "2026", Type: mediaTypeTV,
+			MediaSource: "douban", MediaID: "34912145", Season: intPtr(2),
+		}
+		item, err := p.tvReminder(context.Background(), f, sub, testDate)
+		if err != nil {
+			t.Fatalf("tvReminder 返回错误: %v", err)
+		}
+		if item == nil || item.Episode != "E05" || item.Season != "S02" {
+			t.Fatalf("season 匹配后的提醒项不正确: %#v", item)
+		}
+		matches := f.matchRequests()
+		if len(matches) != 1 {
+			t.Fatalf("应进行一次按季 TMDB 匹配，实际 %d", len(matches))
+		}
+		want := pluginsdk.TMDBMatchRequest{Name: "示例剧", Year: "2026", MediaType: mediaTypeTV, Season: intPtr(2)}
+		if matches[0].Name != want.Name || matches[0].Year != want.Year || matches[0].MediaType != want.MediaType ||
+			matches[0].Season == nil || *matches[0].Season != 2 {
+			t.Fatalf("按季匹配请求不正确: %#v", matches[0])
+		}
+		calls := f.episodeRequests()
+		if len(calls) != 1 || calls[0].ID != 1400 {
+			t.Fatalf("应使用按季匹配得到的 TMDB ID 1400: %#v", calls)
+		}
+	})
+
+	t.Run("fallback to source candidate when match has no result", func(t *testing.T) {
+		f := newFakeHost()
+		f.searchFn = func(pluginsdk.MediaSearchRequest) (*pluginsdk.MediaSearchResponse, error) {
+			return &pluginsdk.MediaSearchResponse{Items: []pluginsdk.MediaCandidate{{
+				Title: "示例剧", Year: "2026", TMDBID: 1399,
+			}}}, nil
+		}
+		f.matchFn = func(pluginsdk.TMDBMatchRequest) (*pluginsdk.TMDBMetadataResponse, error) {
+			return &pluginsdk.TMDBMetadataResponse{}, nil
+		}
+		f.episodesFn = func(int, *int) (*pluginsdk.TMDBTVEpisodesResponse, error) {
+			season := 2
+			return &pluginsdk.TMDBTVEpisodesResponse{
+				Season:   &season,
+				Episodes: []pluginsdk.TMDBEpisodeItem{{SeasonNumber: 2, EpisodeNumber: 3, AirDate: testDate}},
+			}, nil
+		}
+		p := newTestPlugin(f, testNow())
+		sub := &pluginsdk.SubscribeItem{
+			Name: "示例剧", Type: mediaTypeTV, MediaSource: "douban", MediaID: "1", Season: intPtr(2),
+		}
+		item, err := p.tvReminder(context.Background(), f, sub, testDate)
+		if err != nil || item == nil {
+			t.Fatalf("匹配无结果时应回退候选 TMDB ID: item=%#v err=%v", item, err)
+		}
+		calls := f.episodeRequests()
+		if len(calls) != 1 || calls[0].ID != 1399 {
+			t.Fatalf("应回退到候选 TMDB ID 1399: %#v", calls)
+		}
+	})
+
+	t.Run("no candidate id uses season match for other sources", func(t *testing.T) {
+		f := newFakeHost()
+		f.searchFn = func(pluginsdk.MediaSearchRequest) (*pluginsdk.MediaSearchResponse, error) {
+			return &pluginsdk.MediaSearchResponse{Items: []pluginsdk.MediaCandidate{{
+				Title: "", OriginalTitle: "Original Show", Year: "2026", TMDBID: 0,
+			}}}, nil
+		}
+		f.matchFn = func(req pluginsdk.TMDBMatchRequest) (*pluginsdk.TMDBMetadataResponse, error) {
+			if req.Name != "Original Show" {
+				t.Errorf("标题为空时应使用 OriginalTitle，实际 %q", req.Name)
+			}
+			return &pluginsdk.TMDBMetadataResponse{TMDBID: 777}, nil
+		}
+		f.episodesFn = func(int, *int) (*pluginsdk.TMDBTVEpisodesResponse, error) {
+			season := 1
+			return &pluginsdk.TMDBTVEpisodesResponse{
+				Season:   &season,
+				Episodes: []pluginsdk.TMDBEpisodeItem{{SeasonNumber: 1, EpisodeNumber: 1, AirDate: testDate}},
+			}, nil
+		}
+		p := newTestPlugin(f, testNow())
+		sub := &pluginsdk.SubscribeItem{
+			Name: "TVDB 剧", Type: mediaTypeTV, MediaSource: "tvdb", MediaID: "81189", Season: intPtr(1),
+		}
+		item, err := p.tvReminder(context.Background(), f, sub, testDate)
+		if err != nil || item == nil {
+			t.Fatalf("无候选 TMDB ID 时应尝试按季匹配: item=%#v err=%v", item, err)
+		}
+		calls := f.episodeRequests()
+		if len(calls) != 1 || calls[0].ID != 777 {
+			t.Fatalf("应使用按季匹配得到的 TMDB ID 777: %#v", calls)
+		}
+	})
+}
+
+func TestTVReminderConversionErrorsArePerSubscription(t *testing.T) {
+	t.Run("non imdb transport error is returned", func(t *testing.T) {
+		f := newFakeHost()
+		f.searchFn = func(pluginsdk.MediaSearchRequest) (*pluginsdk.MediaSearchResponse, error) {
+			return nil, errors.New("metadata gateway unavailable")
+		}
+		p := newTestPlugin(f, testNow())
+		sub := &pluginsdk.SubscribeItem{
+			Name: "转换异常剧", Type: mediaTypeTV, MediaSource: "tvdb", MediaID: "81189", Season: intPtr(1),
+		}
+		item, err := p.tvReminder(context.Background(), f, sub, testDate)
+		if err == nil || item != nil {
+			t.Fatalf("非 IMDB 转换异常应返回逐条错误: item=%#v err=%v", item, err)
+		}
+		if !strings.Contains(err.Error(), "电视剧媒体身份转换失败") || !strings.Contains(err.Error(), "tvdb") {
+			t.Fatalf("转换错误应包含来源与上下文: %v", err)
+		}
+		if len(f.episodeRequests()) != 0 {
+			t.Fatal("转换异常不应查询季集")
+		}
+	})
+	t.Run("dynamic source conversion error is not silently treated as invalid", func(t *testing.T) {
+		f := newFakeHost()
+		f.searchFn = func(pluginsdk.MediaSearchRequest) (*pluginsdk.MediaSearchResponse, error) {
+			return nil, errors.New("unsupported media source")
+		}
+		p := newTestPlugin(f, testNow())
+		sub := &pluginsdk.SubscribeItem{
+			Name: "动态来源剧", Type: mediaTypeTV, MediaSource: "acmevideo", MediaID: "123", Season: intPtr(1),
+		}
+		item, err := p.tvReminder(context.Background(), f, sub, testDate)
+		if err == nil || item != nil {
+			t.Fatalf("动态来源转换异常应返回逐条错误: item=%#v err=%v", item, err)
+		}
+	})
+}
+
 func TestTVReminderFailClosedPaths(t *testing.T) {
 	t.Run("no season silently skips", func(t *testing.T) {
 		f := newFakeHost()
@@ -358,6 +532,35 @@ func TestMovieReminderReleaseDateSources(t *testing.T) {
 			t.Fatalf("错误应引用宿主 Issue #536: %v", err)
 		}
 	})
+	t.Run("imdb empty candidate surfaces host issue", func(t *testing.T) {
+		f := newFakeHost()
+		f.searchFn = func(pluginsdk.MediaSearchRequest) (*pluginsdk.MediaSearchResponse, error) {
+			return &pluginsdk.MediaSearchResponse{Items: []pluginsdk.MediaCandidate{}}, nil
+		}
+		p := newTestPlugin(f, testNow())
+		sub := &pluginsdk.SubscribeItem{Name: "IMDb 电影", Type: mediaTypeMovie, MediaSource: "imdb", MediaID: "tt0137523"}
+		item, err := p.movieReminder(context.Background(), f, sub, testDate)
+		if err == nil || item != nil {
+			t.Fatalf("IMDB 空候选应返回明确错误: item=%#v err=%v", item, err)
+		}
+		if !strings.Contains(err.Error(), "#536") {
+			t.Fatalf("空候选错误应引用宿主 Issue #536: %v", err)
+		}
+	})
+	t.Run("tmdb raw alias fallback skips empty first key", func(t *testing.T) {
+		f := newFakeHost()
+		f.tmdbMetaFn = func(_ string, id int) (*pluginsdk.TMDBMetadataResponse, error) {
+			return &pluginsdk.TMDBMetadataResponse{TMDBID: id, Raw: map[string]any{
+				"release_date": "", "releaseDate": testDate,
+			}}, nil
+		}
+		p := newTestPlugin(f, testNow())
+		sub := &pluginsdk.SubscribeItem{Name: "别名日期电影", Type: mediaTypeMovie, MediaSource: "themoviedb", MediaID: "550"}
+		item, err := p.movieReminder(context.Background(), f, sub, testDate)
+		if err != nil || item == nil {
+			t.Fatalf("release_date 为空时应回退 releaseDate 别名: item=%#v err=%v", item, err)
+		}
+	})
 	t.Run("missing identity skips without host calls", func(t *testing.T) {
 		f := newFakeHost()
 		p := newTestPlugin(f, testNow())
@@ -543,6 +746,45 @@ func TestSendBatchesLimitsEightItemsAndPicksImageFromBatch(t *testing.T) {
 	sent2 := f2.sentMessages()
 	if len(sent2) != 1 || sent2[0].Image != "" || sent2[0].Text != moviePrefix+"无图\n" || sent2[0].MType != "订阅" {
 		t.Fatalf("无图片电影消息不正确: %#v", sent2)
+	}
+}
+
+func TestSendBatchesUndeliveredHostResponseDoesNotAbort(t *testing.T) {
+	f := newFakeHost()
+	f.sendResult = &pluginsdk.NotifySendResponse{
+		Success: false,
+		Message: "没有匹配的可发送通知渠道（目标渠道未启用或未勾选对应消息分类开关）",
+	}
+	p := newTestPlugin(f, testNow())
+	items := make([]reminderItem, 0, 9)
+	for i := 1; i <= 9; i++ {
+		items = append(items, reminderItem{
+			Name:    fmt.Sprintf("剧集%d", i),
+			Season:  "S01",
+			Episode: fmt.Sprintf("E%02d", i),
+		})
+	}
+	if err := p.sendBatches(context.Background(), f, items, tvReminderTitle, tvPrefix, "插件", true); err != nil {
+		t.Fatalf("宿主返回 Success=false 时不应中断后续批次: %v", err)
+	}
+	attempts := f.sendAttempts()
+	if len(attempts) != 2 {
+		t.Fatalf("两个批次都应尝试发送，实际 %d 次", len(attempts))
+	}
+	if strings.Count(attempts[0].Text, "\n") != 8 || !strings.Contains(attempts[1].Text, "剧集9") {
+		t.Fatalf("未送达时的批次文本/继续行为不正确: %#v", attempts)
+	}
+	if len(f.sentMessages()) != 0 {
+		t.Fatalf("Success=false 不应被记为成功发送: %#v", f.sentMessages())
+	}
+}
+
+func TestNotificationConstantsMatchUpstreamLiterals(t *testing.T) {
+	if tvReminderTitle != "电视剧更新" || movieReminderTitle != "电影更新" {
+		t.Fatalf("通知标题与上游不一致: %q %q", tvReminderTitle, movieReminderTitle)
+	}
+	if tvPrefix != "📺︎" || moviePrefix != "📽︎" {
+		t.Fatalf("通知前缀与上游不一致（需保留 U+FE0E 变体选择符）: %q %q", tvPrefix, moviePrefix)
 	}
 }
 

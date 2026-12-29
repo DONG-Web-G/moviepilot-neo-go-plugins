@@ -39,6 +39,41 @@ func TestResolveAPIBase(t *testing.T) {
 	}
 }
 
+// TestResolveAPIBaseDoesNotLogCandidate 验证告警脱敏：含 userinfo/query/fragment 的候选值
+// 与明文 HTTP 的 base 值都不会出现在告警文案或字段中（上游同样只记录通用告警）。
+func TestResolveAPIBaseDoesNotLogCandidate(t *testing.T) {
+	original := resolveAPIBaseWarn
+	t.Cleanup(func() { resolveAPIBaseWarn = original })
+	var logs []string
+	resolveAPIBaseWarn = func(msg string, fields ...map[string]any) {
+		raw, _ := json.Marshal(map[string]any{"msg": msg, "fields": fields})
+		logs = append(logs, string(raw))
+	}
+	candidates := []string{
+		"https://user:super-secret@fengchao.chat",
+		"https://fengchao.chat/?token=super-secret",
+		"https://fengchao.chat#frag-super-secret",
+		"ftp://user:super-secret@fengchao.chat",
+		"http://user:super-secret@127.0.0.1:8080",
+		"http://127.0.0.1:8080", // 明文 HTTP：合法但应只告警通用文案
+	}
+	for _, candidate := range candidates {
+		got := resolveAPIBase(candidate)
+		if strings.Contains(got, "super-secret") {
+			t.Errorf("返回值不应包含凭据: %q", got)
+		}
+	}
+	if len(logs) == 0 {
+		t.Fatal("非法/明文 HTTP 地址应产生告警")
+	}
+	joined := strings.Join(logs, "\n")
+	for _, secret := range []string{"super-secret", "user:", "token=", "frag-", "127.0.0.1", "http://"} {
+		if strings.Contains(joined, secret) {
+			t.Errorf("告警日志不应回显候选地址中的 %q: %s", secret, joined)
+		}
+	}
+}
+
 func TestAPIRetryDelayParsing(t *testing.T) {
 	cases := []struct {
 		headers map[string]string
@@ -126,9 +161,9 @@ func TestAPIRequestHeadersAndSuccess(t *testing.T) {
 		"Authorization":               "Bearer " + testAPIKey,
 		"Content-Type":                "application/json",
 		"Accept":                      "application/json",
-		"User-Agent":                  "MoviePilot-FengchaoSignin/1.0.0",
+		"User-Agent":                  "MoviePilot-FengchaoSignin/1.0.1",
 		"X-MoviePilot-Instance-Id":    testInstanceID,
-		"X-MoviePilot-Plugin-Version": "1.0.0",
+		"X-MoviePilot-Plugin-Version": "1.0.1",
 		"X-MoviePilot-Version":        "1.0.16",
 	}
 	for k, v := range wantHeaders {
@@ -422,7 +457,7 @@ func TestAPIPutFallsBackToDirectRequest(t *testing.T) {
 		if c.method != "PUT" || c.path != pathSnapshot {
 			t.Errorf("直连请求异常: %s %s", c.method, c.path)
 		}
-		if c.auth != "Bearer "+testAPIKey || c.agent != "MoviePilot-FengchaoSignin/1.0.0" {
+		if c.auth != "Bearer "+testAPIKey || c.agent != "MoviePilot-FengchaoSignin/1.0.1" {
 			t.Errorf("直连请求头异常: auth=%q agent=%q", c.auth, c.agent)
 		}
 		var body map[string]any

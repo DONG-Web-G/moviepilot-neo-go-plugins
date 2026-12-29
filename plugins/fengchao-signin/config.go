@@ -168,29 +168,39 @@ func parseConfigMap(raw map[string]any) (Config, []string) {
 	return cfg, warnings
 }
 
-// safeCron 对应上游 _safe_cron：非法表达式回退默认值并给出告警。
+// safeCron 对应上游 _safe_cron：使用 APScheduler CronTrigger.from_crontab 等价校验，
+// 空值与非法表达式都回退默认值并给出告警（上游空串同样解析失败并回退）。
 func safeCron(value any, def string) (string, string) {
 	candidate := strings.TrimSpace(pyStrOrEmpty(value))
 	if candidate != "" {
-		if normalized, err := normalizeCronExpr(candidate); err == nil {
-			if _, err := parseCronExpr(normalized); err == nil {
-				return candidate, ""
-			}
+		if _, err := parseAPSCron(candidate); err == nil {
+			return candidate, ""
 		}
 	}
 	return def, fmt.Sprintf("无效的 cron 配置 %q，回退到 %s", pyStr(value), def)
 }
 
-// hostCron 返回交给宿主调度的数字 5 段表达式（英文月/周缩写会被规范化）。
+// effectiveCron 返回配置中的有效表达式；空值/非法值回退默认（与上游 _safe_cron 一致）。
+// 配置解析阶段已归一化，这里兜底直接改写内存配置或旧数据的场景。
+func effectiveCron(expr, def string) string {
+	candidate := strings.TrimSpace(expr)
+	if candidate != "" {
+		if _, err := parseAPSCron(candidate); err == nil {
+			return candidate
+		}
+	}
+	return def
+}
+
+// hostCron 返回交给宿主调度的数字 Vixie 超集表达式（只含数字/*/逗号/空格）。
+// 宿主仍按 Vixie 语义触发；插件在 OnCron 内按 APScheduler 语义再次过滤。
+// 非法表达式返回空串（配置路径已由 safeCron/effectiveCron 保证有效）。
 func hostCron(expr string) string {
-	normalized, err := normalizeCronExpr(expr)
+	spec, err := parseAPSCron(expr)
 	if err != nil {
-		return expr
+		return ""
 	}
-	if _, err := parseCronExpr(normalized); err != nil {
-		return expr
-	}
-	return normalized
+	return spec.hostExpr()
 }
 
 // mergeConfigMap 将保存请求覆盖到当前配置上，保留请求中未出现的字段。

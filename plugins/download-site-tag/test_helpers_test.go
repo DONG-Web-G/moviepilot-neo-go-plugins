@@ -20,30 +20,38 @@ type fakeHost struct {
 
 	kv       map[string][]byte
 	kvGetErr error
-	kvSetErr error
-	kvSets   int
+	// kvGetErrOnce 为 true 时仅第一次 KVGet 返回 kvGetErr（模拟瞬时读取失败）。
+	kvGetErrOnce bool
+	kvGetCalls   int
+	kvSetErr     error
+	kvSets       int
 
-	downloaders        []pluginsdk.DownloaderSnapshot
-	listDownloadersErr error
+	downloaders          []pluginsdk.DownloaderSnapshot
+	listDownloadersErr   error
+	listDownloadersCalls int
+	listDownloadersHook  func(call int, snapshots []pluginsdk.DownloaderSnapshot) ([]pluginsdk.DownloaderSnapshot, error)
 
 	histories  map[string]pluginsdk.DownloadHistoryItem
 	historyErr error
 
-	sites    []pluginsdk.SiteSummary
-	sitesErr error
+	sites      []pluginsdk.SiteSummary
+	sitesErr   error
+	sitesCalls int
 
 	metadataOptions pluginsdk.MetadataOptionsResponse
 	metadataErr     error
 
-	tmdb      map[int]pluginsdk.TMDBMetadataResponse
-	tmdbErr   error
-	tmdbCalls []int
+	tmdb         map[int]pluginsdk.TMDBMetadataResponse
+	tmdbErr      error
+	tmdbCalls    []int
+	tmdbAttempts int
 
 	recognizeHook  func(pluginsdk.MediaRecognizeRequest) (*pluginsdk.MediaRecognizeResponse, error)
 	recognizeCalls []pluginsdk.MediaRecognizeRequest
 
 	downloadContexts map[string]pluginsdk.DownloadContextResponse
 	contextErr       error
+	contextCalls     int
 
 	setTags      []pluginsdk.SetTorrentTagsRequest
 	setTagsCalls int
@@ -88,7 +96,8 @@ func (f *fakeHost) ConfigSave(_ context.Context, cfg map[string]any) error {
 func (f *fakeHost) KVGet(_ context.Context, key string, dst any) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.kvGetErr != nil {
+	f.kvGetCalls++
+	if f.kvGetErr != nil && (!f.kvGetErrOnce || f.kvGetCalls == 1) {
 		return false, f.kvGetErr
 	}
 	raw, ok := f.kv[key]
@@ -120,12 +129,19 @@ func (f *fakeHost) KVSet(_ context.Context, key string, value any) error {
 
 func (f *fakeHost) ListDownloaders(context.Context) ([]pluginsdk.DownloaderSnapshot, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.listDownloadersErr != nil {
+		f.mu.Unlock()
 		return nil, f.listDownloadersErr
 	}
+	f.listDownloadersCalls++
+	call := f.listDownloadersCalls
 	out := make([]pluginsdk.DownloaderSnapshot, len(f.downloaders))
 	copy(out, f.downloaders)
+	hook := f.listDownloadersHook
+	f.mu.Unlock()
+	if hook != nil {
+		return hook(call, out)
+	}
 	return out, nil
 }
 
@@ -159,6 +175,7 @@ func (f *fakeHost) ListDownloadHistory(_ context.Context, req pluginsdk.ListDown
 func (f *fakeHost) ListSites(context.Context) ([]pluginsdk.SiteSummary, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.sitesCalls++
 	if f.sitesErr != nil {
 		return nil, f.sitesErr
 	}
@@ -196,6 +213,7 @@ func (f *fakeHost) RecognizeMedia(_ context.Context, req pluginsdk.MediaRecogniz
 func (f *fakeHost) GetTMDBMetadata(_ context.Context, mediaType string, tmdbID int, _ string) (*pluginsdk.TMDBMetadataResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.tmdbAttempts++
 	if f.tmdbErr != nil {
 		return nil, f.tmdbErr
 	}
@@ -210,6 +228,7 @@ func (f *fakeHost) GetTMDBMetadata(_ context.Context, mediaType string, tmdbID i
 func (f *fakeHost) GetDownloadContext(_ context.Context, hash string) (*pluginsdk.DownloadContextResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.contextCalls++
 	if f.contextErr != nil {
 		return nil, f.contextErr
 	}

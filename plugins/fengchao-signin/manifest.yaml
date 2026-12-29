@@ -3,7 +3,7 @@ runtime: binary
 id: FengchaoSignin
 storage_namespace: FengchaoSignin
 name: 蜂巢论坛签到
-version: 1.0.0
+version: 1.0.1
 min_core_version: "1.0.16"
 description: 蜂巢论坛签到（移植自 madrays/MoviePilot-Plugins V3 插件 FengchaoSignin 3.1.10）：MP 专用 API Key 鉴权、每日签到、PT 人生快照同步、结果通知、论坛站外通知 Webhook、身份卡/能力画像/勋章/签到日历与签到历史。
 author: DONG-Web-G

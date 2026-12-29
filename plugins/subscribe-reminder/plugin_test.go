@@ -336,6 +336,51 @@ func TestSaveConfigCancelsPreviousPendingOnceRun(t *testing.T) {
 	}
 }
 
+func TestInitAndStopCancelPendingOnceRun(t *testing.T) {
+	t.Run("init", func(t *testing.T) {
+		f := newFakeHost()
+		p := newTestPlugin(f, testNow())
+		p.onceDelay = 200 * time.Millisecond
+		cfg := map[string]any{
+			"enabled": true, "onlyonce": true, "time": 9,
+			"subtype": []string{"movie"}, "msgtype": "Plugin",
+		}
+		if _, err := p.initWithHost(context.Background(), f, pluginsdk.InitRequest{Config: cfg}); err != nil {
+			t.Fatalf("首次 Init 返回错误: %v", err)
+		}
+		// 上游 init_plugin() 先 stop_service()，会移除尚未触发的 date 任务。
+		if _, err := p.initWithHost(context.Background(), f, pluginsdk.InitRequest{Config: map[string]any{
+			"enabled": true, "onlyonce": false, "time": 9,
+			"subtype": []string{"movie"}, "msgtype": "Plugin",
+		}}); err != nil {
+			t.Fatalf("再次 Init 返回错误: %v", err)
+		}
+		time.Sleep(350 * time.Millisecond)
+		if f.listCallCount() != 0 {
+			t.Fatalf("再次 Init 应取消旧的 pending onlyonce，实际列出订阅 %d 次", f.listCallCount())
+		}
+	})
+
+	t.Run("stop", func(t *testing.T) {
+		f := newFakeHost()
+		p := newTestPlugin(f, testNow())
+		p.onceDelay = 200 * time.Millisecond
+		if _, err := p.initWithHost(context.Background(), f, pluginsdk.InitRequest{Config: map[string]any{
+			"enabled": true, "onlyonce": true, "time": 9,
+			"subtype": []string{"movie"}, "msgtype": "Plugin",
+		}}); err != nil {
+			t.Fatalf("Init 返回错误: %v", err)
+		}
+		if err := p.Stop(context.Background()); err != nil {
+			t.Fatalf("Stop 返回错误: %v", err)
+		}
+		time.Sleep(350 * time.Millisecond)
+		if f.listCallCount() != 0 {
+			t.Fatalf("Stop 应取消 pending onlyonce，实际列出订阅 %d 次", f.listCallCount())
+		}
+	})
+}
+
 func TestOnCronDispatchAndEnabledGuard(t *testing.T) {
 	now := testNow()
 	newReadyPlugin := func(t *testing.T, cfg map[string]any) (*Plugin, *fakeHost) {
@@ -774,5 +819,39 @@ func TestUIMatchesUpstreamFormTreeAndBridgeConstraints(t *testing.T) {
 		if strings.Contains(html, forbidden) {
 			t.Fatalf("UI 不应包含: %s", forbidden)
 		}
+	}
+}
+
+func TestDefaultOnceDelayMatchesUpstreamThreeSeconds(t *testing.T) {
+	if defaultOnceDelay != 3*time.Second {
+		t.Fatalf("上游 onlyonce 延迟应为 3 秒，实际 %s", defaultOnceDelay)
+	}
+	p := NewPlugin()
+	if p.onceDelay != 3*time.Second {
+		t.Fatalf("NewPlugin 应使用 3 秒延迟，实际 %s", p.onceDelay)
+	}
+}
+
+func TestSaveConfigWithoutHostKeepsOnlyOncePending(t *testing.T) {
+	p := NewPlugin()
+	p.now = fixedNow(testNow())
+	p.loc = time.UTC
+	p.onceDelay = 5 * time.Millisecond
+	err := p.saveConfig(context.Background(), map[string]any{
+		"enabled": false, "onlyonce": true, "time": 9,
+	})
+	if err != nil {
+		t.Fatalf("无宿主 saveConfig 不应报错: %v", err)
+	}
+	cfg := p.currentConfig()
+	if !cfg.OnlyOnce {
+		t.Fatal("无宿主时无法持久化复位，应保留 onlyonce=true")
+	}
+	time.Sleep(30 * time.Millisecond)
+	if !p.currentConfig().OnlyOnce {
+		t.Fatal("无宿主时不应把 onlyonce 复位或执行任务")
+	}
+	if state := p.stateMap(); state["onlyonce"] != true {
+		t.Fatalf("state 应显示 onlyonce pending: %#v", state)
 	}
 }

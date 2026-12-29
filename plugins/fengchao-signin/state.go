@@ -388,19 +388,20 @@ func (p *Plugin) activateConfig(ctx context.Context, cfg Config, configPresent, 
 	return cfg, nil
 }
 
-// logPlan 输出与上游一致的调度计划日志。
+// logPlan 输出与上游一致的调度计划日志；“下次”按 APScheduler 语义计算
+// （不是宿主超集表达式的触发时间；超集日会被 OnCron 过滤掉）。
 func (p *Plugin) logPlan(cfg Config) {
 	signinPlan := "已关闭"
-	if cfg.Enabled && strings.TrimSpace(cfg.Cron) != "" {
-		if spec, err := parseCronExpr(hostCron(cfg.Cron)); err == nil {
+	if cfg.Enabled {
+		if spec, err := parseAPSCron(effectiveCron(cfg.Cron, defaultCron)); err == nil {
 			if next := spec.next(p.nowLocal(), p.loc); !next.IsZero() {
 				signinPlan = "下次 " + formatLocalTime(next, p.loc)
 			}
 		}
 	}
 	syncPlan := "已关闭"
-	if cfg.Enabled && cfg.TimedUpdateEnabled && strings.TrimSpace(cfg.TimedUpdateCron) != "" {
-		if spec, err := parseCronExpr(hostCron(cfg.TimedUpdateCron)); err == nil {
+	if cfg.Enabled && cfg.TimedUpdateEnabled {
+		if spec, err := parseAPSCron(effectiveCron(cfg.TimedUpdateCron, defaultTimedUpdateCron)); err == nil {
 			if next := spec.next(p.nowLocal(), p.loc); !next.IsZero() {
 				syncPlan = "下次 " + formatLocalTime(next, p.loc)
 			}

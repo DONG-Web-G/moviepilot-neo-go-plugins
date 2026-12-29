@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -274,6 +275,83 @@ func TestHandleDownloadAddedRecognizeGenreFallback(t *testing.T) {
 
 func TestHandleDownloadAddedHonorsExplicitNonTMDBSource(t *testing.T) {
 	host := newFakeHost()
+	// tmdbid 作为辅助身份补题材；TMDB 返回的标题不得覆盖事件显式给出的站点/标题标签。
+	host.tmdb[123] = pluginsdk.TMDBMetadataResponse{MediaType: "tv", TMDBID: 123, Title: "TMDB剧名", GenreIDs: []int{16}}
+	host.downloaders = []pluginsdk.DownloaderSnapshot{
+		snapshot("qb", "qbittorrent", torrentRow("abc", "Seed", 100, 1, nil, "", "")),
+	}
+	cfg := eventConfig()
+	cfg.EnabledTag = true
+	cfg.EnabledMediaTag = true
+	p := newTestPlugin(host, cfg)
+	// 显式 media_source=douban 且带辅助 tmdbid：仍可用 tmdbid 查 TMDB 题材（补上游事件上下文缺失的 genre_ids），
+	// 但站点/标题必须保持事件/显式来源，不被 TMDB 结果覆盖。
+	p.handleDownloadAdded(context.Background(), map[string]any{
+		"downloader":    "qb",
+		"download_hash": "abc",
+		"site_name":     "豆瓣站点",
+		"title":         "豆瓣剧名",
+		"type":          "电视剧",
+		"tmdbid":        float64(123),
+		"media_source":  "douban",
+	})
+	reqs := setTagRequests(host)
+	if len(reqs) != 2 {
+		t.Fatalf("应写标签与分类，got %d: %+v", len(reqs), reqs)
+	}
+	if reqs[0].Mode != pluginsdk.TorrentTagModeAppend || !reflect.DeepEqual(reqs[0].Tags, []string{"豆瓣站点", "豆瓣剧名"}) {
+		t.Errorf("显式来源的站点/标题标签不应被 TMDB 结果覆盖: %+v", reqs[0])
+	}
+	if reqs[1].Category == nil || *reqs[1].Category != "动漫" {
+		t.Fatalf("辅助 tmdbid 应能补题材得到动漫分类: %+v", reqs[1])
+	}
+	if !reflect.DeepEqual(host.tmdbCalls, []int{123}) {
+		t.Errorf("应使用辅助 tmdbid 查询一次 TMDB 题材: %v", host.tmdbCalls)
+	}
+}
+
+func TestHandleDownloadAddedTransmissionRefreshesTagsBeforeWrite(t *testing.T) {
+	host := newFakeHost()
+	host.downloaders = []pluginsdk.DownloaderSnapshot{
+		snapshot("tr", "transmission", torrentRow("abc", "Seed", 100, 1, []string{"A"}, "", "")),
+	}
+	// 事件开始后的快照仍是 ["A"]；写入前 setTorrentInfo 按 hash 重查时应看到其它插件新增的 "B"。
+	host.listDownloadersHook = func(call int, snapshots []pluginsdk.DownloaderSnapshot) ([]pluginsdk.DownloaderSnapshot, error) {
+		if call >= 2 && len(snapshots) > 0 && len(snapshots[0].Torrents) > 0 {
+			snapshots[0].Torrents[0]["tags"] = []string{"A", "B"}
+		}
+		return snapshots, nil
+	}
+	cfg := eventConfig()
+	cfg.Downloaders = []string{"tr"}
+	cfg.EnabledCategory = false
+	cfg.EnabledMediaTag = false
+	p := newTestPlugin(host, cfg)
+	p.handleDownloadAdded(context.Background(), map[string]any{
+		"downloader":    "tr",
+		"download_hash": "abc",
+		"site_name":     "站点",
+		"title":         "示例剧",
+		"type":          "电视剧",
+	})
+	reqs := setTagRequests(host)
+	if len(reqs) != 1 {
+		t.Fatalf("TR 事件应整体写回一次标签，got %d: %+v", len(reqs), reqs)
+	}
+	if reqs[0].Mode != pluginsdk.TorrentTagModeSet {
+		t.Fatalf("TR 应使用 mode=set: %+v", reqs[0])
+	}
+	want := []string{"A", "B", "站点"}
+	if !reflect.DeepEqual(reqs[0].Tags, want) {
+		t.Fatalf("写入前应按 hash 重查并保留事件期间新增标签 B:\n got=%v\nwant=%v", reqs[0].Tags, want)
+	}
+	if host.listDownloadersCalls < 2 {
+		t.Errorf("应至少重查一次下载器快照，calls=%d", host.listDownloadersCalls)
+	}
+}
+
+func TestHandleDownloadAddedExplicitEmptyGenreIDsWritesTV(t *testing.T) {
+	host := newFakeHost()
 	host.downloaders = []pluginsdk.DownloaderSnapshot{
 		snapshot("qb", "qbittorrent", torrentRow("abc", "Seed", 100, 1, nil, "", "")),
 	}
@@ -281,20 +359,197 @@ func TestHandleDownloadAddedHonorsExplicitNonTMDBSource(t *testing.T) {
 	cfg.EnabledTag = false
 	cfg.EnabledMediaTag = false
 	p := newTestPlugin(host, cfg)
-	// 显式 media_source=douban 且带辅助 tmdbid：上游非 TMDB 主身份不查 TMDB，应回退“电视”。
+	p.handleDownloadAdded(context.Background(), map[string]any{
+		"downloader":    "qb",
+		"download_hash": "abc",
+		"type":          "电视剧",
+		"genre_ids":     []any{},
+	})
+	reqs := setTagRequests(host)
+	if len(reqs) != 1 || reqs[0].Category == nil || *reqs[0].Category != "电视" {
+		t.Fatalf("payload 显式空 genre_ids 应视为已知（空→电视）: %+v", reqs)
+	}
+	if len(host.tmdbCalls) != 0 || len(host.recognizeCalls) != 0 {
+		t.Errorf("显式 genre_ids 时不应再查 TMDB/识别: tmdb=%v recognize=%d", host.tmdbCalls, len(host.recognizeCalls))
+	}
+}
+
+func TestHandleDownloadAddedSkipsCategoryWhenGenreUnavailableThenHistorySetsAnime(t *testing.T) {
+	host := newFakeHost()
+	host.downloaders = []pluginsdk.DownloaderSnapshot{
+		snapshot("qb", "qbittorrent", torrentRow("abc", "Seed", 100, 1, nil, "", "")),
+	}
+	host.tmdbErr = errors.New("tmdb down")
+	cfg := eventConfig()
+	cfg.EnabledTag = false
+	cfg.EnabledMediaTag = false
+	p := newTestPlugin(host, cfg)
 	p.handleDownloadAdded(context.Background(), map[string]any{
 		"downloader":    "qb",
 		"download_hash": "abc",
 		"type":          "电视剧",
 		"tmdbid":        float64(123),
-		"media_source":  "douban",
 	})
+	if reqs := setTagRequests(host); len(reqs) != 0 {
+		t.Fatalf("事件题材查询失败时不应写入分类（避免锁定成电视）: %+v", reqs)
+	}
+	if host.tmdbAttempts != 1 {
+		t.Errorf("应尝试查询一次 TMDB 题材，attempts=%d", host.tmdbAttempts)
+	}
+
+	// TMDB 恢复并提供动漫题材；历史扫描应能把空分类补成动漫。
+	host.tmdbErr = nil
+	host.tmdb[123] = pluginsdk.TMDBMetadataResponse{MediaType: "tv", TMDBID: 123, GenreIDs: []int{16}}
+	host.histories["abc"] = historyItem("站点", "电视剧", "示例剧", 123)
+	if err := p.runComplementedHistory(context.Background()); err != nil {
+		t.Fatalf("历史扫描失败: %v", err)
+	}
 	reqs := setTagRequests(host)
-	if len(reqs) != 1 || reqs[0].Category == nil || *reqs[0].Category != "电视" {
-		t.Fatalf("显式非 TMDB 来源不应查询 TMDB 分类: %+v", reqs)
+	if len(reqs) != 1 || reqs[0].Category == nil || *reqs[0].Category != "动漫" {
+		t.Fatalf("历史扫描应修正分类为动漫: %+v", reqs)
+	}
+	if !reflect.DeepEqual(host.tmdbCalls, []int{123}) {
+		t.Errorf("历史扫描应查询 tmdbid=123: %v", host.tmdbCalls)
+	}
+}
+
+func TestHandleDownloadAddedRecognizeParseOnlyDoesNotLockCategory(t *testing.T) {
+	host := newFakeHost()
+	host.recognizeHook = func(pluginsdk.MediaRecognizeRequest) (*pluginsdk.MediaRecognizeResponse, error) {
+		// 仅本地解析结果：无身份/无题材，不能作为分类依据。
+		return &pluginsdk.MediaRecognizeResponse{Title: "某剧", Type: "电视剧", TMDBID: 0, GenreIDs: nil}, nil
+	}
+	host.downloaders = []pluginsdk.DownloaderSnapshot{
+		snapshot("qb", "qbittorrent", torrentRow("abc", "Seed", 100, 1, nil, "", "")),
+	}
+	cfg := eventConfig()
+	cfg.EnabledTag = false
+	cfg.EnabledMediaTag = false
+	p := newTestPlugin(host, cfg)
+	p.handleDownloadAdded(context.Background(), map[string]any{
+		"downloader":    "qb",
+		"download_hash": "abc",
+		"title":         "某剧",
+		"type":          "电视剧",
+	})
+	if reqs := setTagRequests(host); len(reqs) != 0 {
+		t.Fatalf("识别兜底仅返回本地解析结果时不应写入分类: %+v", reqs)
+	}
+	if len(host.recognizeCalls) != 1 {
+		t.Errorf("无 tmdbid 时应调用一次识别兜底，calls=%d", len(host.recognizeCalls))
 	}
 	if len(host.tmdbCalls) != 0 {
-		t.Errorf("显式非 TMDB 来源不应调用 GetTMDBMetadata: %v", host.tmdbCalls)
+		t.Errorf("无 tmdbid 时不应查询 TMDB: %v", host.tmdbCalls)
+	}
+}
+
+func TestHandleDownloadAddedDependencyErrorsDoNotWriteWrongCategory(t *testing.T) {
+	host := newFakeHost()
+	host.sitesErr = errors.New("sites down")
+	host.contextErr = errors.New("context down")
+	host.tmdbErr = errors.New("tmdb down")
+	host.downloaders = []pluginsdk.DownloaderSnapshot{
+		snapshot("qb", "qbittorrent", torrentRow("abc", "Seed", 100, 1, nil, "", "https://tracker.cinefiles.info/announce")),
+	}
+	cfg := eventConfig()
+	p := newTestPlugin(host, cfg)
+	p.handleDownloadAdded(context.Background(), map[string]any{
+		"downloader":    "qb",
+		"download_hash": "abc",
+		"type":          "电视剧",
+		"tmdbid":        float64(123),
+	})
+	if reqs := setTagRequests(host); len(reqs) != 0 {
+		t.Fatalf("ListSites/GetDownloadContext/GetTMDBMetadata 均失败时不应写入错误标签/分类: %+v", reqs)
+	}
+	if host.sitesCalls != 1 || host.contextCalls != 1 || host.tmdbAttempts != 1 {
+		t.Errorf("三类兜底查询都应被尝试并记录告警: sites=%d context=%d tmdb=%d", host.sitesCalls, host.contextCalls, host.tmdbAttempts)
+	}
+}
+
+func TestHandleDownloadAddedRecognizeErrorDoesNotWriteCategory(t *testing.T) {
+	host := newFakeHost()
+	host.recognizeHook = func(pluginsdk.MediaRecognizeRequest) (*pluginsdk.MediaRecognizeResponse, error) {
+		return nil, errors.New("recognizer offline")
+	}
+	host.downloaders = []pluginsdk.DownloaderSnapshot{
+		snapshot("qb", "qbittorrent", torrentRow("abc", "Seed", 100, 1, nil, "", "")),
+	}
+	cfg := eventConfig()
+	cfg.EnabledTag = false
+	cfg.EnabledMediaTag = false
+	p := newTestPlugin(host, cfg)
+	p.handleDownloadAdded(context.Background(), map[string]any{
+		"downloader":    "qb",
+		"download_hash": "abc",
+		"title":         "某剧",
+		"type":          "电视剧",
+	})
+	if reqs := setTagRequests(host); len(reqs) != 0 {
+		t.Fatalf("识别失败时不应写入分类: %+v", reqs)
+	}
+	if len(host.recognizeCalls) != 1 {
+		t.Errorf("应尝试一次识别兜底，calls=%d", len(host.recognizeCalls))
+	}
+}
+
+func TestHandleDownloadAddedBothTMDBAndRecognizeFailSkipsCategory(t *testing.T) {
+	host := newFakeHost()
+	host.tmdbErr = errors.New("tmdb down")
+	host.recognizeHook = func(pluginsdk.MediaRecognizeRequest) (*pluginsdk.MediaRecognizeResponse, error) {
+		return nil, errors.New("recognizer offline")
+	}
+	host.downloaders = []pluginsdk.DownloaderSnapshot{
+		snapshot("qb", "qbittorrent", torrentRow("abc", "Seed", 100, 1, nil, "", "")),
+	}
+	cfg := eventConfig()
+	cfg.EnabledTag = false
+	cfg.EnabledMediaTag = false
+	p := newTestPlugin(host, cfg)
+	p.handleDownloadAdded(context.Background(), map[string]any{
+		"downloader":    "qb",
+		"download_hash": "abc",
+		"title":         "某剧",
+		"type":          "电视剧",
+		"tmdbid":        float64(123),
+	})
+	if reqs := setTagRequests(host); len(reqs) != 0 {
+		t.Fatalf("TMDB 与识别兜底均失败且 payload 无 genre_ids 时不应写分类: %+v", reqs)
+	}
+	if host.tmdbAttempts != 1 {
+		t.Errorf("应先尝试 TMDB 题材，attempts=%d", host.tmdbAttempts)
+	}
+	if len(host.recognizeCalls) != 1 {
+		t.Errorf("TMDB 失败后应尝试一次识别兜底，calls=%d", len(host.recognizeCalls))
+	}
+}
+
+func TestHandleDownloadAddedGetDownloadContextFillsTitleTypeTMDB(t *testing.T) {
+	host := newFakeHost()
+	host.downloadContexts["abc"] = pluginsdk.DownloadContextResponse{Title: "上下文剧名", Type: "电视剧", TMDBID: 123}
+	host.tmdb[123] = pluginsdk.TMDBMetadataResponse{MediaType: "tv", TMDBID: 123, GenreIDs: []int{16}}
+	host.downloaders = []pluginsdk.DownloaderSnapshot{
+		snapshot("qb", "qbittorrent", torrentRow("abc", "Seed", 100, 1, nil, "", "")),
+	}
+	cfg := eventConfig()
+	p := newTestPlugin(host, cfg)
+	p.handleDownloadAdded(context.Background(), map[string]any{
+		"downloader":    "qb",
+		"download_hash": "abc",
+		"site_name":     "站点",
+	})
+	reqs := setTagRequests(host)
+	if len(reqs) != 2 {
+		t.Fatalf("应写标签与分类，got %d: %+v", len(reqs), reqs)
+	}
+	if reqs[0].Mode != pluginsdk.TorrentTagModeAppend || !reflect.DeepEqual(reqs[0].Tags, []string{"站点", "上下文剧名"}) {
+		t.Errorf("应使用下载上下文补齐标题: %+v", reqs[0])
+	}
+	if reqs[1].Category == nil || *reqs[1].Category != "动漫" {
+		t.Errorf("应由上下文 tmdbid 补题材得到动漫: %+v", reqs[1])
+	}
+	if host.contextCalls != 1 {
+		t.Errorf("应调用一次 GetDownloadContext，calls=%d", host.contextCalls)
 	}
 }
 

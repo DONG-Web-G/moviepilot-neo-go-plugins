@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -56,6 +57,7 @@ func (p *Plugin) webhookToken(cfg Config) (string, error) {
 }
 
 // webhookCallbackPath 返回论坛回调的插件路由路径；宿主缺口 #532 未补齐时使用上游固定路径。
+// 目前只识别 PublicWebhookPath；Manifest public_routes / feature 不会被自动探测。
 func (p *Plugin) webhookCallbackPath(ctx context.Context) string {
 	host := p.hostClient()
 	if host != nil {
@@ -73,7 +75,9 @@ func (p *Plugin) webhookCallbackPath(ctx context.Context) string {
 	return webhookRoutePath
 }
 
-// webhookPublicAvailable 判断宿主是否已提供可匿名回连的公开路由（缺口 #532）。
+// webhookPublicAvailable 判断宿主是否已通过 PublicWebhookPath 提供可匿名回连的公开路由（缺口 #532）。
+// 注意：Manifest public_routes + 对应 feature 不会被自动识别；若宿主只实现方案 A，需要在宿主
+// 同时实现 PublicWebhookPath，或后续修改本探测逻辑并补测试。
 func (p *Plugin) webhookPublicAvailable(ctx context.Context) bool {
 	host := p.hostClient()
 	if host == nil {
@@ -409,7 +413,8 @@ func webhookError(status int, detail string) (int, map[string]any) {
 }
 
 func webhookSuccess(message string) (int, map[string]any) {
-	return 200, map[string]any{"success": true, "message": message}
+	// 上游 MoviePilot schemas.Response 默认包含 data 字段（None → null），成功响应保持一致。
+	return 200, map[string]any{"success": true, "message": message, "data": nil}
 }
 
 // parseWebhookPayload 校验上游 FengchaoWebhookPayload 的字段合同。
@@ -418,6 +423,12 @@ func parseWebhookPayload(raw []byte) (map[string]any, bool) {
 	dec.UseNumber()
 	var obj map[string]any
 	if err := dec.Decode(&obj); err != nil || obj == nil {
+		return nil, false
+	}
+	// Pydantic 解析整个请求体：拒绝第一个 JSON 值之后的任何多余内容（第二个对象、尾随文本等）。
+	// 只允许空白；解码到 EOF 才是合法结束。
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		return nil, false
 	}
 	event, ok := obj["event"].(string)
@@ -451,11 +462,15 @@ func parseWebhookPayload(raw []byte) (map[string]any, bool) {
 }
 
 // handleForumWebhook 对应上游 receive_forum_webhook（含 FastAPI 依赖校验、限流、幂等与通知投递）。
-// 返回 HTTP 状态码与 JSON 响应体；宿主若在 #532 后提供公开路由，需把原始请求（含自定义
-// X-Fengchao-Webhook-Token 头、instance 查询参数与方法）转发到同一处理逻辑。
+// 返回 HTTP 状态码与 JSON 响应体。能读取自定义请求头的插件入口是宿主透明代理路径
+// /_proxy/fengchao_webhook（ServeProxyHTTP）；动作入口 /action/fengchao_webhook 只能从
+// query 回退 token/idempotency，仅用于管理员排障。未来若通过公开路由暴露，宿主必须把原始请求
+// （X-Fengchao-Webhook-Token、Idempotency-Key 头、instance 查询参数、原始请求体与方法）转发到
+// 能读取请求头的 /_proxy/fengchao_webhook 入口，而不是动作入口。
 func (p *Plugin) handleForumWebhook(ctx context.Context, req webhookRequest) (int, map[string]any) {
 	// FastAPI 对 Query/Header 的 min_length/max_length 校验先于依赖与处理器执行。
-	if len(req.Instance) != 36 || len(req.Token) != 64 {
+	// Idempotency-Key 的 max_length=300 按字符（Unicode code point）计数。
+	if len(req.Instance) != 36 || len(req.Token) != 64 || utf8.RuneCountInString(req.IdempotencyKey) > 300 {
 		return webhookError(422, "Webhook 参数校验失败")
 	}
 	cfg := p.currentConfig()
@@ -523,7 +538,8 @@ func (p *Plugin) handleForumWebhook(ctx context.Context, req webhookRequest) (in
 	if err := p.postMessage(ctx, title, text, forumNotificationCardImage, link, true); err != nil {
 		p.webhookLock.Unlock()
 		pluginsdk.LogError("蜂巢论坛通知投递失败", map[string]any{"event": event, "error": err.Error()})
-		return webhookError(502, "通知投递失败")
+		// 上游 post_message 未捕获异常由 FastAPI 返回 500；这里保持 500，论坛可按失败重试。
+		return webhookError(http.StatusInternalServerError, "通知投递失败")
 	}
 	recent = append(recent, map[string]any{"key": deliveryKey, "at": float64(nowUnix)})
 	if len(recent) > webhookMaxDeliveryRows {
@@ -536,8 +552,10 @@ func (p *Plugin) handleForumWebhook(ctx context.Context, req webhookRequest) (in
 	for _, item := range recent {
 		snapshot = append(snapshot, cloneJSONMap(item))
 	}
-	p.webhookLock.Unlock()
+	// 上游在 _webhook_lock 内完成 save_data；这里同样持锁落盘，避免并发投递时旧快照后写。
+	// saveKV 只读取 hostClient（短暂 p.mu.RLock），不会与 webhookLock 形成锁序反转。
 	p.saveKV(ctx, kvWebhookDeliveries, snapshot)
+	p.webhookLock.Unlock()
 
 	pluginsdk.LogInfo(fmt.Sprintf("蜂巢论坛通知已提交到 MoviePilot 通知链，事件=%s，幂等键=%s", event, strconvFormatBool(strings.TrimSpace(req.IdempotencyKey) != "")))
 	return webhookSuccess("通知已提交")

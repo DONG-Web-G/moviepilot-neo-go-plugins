@@ -10,7 +10,7 @@ import (
 const (
 	pluginID      = "DownloadSiteTag"
 	pluginName    = "下载任务分类与标签"
-	pluginVersion = "1.0.0"
+	pluginVersion = "1.0.1"
 	pluginBinary  = "downloadsitetag"
 	pluginDesc    = "自动给下载任务分类与打站点标签、剧集名称标签；移植自 jxxghp/MoviePilot-Plugins 的 DownloadSiteTag v3.3.1（上游作者 叮叮当），保留全部配置项、历史补全、事件即时打标签与 qB/Transmission/rTorrent 标签分类行为，宿主缺口部分保留配置并诚实降级。"
 	pluginAuthor  = "DONG-Web-G"
@@ -160,6 +160,10 @@ func strToNumber(raw string, fallback int) int {
 //   - 字符串字段用 `or 默认值` 的：缺失保留 base，显式空串回退默认值；
 //   - tracker_mappings_str / site_prefix / media_prefix / downloaders：缺失保留 base，显式值覆盖（空串/空列表允许）；
 //   - interval_time：保留原始字符串用于回写表单，运行时按 str_to_number 解析。
+//   - 布尔键显式为 null 时按上游 `config.get(key)` 的 None（假）处理；键缺失时保留 base
+//     （Init 的“非空配置缺键”语义由 applyInitConfig 处理，部分保存则保留旧值）。
+//   - interval / interval_unit / interval_cron 只对空串应用上游 `or 默认值`，不 TrimSpace：
+//     上游对 " " 这类空白值视为非默认/非法值（例如 " " 的 interval_cron 会注册失败）。
 func applyConfigMap(base Config, raw map[string]any) (Config, bool) {
 	cfg := base
 	if raw == nil {
@@ -167,25 +171,25 @@ func applyConfigMap(base Config, raw map[string]any) (Config, bool) {
 	}
 
 	if v, ok := raw["enabled"]; ok {
-		cfg.Enabled = asBool(v, cfg.Enabled)
+		cfg.Enabled = asBoolValue(v, cfg.Enabled)
 	}
 	if v, ok := raw["onlyonce"]; ok {
-		cfg.OnlyOnce = asBool(v, cfg.OnlyOnce)
+		cfg.OnlyOnce = asBoolValue(v, cfg.OnlyOnce)
 	}
 	if v, ok := raw["enabled_tag"]; ok {
-		cfg.EnabledTag = asBool(v, cfg.EnabledTag)
+		cfg.EnabledTag = asBoolValue(v, cfg.EnabledTag)
 	}
 	if v, ok := raw["enabled_media_tag"]; ok {
-		cfg.EnabledMediaTag = asBool(v, cfg.EnabledMediaTag)
+		cfg.EnabledMediaTag = asBoolValue(v, cfg.EnabledMediaTag)
 	}
 	if v, ok := raw["enabled_category"]; ok {
-		cfg.EnabledCategory = asBool(v, cfg.EnabledCategory)
+		cfg.EnabledCategory = asBoolValue(v, cfg.EnabledCategory)
 	}
 	if v, ok := raw["enabled_del_tags"]; ok {
-		cfg.EnabledDelTags = asBool(v, cfg.EnabledDelTags)
+		cfg.EnabledDelTags = asBoolValue(v, cfg.EnabledDelTags)
 	}
 	if v, ok := raw["enabled_media_recognize"]; ok {
-		cfg.EnabledMediaRecognize = asBool(v, cfg.EnabledMediaRecognize)
+		cfg.EnabledMediaRecognize = asBoolValue(v, cfg.EnabledMediaRecognize)
 	}
 	if v, ok := raw["category_movie"]; ok {
 		cfg.CategoryMovie = emptyStringFallback(asString(v, ""), defaultCategoryMovie)
@@ -200,13 +204,13 @@ func applyConfigMap(base Config, raw map[string]any) (Config, bool) {
 		cfg.Downloaders = parseDownloaders(v)
 	}
 	if v, ok := raw["interval"]; ok {
-		cfg.Interval = emptyStringFallback(strings.TrimSpace(asString(v, "")), defaultInterval)
+		cfg.Interval = emptyStringFallback(asString(v, ""), defaultInterval)
 	}
 	if v, ok := raw["interval_cron"]; ok {
-		cfg.IntervalCron = emptyStringFallback(strings.TrimSpace(asString(v, "")), defaultIntervalCron)
+		cfg.IntervalCron = emptyStringFallback(asString(v, ""), defaultIntervalCron)
 	}
 	if v, ok := raw["interval_unit"]; ok {
-		cfg.IntervalUnit = emptyStringFallback(strings.TrimSpace(asString(v, "")), defaultIntervalUnit)
+		cfg.IntervalUnit = emptyStringFallback(asString(v, ""), defaultIntervalUnit)
 	}
 	if v, ok := raw["interval_time"]; ok {
 		rawStr := asStringAny(v)
@@ -225,6 +229,53 @@ func applyConfigMap(base Config, raw map[string]any) (Config, bool) {
 		cfg.MediaPrefix = asString(v, "")
 	}
 	return cfg, trackerPresent
+}
+
+// applyInitConfig 复刻上游 init_plugin 读取配置的语义：
+//   - 空配置：沿用 get_form 默认值（enabled_tag=true、分类为 电影/电视/动漫 等）；
+//   - 非空配置：缺失的布尔键等价于 config.get(key) 的 None（假），尤其 enabled_tag 缺省为关闭；
+//     字符串键仍沿用 `or 默认值` / 缺省保留默认。
+//
+// 与 applyConfigMap 的区别：后者用于部分保存（缺失键保留旧值），前者只用于 Init（整份配置）。
+func applyInitConfig(raw map[string]any) (Config, bool) {
+	cfg, trackerPresent := applyConfigMap(defaultConfig(), raw)
+	if len(raw) == 0 {
+		return cfg, trackerPresent
+	}
+	if _, ok := raw["enabled"]; !ok {
+		cfg.Enabled = false
+	}
+	if _, ok := raw["onlyonce"]; !ok {
+		cfg.OnlyOnce = false
+	}
+	if _, ok := raw["enabled_tag"]; !ok {
+		cfg.EnabledTag = false
+	}
+	if _, ok := raw["enabled_media_tag"]; !ok {
+		cfg.EnabledMediaTag = false
+	}
+	if _, ok := raw["enabled_media_recognize"]; !ok {
+		cfg.EnabledMediaRecognize = false
+	}
+	if _, ok := raw["enabled_category"]; !ok {
+		cfg.EnabledCategory = false
+	}
+	if _, ok := raw["enabled_del_tags"]; !ok {
+		cfg.EnabledDelTags = false
+	}
+	return cfg, trackerPresent
+}
+
+// cloneConfigMap 浅拷贝原始配置字典（只替换顶层键，不修改值本身）；用于保留未知键与原始值形态。
+func cloneConfigMap(in map[string]any) map[string]any {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 // configToMap 返回保存到宿主/回给 iframe 的完整配置数据结构（键名与 V3 表单完全一致）。
@@ -303,6 +354,14 @@ func emptyStringFallback(s, fallback string) string {
 		return fallback
 	}
 	return s
+}
+
+// asBoolValue 将显式 null 视为 false（上游 config.get(key) 的 None 为假），其余交给 asBool。
+func asBoolValue(v any, fallback bool) bool {
+	if v == nil {
+		return false
+	}
+	return asBool(v, fallback)
 }
 
 // asBool 兼容 bool / 数字 / "true"/"1"/"yes"/"on" 等表单值。

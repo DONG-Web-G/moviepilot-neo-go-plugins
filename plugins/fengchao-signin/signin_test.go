@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -399,8 +400,9 @@ func TestSigninSuccessWithProviderSnapshot(t *testing.T) {
 		},
 	}
 	base.sites = []pluginsdk.SiteSummary{
-		{ID: 101, Name: "站点A", Domain: "https://a.example"},
-		{ID: 102, Name: "站点B", Domain: "https://b.example"},
+		// Neo SiteSummary 只有 Domain（无上游 indexer.url）；未过滤的错误行不会进入快照。
+		{ID: 101, Name: "站点A", Domain: "a.example", Enabled: true},
+		{ID: 102, Name: "站点B", Domain: "b.example", Enabled: true},
 	}
 	p := newTestPlugin(t, rich, cfgWith(map[string]any{"api_key": testAPIKey}))
 	if !p.runSignin(context.Background(), "定时任务", false) {
@@ -418,7 +420,7 @@ func TestSigninSuccessWithProviderSnapshot(t *testing.T) {
 	}
 	body := decodeMap(t, snapshotReq.Body)
 	if safeNonnegativeInt(body["schemaVersion"]) != 2 || body["instanceId"] != testInstanceID ||
-		body["pluginVersion"] != "1.0.0" || body["moviePilotVersion"] != "1.0.16" {
+		body["pluginVersion"] != "1.0.1" || body["moviePilotVersion"] != "1.0.16" {
 		t.Errorf("快照元数据异常: %v", body)
 	}
 	batchID, _ := body["clientBatchId"].(string)
@@ -435,7 +437,7 @@ func TestSigninSuccessWithProviderSnapshot(t *testing.T) {
 	}
 	first := sites[0].(map[string]any)
 	wantStrings := map[string]any{
-		"name": "站点A", "domain": "https://a.example", "mpSiteId": "101", "siteUserId": "12345",
+		"name": "站点A", "domain": "a.example", "mpSiteId": "101", "siteUserId": "12345",
 		"username": "alice", "userLevel": "Power User", "bonus": "1234.5", "joinAt": "2020-01-02",
 	}
 	for k, want := range wantStrings {
@@ -463,6 +465,96 @@ func TestSigninSuccessWithProviderSnapshot(t *testing.T) {
 	timeRaw, ok := base.kvValue(kvLastPushTime)
 	if !ok || timeRaw != `"2026-12-29 10:00:00"` {
 		t.Errorf("last_push_time 异常: %q", timeRaw)
+	}
+}
+
+// TestCachedStatusReturnsDetachedCopy 验证 cachedStatus 返回深拷贝：调用方修改（含嵌套 map/slice）
+// 不会污染插件缓存；空缓存返回非 nil 空 map。
+func TestCachedStatusReturnsDetachedCopy(t *testing.T) {
+	host := newFakeHost()
+	p := newTestPlugin(t, host, cfgWith(map[string]any{"api_key": testAPIKey}))
+	p.mu.Lock()
+	p.lastStatus = map[string]any{
+		"ptCircle": true,
+		"account": map[string]any{
+			"username":       "alice",
+			"recentCheckIns": []any{map[string]any{"date": "2026-12-29"}},
+		},
+		"checkIn": map[string]any{"currentStreak": 5},
+	}
+	p.mu.Unlock()
+
+	first := p.cachedStatus()
+	first["ptCircle"] = false
+	first["injected"] = true
+	account := first["account"].(map[string]any)
+	account["username"] = "mallory"
+	account["recentCheckIns"].([]any)[0].(map[string]any)["date"] = "1999-01-01"
+
+	second := p.cachedStatus()
+	if second["ptCircle"] != true || second["injected"] != nil {
+		t.Errorf("顶层缓存被调用方修改污染: %#v", second)
+	}
+	account2 := second["account"].(map[string]any)
+	if account2["username"] != "alice" {
+		t.Errorf("嵌套账号缓存被污染: %#v", account2)
+	}
+	if got := account2["recentCheckIns"].([]any)[0].(map[string]any)["date"]; got != "2026-12-29" {
+		t.Errorf("嵌套数组缓存被污染: %v", got)
+	}
+
+	empty := (&Plugin{}).cachedStatus()
+	if empty == nil || len(empty) != 0 {
+		t.Errorf("空缓存应返回非 nil 空 map，实际=%#v", empty)
+	}
+}
+
+// TestCachedStatusConcurrentReadWrite 验证签到结果原地写缓存时，cachedStatus 的副本读取、
+// 到期判断与 notifyStatusTransition 可并发执行（配合 -race 覆盖；无 CGO 时仍能检出共享 map 崩溃）。
+func TestCachedStatusConcurrentReadWrite(t *testing.T) {
+	host := newFakeHost()
+	p := newTestPlugin(t, host, cfgWith(map[string]any{"api_key": testAPIKey}))
+	p.mu.Lock()
+	p.lastStatus = map[string]any{
+		"account": map[string]any{"username": "alice", "recentCheckIns": []any{}},
+		"checkIn": map[string]any{"currentStreak": 1, "todayReward": 1},
+	}
+	p.mu.Unlock()
+	ctx := context.Background()
+	const iterations = 50
+
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iterations; i++ {
+			p.cacheCheckinResult(ctx, map[string]any{
+				"date": "2026-12-29", "reward": 1, "currentStreak": i,
+				"checkIn": map[string]any{"checkedInToday": true, "todayReward": 1, "currentStreak": i},
+			})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iterations; i++ {
+			st := p.cachedStatus()
+			if acc, ok := st["account"].(map[string]any); ok {
+				_ = pyStrOrEmpty(acc["username"])
+				_ = asMapSlice(acc["recentCheckIns"])
+			}
+			_ = p.identityRefreshDue()
+			_ = p.statusRefreshDue()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iterations; i++ {
+			p.notifyStatusTransition(ctx, map[string]any{"ptCircle": false, "active": true, "connected": true})
+		}
+	}()
+	wg.Wait()
+	if st := p.cachedStatus(); st == nil {
+		t.Error("并发结束后缓存不应为 nil")
 	}
 }
 

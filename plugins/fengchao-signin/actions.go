@@ -92,7 +92,8 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 		if req.Method != http.MethodPost {
 			return pluginsdk.Fail("/" + jobSigninCron + " 仅支持 POST 请求")
 		}
-		if err := p.OnCron(ctx, jobSigninCron); err != nil {
+		// 管理员手动触发：绕过 OnCron 的“当前分钟是否命中 APScheduler 规则”到期检查。
+		if err := p.triggerCronManually(ctx, jobSigninCron); err != nil {
 			return pluginsdk.Fail(err.Error())
 		}
 		return pluginsdk.OK(nil, "已安排签到任务")
@@ -100,7 +101,8 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 		if req.Method != http.MethodPost {
 			return pluginsdk.Fail("/" + jobInfoCron + " 仅支持 POST 请求")
 		}
-		if err := p.OnCron(ctx, jobInfoCron); err != nil {
+		// 管理员手动触发：绕过 OnCron 的“当前分钟是否命中 APScheduler 规则”到期检查。
+		if err := p.triggerCronManually(ctx, jobInfoCron); err != nil {
 			return pluginsdk.Fail(err.Error())
 		}
 		return pluginsdk.OK(nil, "已安排 PT 人生同步任务")
@@ -228,7 +230,9 @@ func (p *Plugin) apiTest(ctx context.Context) (map[string]any, error) {
 	return map[string]any{"connected": true, "status": status}, nil
 }
 
-// apiSync 对应上游 api_sync（POST /fengchao_sync）：手动同步不发送结果通知，状态读取失败按上游视为失败。
+// apiSync 对应上游 api_sync（POST /fengchao_sync）：手动同步不发送结果通知。
+// “后台要求同步”触发的第二次状态读取失败只告警（见 syncIfRequested，与上游 try 块一致），
+// 只有首次状态读取失败才使本次手动同步失败。
 func (p *Plugin) apiSync(ctx context.Context) (map[string]any, error) {
 	started := time.Now()
 	pluginsdk.LogInfo("[蜂巢 PT 人生] 开始 | 触发=手动执行")
@@ -238,10 +242,8 @@ func (p *Plugin) apiSync(ctx context.Context) (map[string]any, error) {
 		if statusErr != nil {
 			err = statusErr
 		} else {
-			status, err = p.syncIfRequestedStrict(ctx, status)
-			if err == nil {
-				p.notifyStatusTransition(ctx, status)
-			}
+			status = p.syncIfRequested(ctx, status)
+			p.notifyStatusTransition(ctx, status)
 		}
 	}
 	if err != nil {

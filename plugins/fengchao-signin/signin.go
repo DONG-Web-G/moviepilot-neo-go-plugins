@@ -498,14 +498,23 @@ func (p *Plugin) saveHistory(ctx context.Context, record map[string]any) {
 	p.saveKV(ctx, kvHistory, snapshot)
 }
 
-// cachedStatus 返回 last_status 的只读视图；调用方不得修改。
+// cachedStatus 返回 last_status 的深拷贝副本；调用方可自由读写，不会与 cacheCheckinResult
+// 的原地更新并发访问同一 map（避免 Go 运行时 concurrent map read/write fatal）。
 func (p *Plugin) cachedStatus() map[string]any {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	if p.lastStatus == nil {
 		return map[string]any{}
 	}
-	return p.lastStatus
+	if cloned := cloneJSONMap(p.lastStatus); cloned != nil {
+		return cloned
+	}
+	// JSON 往返失败时退化为浅拷贝，仍保证不把内部 map 引用交给调用方。
+	out := make(map[string]any, len(p.lastStatus))
+	for k, v := range p.lastStatus {
+		out[k] = v
+	}
+	return out
 }
 
 // lastPushResultSnapshot 返回最近一次快照结果的深拷贝。

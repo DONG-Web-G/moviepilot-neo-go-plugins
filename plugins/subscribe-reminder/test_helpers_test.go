@@ -31,6 +31,10 @@ type fakeHost struct {
 	searchFn    func(req pluginsdk.MediaSearchRequest) (*pluginsdk.MediaSearchResponse, error)
 	searchCalls []pluginsdk.MediaSearchRequest
 
+	// season-aware TMDB match fallback
+	matchFn    func(req pluginsdk.TMDBMatchRequest) (*pluginsdk.TMDBMetadataResponse, error)
+	matchCalls []pluginsdk.TMDBMatchRequest
+
 	// episodes
 	episodesFn   func(tmdbID int, season *int) (*pluginsdk.TMDBTVEpisodesResponse, error)
 	episodeCalls []tmdbEpisodeCall
@@ -42,8 +46,10 @@ type fakeHost struct {
 	doubanCalls   []string
 
 	// notify
-	sendErr error
-	sent    []pluginsdk.NotifyMessageRequest
+	sendErr    error
+	sendResult *pluginsdk.NotifySendResponse
+	sendCalls  []pluginsdk.NotifyMessageRequest
+	sent       []pluginsdk.NotifyMessageRequest
 }
 
 func newFakeHost() *fakeHost {
@@ -108,6 +114,17 @@ func (f *fakeHost) GetTMDBMetadata(_ context.Context, _ string, tmdbID int, _ st
 	return &pluginsdk.TMDBMetadataResponse{TMDBID: tmdbID}, nil
 }
 
+func (f *fakeHost) MatchTMDBMetadata(_ context.Context, req pluginsdk.TMDBMatchRequest) (*pluginsdk.TMDBMetadataResponse, error) {
+	f.mu.Lock()
+	f.matchCalls = append(f.matchCalls, req)
+	fn := f.matchFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(req)
+	}
+	return &pluginsdk.TMDBMetadataResponse{}, nil
+}
+
 func (f *fakeHost) GetDoubanMetadata(_ context.Context, doubanID string, mediaType string) (*pluginsdk.DoubanMetadataResponse, error) {
 	f.mu.Lock()
 	f.doubanCalls = append(f.doubanCalls, mediaType)
@@ -122,8 +139,13 @@ func (f *fakeHost) GetDoubanMetadata(_ context.Context, doubanID string, mediaTy
 func (f *fakeHost) SendMessage(_ context.Context, req pluginsdk.NotifyMessageRequest) (*pluginsdk.NotifySendResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.sendCalls = append(f.sendCalls, req)
 	if f.sendErr != nil {
 		return nil, f.sendErr
+	}
+	if f.sendResult != nil {
+		result := *f.sendResult
+		return &result, nil
 	}
 	f.sent = append(f.sent, req)
 	return &pluginsdk.NotifySendResponse{Success: true}, nil
@@ -133,6 +155,12 @@ func (f *fakeHost) sentMessages() []pluginsdk.NotifyMessageRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]pluginsdk.NotifyMessageRequest(nil), f.sent...)
+}
+
+func (f *fakeHost) sendAttempts() []pluginsdk.NotifyMessageRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]pluginsdk.NotifyMessageRequest(nil), f.sendCalls...)
 }
 
 func (f *fakeHost) savedConfigs() []map[string]any {
@@ -157,6 +185,12 @@ func (f *fakeHost) searchRequests() []pluginsdk.MediaSearchRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]pluginsdk.MediaSearchRequest(nil), f.searchCalls...)
+}
+
+func (f *fakeHost) matchRequests() []pluginsdk.TMDBMatchRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]pluginsdk.TMDBMatchRequest(nil), f.matchCalls...)
 }
 
 func (f *fakeHost) episodeRequests() []tmdbEpisodeCall {

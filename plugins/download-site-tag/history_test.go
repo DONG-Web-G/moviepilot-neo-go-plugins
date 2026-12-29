@@ -325,6 +325,7 @@ func TestHistoryScanRecognitionCachesTitleAndPythonKey(t *testing.T) {
 			EnTitle:       "The Thrifty Angel",
 			OriginalTitle: "The Thrifty Angel",
 			Type:          "电影",
+			TMDBID:        12345,
 		}, nil
 	}
 	host.sites = siteSummaries("站点")
@@ -368,7 +369,7 @@ func TestHistoryScanRecognitionCachesTitleAndPythonKey(t *testing.T) {
 	}
 }
 
-func TestHistoryScanRecognitionEmptyResultCachedAndSkipsTagging(t *testing.T) {
+func TestHistoryScanRecognitionEmptyResultNotCachedAndRetried(t *testing.T) {
 	host := newFakeHost()
 	host.recognizeHook = func(pluginsdk.MediaRecognizeRequest) (*pluginsdk.MediaRecognizeResponse, error) {
 		return &pluginsdk.MediaRecognizeResponse{}, nil
@@ -389,21 +390,21 @@ func TestHistoryScanRecognitionEmptyResultCachedAndSkipsTagging(t *testing.T) {
 	if reqs := setTagRequests(host); len(reqs) != 0 {
 		t.Fatalf("识别为空不应写标签: %+v", reqs)
 	}
-	cache := decodeCache(t, host)
-	key := `["小气鬼", "2026", "未知"]`
-	entry, ok := cache[key]
-	if !ok {
-		t.Fatalf("空结果也应缓存，键=%v", mapKeys(cache))
+	if host.kvSets != 0 {
+		t.Fatalf("无身份/空结果不应写缓存（宿主缺 recognized 信号前不恢复空结果负缓存），kvSets=%d", host.kvSets)
 	}
-	if m, ok := entry.(map[string]any); !ok || len(m) != 0 {
-		t.Errorf("失败缓存应为空对象 {}，got %#v", entry)
+	host.mu.Lock()
+	_, cacheExists := host.kv[mediaTitleCacheKVKey]
+	host.mu.Unlock()
+	if cacheExists {
+		t.Fatalf("识别为空时不应在 KV 写入任何缓存")
 	}
-	// 第二次运行应命中缓存，不再调用识别接口。
+	// 第二次运行应重试识别。
 	if err := p.runComplementedHistory(context.Background()); err != nil {
 		t.Fatalf("第二次 runComplementedHistory 失败: %v", err)
 	}
-	if len(host.recognizeCalls) != 1 {
-		t.Errorf("失败缓存命中后不应重复调用识别，calls=%d", len(host.recognizeCalls))
+	if len(host.recognizeCalls) != 2 {
+		t.Errorf("未识别结果不缓存，第二次扫描应重试识别，calls=%d", len(host.recognizeCalls))
 	}
 }
 
@@ -438,6 +439,49 @@ func TestHistoryScanRecognitionUsesCachedTitleWithoutAPICall(t *testing.T) {
 	}
 }
 
+func TestHistoryScanRecognitionIgnoresLegacyEmptyCacheEntry(t *testing.T) {
+	host := newFakeHost()
+	key := `["小气鬼", "2026", "未知"]`
+	cacheRaw, err := json.Marshal(map[string]any{
+		key: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("构造旧缓存失败: %v", err)
+	}
+	host.kv[mediaTitleCacheKVKey] = cacheRaw
+	host.recognizeHook = func(pluginsdk.MediaRecognizeRequest) (*pluginsdk.MediaRecognizeResponse, error) {
+		return &pluginsdk.MediaRecognizeResponse{Title: "小气鬼", TMDBID: 123}, nil
+	}
+	host.downloaders = []pluginsdk.DownloaderSnapshot{
+		snapshot("qb", "qbittorrent",
+			torrentRow("nohist", "小气鬼.The.Thrifty.Angel.2026.2160p.WEB-DL", 200, 2, nil, "", ""),
+		),
+	}
+	cfg := testConfig()
+	cfg.EnabledTag = false
+	cfg.EnabledMediaTag = true
+	cfg.EnabledMediaRecognize = true
+	p := newTestPlugin(host, cfg)
+	if err := p.runComplementedHistory(context.Background()); err != nil {
+		t.Fatalf("runComplementedHistory 失败: %v", err)
+	}
+	if len(host.recognizeCalls) != 1 {
+		t.Fatalf("旧版 {} 空缓存条目应被忽略并重新识别，calls=%d", len(host.recognizeCalls))
+	}
+	reqs := setTagRequests(host)
+	if len(reqs) != 1 || !reflect.DeepEqual(reqs[0].Tags, []string{"小气鬼"}) {
+		t.Fatalf("重新识别成功应写入标题标签: %+v", reqs)
+	}
+	cache := decodeCache(t, host)
+	entry, ok := cache[key]
+	if !ok {
+		t.Fatalf("成功后应写回有效缓存条目: %v", mapKeys(cache))
+	}
+	if m, ok := entry.(map[string]any); !ok || m["title"] != "小气鬼" {
+		t.Errorf("旧空条目应被有效条目替换: %#v", entry)
+	}
+}
+
 func TestHistoryScanRecognitionExceptionIsNotCached(t *testing.T) {
 	host := newFakeHost()
 	host.recognizeHook = func(pluginsdk.MediaRecognizeRequest) (*pluginsdk.MediaRecognizeResponse, error) {
@@ -466,12 +510,185 @@ func TestHistoryScanRecognitionExceptionIsNotCached(t *testing.T) {
 	}
 }
 
+func TestHistoryScanRecognitionParseOnlyResponseIsNotRecognized(t *testing.T) {
+	host := newFakeHost()
+	// 模拟目标宿主：元数据识别未命中/失败时仍返回本地解析标题（TMDBID=0、无身份/元数据字段）。
+	host.recognizeHook = func(pluginsdk.MediaRecognizeRequest) (*pluginsdk.MediaRecognizeResponse, error) {
+		return &pluginsdk.MediaRecognizeResponse{
+			Title:    "不存在的剧",
+			EnTitle:  "Missing Show",
+			Type:     "电视剧",
+			Year:     "2026",
+			TMDBID:   0,
+			GenreIDs: nil,
+		}, nil
+	}
+	host.sites = siteSummaries("站点")
+	host.downloaders = []pluginsdk.DownloaderSnapshot{
+		snapshot("qb", "qbittorrent",
+			torrentRow("nohist", "不存在的剧.S01E01.1080p.WEB-DL", 200, 2, []string{"站点"}, "", ""),
+		),
+	}
+	cfg := testConfig()
+	cfg.EnabledTag = true
+	cfg.EnabledMediaTag = true
+	cfg.EnabledMediaRecognize = true
+	p := newTestPlugin(host, cfg)
+
+	// 直接调用：仅本地解析结果必须返回空标题（不返回本地解析标题）。
+	title, err := p.recognizeMediaTitle(context.Background(), cfg, "不存在的剧.S01E01.1080p.WEB-DL", nil)
+	if err != nil {
+		t.Fatalf("仅解析响应不应返回错误（按未识别处理）: %v", err)
+	}
+	if title != "" {
+		t.Fatalf("仅本地解析结果不能视为识别成功，got title=%q", title)
+	}
+	if host.kvSets != 0 {
+		t.Fatalf("仅解析响应不应写正/负缓存，kvSets=%d", host.kvSets)
+	}
+	host.mu.Lock()
+	_, cacheExists := host.kv[mediaTitleCacheKVKey]
+	host.mu.Unlock()
+	if cacheExists {
+		t.Fatalf("仅解析响应不应在 KV 写入缓存")
+	}
+
+	// 历史扫描：不打剧名标签（站点标签已存在，不重复写），且下一次扫描仍会重试识别。
+	if err := p.runComplementedHistory(context.Background()); err != nil {
+		t.Fatalf("runComplementedHistory 失败: %v", err)
+	}
+	if reqs := setTagRequests(host); len(reqs) != 0 {
+		t.Fatalf("仅解析响应不应打剧名标签: %+v", reqs)
+	}
+	if len(host.recognizeCalls) != 2 {
+		t.Errorf("仅解析响应不缓存，第二次应重试识别，calls=%d", len(host.recognizeCalls))
+	}
+}
+
+func TestHistoryScanRecognitionMetadataWithoutTMDBIDStillCaches(t *testing.T) {
+	host := newFakeHost()
+	host.recognizeHook = func(pluginsdk.MediaRecognizeRequest) (*pluginsdk.MediaRecognizeResponse, error) {
+		// 无 TMDBID，但带真实元数据（Overview/Genres）→ 视为识别成功。
+		return &pluginsdk.MediaRecognizeResponse{
+			Title:    "元数据剧",
+			Type:     "电视剧",
+			Overview: "剧情简介",
+			Genres:   []string{"Drama"},
+		}, nil
+	}
+	host.downloaders = []pluginsdk.DownloaderSnapshot{
+		snapshot("qb", "qbittorrent",
+			torrentRow("nohist", "元数据剧.2026.S01E01.1080p", 200, 2, nil, "", ""),
+		),
+	}
+	cfg := testConfig()
+	cfg.EnabledTag = false
+	cfg.EnabledMediaTag = true
+	cfg.EnabledMediaRecognize = true
+	p := newTestPlugin(host, cfg)
+	if err := p.runComplementedHistory(context.Background()); err != nil {
+		t.Fatalf("runComplementedHistory 失败: %v", err)
+	}
+	reqs := setTagRequests(host)
+	if len(reqs) != 1 || !reflect.DeepEqual(reqs[0].Tags, []string{"元数据剧"}) {
+		t.Fatalf("带元数据的成功响应应写剧名标签: %+v", reqs)
+	}
+	cache := decodeCache(t, host)
+	key := `["元数据剧", "2026", "电视剧"]`
+	entry, ok := cache[key]
+	if !ok {
+		t.Fatalf("带元数据的成功响应应缓存，键=%v", mapKeys(cache))
+	}
+	if m, ok := entry.(map[string]any); !ok || m["title"] != "元数据剧" {
+		t.Fatalf("缓存内容错误: %#v", entry)
+	}
+	// 第二次扫描命中缓存，不再调用识别。
+	if err := p.runComplementedHistory(context.Background()); err != nil {
+		t.Fatalf("第二次 runComplementedHistory 失败: %v", err)
+	}
+	if len(host.recognizeCalls) != 1 {
+		t.Errorf("成功缓存后不应重复识别，calls=%d", len(host.recognizeCalls))
+	}
+}
+
+func TestHistoryScanCacheReadFailureSkipsSeedAndDoesNotOverwrite(t *testing.T) {
+	host := newFakeHost()
+	cacheRaw, err := json.Marshal(map[string]any{
+		`["A", "2024", "未知"]`: map[string]any{"title": "A", "names": []any{"A"}},
+	})
+	if err != nil {
+		t.Fatalf("构造缓存失败: %v", err)
+	}
+	host.kv[mediaTitleCacheKVKey] = cacheRaw
+	host.kvGetErr = errors.New("kv read failed")
+	host.kvGetErrOnce = true
+	host.sites = siteSummaries("站点")
+	host.downloaders = []pluginsdk.DownloaderSnapshot{
+		snapshot("qb", "qbittorrent",
+			torrentRow("nohist", "小气鬼.The.Thrifty.Angel.2026.2160p.WEB-DL", 200, 2, nil, "", ""),
+		),
+	}
+	host.recognizeHook = func(pluginsdk.MediaRecognizeRequest) (*pluginsdk.MediaRecognizeResponse, error) {
+		return &pluginsdk.MediaRecognizeResponse{Title: "B", TMDBID: 999}, nil
+	}
+	cfg := testConfig()
+	cfg.EnabledTag = false
+	cfg.EnabledMediaTag = true
+	cfg.EnabledMediaRecognize = true
+	p := newTestPlugin(host, cfg)
+
+	// 首次扫描：KVGet 失败 → 本轮跳过该种子（不识别、不写标签、不写缓存），原有 A 保持不变。
+	if err := p.runComplementedHistory(context.Background()); err != nil {
+		t.Fatalf("runComplementedHistory 失败: %v", err)
+	}
+	if len(host.recognizeCalls) != 0 {
+		t.Errorf("缓存读取失败时本轮应跳过识别，calls=%d", len(host.recognizeCalls))
+	}
+	if host.kvSets != 0 {
+		t.Errorf("缓存读取失败时不得写回覆盖持久缓存，kvSets=%d", host.kvSets)
+	}
+	if reqs := setTagRequests(host); len(reqs) != 0 {
+		t.Errorf("缓存读取失败时应跳过该种子，不应写标签: %+v", reqs)
+	}
+	cache := decodeCache(t, host)
+	if _, ok := cache[`["A", "2024", "未知"]`]; !ok {
+		t.Fatalf("原有缓存 A 被覆盖/丢失: %v", mapKeys(cache))
+	}
+
+	// 再次扫描：KVGet 成功加载 A；识别 B 成功后将 A+B 一起写回。
+	if err := p.runComplementedHistory(context.Background()); err != nil {
+		t.Fatalf("第二次 runComplementedHistory 失败: %v", err)
+	}
+	if len(host.recognizeCalls) != 1 {
+		t.Fatalf("缓存读取恢复后应识别一次，calls=%d", len(host.recognizeCalls))
+	}
+	if host.kvSets != 1 {
+		t.Errorf("识别成功应写回一次缓存，kvSets=%d", host.kvSets)
+	}
+	cache = decodeCache(t, host)
+	if _, ok := cache[`["A", "2024", "未知"]`]; !ok {
+		t.Errorf("写回缓存时不应丢失原有 A: %v", mapKeys(cache))
+	}
+	entry, ok := cache[`["小气鬼", "2026", "未知"]`]
+	if !ok {
+		t.Fatalf("写回缓存应包含新识别 B，键=%v", mapKeys(cache))
+	}
+	if m, ok := entry.(map[string]any); !ok || m["title"] != "B" {
+		t.Errorf("新缓存条目错误: %#v", entry)
+	}
+	reqs := setTagRequests(host)
+	if len(reqs) != 1 || !reflect.DeepEqual(reqs[0].Tags, []string{"B"}) {
+		t.Fatalf("缓存恢复后应识别并写入 B 标签: %+v", reqs)
+	}
+}
+
 func TestHistoryScanRecognitionReusesExistingAliasTag(t *testing.T) {
 	host := newFakeHost()
 	host.recognizeHook = func(pluginsdk.MediaRecognizeRequest) (*pluginsdk.MediaRecognizeResponse, error) {
 		return &pluginsdk.MediaRecognizeResponse{
 			Title:   "外语标题",
 			EnTitle: "既有剧名",
+			TMDBID:  100,
 		}, nil
 	}
 	host.sites = siteSummaries("站点")
@@ -504,7 +721,7 @@ func TestHistoryScanRecognitionReusesExistingAliasTag(t *testing.T) {
 func TestHistoryScanRecognitionAddsNewTitleWhenNoAliasMatched(t *testing.T) {
 	host := newFakeHost()
 	host.recognizeHook = func(pluginsdk.MediaRecognizeRequest) (*pluginsdk.MediaRecognizeResponse, error) {
-		return &pluginsdk.MediaRecognizeResponse{Title: "新剧名", OriginalTitle: "别名"}, nil
+		return &pluginsdk.MediaRecognizeResponse{Title: "新剧名", OriginalTitle: "别名", TMDBID: 100}, nil
 	}
 	host.sites = siteSummaries("站点")
 	host.downloaders = []pluginsdk.DownloaderSnapshot{
@@ -528,7 +745,7 @@ func TestHistoryScanRecognitionAddsNewTitleWhenNoAliasMatched(t *testing.T) {
 func TestHistoryScanRecognitionPrefixMigratesBareTitleTag(t *testing.T) {
 	host := newFakeHost()
 	host.recognizeHook = func(pluginsdk.MediaRecognizeRequest) (*pluginsdk.MediaRecognizeResponse, error) {
-		return &pluginsdk.MediaRecognizeResponse{Title: "剧名"}, nil
+		return &pluginsdk.MediaRecognizeResponse{Title: "剧名", TMDBID: 100}, nil
 	}
 	host.downloaders = []pluginsdk.DownloaderSnapshot{
 		snapshot("qb", "qbittorrent",
@@ -848,7 +1065,7 @@ func TestHistoryViewFromRecordInfersTMDBIdentity(t *testing.T) {
 func TestHistoryScanRecognitionWithPrefixReusesPrefixedAlias(t *testing.T) {
 	host := newFakeHost()
 	host.recognizeHook = func(pluginsdk.MediaRecognizeRequest) (*pluginsdk.MediaRecognizeResponse, error) {
-		return &pluginsdk.MediaRecognizeResponse{Title: "外语标题", EnTitle: "既有剧名"}, nil
+		return &pluginsdk.MediaRecognizeResponse{Title: "外语标题", EnTitle: "既有剧名", TMDBID: 100}, nil
 	}
 	host.downloaders = []pluginsdk.DownloaderSnapshot{
 		snapshot("qb", "qbittorrent",
@@ -943,6 +1160,65 @@ func TestSetTorrentInfoLogsAndSkipsWhenHashNotFound(t *testing.T) {
 	}
 	if reqs := setTagRequests(host); len(reqs) != 0 {
 		t.Fatalf("查不到种子时不应写标签: %+v", reqs)
+	}
+}
+
+func TestSetTorrentInfoQbRemoveFailureStillAppendsAndSetsCategory(t *testing.T) {
+	host := newFakeHost()
+	cfg := testConfig()
+	p := newTestPlugin(host, cfg)
+	removeErr := errors.New("remove failed")
+	host.setTagsHook = func(req pluginsdk.SetTorrentTagsRequest, _ int) error {
+		if req.Mode == pluginsdk.TorrentTagModeRemove {
+			return removeErr
+		}
+		return nil
+	}
+	svc := &downloaderService{Name: "qb", Type: "qbittorrent"}
+	err := p.setTorrentInfo(context.Background(), host, svc, "abc", &torrentView{Hash: "abc", Tags: []string{"旧"}}, []string{"新标签"}, "电视", nil, false, []string{"旧标签"})
+	if !errors.Is(err, removeErr) {
+		t.Fatalf("应返回首个（remove）错误供上层日志，got %v", err)
+	}
+	reqs := setTagRequests(host)
+	if len(reqs) != 3 {
+		t.Fatalf("remove 失败后仍应继续 append 与 category，got %d: %+v", len(reqs), reqs)
+	}
+	if reqs[0].Mode != pluginsdk.TorrentTagModeRemove || !reflect.DeepEqual(reqs[0].Tags, []string{"旧标签"}) {
+		t.Errorf("第 1 步应为 remove: %+v", reqs[0])
+	}
+	if reqs[1].Mode != pluginsdk.TorrentTagModeAppend || !reflect.DeepEqual(reqs[1].Tags, []string{"新标签"}) {
+		t.Errorf("第 2 步仍应 append 新标签: %+v", reqs[1])
+	}
+	if reqs[2].Mode != "" || reqs[2].Category == nil || *reqs[2].Category != "电视" {
+		t.Errorf("第 3 步仍应设置分类: %+v", reqs[2])
+	}
+}
+
+func TestSetTorrentInfoQbAppendFailureStillSetsCategory(t *testing.T) {
+	host := newFakeHost()
+	cfg := testConfig()
+	p := newTestPlugin(host, cfg)
+	appendErr := errors.New("append failed")
+	host.setTagsHook = func(req pluginsdk.SetTorrentTagsRequest, _ int) error {
+		if req.Mode == pluginsdk.TorrentTagModeAppend {
+			return appendErr
+		}
+		return nil
+	}
+	svc := &downloaderService{Name: "qb", Type: "qbittorrent"}
+	err := p.setTorrentInfo(context.Background(), host, svc, "abc", &torrentView{Hash: "abc"}, []string{"新标签"}, "动漫", nil, false, nil)
+	if !errors.Is(err, appendErr) {
+		t.Fatalf("应返回首个（append）错误供上层日志，got %v", err)
+	}
+	reqs := setTagRequests(host)
+	if len(reqs) != 2 {
+		t.Fatalf("append 失败后仍应继续 category，got %d: %+v", len(reqs), reqs)
+	}
+	if reqs[0].Mode != pluginsdk.TorrentTagModeAppend || !reflect.DeepEqual(reqs[0].Tags, []string{"新标签"}) {
+		t.Errorf("第 1 步应为 append: %+v", reqs[0])
+	}
+	if reqs[1].Mode != "" || reqs[1].Category == nil || *reqs[1].Category != "动漫" {
+		t.Errorf("第 2 步仍应设置分类: %+v", reqs[1])
 	}
 }
 

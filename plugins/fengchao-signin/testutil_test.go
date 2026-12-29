@@ -19,10 +19,18 @@ const (
 	testMPAPIKey   = "mp_test_apikey_abcdefghijklmnopqrstuvwxyz"
 )
 
+// kvWriteRecord 记录一次 KVSet 的写入，用于验证并发场景下的落盘顺序。
+type kvWriteRecord struct {
+	Key   string
+	Value string
+}
+
 // fakeHost 实现 hostAPI 的最小内存版本；不实现 siteUserDataProvider / publicWebhookProvider。
 type fakeHost struct {
 	mu           sync.Mutex
 	kv           map[string]json.RawMessage
+	kvWrites     []kvWriteRecord
+	kvSetHook    func(key string)
 	config       map[string]any
 	configSaves  []map[string]any
 	netRequests  []pluginsdk.NetFetchRequest
@@ -66,12 +74,19 @@ func (f *fakeHost) KVGet(_ context.Context, key string, dst any) (bool, error) {
 
 func (f *fakeHost) KVSet(_ context.Context, key string, value any) error {
 	f.mu.Lock()
+	hook := f.kvSetHook
+	f.mu.Unlock()
+	if hook != nil {
+		hook(key)
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.kvErrors[key]; err != nil {
 		return err
 	}
 	if value == nil {
 		f.kv[key] = json.RawMessage("null")
+		f.kvWrites = append(f.kvWrites, kvWriteRecord{Key: key, Value: "null"})
 		return nil
 	}
 	raw, err := json.Marshal(value)
@@ -79,7 +94,26 @@ func (f *fakeHost) KVSet(_ context.Context, key string, value any) error {
 		return err
 	}
 	f.kv[key] = raw
+	f.kvWrites = append(f.kvWrites, kvWriteRecord{Key: key, Value: string(raw)})
 	return nil
+}
+
+func (f *fakeHost) setKVSetHook(hook func(key string)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.kvSetHook = hook
+}
+
+func (f *fakeHost) kvWritesCopy(key string) []kvWriteRecord {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]kvWriteRecord, 0, len(f.kvWrites))
+	for _, item := range f.kvWrites {
+		if item.Key == key {
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 func (f *fakeHost) ConfigSave(_ context.Context, cfg map[string]any) error {

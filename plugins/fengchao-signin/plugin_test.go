@@ -107,8 +107,9 @@ func TestCronJobsReflectConfigAndDisabledState(t *testing.T) {
 	if len(jobs) != 2 {
 		t.Fatalf("cron 数量=%d", len(jobs))
 	}
-	if jobs[0].ID != jobSigninCron || jobs[0].Expr != "0 3 * * 1-5" {
-		t.Errorf("签到 cron 未按宿主数字格式规范化: %+v", jobs[0])
+	// 0 3 * * MON-FRI（APS 0-4=周一至周五）→ 宿主 1..5。
+	if jobs[0].ID != jobSigninCron || jobs[0].Expr != "0 3 * * 1,2,3,4,5" {
+		t.Errorf("签到 cron 未转换为宿主数字超集表达式: %+v", jobs[0])
 	}
 	if jobs[1].ID != jobInfoCron || jobs[1].Expr != defaultTimedUpdateCron {
 		t.Errorf("PT 同步 cron 异常: %+v", jobs[1])
@@ -252,7 +253,7 @@ func TestHandleActionStateConfigAndPublicEndpoints(t *testing.T) {
 	if pageNodes, ok := data["page"].([]any); !ok || len(pageNodes) != 2 {
 		t.Errorf("state.page 异常: %v", data["page"])
 	}
-	if data["version"] != "1.0.0" {
+	if data["version"] != "1.0.1" {
 		t.Errorf("version=%v", data["version"])
 	}
 
@@ -521,7 +522,10 @@ func TestServeProxyHTTPRoutes(t *testing.T) {
 func TestOnCronJitterScheduling(t *testing.T) {
 	router := newForumRouter()
 	host := newFakeHost()
-	p := newTestPlugin(t, host, cfgWith(map[string]any{"api_key": testAPIKey}))
+	// OnCron 会按 APScheduler 语义检查当前分钟（测试固定 now=10:00），因此配置 10:00 触发。
+	p := newTestPlugin(t, host, cfgWith(map[string]any{
+		"api_key": testAPIKey, "cron": "0 10 * * *", "timed_update_cron": "0 10 * * *",
+	}))
 	p.cancelTask(jobWebhookSync)
 	p.signinJitterMax = 10 * time.Minute
 	p.infoJitterMax = 20 * time.Minute
@@ -581,7 +585,7 @@ func TestOnCronZeroJitterActuallyRunsSignin(t *testing.T) {
 	host := newFakeHost()
 	host.setNetHandler(router.handler())
 	p := newTestPlugin(t, host, cfgWith(map[string]any{
-		"api_key": testAPIKey, "mp_push_enabled": false, "timed_update_enabled": false,
+		"api_key": testAPIKey, "cron": "0 10 * * *", "mp_push_enabled": false, "timed_update_enabled": false,
 	}))
 	p.cancelTask(jobWebhookSync)
 	p.signinJitterMax = 0

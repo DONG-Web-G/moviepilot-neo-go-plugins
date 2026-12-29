@@ -263,6 +263,10 @@ func (p *Plugin) currentBatchIDValue() string {
 }
 
 // apiPushStats 对应上游 __api_push_stats：组装并上传幂等快照。
+//
+// 已知差异（#531 补齐后仍在）：上游 domain 取 indexer 的 url 字段，mpSiteId 取 indexer 的 id；
+// Neo 的 SiteSummary 只有 Domain（域名键/主机名）与 ID，没有 url，因此这里只能用 Domain。
+// 快照字段名与上游一致，但 domain 的值来源不同；不宣称“按上游字段/来源完整还原”。
 func (p *Plugin) apiPushStats(ctx context.Context) (map[string]any, error) {
 	raw, err := p.getSiteStatistics(ctx)
 	if err != nil {
@@ -271,6 +275,9 @@ func (p *Plugin) apiPushStats(ctx context.Context) (map[string]any, error) {
 	managed := map[string]pluginsdk.SiteSummary{}
 	if sites, listErr := p.listManagedSites(ctx); listErr == nil {
 		for _, item := range sites {
+			if !item.Enabled {
+				continue
+			}
 			if name := strings.TrimSpace(item.Name); name != "" {
 				managed[name] = item
 			}
@@ -340,7 +347,8 @@ func (p *Plugin) apiPushStats(ctx context.Context) (map[string]any, error) {
 	return result, nil
 }
 
-// listManagedSites 读取宿主受管站点列表（对应上游 SitesHelper().get_indexers()）。
+// listManagedSites 读取宿主受管站点列表（对应上游 SitesHelper().get_indexers()），
+// 并按 SiteSummary.Enabled 只保留启用站点（上游 get_indexers 返回启用站点索引）。
 func (p *Plugin) listManagedSites(ctx context.Context) ([]pluginsdk.SiteSummary, error) {
 	host := p.hostClient()
 	if host == nil {
@@ -348,12 +356,23 @@ func (p *Plugin) listManagedSites(ctx context.Context) ([]pluginsdk.SiteSummary,
 	}
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	return host.ListSites(cctx)
+	sites, err := host.ListSites(cctx)
+	if err != nil {
+		return nil, err
+	}
+	managed := make([]pluginsdk.SiteSummary, 0, len(sites))
+	for _, item := range sites {
+		if !item.Enabled {
+			continue
+		}
+		managed = append(managed, item)
+	}
+	return managed, nil
 }
 
 // getSiteStatistics 对应上游 _get_site_statistics：读取宿主站点用户统计并投影为站点字典列表。
 // Neo 宿主 main 尚未暴露站点用户统计（#531）：未实现 siteUserDataProvider 时返回清晰错误，
-// 不伪造数据；代码路径保持完整，未来宿主补齐能力后即可直接启用。
+// 不伪造数据；代码路径保持完整，未来宿主补齐能力后可启用（按 Enabled 过滤；domain 来源差异见 README）。
 func (p *Plugin) getSiteStatistics(ctx context.Context) (map[string]any, error) {
 	host := p.hostClient()
 	if host == nil {
@@ -378,6 +397,9 @@ func (p *Plugin) getSiteStatistics(ctx context.Context) (map[string]any, error) 
 	}
 	managedNames := make(map[string]bool)
 	for _, item := range managedList {
+		if !item.Enabled {
+			continue
+		}
 		if name := strings.TrimSpace(item.Name); name != "" {
 			managedNames[name] = true
 		}
@@ -429,6 +451,8 @@ func (p *Plugin) getSiteStatistics(ctx context.Context) (map[string]any, error) 
 }
 
 // normalizeSiteUserRecord 将宿主脱敏站点用户记录投影为上游字段名，并兼容 Neo 的 err_msg/auth_failed。
+// provider 契约：最好只返回每站点最新有效行；若返回错误行，这里会补 error/err_msg 并过滤，
+// 因此可能比上游（只查 site.get("error")）少上传错误站点；此差异属于 Neo 站点模型兼容。
 func normalizeSiteUserRecord(record map[string]any, name, day string) map[string]any {
 	errText := pyStrOrEmpty(record["error"])
 	if errText == "" {
@@ -457,40 +481,30 @@ func normalizeSiteUserRecord(record map[string]any, name, day string) map[string
 }
 
 // syncIfRequested 对应上游 _sync_if_requested：论坛后台要求重新同步时主动上传一次快照。
-// 上传失败只告警并返回原状态；上传后再读状态失败会返回错误（由调用方决定告警或判定失败）。
+// 上游把“上传快照、更新 last_sync_request、再次读取状态”整体包在 try 中：任何一步失败
+// 都只告警并返回原状态，不向上抛出。因此这里不再区分严格/非严格版本。
 func (p *Plugin) syncIfRequested(ctx context.Context, status map[string]any) map[string]any {
-	updated, err := p.syncIfRequestedStrict(ctx, status)
-	if err != nil {
-		pluginsdk.LogWarn("蜂巢后台要求同步后读取资格状态失败: " + pyStr(err))
-		return status
-	}
-	return updated
-}
-
-// syncIfRequestedStrict 与 syncIfRequested 相同，但会把上传成功后读取状态失败的错误返回给调用方，
-// 用于 api_sync 与上游一致的“状态读取失败即视为本次手动同步失败”语义。
-func (p *Plugin) syncIfRequestedStrict(ctx context.Context, status map[string]any) (map[string]any, error) {
 	if status == nil {
-		return status, nil
+		return status
 	}
 	request, _ := status["syncRequest"].(map[string]any)
 	if request == nil {
-		return status, nil
+		return status
 	}
 	requestedAt := request["requestedAt"]
 	requestedText := pyStrOrEmpty(requestedAt)
 	if requestedText == "" {
-		return status, nil
+		return status
 	}
 	p.mu.RLock()
 	lastRequest := p.lastSyncRequest
 	p.mu.RUnlock()
 	if requestedText == lastRequest {
-		return status, nil
+		return status
 	}
 	if _, err := p.pushStatsWithRetries(ctx, 0, ""); err != nil {
 		pluginsdk.LogWarn("蜂巢后台要求同步，但快照上传失败: " + pyStr(err))
-		return status, nil
+		return status
 	}
 	p.mu.Lock()
 	p.lastSyncRequest = requestedText
@@ -498,9 +512,10 @@ func (p *Plugin) syncIfRequestedStrict(ctx context.Context, status map[string]an
 	p.saveKV(ctx, kvLastSyncRequest, requestedText)
 	newStatus, err := p.forumRequest(ctx, "GET", pathStatus, nil)
 	if err != nil {
-		return nil, err
+		pluginsdk.LogWarn("蜂巢后台要求同步后读取资格状态失败: " + pyStr(err))
+		return status
 	}
-	return newStatus, nil
+	return newStatus
 }
 
 // forceRefreshInfo 对应上游 _force_refresh_info：一次性重新拉取身份卡、签到摘要与圈子状态。

@@ -200,9 +200,15 @@ func (p *Plugin) processHistoryTorrent(ctx context.Context, api hostAPI, state *
 		}
 	}
 
-	// 无下载历史标题时，按资源名识别媒体标题（结果持久缓存；失败/空结果缓存避免重复调用）。
+	// 无下载历史标题时，按资源名识别媒体标题（仅带真实身份/元数据的成功结果持久缓存；
+	// 仅本地解析/空结果/识别异常不缓存，下次扫描重试）。
 	if history.Title == "" && cfg.EnabledMediaTag && cfg.EnabledMediaRecognize && t.Name != "" {
-		history.Title = p.recognizeMediaTitle(ctx, cfg, t.Name, tags)
+		title, err := p.recognizeMediaTitle(ctx, cfg, t.Name, tags)
+		if err != nil {
+			// 缓存读取失败等存储异常：与上游 get_data 异常冒泡一致，本轮跳过该种子且不写缓存。
+			return err
+		}
+		history.Title = title
 	}
 
 	// 生成待写入标签与分类。
@@ -336,6 +342,8 @@ func findTorrentByHash(snapshot pluginsdk.DownloaderSnapshot, hash string) (torr
 // setTorrentInfo 对应上游 _set_torrent_info：
 //   - qBittorrent：先移除待删标签 → 追加新标签（/torrents/addTags 语义）→ 单独设置分类（失败时告警并重试一次，
 //     宿主内部会在 409 时自动 createCategory 再重试；精确对齐上游的 remove → add → setCategory 顺序）；
+//     remove/append 为 best-effort：上游不检查 qB 适配器返回值（适配器吞错返回 False），失败后仍继续后续步骤，
+//     记录 WARN 并最终返回首个错误供上层日志；
 //   - Transmission/rTorrent：取原始标签 ∪ 新标签 − 待删标签后整体写回（mode=set）；
 //   - 非 qB 不设置分类（与上游一致）。
 func (p *Plugin) setTorrentInfo(ctx context.Context, api hostAPI, svc *downloaderService, hash string, torrent *torrentView, tags []string, category string, originalTags []string, hasOriginalTags bool, tagsToRemove []string) error {
@@ -382,9 +390,16 @@ func (p *Plugin) setTorrentInfo(ctx context.Context, api hostAPI, svc *downloade
 		hasOriginalTags = true
 	}
 
+	var firstErr error
+	recordErr := func(err error) {
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+
 	logTags := tags
 	if svc.isQB() {
-		// 1) 先移除需要删除的标签。
+		// 1) 先移除需要删除的标签（失败不中止后续步骤）。
 		if len(tagsToRemove) > 0 {
 			if _, err := api.SetTorrentTags(ctx, pluginsdk.SetTorrentTagsRequest{
 				Downloader: svc.Name,
@@ -392,10 +407,14 @@ func (p *Plugin) setTorrentInfo(ctx context.Context, api hostAPI, svc *downloade
 				Mode:       pluginsdk.TorrentTagModeRemove,
 				Tags:       tagsToRemove,
 			}); err != nil {
-				return err
+				pluginsdk.LogWarn(logTag+"移除旧标签失败，继续后续步骤: "+err.Error(), map[string]any{
+					"downloader": svc.Name,
+					"hash":       hash,
+				})
+				recordErr(err)
 			}
 		}
-		// 2) 再添加新标签（addTags 语义）。
+		// 2) 再添加新标签（addTags 语义；失败仍继续设置分类）。
 		if len(tags) > 0 {
 			if _, err := api.SetTorrentTags(ctx, pluginsdk.SetTorrentTagsRequest{
 				Downloader: svc.Name,
@@ -403,7 +422,11 @@ func (p *Plugin) setTorrentInfo(ctx context.Context, api hostAPI, svc *downloade
 				Mode:       pluginsdk.TorrentTagModeAppend,
 				Tags:       tags,
 			}); err != nil {
-				return err
+				pluginsdk.LogWarn(logTag+"追加新标签失败，继续后续步骤: "+err.Error(), map[string]any{
+					"downloader": svc.Name,
+					"hash":       hash,
+				})
+				recordErr(err)
 			}
 		}
 		// 3) 设置分类（仅 qB；失败时记录上游同款告警并重试当前种子）。
@@ -417,7 +440,12 @@ func (p *Plugin) setTorrentInfo(ctx context.Context, api hostAPI, svc *downloade
 			if _, err := api.SetTorrentTags(ctx, req); err != nil {
 				pluginsdk.LogWarn(fmt.Sprintf("下载器 %s 种子id: %s 设置分类 %s 失败：%s, 尝试创建分类再设置 ...", svc.Name, hash, category, err.Error()), nil)
 				if _, retryErr := api.SetTorrentTags(ctx, req); retryErr != nil {
-					return retryErr
+					pluginsdk.LogWarn(logTag+"重试设置分类仍失败: "+retryErr.Error(), map[string]any{
+						"downloader": svc.Name,
+						"hash":       hash,
+						"category":   category,
+					})
+					recordErr(retryErr)
 				}
 			}
 		}
@@ -450,7 +478,8 @@ func (p *Plugin) setTorrentInfo(ctx context.Context, api hostAPI, svc *downloade
 		message += "  分类: " + category
 	}
 	pluginsdk.LogWarn(message, nil)
-	return nil
+	// 上层记录首个错误；后续步骤均已在上面 best-effort 执行。
+	return firstErr
 }
 
 // warnUnusedTagsUnsupported 输出一次明确的降级提示（避免每 5 分钟刷屏）。
@@ -596,30 +625,45 @@ func (p *Plugin) delUnusedTagsWithCleaner(ctx context.Context, svc *downloaderSe
 }
 
 // recognizeMediaTitle 对应上游 _recognize_media_title：
-// 本地解析 name/year/type → 按 Python 兼容键查 MediaTitleCacheV2 → 未命中调用宿主识别 → 持久缓存
-// （空结果缓存，异常不缓存）→ 按 [title, *names] 顺序沿用种子已有别名标签。
+// 本地解析 name/year/type → 按 Python 兼容键查 MediaTitleCacheV2 → 未命中调用宿主识别 → 成功时持久缓存
+// → 按 [title, *names] 顺序沿用种子已有别名标签。
 // 其中的“本地解析”由插件侧轻量解析器近似 MetaInfo（Neo 未提供独立本地解析 API），仅决定缓存身份；
 // 实际识别由宿主 RecognizeMedia 完成。
-func (p *Plugin) recognizeMediaTitle(ctx context.Context, cfg Config, torrentName string, torrentTags []string) string {
+//
+// 成功判据（A1 过渡方案）：目标宿主 Recognize 在元数据识别失败/出错时仍返回本地解析标题（TMDBID=0、
+// 无身份/元数据字段），因此不能仅按 Title 非空判成功；改由 mediaRecognizeResponseHasIdentity 判断。
+// 仅本地解析结果/空结果/宿主错误均视为未识别：不写缓存、不打剧名标签，下次扫描重试。这与上游
+// “无命中缓存 {}”不同（避免把宿主瞬时错误永久负缓存），宿主补齐 recognized 信号后再评估恢复。
+func (p *Plugin) recognizeMediaTitle(ctx context.Context, cfg Config, torrentName string, torrentTags []string) (string, error) {
 	if strings.TrimSpace(torrentName) == "" {
-		return ""
+		return "", nil
 	}
 	meta := parseTorrentMeta(torrentName)
 	name := strings.TrimSpace(meta.Name)
 	if name == "" {
-		return ""
+		return "", nil
 	}
 	cacheKey := mediaTitleCacheKey(name, meta.Year, meta.Type)
 
 	p.cacheMu.Lock()
 	defer p.cacheMu.Unlock()
-	p.ensureTitleCacheLocked(ctx)
+	if err := p.ensureTitleCacheLocked(ctx); err != nil {
+		// 与上游 get_data 异常冒泡一致：本轮跳过该种子，不写缓存，下次扫描重试。
+		return "", err
+	}
 
 	entry, exists := p.titleCache[cacheKey]
+	if exists {
+		if title, _ := cacheEntryTitleAndNames(entry); title == "" {
+			// 旧版空结果负缓存（{}）：新语义不再保留负缓存，删除后重新识别一次。
+			delete(p.titleCache, cacheKey)
+			exists = false
+		}
+	}
 	if !exists {
 		api := p.currentHost()
 		if api == nil {
-			return ""
+			return "", nil
 		}
 		req := pluginsdk.MediaRecognizeRequest{Title: torrentName}
 		if meta.Year != "" {
@@ -635,29 +679,29 @@ func (p *Plugin) recognizeMediaTitle(ctx context.Context, cfg Config, torrentNam
 		if err != nil {
 			// 暂时性服务异常不永久记为未识别，后续扫描仍可重试。
 			pluginsdk.LogError(logTag+"识别媒体标题失败: "+torrentName+" "+err.Error(), nil)
-			return ""
+			return "", nil
 		}
-		title := ""
-		var names []string
-		if resp != nil {
-			title = strings.TrimSpace(resp.Title)
-			if title != "" {
-				names = uniqueNonEmpty(resp.Title, resp.EnTitle, resp.OriginalTitle)
-			}
+		if !mediaRecognizeResponseHasIdentity(resp) {
+			// 仅本地解析标题/无身份无元数据：视为未识别，不写缓存，下一轮扫描重试。
+			pluginsdk.LogDebug(logTag+"媒体识别未返回真实身份或元数据，按未识别处理（不缓存，下次扫描重试）: "+torrentName, nil)
+			return "", nil
 		}
+		title := strings.TrimSpace(resp.Title)
 		if title == "" {
-			p.titleCache[cacheKey] = map[string]any{}
-		} else {
-			p.titleCache[cacheKey] = map[string]any{"title": title, "names": names}
+			// 有身份/元数据但无标题：同样无法打剧名标签，不缓存，等待后续扫描重试。
+			pluginsdk.LogWarn(logTag+"媒体识别返回身份/元数据但缺少标题，按未识别处理（不缓存）: "+torrentName, nil)
+			return "", nil
 		}
-		// 上游每次保存整份缓存；失败也缓存空结果。
+		names := uniqueNonEmpty(strings.TrimSpace(resp.Title), strings.TrimSpace(resp.EnTitle), strings.TrimSpace(resp.OriginalTitle))
+		p.titleCache[cacheKey] = map[string]any{"title": title, "names": names}
+		// 上游每次保存整份缓存；仅成功结果写入。
 		p.persistTitleCacheLocked(ctx)
 		entry = p.titleCache[cacheKey]
 	}
 
 	title, names := cacheEntryTitleAndNames(entry)
 	if title == "" {
-		return ""
+		return "", nil
 	}
 	// 每颗种子各自沿用已有标签，不把某颗种子的标签选择传播到其它种子。
 	for _, alias := range append([]string{title}, names...) {
@@ -665,10 +709,34 @@ func (p *Plugin) recognizeMediaTitle(ctx context.Context, cfg Config, torrentNam
 			continue
 		}
 		if containsString(torrentTags, alias) || containsString(torrentTags, generateMediaTag(alias, cfg.MediaPrefix)) {
-			return alias
+			return alias, nil
 		}
 	}
-	return title
+	return title, nil
+}
+
+// mediaRecognizeResponseHasIdentity 判断宿主 MediaRecognizeResponse 是否带有真实媒体身份或元数据。
+//
+// 目标宿主 Recognize 在元数据识别失败时会返回本地解析结果（Title/EnTitle/Year/Type/季集/编码等），
+// TMDBID=0 且无身份/元数据字段；这些字段与上游 recognize_media 无命中返回 None 的语义不同。
+// 在宿主提供 recognized 信号前，以 TMDBID/IMDBID/DoubanID 或真实元数据字段（OriginalTitle/Overview/
+// Poster/Backdrop/Genres/GenreIDs/VoteAverage/NumberOfSeasons/Seasons/Category/Extra 等）作为成功判据，
+// 仅 Title/EnTitle/Year/Type/季集/编码等本地解析字段不算。
+func mediaRecognizeResponseHasIdentity(resp *pluginsdk.MediaRecognizeResponse) bool {
+	if resp == nil {
+		return false
+	}
+	if resp.TMDBID > 0 || strings.TrimSpace(resp.IMDBID) != "" || strings.TrimSpace(resp.DoubanID) != "" {
+		return true
+	}
+	if strings.TrimSpace(resp.OriginalTitle) != "" || strings.TrimSpace(resp.Poster) != "" ||
+		strings.TrimSpace(resp.Backdrop) != "" || strings.TrimSpace(resp.Overview) != "" ||
+		resp.VoteAverage > 0 || resp.NumberOfSeasons > 0 || len(resp.Seasons) > 0 ||
+		len(resp.Genres) > 0 || len(resp.GenreIDs) > 0 || strings.TrimSpace(resp.Category) != "" ||
+		len(resp.Extra) > 0 {
+		return true
+	}
+	return false
 }
 
 // cacheEntryTitleAndNames 解析缓存条目（兼容 KV JSON 解码后的 []any/[]string 与旧数据）。
@@ -698,28 +766,31 @@ func cacheEntryTitleAndNames(entry any) (string, []string) {
 }
 
 // ensureTitleCacheLocked 惰性加载 MediaTitleCacheV2；调用方需持有 cacheMu。
-func (p *Plugin) ensureTitleCacheLocked(ctx context.Context) {
+// 仅在 KVGet 成功（err==nil，found 真/假均算成功）后才置 titleCacheLoaded=true；
+// 读取失败时保持未加载，本轮跳过识别且不写缓存，避免用仅含新条目的缓存覆盖持久缓存（A4）。
+func (p *Plugin) ensureTitleCacheLocked(ctx context.Context) error {
 	if p.titleCacheLoaded {
-		return
+		return nil
 	}
-	p.titleCacheLoaded = true
 	if p.titleCache == nil {
 		p.titleCache = map[string]any{}
 	}
 	api := p.currentHost()
 	if api == nil {
-		return
+		return fmt.Errorf("宿主能力不可用")
 	}
 	var raw map[string]any
 	found, err := api.KVGet(ctx, mediaTitleCacheKVKey, &raw)
 	if err != nil {
-		pluginsdk.LogWarn(logTag+"读取媒体标题缓存失败，按空缓存继续: "+err.Error(), nil)
-		return
+		pluginsdk.LogWarn(logTag+"读取媒体标题缓存失败，本轮跳过识别且不写缓存: "+err.Error(), nil)
+		return err
 	}
+	p.titleCacheLoaded = true
 	if !found || raw == nil {
-		return
+		return nil
 	}
 	p.titleCache = raw
+	return nil
 }
 
 // persistTitleCacheLocked 将整份缓存持久化；调用方需持有 cacheMu。

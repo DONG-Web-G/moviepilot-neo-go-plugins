@@ -19,7 +19,7 @@ import (
 const (
 	pluginID        = "SubscribeReminder"
 	pluginName      = "订阅提醒"
-	pluginVersion   = "1.0.0"
+	pluginVersion   = "1.0.1"
 	pluginBinary    = "subscribereminder"
 	pluginOrder     = 33
 	pluginAuthLevel = 1
@@ -45,6 +45,7 @@ type hostAPI interface {
 	SearchMedia(ctx context.Context, req pluginsdk.MediaSearchRequest) (*pluginsdk.MediaSearchResponse, error)
 	GetTMDBTVEpisodes(ctx context.Context, tmdbID int, season *int) (*pluginsdk.TMDBTVEpisodesResponse, error)
 	GetTMDBMetadata(ctx context.Context, mediaType string, tmdbID int, language string) (*pluginsdk.TMDBMetadataResponse, error)
+	MatchTMDBMetadata(ctx context.Context, req pluginsdk.TMDBMatchRequest) (*pluginsdk.TMDBMetadataResponse, error)
 	GetDoubanMetadata(ctx context.Context, doubanID string, mediaType string) (*pluginsdk.DoubanMetadataResponse, error)
 	SendMessage(ctx context.Context, req pluginsdk.NotifyMessageRequest) (*pluginsdk.NotifySendResponse, error)
 }
@@ -217,9 +218,11 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 			pluginsdk.LogWarn("订阅提醒一次性任务未执行：宿主未连接", nil)
 		default:
 			if err := api.ConfigSave(ctx, cfg.ToMap()); err != nil {
-				// Upstream update_config() usually succeeds silently; when the
-				// reset cannot be persisted we must not run, otherwise a restart
-				// would replay the same one-time run.
+				// Upstream init_plugin() persists the reset before starting the
+				// scheduler, so a persistence exception aborts the one-time run.
+				// Keep the same fail-closed outcome here (and never fail Init).
+				// A non-exception false return is not checked upstream, but
+				// preserving the flag avoids replaying a run after a restart.
 				p.mu.Lock()
 				p.cfg.OnlyOnce = true
 				p.mu.Unlock()
@@ -398,7 +401,8 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	onlyOnce := cfg.OnlyOnce
 	cfg.OnlyOnce = false
 
-	if host := p.currentHost(); host != nil {
+	host := p.currentHost()
+	if host != nil {
 		if err := host.ConfigSave(ctx, cfg.ToMap()); err != nil {
 			return err
 		}
@@ -421,8 +425,17 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 		"cron_count": len(p.cronJobsFor(cfg)),
 	})
 	if onlyOnce {
-		pluginsdk.LogInfo("订阅提醒服务启动，立即运行一次", nil)
-		p.scheduleOnce()
+		if host == nil {
+			// Match the Init path: without a connected host there is nowhere to
+			// persist the reset, so keep the flag pending and do not schedule.
+			p.mu.Lock()
+			p.cfg.OnlyOnce = true
+			p.mu.Unlock()
+			pluginsdk.LogWarn("订阅提醒一次性任务未执行：宿主未连接", nil)
+		} else {
+			pluginsdk.LogInfo("订阅提醒服务启动，立即运行一次", nil)
+			p.scheduleOnce()
+		}
 	}
 	return nil
 }

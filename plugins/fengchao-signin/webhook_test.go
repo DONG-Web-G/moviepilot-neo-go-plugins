@@ -7,10 +7,21 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
+
+// assertWebhookDataNull 验证成功响应包含 data:null（与 MoviePilot V3.4 schemas.Response 对齐）。
+func assertWebhookDataNull(t *testing.T, payload map[string]any) {
+	t.Helper()
+	value, ok := payload["data"]
+	if !ok || value != nil {
+		t.Errorf("成功响应应包含 data:null，实际 data=%#v payload=%v", value, payload)
+	}
+}
 
 func testWebhookToken(instance, mpKey string) string {
 	mac := hmac.New(sha256.New, []byte(mpKey))
@@ -200,6 +211,33 @@ func TestWebhookSyncDegradesWithoutPublicRoute(t *testing.T) {
 	}
 }
 
+// TestWebhookPublicRouteFeatureIsNotAutoDetected 固化当前实现边界：
+// 插件只识别 PublicWebhookPath；宿主仅声明 plugin.public_routes.v1 feature 时仍按 #532 缺口降级。
+func TestWebhookPublicRouteFeatureIsNotAutoDetected(t *testing.T) {
+	base := newFakeHost()
+	base.caps.Features = []string{"plugin.public_routes.v1"}
+	p := newWebhookPlugin(t, base, nil)
+	ctx := context.Background()
+	if p.webhookPublicAvailable(ctx) {
+		t.Fatal("仅 feature 不应被识别为公开回调能力（当前只识别 PublicWebhookPath）")
+	}
+	if got := p.webhookCallbackPath(ctx); got != webhookRoutePath {
+		t.Errorf("缺口时回调路径应回退上游固定路径，实际=%q", got)
+	}
+	if ok := p.syncNotificationWebhook(ctx, true); ok {
+		t.Fatal("仅 feature 时配置同步应诚实降级失败")
+	}
+	if len(base.netRequestsCopy()) != 0 {
+		t.Errorf("缺口场景不应向论坛注册: %+v", base.netRequestsCopy())
+	}
+	p.mu.RLock()
+	status := p.webhookStatus
+	p.mu.RUnlock()
+	if status == nil || status["enabled"] != false || status["requestedEnabled"] != true {
+		t.Errorf("webhook_status 应保持缺口降级: %#v", status)
+	}
+}
+
 func TestWebhookSyncEnabledSuccessAndDisable(t *testing.T) {
 	router := newForumRouter()
 	router.on("GET", pathMe, 200, map[string]any{"data": map[string]any{"userId": 12345}})
@@ -382,6 +420,8 @@ func TestWebhookAccessErrors(t *testing.T) {
 	}{
 		{"short-instance", webhookRequest{Instance: "x", Token: validToken, Body: body}, 422, "Webhook 参数校验失败"},
 		{"short-token", webhookRequest{Instance: testInstanceID, Token: "abc", Body: body}, 422, "Webhook 参数校验失败"},
+		{"long-idempotency-key", webhookRequest{Instance: testInstanceID, Token: validToken, IdempotencyKey: strings.Repeat("x", 301), Body: body}, 422, "Webhook 参数校验失败"},
+		{"long-idempotency-key-runes", webhookRequest{Instance: testInstanceID, Token: validToken, IdempotencyKey: strings.Repeat("密", 301), Body: body}, 422, "Webhook 参数校验失败"},
 		{"wrong-instance", webhookRequest{Instance: "22222222-2222-4222-8222-222222222222", Token: validToken, Body: body}, 401, "Webhook 鉴权失败"},
 		{"wrong-token", webhookRequest{Instance: testInstanceID, Token: strings.Repeat("a", 64), Body: body}, 401, "Webhook 鉴权失败"},
 		{"bad-body", webhookRequest{Instance: testInstanceID, Token: validToken, Body: []byte("{")}, 422, "Webhook 请求体校验失败"},
@@ -391,6 +431,8 @@ func TestWebhookAccessErrors(t *testing.T) {
 		{"bad-recipient-type", webhookRequest{Instance: testInstanceID, Token: validToken, Body: []byte(`{"event":"system.notification.created","recipient":"x"}`)}, 422, "Webhook 请求体校验失败"},
 		{"recipient-mismatch", webhookRequest{Instance: testInstanceID, Token: validToken, Body: []byte(`{"event":"system.notification.created","recipient":{"userId":999}}`)}, 403, "Webhook 接收账号与论坛绑定不一致"},
 		{"missing-event-id", webhookRequest{Instance: testInstanceID, Token: validToken, Body: []byte(`{"event":"system.notification.created","recipient":{"userId":12345},"notification":{}}`)}, 422, "论坛通知缺少事件 ID"},
+		{"trailing-json-object", webhookRequest{Instance: testInstanceID, Token: validToken, Body: []byte(`{"event":"system.notification.created","recipient":{"userId":12345}}{"event":"extra"}`)}, 422, "Webhook 请求体校验失败"},
+		{"trailing-json-garbage", webhookRequest{Instance: testInstanceID, Token: validToken, Body: []byte(`{"event":"system.notification.created","recipient":{"userId":12345}}garbage`)}, 422, "Webhook 请求体校验失败"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -404,11 +446,37 @@ func TestWebhookAccessErrors(t *testing.T) {
 		})
 	}
 
+	// Idempotency-Key 的 max_length=300 按字符计数：300 个多字节字符允许，301 个拒绝。
+	p2 := newWebhookPlugin(t, newFakeHost(), nil)
+	p2.mu.Lock()
+	p2.webhookForumUserID = 12345
+	p2.mu.Unlock()
+	req300 := validWebhookRequest("integration.webhook.test", map[string]any{"notification": map[string]any{"id": "idem-300"}})
+	req300.IdempotencyKey = strings.Repeat("密", 300)
+	code, payload := p2.handleForumWebhook(ctx, req300)
+	if code != 200 || payload["message"] != "通知已提交" {
+		t.Errorf("300 字符 Idempotency-Key 应通过校验: %d %v", code, payload)
+	}
+	assertWebhookDataNull(t, payload)
+	req301 := validWebhookRequest("integration.webhook.test", map[string]any{"notification": map[string]any{"id": "idem-301"}})
+	req301.IdempotencyKey = strings.Repeat("密", 301)
+	code, payload = p2.handleForumWebhook(ctx, req301)
+	// 参数校验发生在处理器之前，detail 为通用参数校验失败。
+	if code != 422 || payload["detail"] != "Webhook 参数校验失败" {
+		t.Errorf("301 字符 Idempotency-Key 应 422: %d %v", code, payload)
+	}
+	// 合法 JSON 之后的空白应被接受（Pydantic 允许尾随空白）。
+	reqSpace := validWebhookRequest("integration.webhook.test", map[string]any{"notification": map[string]any{"id": "idem-space"}})
+	reqSpace.Body = append(reqSpace.Body, []byte(" \n\t")...)
+	if code, payload = p2.handleForumWebhook(ctx, reqSpace); code != 200 || payload["message"] != "通知已提交" {
+		t.Errorf("JSON 尾部空白应被接受: %d %v", code, payload)
+	}
+
 	// 未启用 → 503；启用但 MP APIKEY 无效 → 503。
 	p.mu.Lock()
 	p.cfg.WebhookEnabled = false
 	p.mu.Unlock()
-	code, payload := p.handleForumWebhook(ctx, webhookRequest{Instance: testInstanceID, Token: validToken, Body: body})
+	code, payload = p.handleForumWebhook(ctx, webhookRequest{Instance: testInstanceID, Token: validToken, Body: body})
 	if code != 503 || payload["detail"] != "蜂巢论坛通知未启用" {
 		t.Errorf("未启用响应异常: %d %v", code, payload)
 	}
@@ -444,6 +512,7 @@ func TestWebhookSystemNotificationRenderingAndIdempotency(t *testing.T) {
 	if code != 200 || payload["success"] != true || payload["message"] != "通知已提交" {
 		t.Fatalf("首次投递异常: %d %v", code, payload)
 	}
+	assertWebhookDataNull(t, payload)
 	msgs := host.messagesCopy()
 	if len(msgs) != 1 {
 		t.Fatalf("消息数=%d", len(msgs))
@@ -466,6 +535,7 @@ func TestWebhookSystemNotificationRenderingAndIdempotency(t *testing.T) {
 	if code != 200 || payload["message"] != "通知已处理" {
 		t.Errorf("重复投递响应异常: %d %v", code, payload)
 	}
+	assertWebhookDataNull(t, payload)
 	if len(host.messagesCopy()) != 1 {
 		t.Error("重复事件不应重复投递")
 	}
@@ -498,6 +568,7 @@ func TestWebhookSystemNotificationRenderingAndIdempotency(t *testing.T) {
 	if code != 200 || payload["message"] != "该通知类型未订阅" {
 		t.Errorf("未订阅事件响应异常: %d %v", code, payload)
 	}
+	assertWebhookDataNull(t, payload)
 	req5 := validWebhookRequest("unknown.event", map[string]any{})
 	code, payload = p.handleForumWebhook(ctx, req5)
 	if code != 422 || payload["detail"] != "不支持的论坛通知类型" {
@@ -601,6 +672,7 @@ func TestWebhookUnsubscribedEventsAndCleanText(t *testing.T) {
 		if code != 200 || payload["message"] != "该通知类型未订阅" {
 			t.Errorf("%s 未订阅响应异常: %d %v", event, code, payload)
 		}
+		assertWebhookDataNull(t, payload)
 	}
 	if len(host.messagesCopy()) != 0 {
 		t.Error("未订阅事件不应投递")
@@ -661,5 +733,106 @@ func TestWebhookRateLimit(t *testing.T) {
 	reqOver := validWebhookRequest("integration.webhook.test", map[string]any{"notification": map[string]any{"id": "rate-over"}})
 	if code, _ := p.handleForumWebhook(ctx, reqOver); code != 429 {
 		t.Errorf("第 121 次请求应返回 429，实际 %d", code)
+	}
+}
+
+// TestWebhookDeliveryFailureReturns500AndCanRetry 验证投递失败状态码为 500（上游未捕获异常），
+// 且失败时不写入幂等记录，论坛重试同一事件可以成功投递。
+func TestWebhookDeliveryFailureReturns500AndCanRetry(t *testing.T) {
+	host := newFakeHost()
+	p := newWebhookPlugin(t, host, nil)
+	p.mu.Lock()
+	p.webhookForumUserID = 12345
+	p.mu.Unlock()
+	ctx := context.Background()
+	host.messageErr = fmt.Errorf("notify chain down")
+	req := validWebhookRequest("integration.webhook.test", map[string]any{"notification": map[string]any{"id": "evt-fail-1"}})
+	code, payload := p.handleForumWebhook(ctx, req)
+	if code != http.StatusInternalServerError {
+		t.Errorf("投递失败应返回 500（上游未捕获异常），实际=%d body=%v", code, payload)
+	}
+	if payload["detail"] != "通知投递失败" {
+		t.Errorf("投递失败 detail=%q", payload["detail"])
+	}
+	if len(host.messagesCopy()) != 0 {
+		t.Errorf("投递失败不应记录消息: %+v", host.messagesCopy())
+	}
+	if _, ok := host.kvValue(kvWebhookDeliveries); ok {
+		t.Error("投递失败不应写入 webhook_deliveries（否则论坛重试会被幂等吞掉）")
+	}
+
+	// 清除通知链故障后，同一事件重试应成功。
+	host.messageErr = nil
+	code, payload = p.handleForumWebhook(ctx, req)
+	if code != 200 || payload["message"] != "通知已提交" {
+		t.Fatalf("故障恢复后同一事件应投递成功: %d %v", code, payload)
+	}
+	assertWebhookDataNull(t, payload)
+	if len(host.messagesCopy()) != 1 {
+		t.Errorf("恢复后应投递 1 条消息，实际=%d", len(host.messagesCopy()))
+	}
+}
+
+// TestWebhookConcurrentDeliveriesSerializeKVWrites 验证 webhook 投递记录在 webhookLock 内落盘：
+// 并发投递时（首个 KVSet 人为延迟）每次写入的快照都包含之前已提交的记录，不会旧快照后写。
+func TestWebhookConcurrentDeliveriesSerializeKVWrites(t *testing.T) {
+	host := newFakeHost()
+	p := newWebhookPlugin(t, host, nil)
+	p.mu.Lock()
+	p.webhookForumUserID = 12345
+	p.mu.Unlock()
+	const deliveries = 8
+	var once sync.Once
+	host.setKVSetHook(func(key string) {
+		if key == kvWebhookDeliveries {
+			// 模拟慢落盘：若锁在 saveKV 之前释放，后续投递会先写入更大的快照，造成旧快照后写。
+			once.Do(func() { time.Sleep(80 * time.Millisecond) })
+		}
+	})
+	var wg sync.WaitGroup
+	errs := make(chan string, deliveries)
+	for i := 0; i < deliveries; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			req := validWebhookRequest("integration.webhook.test", map[string]any{
+				"notification": map[string]any{"id": fmt.Sprintf("evt-concurrent-%d", i)},
+			})
+			code, payload := p.handleForumWebhook(context.Background(), req)
+			if code != 200 || payload["success"] != true {
+				errs <- fmt.Sprintf("event %d: code=%d payload=%v", i, code, payload)
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for msg := range errs {
+		t.Error(msg)
+	}
+	writes := host.kvWritesCopy(kvWebhookDeliveries)
+	if len(writes) != deliveries {
+		t.Fatalf("webhook_deliveries 写入次数=%d，期望 %d", len(writes), deliveries)
+	}
+	for i, write := range writes {
+		var rows []any
+		if err := json.Unmarshal([]byte(write.Value), &rows); err != nil {
+			t.Fatalf("第 %d 次写入不是合法 JSON: %v", i+1, err)
+		}
+		if len(rows) != i+1 {
+			t.Errorf("第 %d 次写入包含 %d 条投递记录，期望 %d（旧快照后写会丢记录）", i+1, len(rows), i+1)
+		}
+	}
+	final, ok := host.kvValue(kvWebhookDeliveries)
+	if !ok {
+		t.Fatal("最终 webhook_deliveries 未写入")
+	}
+	for i := 0; i < deliveries; i++ {
+		key := sha256Hex(fmt.Sprintf("integration.webhook.test:12345:evt-concurrent-%d", i))
+		if !strings.Contains(final, key) {
+			t.Errorf("最终 webhook_deliveries 缺少事件 %d 的幂等键 %s", i, key)
+		}
+	}
+	if len(host.messagesCopy()) != deliveries {
+		t.Errorf("并发投递消息数=%d，期望 %d", len(host.messagesCopy()), deliveries)
 	}
 }

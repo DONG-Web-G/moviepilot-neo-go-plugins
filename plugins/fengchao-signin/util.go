@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/big"
 	"regexp"
 	"strconv"
 	"strings"
@@ -381,7 +382,15 @@ func safeBonus(value any) string {
 	return text
 }
 
-// formatReward 对应上游 _format_reward。
+// formatReward 对应上游 _format_reward：
+//
+//	num = float(value)
+//	if num == int(num): return str(int(num))
+//	return f'{round(num, 3):g}'
+//
+// 整数（包括超出 int64 的浮点整数）输出精确十进制整数，不走科学计数法；其余先按二进制浮点的
+// 精确值做 round(num, 3)（十进制、ties-to-even，不能写成 f*1000 再舍入），再按 Python :g 的
+// 默认 6 位有效数字规则格式化（指数 < -4 或 >= 6 时用指数形式，去尾零）。
 func formatReward(value any) string {
 	if value == nil {
 		return "—"
@@ -393,11 +402,32 @@ func formatReward(value any) string {
 	if math.IsNaN(f) || math.IsInf(f, 0) {
 		return pyStr(value)
 	}
-	if f == math.Trunc(f) && math.Abs(f) < 9e15 {
+	if f == math.Trunc(f) {
+		return exactFloatInteger(f)
+	}
+	// strconv.FormatFloat 按精确十进制值正确舍入（ties-to-even）：1.2345→"1.234"、1.0005→"1.000"。
+	// 回读为 float64 后即 Python round() 返回的二进制浮点；再按 :g 的 6 位有效数字输出。
+	rounded, err := strconv.ParseFloat(strconv.FormatFloat(f, 'f', 3, 64), 64)
+	if err != nil {
+		return pyStr(value)
+	}
+	return strconv.FormatFloat(rounded, 'g', 6, 64)
+}
+
+// exactFloatInteger 把有限且无小数部分的 float64 转为精确十进制整数，对应 Python str(int(num))。
+func exactFloatInteger(f float64) string {
+	if f == 0 {
+		return "0" // -0.0 与 0.0 同输出 "0"
+	}
+	if math.Abs(f) < 1<<53 {
 		return strconv.FormatInt(int64(f), 10)
 	}
-	rounded := math.Round(f*1000) / 1000
-	return fmt.Sprintf("%g", rounded)
+	// 大浮点整数：按 IEEE-754 精确值转 big.Int，避免 Go %g 的科学计数法与 9e15 截断。
+	bf := new(big.Float).SetPrec(64).SetFloat64(f)
+	if i, _ := bf.Int(nil); i != nil {
+		return i.String()
+	}
+	return strconv.FormatFloat(f, 'f', -1, 64)
 }
 
 // formatBytes 对应上游 _format_bytes：int(str(value)) 严格解析，负数/非整数返回 "—"。
