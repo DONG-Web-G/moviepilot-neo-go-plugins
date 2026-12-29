@@ -1,11 +1,16 @@
 # 硬盘守卫（HardDiskGuard）
 
 - 插件 ID：`HardDiskGuard`
-- 版本：`0.4.2`
+- 版本：`0.4.3`
 - 类型：Neo binary 插件，`ui.mode: hybrid`（自定义 iframe 配置页与数据统计页，需 `ui:esm` 权限与插件 `http_proxy`；`ui:esm` 未授权时宿主回退原生声明式 UI）
 - 来源：迁移自 CineCircuit `seed-upload-after-seed` 1.7.3（保种到期移到 115 上传目录）
 - 最低宿主：Neo `1.0.16+`（需包含 `storage.move.v1`、`transfer.history_delete_guard.v1` 等能力；`v1.0.15` 及更早不支持本版本）
 - 作者：`DONG-Web-G`
+
+### 0.4.3 页头精简与统计页铺满
+
+- 移除插件内重复的页头（标题/状态/刷新）行，宿主外层已展示插件名称；统计页顶部名称改为「硬盘守卫」。
+- 数据统计页贴合宿主可用高度，移除页头后内容区与底部卡片铺满剩余空间，不再留底部空白。
 
 ### 0.4.2 状态读取失败闭环与下载器错误统计
 

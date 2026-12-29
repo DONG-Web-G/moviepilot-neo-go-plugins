@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>保种到期移到 115 上传目录</title>
+<title>硬盘守卫</title>
 <style>
 :root{
   color-scheme:dark;
@@ -470,17 +470,6 @@ svg{display:block}
 </head>
 <body>
 <div class="wrap" id="wrap">
-  <header class="page-head">
-    <div class="page-head__main">
-      <h1 class="page-title" id="page-title">保种到期移到 115 上传目录 · 数据统计</h1>
-      <div class="page-sub" id="page-sub">加载中…</div>
-    </div>
-    <div class="page-head__actions">
-      <button type="button" class="icon-btn" id="btn-refresh" aria-label="刷新当前页数据" title="刷新当前页数据">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8.1 8.1 0 0 0-15.5-2M4 4v5h5"/><path d="M4 13a8.1 8.1 0 0 0 15.5 2M20 20v-5h-5"/></svg>
-      </button>
-    </div>
-  </header>
   <div class="tabs" role="tablist" aria-label="插件页面">
     <button type="button" class="tab is-active" id="tab-stats" role="tab" aria-selected="true" aria-controls="page-stats">数据统计</button>
     <button type="button" class="tab" id="tab-config" role="tab" aria-selected="false" aria-controls="page-config" tabindex="-1">配置</button>
@@ -1693,7 +1682,7 @@ svg{display:block}
       '<div class="seu-top__row">' +
         '<div class="seu-ico" aria-hidden="true">' + ico('seed', 21) + '</div>' +
         '<div class="seu-who">' +
-          '<div class="seu-who__name">保种到期移到 115 上传目录</div>' +
+          '<div class="seu-who__name">硬盘守卫</div>' +
           '<div class="seu-who__sub" title="' + esc(topSub) + '">' + esc(topSub) + '</div>' +
           '<div class="seu-chips">' + chips + '</div>' +
         '</div>' +
@@ -3174,22 +3163,8 @@ svg{display:block}
      tabs / header / header refresh
      ============================================================ */
   function updateHeader() {
-    var title = activeTab === 'config' ? '保种到期移到 115 上传目录 · 配置' : '保种到期移到 115 上传目录 · 数据统计';
-    var pt = $('page-title');
-    if (pt) pt.textContent = title;
-    var sub;
-    if (activeTab === 'config') {
-      sub = '目录映射、联动删除与巡检策略';
-    } else if (!ST.data) {
-      sub = ST.error ? '状态加载失败' : '加载中…';
-    } else if (ST.data.enabled) {
-      sub = '定时巡检下载器 · 已移动 ' + Number((ST.data.counts && ST.data.counts.moved) || 0) + ' 个任务';
-    } else {
-      sub = '插件未启用';
-    }
-    var ps = $('page-sub');
-    if (ps) { ps.textContent = sub; ps.title = sub; }
-    document.title = title;
+    // 宿主外层已展示插件名称；页内不再重复顶部标题行，仅同步浏览器标题与刷新按钮状态。
+    document.title = activeTab === 'config' ? '硬盘守卫 · 配置' : '硬盘守卫 · 数据统计';
     updateRefreshButton();
   }
 
@@ -3302,7 +3277,8 @@ svg{display:block}
      bind + init
      ============================================================ */
   function bindEvents() {
-    $('btn-refresh').addEventListener('click', doRefresh);
+    var refreshBtn = $('btn-refresh');
+    if (refreshBtn) refreshBtn.addEventListener('click', doRefresh);
     $('tab-stats').addEventListener('click', function () { showTab('stats'); });
     $('tab-config').addEventListener('click', function () { showTab('config'); });
     var tabs = document.querySelector('.tabs');

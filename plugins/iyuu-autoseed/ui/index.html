@@ -171,6 +171,16 @@ th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--lin
 th { color: var(--muted); font-weight: 500; }
 tbody tr:hover td { background: var(--hover); }
 .empty { text-align: center; color: var(--muted); padding: 18px; }
+/* 运行记录：整页贴合宿主可用高度，仅表格内部滚动，避免宿主页面上下滚动。 */
+html.history-fit, html.history-fit body { overflow: hidden; }
+html.history-fit body { height: var(--mp-panel-available-height, auto); display: flex; flex-direction: column; }
+html.history-fit .wrap { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+html.history-fit .top, html.history-fit .tabs { flex: 0 0 auto; }
+html.history-fit #page-history { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+html.history-fit #page-history .card { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; margin-bottom: 0; }
+html.history-fit #page-history .card-h { flex: 0 0 auto; }
+html.history-fit #hist { flex: 1 1 auto; min-height: 0; min-width: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+html.history-fit #hist thead th { position: sticky; top: 0; z-index: 1; background: var(--card); }
 .toast { position: fixed; right: 16px; bottom: 16px; padding: 9px 14px; border-radius: var(--radius); background: var(--panel); border: 1px solid var(--accent); color: var(--text); font-size: 12px; display: none; z-index: 99; box-shadow: var(--shadow-toast); max-width: 70vw; }
 .confirm-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; align-items: center; justify-content: center; z-index: 200; padding: 20px; }
 .confirm-overlay.open { display: flex; }
@@ -364,8 +374,12 @@ tbody tr:hover td { background: var(--hover); }
     // 会被宿主回写高度后不断形成递增循环，导致页面下方出现无限可滚动的空白。
     var wrapEl = document.querySelector('.wrap');
     if (!wrapEl) return;
-    var h = Math.ceil(wrapEl.getBoundingClientRect().height + 30);
-    if (h < 320) h = 320;
+    var fit = document.documentElement.classList.contains('history-fit');
+    // 记录页由宿主 --mp-panel-available-height 约束整页高度，仅补回 body 的上下 padding(22px)；
+    // 配置页保持原有内容自适应高度。
+    var h = Math.ceil(wrapEl.getBoundingClientRect().height + (fit ? 22 : 30));
+    var minH = fit ? 200 : 320;
+    if (h < minH) h = minH;
     // 宿主对 iframe 高度有 4096 上限 clamp；上报超过上限会导致高度永远对不上而每 2s 无限重试。
     if (h > 4096) h = 4096;
     var applied = Math.round(window.innerHeight || 0);
@@ -443,6 +457,7 @@ tbody tr:hover td { background: var(--hover); }
     var actsHis = document.getElementById('acts-history');
     if (cfg) cfg.hidden = activeTab !== 'config';
     if (his) his.hidden = activeTab !== 'history';
+    document.documentElement.classList.toggle('history-fit', activeTab === 'history');
     if (actsCfg) actsCfg.hidden = activeTab !== 'config';
     if (actsHis) actsHis.hidden = activeTab !== 'history';
     if (tabCfg) { tabCfg.classList.toggle('active', activeTab === 'config'); tabCfg.setAttribute('aria-selected', activeTab === 'config' ? 'true' : 'false'); }

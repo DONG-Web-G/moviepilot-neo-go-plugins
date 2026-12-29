@@ -1,7 +1,7 @@
 {
     "schema_version":  1,
     "name":  "MoviePilot Neo Go 插件",
-    "updated_at":  "2026-12-29T10:33:15Z",
+    "updated_at":  "2026-12-29T11:01:13Z",
     "plugins":  [
                     {
                         "id":  "LibraryScraper",
@@ -29,7 +29,7 @@
                     {
                         "id":  "TorrentTransfer",
                         "name":  "自动转移做种",
-                        "version":  "1.0.38",
+                        "version":  "1.0.39",
                         "api_version":  1,
                         "runtime":  "binary",
                         "description":  "将 qBittorrent 种子转移到宿主已配置的其它下载器（支持 Transmission/rTorrent 等）：读取源种子、路径映射、校验后自动开始、待跟踪队列、删除源种子与历史记录，复用宿主下载器与通知。",
@@ -38,8 +38,8 @@
                         "artifacts":  {
                                           "linux/amd64":  {
                                                               "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz",
-                                                              "size":  3498864,
-                                                              "sha256":  "b28d192cb5f32c9a0d16023af2b303e9dbe78aa7ff5cc5fcf6850dbde17163ab"
+                                                              "size":  3499000,
+                                                              "sha256":  "7214cd0496b70d161725050ce63e016948f33376a0b71508541ad3677a0fecf3"
                                                           }
                                       },
                         "permissions":  [
@@ -84,7 +84,7 @@
                     {
                         "id":  "IYUUAutoSeed",
                         "name":  "IYUU自动辅种",
-                        "version":  "1.0.41",
+                        "version":  "1.0.42",
                         "api_version":  1,
                         "runtime":  "binary",
                         "description":  "对接 2025.iyuu.cn API 自动辅种：批量查询可辅站点、复用宿主下载器与站点 Cookie/API Key（无需填写下载器/站点凭据）、校验重检、路径与体积过滤、M-Team 等特殊站点适配及运行通知。",
@@ -93,8 +93,8 @@
                         "artifacts":  {
                                           "linux/amd64":  {
                                                               "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz",
-                                                              "size":  3541657,
-                                                              "sha256":  "365f0b7411db14c5871e966a5700026d8f50ca0d3c18f99b8bc311d5a8c2fb9f"
+                                                              "size":  3542087,
+                                                              "sha256":  "0797c28e6e8f9fc4be47722da5959056b2aa3af106630f4f98bbef2e259e4bb8"
                                                           }
                                       },
                         "permissions":  [
@@ -179,7 +179,7 @@
                     {
                         "id":  "HardDiskGuard",
                         "name":  "硬盘守卫",
-                        "version":  "0.4.2",
+                        "version":  "0.4.3",
                         "api_version":  1,
                         "runtime":  "binary",
                         "min_core_version":  "1.0.16",
@@ -189,8 +189,8 @@
                         "artifacts":  {
                                           "linux/amd64":  {
                                                               "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz",
-                                                              "size":  3502607,
-                                                              "sha256":  "89e54ff4d816c253c073d500f86f25923df83bfcf5f85a7a07df43d54ba134ea"
+                                                              "size":  3502393,
+                                                              "sha256":  "515f2a8d118990f807669331607c50e1a0d2a286011ccd6c606a51e6a1763e55"
                                                           }
                                       },
                         "permissions":  [

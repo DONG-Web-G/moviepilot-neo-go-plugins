@@ -1,8 +1,13 @@
 # 自动转移做种（TorrentTransfer）
 
-MoviePilot Neo binary 插件，版本 `1.0.38`。
+MoviePilot Neo binary 插件，版本 `1.0.39`。
 
 将源下载器（qBittorrent）中已完成做种的种子，转移到宿主已配置的其他下载器（支持 Transmission / rTorrent 等），并复用宿主下载器与通知能力。
+
+### 1.0.39 运行记录页铺满可用高度
+
+- 运行记录页按宿主注入的 `--mp-panel-available-height` 固定高度，历史表格随剩余空间铺满并在表内滚动；页脚「清空记录」位于面板底部。
+- 配置页仍按内容自适应高度，切换页签时重新上报 iframe 高度，避免历史页与配置页之间残留大块空白。
 
 ### 1.0.38 旧代际队列隔离与持久化一致性
 
