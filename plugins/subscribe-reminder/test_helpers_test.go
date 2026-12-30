@@ -25,12 +25,9 @@ type fakeHost struct {
 	saved        []map[string]any
 
 	// subscriptions
-	listErr         error
-	subs            []pluginsdk.SubscribeItem
-	listCalls       int
-	activeListErr   error
-	activeListSubs  []pluginsdk.SubscribeItem
-	activeListCalls int
+	listErr   error
+	subs      []pluginsdk.SubscribeItem
+	listCalls int
 
 	// identity conversion (ConvertMediaIdentity)
 	convertFn    func(req pluginsdk.MediaIdentityConvertRequest) (*pluginsdk.MediaCandidate, error)
@@ -78,19 +75,6 @@ func (f *fakeHost) ListAllSubscribes(_ context.Context, _ string) ([]pluginsdk.S
 	f.listCalls++
 	if f.listErr != nil {
 		return nil, f.listErr
-	}
-	return append([]pluginsdk.SubscribeItem(nil), f.subs...), nil
-}
-
-func (f *fakeHost) ListSubscribes(_ context.Context, _ string) ([]pluginsdk.SubscribeItem, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.activeListCalls++
-	if f.activeListErr != nil {
-		return nil, f.activeListErr
-	}
-	if f.activeListSubs != nil {
-		return append([]pluginsdk.SubscribeItem(nil), f.activeListSubs...), nil
 	}
 	return append([]pluginsdk.SubscribeItem(nil), f.subs...), nil
 }

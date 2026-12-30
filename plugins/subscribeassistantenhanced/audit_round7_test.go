@@ -56,65 +56,77 @@ func TestAudit7HostRollbackPreferredInDeletedCleanup(t *testing.T) {
 	}
 }
 
-func TestAudit7HostRollbackFallsBackWhenUnsupported(t *testing.T) {
+func TestAudit7HostRollbackNoFallbackWhenNotApplied(t *testing.T) {
 	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
 	p, mock := newTestPlugin(now)
 	ctx := context.Background()
 	sub := &SubscribeRecord{
-		ID: 903, Name: "旧宿主回退剧", Type: MediaTypeTV, TMDBID: 9030, Season: intPtr(1),
+		ID: 903, Name: "未生效回退剧", Type: MediaTypeTV, TMDBID: 9030, Season: intPtr(1),
 		State: "R", CompletedEpisodes: []int{1, 2}, BestVersion: true,
 	}
 	mock.subs[903] = sub
-	// hostRollbackOK=false 表示旧宿主没有该能力：继续走既有 UpdateSubscribe→受控 rollback 兜底。
+	// 原生 rollback-episodes 未生效或报错时直接返回 false，绝不回退裸写 completed_episodes 或二次洗版回滚。
 	mock.hostRollbackOK = false
-	mock.updateErr = errors.New("HTTP 422 rejected_fields=[completed_episodes]")
+	mock.updateErr = errors.New("must not call UpdateSubscribe for completed_episodes")
 	mock.hostMutateOK = true
 	rolled := p.rollbackDeletedDownloadEpisodes(ctx, sub, []int{2})
-	if !rolled {
-		t.Fatal("legacy best-version rollback fallback should still report handled")
+	if rolled {
+		t.Fatal("non-applied native rollback must report false, not fall back")
 	}
 	if len(mock.hostRollbackCalls) != 1 {
-		t.Fatalf("should attempt host rollback once before fallback, got %v", mock.hostRollbackCalls)
+		t.Fatalf("should attempt native host rollback once, got %v", mock.hostRollbackCalls)
 	}
-	if len(mock.hostMutateCalls) != 1 || mock.hostMutateCalls[0] != "903:rollback" {
-		t.Fatalf("legacy fallback must call HostMutateBestVersion rollback, got %v", mock.hostMutateCalls)
+	if len(mock.hostMutateCalls) != 0 {
+		t.Fatalf("must not fall back to HostMutateBestVersion rollback, got %v", mock.hostMutateCalls)
 	}
 }
 
-func TestAudit7MPClientRollbackFeatureGate(t *testing.T) {
-	hc, _ := newSAEHostClient(t)
+func TestAudit7MPClientRollbackDirectNativeEndpoint(t *testing.T) {
+	hc, mock := newSAEHostClient(t)
 	mp := NewMPClient(hc, func() Config { return DefaultConfig() })
-	res, err := mp.HostRollbackSubscribeEpisodes(context.Background(), 11, []int{2}, "")
-	if err != nil || res.Applied {
-		t.Fatalf("v1.0.15 SDK must report rollback as unsupported for compatibility fallback, got res=%+v err=%v", res, err)
+	res, err := mp.HostRollbackSubscribeEpisodes(context.Background(), 11, []int{2}, "v1")
+	if err != nil || !res.Applied {
+		t.Fatalf("native rollback-episodes must be called directly without feature gate: res=%+v err=%v", res, err)
+	}
+	found := false
+	for _, line := range mock.requestLog() {
+		if strings.HasPrefix(line, "POST /host/v1/subscribes/rollback-episodes") {
+			found = true
+		}
+		if strings.Contains(line, "/host/v1/capabilities") {
+			t.Fatalf("must not probe capabilities for native rollback: %v", mock.requestLog())
+		}
+	}
+	if !found {
+		t.Fatalf("expected POST /host/v1/subscribes/rollback-episodes, got %v", mock.requestLog())
 	}
 }
 
-// ---------------- 宿主 ListSubscribes 不含 S/P 的适配 ----------------
+// ---------------- 最新宿主 include_inactive=true 原生返回 S/P 订阅 ----------------
 
-func TestAudit7ListAllSubscribesIncludesTrackedPaused(t *testing.T) {
+func TestAudit7ListAllSubscribesIncludesPausedNatively(t *testing.T) {
 	hc, mock := newSAEHostClient(t)
 	season := 1
 	active := pluginsdk.SubscribeItem{ID: 21, Name: "活跃剧", Type: MediaTypeTV, State: "R", Season: &season}
 	paused := pluginsdk.SubscribeItem{ID: 22, Name: "暂停剧", Type: MediaTypeTV, State: "S", Season: &season}
 	mock.mu.Lock()
 	mock.items = []pluginsdk.SubscribeItem{active, paused}
-	mock.activeItems = []pluginsdk.SubscribeItem{active}
-	mock.useActiveItems = true
 	mock.mu.Unlock()
 
 	mp := NewMPClient(hc, func() Config { return DefaultConfig() })
-	mp.SetTaskIDsProvider(func(context.Context) []int64 { return []int64{22, 999} })
 	subs, err := mp.ListAllSubscribes(context.Background())
 	if err != nil || len(subs) != 2 {
-		t.Fatalf("expected active + tracked paused subscriptions, got len=%d err=%v subs=%#v", len(subs), err, subs)
+		t.Fatalf("expected native list including paused subscriptions, got len=%d err=%v subs=%#v", len(subs), err, subs)
 	}
 	byID := map[int64]*SubscribeRecord{}
 	for _, s := range subs {
 		byID[s.ID] = s
 	}
 	if byID[22] == nil || byID[22].State != "S" || byID[22].Name != "暂停剧" {
-		t.Fatalf("tracked paused subscription must be backfilled via GetSubscribe, got %#v", byID[22])
+		t.Fatalf("paused subscription must come from native include_inactive list, got %#v", byID[22])
+	}
+	if len(mock.requestLog()) != 1 {
+		t.Fatalf("must issue a single native list request without per-id backfill, got %v", mock.requestLog())
 	}
 }
 

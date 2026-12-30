@@ -118,7 +118,6 @@ func newTestPlugin(host hostAPI, cfg Config) *Plugin {
 	}
 	p.host = host
 	p.cfg = cfg
-	p.serverListSupported = true
 	return p
 }
 
@@ -317,19 +316,15 @@ func TestStopFlushesPendingDelayedRefresh(t *testing.T) {
 	}
 }
 
-func TestRefreshFallsBackToSelectedServersByPathWhenListFails(t *testing.T) {
-	host := newFakeRefreshHost()
+func TestRefreshSkipsBatchWhenListFailsWithoutCache(t *testing.T) {
+	host := newFakeRefreshHost(pluginsdk.AnnualMediaServerOverview{Name: "Emby-A", Type: "emby", Enabled: true})
 	host.listErr = context.DeadlineExceeded
 	p := newTestPlugin(host, Config{Enabled: true, MediaServers: []string{"Emby-A"}})
 	if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
 		t.Fatalf("OnEvent: %v", err)
 	}
-	calls := host.callsSnapshot()
-	if len(calls) != 1 {
-		t.Fatalf("列表失败应按已选服务器回退为单次路径刷新: %+v", calls)
-	}
-	if call := calls[0].req; call.Server != "Emby-A" || call.Mode != pluginsdk.RefreshModeByPath || call.Path != "/strm/电影/星际穿越 (2014)/星际穿越.strm" {
-		t.Fatalf("回退刷新不应波及未选中服务器: %+v", call)
+	if calls := host.callsSnapshot(); len(calls) != 0 {
+		t.Fatalf("无缓存且列表读取失败时不应盲刷路径: %+v", calls)
 	}
 }
 

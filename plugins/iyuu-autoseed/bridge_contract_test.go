@@ -321,3 +321,110 @@ func TestIYUUConfigCASPreserveHiddenKeys(t *testing.T) {
 		t.Fatalf("预期发生并恢复了 1 次 412 冲突，剩余冲突计数 %d", conflicts)
 	}
 }
+
+// TestIYUUAPINetFetchTargetSite403AndGuards 验证：
+//  1. 目标站返回 403 时宿主外层 HTTP 200 + NetFetchResponse.StatusCode=403（err=nil），transport 必须原样返回 403，
+//     绝不误判为桥权限拒绝而禁用 NetFetch 或回退直连重打一次。
+//  2. 请求体超过桥 1MB 安全阈值（>512KB）时不发桥请求，直接走直连且完整不截断。
+func TestIYUUAPINetFetchTargetSite403AndGuards(t *testing.T) {
+	oldBase := iyuuBaseURL
+	iyuuBaseURL = "https://2025.iyuu.cn"
+	defer func() { iyuuBaseURL = oldBase }()
+
+	var nfCalls int
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/host/v1/net/fetch" {
+			nfCalls++
+			_ = json.NewEncoder(w).Encode(pluginsdk.NetFetchResponse{
+				StatusCode: http.StatusForbidden, ContentType: "application/json",
+				Body: `{"code":403,"message":"target site auth failed"}`,
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+	host := newIYUUShortUDSClient(t, "iyuu-nf403", handler)
+	p := NewPlugin()
+	p.host = host
+	p.hostFeatures = map[string]bool{
+		strings.ToLower(pluginsdk.HostFeatureNetFetch):           true,
+		strings.ToLower(pluginsdk.HostFeatureNetFetchNoRedirect): true,
+	}
+
+	fallbackCalls := 0
+	var fallbackBodyLen int
+	fallbackRT := roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		fallbackCalls++
+		b, _ := io.ReadAll(req.Body)
+		fallbackBodyLen = len(b)
+		return &http.Response{
+			StatusCode: http.StatusOK, Header: make(http.Header),
+			Body: io.NopCloser(strings.NewReader(`{"from":"direct"}`)), Request: req,
+		}, nil
+	})
+	tr := &iyuuAPINetFetchTransport{p: p, fallback: fallbackRT}
+
+	req, _ := http.NewRequest(http.MethodPost, iyuuBaseURL+"/reseed/index/index", strings.NewReader(`{"a":1}`))
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("目标站 403 不应产生 transport error: %v", err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(b), "target site auth failed") {
+		t.Fatalf("应原样返回目标站 403 与响应体，实际 status=%d body=%s", resp.StatusCode, string(b))
+	}
+	if p.iyuuNetFetchDisabled {
+		t.Fatal("目标站 403 绝不能禁用宿主 NetFetch")
+	}
+	if fallbackCalls != 0 {
+		t.Fatalf("目标站 403 不应回退直连重试，fallbackCalls=%d", fallbackCalls)
+	}
+
+	// 大请求体直接走直连并完整读取（>512KB）。
+	bigBody := strings.Repeat("x", maxNetFetchBridgeBodyBytes+1234)
+	bigReq, _ := http.NewRequest(http.MethodPost, iyuuBaseURL+"/reseed/index/index", strings.NewReader(bigBody))
+	bigResp, err := tr.RoundTrip(bigReq)
+	if err != nil {
+		t.Fatalf("大 body 直连回退失败: %v", err)
+	}
+	_ = bigResp.Body.Close()
+	if nfCalls != 1 {
+		t.Fatalf("超限 body 不应发送到 NetFetch 桥，nfCalls=%d", nfCalls)
+	}
+	if fallbackCalls != 1 || fallbackBodyLen != len(bigBody) {
+		t.Fatalf("超限 body 直连必须完整不截断，fallbackCalls=%d len=%d want=%d", fallbackCalls, fallbackBodyLen, len(bigBody))
+	}
+}
+
+// TestIYUUConfigPatchRejectsNonCASFallback 验证 IYUU CAS 保存遇缺失 revision/PUT 400 时直接报错，不回退非 CAS ConfigSave。
+func TestIYUUConfigPatchRejectsNonCASFallback(t *testing.T) {
+	for _, mode := range []string{"missing_revision", "put_400"} {
+		t.Run(mode, func(t *testing.T) {
+			uncondPuts := 0
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodGet {
+					if mode != "missing_revision" {
+						w.Header().Set("X-Config-Revision", "9")
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"token": "keep"})
+					return
+				}
+				if mode == "put_400" && r.Header.Get("If-Match") != "" {
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "message": "bad header"})
+					return
+				}
+				uncondPuts++
+				_ = json.NewEncoder(w).Encode(map[string]any{"success": true})
+			})
+			host := newIYUUShortUDSClient(t, "iyuu-nocas", handler)
+			err := persistConfigPatch(context.Background(), host, map[string]any{"enabled": true}, map[string]any{"enabled": true})
+			if err == nil || uncondPuts != 0 {
+				t.Fatalf("%s: 应报错且不发生非 CAS 保存，err=%v uncondPuts=%d", mode, err, uncondPuts)
+			}
+		})
+	}
+}

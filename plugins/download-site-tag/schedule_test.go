@@ -392,13 +392,17 @@ func TestInitPreservesPendingOnlyOnceOnHostConvergence(t *testing.T) {
 	p.onlyOnceDelay = 120 * time.Millisecond
 	defer func() { _ = p.Stop(context.Background()) }()
 
-	if _, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{Config: onlyOnceInitConfig(true)}); err != nil {
+	if _, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{
+		Config: onlyOnceInitConfig(true), Reason: pluginsdk.InitReasonUserSave,
+	}); err != nil {
 		t.Fatalf("第一次 Init 失败: %v", err)
 	}
 	time.Sleep(20 * time.Millisecond)
-	// 宿主配置 API 保存 onlyonce=true 后，插件回写 onlyonce=false 会触发宿主再补发一次 Init；
-	// 该次除 onlyonce 外其余已知配置完全一致，属于收敛，必须保留刚安排的 pending。
-	if _, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{Config: onlyOnceInitConfig(false)}); err != nil {
+	// 宿主配置 API 保存 onlyonce=true 后，插件回写 onlyonce=false 会触发宿主补发 reason=config_convergence 的 Init；
+	// 该次必须保留刚安排的 pending。
+	if _, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{
+		Config: onlyOnceInitConfig(false), Reason: pluginsdk.InitReasonConfigConvergence,
+	}); err != nil {
 		t.Fatalf("收敛 Init 失败: %v", err)
 	}
 	p.onceMu.Lock()
@@ -420,29 +424,35 @@ func TestInitPreservesPendingOnlyOnceOnHostConvergence(t *testing.T) {
 	}
 }
 
-func TestInitThirdNoOpAfterConvergenceCancelsOnlyOnce(t *testing.T) {
+func TestInitNonConvergenceReasonAfterConvergenceCancelsOnlyOnce(t *testing.T) {
 	host := onlyOnceTestHost()
 	p := NewPlugin()
 	p.onlyOnceDelay = 150 * time.Millisecond
 	defer func() { _ = p.Stop(context.Background()) }()
 
 	firstCfg := onlyOnceInitConfig(true)
-	if _, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{Config: firstCfg}); err != nil {
+	if _, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{
+		Config: firstCfg, Reason: pluginsdk.InitReasonUserSave,
+	}); err != nil {
 		t.Fatalf("第一次 Init 失败: %v", err)
 	}
 	time.Sleep(20 * time.Millisecond)
 	secondCfg := onlyOnceInitConfig(false)
-	if _, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{Config: secondCfg}); err != nil {
+	if _, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{
+		Config: secondCfg, Reason: pluginsdk.InitReasonConfigConvergence,
+	}); err != nil {
 		t.Fatalf("收敛 Init 失败: %v", err)
 	}
 	time.Sleep(20 * time.Millisecond)
-	// 已收敛过一次后再次相同 no-op Init（非宿主收敛的第二轮）应恢复旧语义：取消并清理 pending。
-	if _, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{Config: secondCfg}); err != nil {
+	// 之后非 config_convergence 的 Init（如 reload）按最新宿主 reason 语义取消旧 pending。
+	if _, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{
+		Config: secondCfg, Reason: pluginsdk.InitReasonReload,
+	}); err != nil {
 		t.Fatalf("第三次 Init 失败: %v", err)
 	}
 	time.Sleep(260 * time.Millisecond)
 	if reqs := setTagRequests(host); len(reqs) != 0 {
-		t.Fatalf("第三次相同 no-op Init 应取消 onlyonce pending: %+v", reqs)
+		t.Fatalf("非收敛 reload Init 应取消 onlyonce pending: %+v", reqs)
 	}
 }
 

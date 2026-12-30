@@ -377,7 +377,7 @@ func cleanFallbackMediaTitle(title, torrentName string) string {
 }
 
 // resolveEventMediaTitle 解析 download.added 的媒体标题（宿主 #562 title_is_fallback）。
-//   - title_is_fallback=false（含旧宿主字段缺失）：保持原有保守清洗逻辑（仅 title==torrent_title 时清洗）；
+//   - title_is_fallback=false（宿主 false 时省略该键）：走常规保守清洗逻辑（仅 title==torrent_title 时清洗）；
 //   - title_is_fallback=true：title 不是真实元数据标题（可能是宿主解析器兜底片名或原始种子名），
 //     优先使用 torrent_title 本地解析出的干净片名；解析为空或仅得到季/集标记时保留 title
 //     （与上游 `metainfo.name or torrent.title` 一致，不凭空丢弃媒体标题）。
@@ -397,7 +397,7 @@ func resolveEventMediaTitle(title, torrentTitle string, titleIsFallback bool) st
 }
 
 // eventRecognizeYear 为题材识别兜底提供年份提示：优先 payload title_year 的 “ (YYYY)” 后缀，
-// 其次从 torrent_title 本地解析；都没有时返回空串（旧宿主无 title_year 时行为不变）。
+// 其次从 torrent_title 本地解析；都没有时返回空串。
 func eventRecognizeYear(titleYear, torrentTitle string) string {
 	if m := reTrailingTitleYear.FindStringSubmatch(strings.TrimSpace(titleYear)); len(m) == 3 {
 		return m[1] + m[2]

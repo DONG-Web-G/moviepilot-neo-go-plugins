@@ -23,7 +23,7 @@ import (
 const (
 	pluginID   = "HDHavenSignIn"
 	pluginName = "栖影自动签到"
-	pluginVer  = "1.2.14"
+	pluginVer  = "1.2.15"
 	// cookieMask is returned to the community iframe instead of the real session
 	// cookie.  The backend still accepts an omitted cookie field for partial saves.
 	cookieMask = "••••••••"
@@ -171,7 +171,7 @@ func builtinManifest() pluginsdk.Manifest {
 		StorageNamespace: pluginID,
 		Name:             pluginName,
 		Version:          pluginVer,
-		MinCoreVersion:   "1.0.16",
+		MinCoreVersion:   "1.0.19-0",
 		Description:      "栖影 HDHaven（hdhaven.com）每日自动签到：Cookie 鉴权、普通/赌狗签到、失败重试、账号信息、签到记录与数据统计；支持复用宿主代理通过 Cloudflare 校验。",
 		Author:           "DONG-Web-G",
 		AuthorURL:        "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins",

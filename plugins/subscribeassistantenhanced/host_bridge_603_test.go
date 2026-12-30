@@ -433,34 +433,55 @@ func TestBridgeConfigCASRetriesAndMergesLatestHostMap(t *testing.T) {
 	}
 }
 
-func TestBridgeConfigLegacyNoRevisionFallback(t *testing.T) {
+func TestBridgeConfigMissingRevisionRefusesUnconditionalWrite(t *testing.T) {
 	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
 	p, _ := newTestPlugin(now)
 	p.cfg = DefaultConfig()
 
 	putCount := 0
-	var savedMap map[string]any
 	mux := http.NewServeMux()
 	mux.HandleFunc("/host/v1/config", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodGet {
-			// 旧宿主不返回 X-Config-Revision / ETag 头。
 			_ = json.NewEncoder(w).Encode(map[string]any{"enabled": false, "custom_ext": 123})
 			return
 		}
 		putCount++
-		if r.Header.Get("If-Match") != "" {
-			t.Errorf("legacy host without revision must not send If-Match, got %q", r.Header.Get("If-Match"))
-		}
-		_ = json.NewDecoder(r.Body).Decode(&savedMap)
-		_, _ = w.Write([]byte(`{"success":true}`))
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true})
 	})
 	p.host = newUnixBridgeHostClient(t, mux)
-	if err := p.saveConfigMap(context.Background(), map[string]any{"notify": false}); err != nil {
-		t.Fatalf("legacy fallback save failed: %v", err)
+	if err := p.saveConfigMap(context.Background(), map[string]any{"notify": false}); err == nil {
+		t.Fatal("missing revision must fail closed without non-CAS write")
 	}
-	if putCount != 1 || savedMap["custom_ext"].(float64) != 123 || savedMap["enabled"] != false || savedMap["notify"] != false {
-		t.Fatalf("legacy merged save wrong: count=%d map=%v", putCount, savedMap)
+	if putCount != 0 {
+		t.Fatalf("must never issue unconditional PUT when revision is missing, got %d PUTs", putCount)
+	}
+}
+
+func TestBridgeConfigCASRejectsStatusDoesNotFallback(t *testing.T) {
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	p, _ := newTestPlugin(now)
+	p.cfg = DefaultConfig()
+
+	putCount := 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("/host/v1/config", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Config-Revision", "7")
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode(map[string]any{"enabled": false})
+			return
+		}
+		putCount++
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		_, _ = w.Write([]byte(`{"success":false,"message":"method not allowed"}`))
+	})
+	p.host = newUnixBridgeHostClient(t, mux)
+	if err := p.saveConfigMap(context.Background(), map[string]any{"notify": false}); err == nil {
+		t.Fatal("405 from CAS write must surface error without unconditional overwrite")
+	}
+	if putCount != 1 {
+		t.Fatalf("expected exactly 1 CAS PUT attempt and no non-CAS fallback PUT, got %d", putCount)
 	}
 }
 

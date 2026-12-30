@@ -176,8 +176,8 @@ func TestConfigSiteTagAliasesPersistAndMap(t *testing.T) {
 	if nullCfg.SiteTagAliases != "" {
 		t.Fatalf("site_tag_aliases=null 应为空串: %q", nullCfg.SiteTagAliases)
 	}
-	// 收敛比较快照包含 site_tag_aliases，变更别名不会被误判为纯配置收敛 no-op。
-	s1 := onlyOnceComparableConfig(cfg)
+	// 配置序列化快照包含 site_tag_aliases。
+	s1 := configToMap(cfg)
 	b, _ := json.Marshal(s1)
 	if !strings.Contains(string(b), "site_tag_aliases") {
 		t.Fatalf("收敛比较快照缺少 site_tag_aliases: %s", b)

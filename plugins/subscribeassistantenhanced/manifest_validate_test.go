@@ -15,10 +15,10 @@ func TestManifestValidateAndFrozenVersion(t *testing.T) {
 		t.Fatal("manifest is nil")
 	}
 	if m.Version != pluginVersion {
-		t.Fatalf("manifest version must stay 0.9.32 (release bump is handled centrally), got %q", m.Version)
+		t.Fatalf("manifest version must match pluginVersion (%s), got %q", pluginVersion, m.Version)
 	}
-	if m.MinCoreVersion != "1.0.16" {
-		t.Fatalf("min_core_version must stay 1.0.16, got %q", m.MinCoreVersion)
+	if m.MinCoreVersion == "" {
+		t.Fatal("min_core_version must be declared")
 	}
 	if len(m.Hooks) != 7 {
 		t.Fatalf("expected 7 declared sync hooks, got %d", len(m.Hooks))

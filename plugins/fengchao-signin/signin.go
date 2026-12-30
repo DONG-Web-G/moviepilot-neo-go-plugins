@@ -21,6 +21,19 @@ func (p *Plugin) runManualTasks(ctx context.Context, runPTLife, runSigninNow boo
 
 // runSignin 对应上游 __signin：非重试触发会重置失败重试计数。
 func (p *Plugin) runSignin(ctx context.Context, trigger string, isRetry bool) bool {
+	ok, _ := p.runSigninOutcome(ctx, trigger, isRetry)
+	return ok
+}
+
+// runSigninOutcome 在拿到签到互斥锁后才重置重试计数并执行签到；
+// skipped=true 表示已有签到任务在跑而本次被跳过（未写历史、未发通知、未改重试计数）。
+func (p *Plugin) runSigninOutcome(ctx context.Context, trigger string, isRetry bool) (ok bool, skipped bool) {
+	if !p.signinMu.TryLock() {
+		pluginsdk.LogInfo("已有签到任务在执行，跳过当前任务", nil)
+		return false, true
+	}
+	defer p.signinMu.Unlock()
+
 	if !isRetry {
 		p.mu.Lock()
 		p.currentRetry = 0
@@ -28,17 +41,12 @@ func (p *Plugin) runSignin(ctx context.Context, trigger string, isRetry bool) bo
 	} else {
 		trigger = "延迟重试"
 	}
-	return p.apiSignin(ctx, trigger)
+	return p.apiSigninLocked(ctx, trigger), false
 }
 
-// apiSignin 对应上游 __api_signin：身份/签到/按需快照/资格刷新、结果通知、历史与失败重试。
-func (p *Plugin) apiSignin(ctx context.Context, trigger string) bool {
-	if !p.signinMu.TryLock() {
-		pluginsdk.LogInfo("已有签到任务在执行，跳过当前任务", nil)
-		return false
-	}
-	defer p.signinMu.Unlock()
-
+// apiSigninLocked 对应上游 __api_signin：身份/签到/按需快照/资格刷新、结果通知、历史与失败重试。
+// 调用方必须已持有 signinMu。
+func (p *Plugin) apiSigninLocked(ctx context.Context, trigger string) bool {
 	started := p.nowLocal()
 	startedMono := time.Now()
 	instance := p.instanceID()
@@ -266,8 +274,18 @@ func (p *Plugin) postMessage(ctx context.Context, title, text, image, link strin
 	if err != nil {
 		return err
 	}
-	if res != nil && !res.Success {
+	if res == nil {
+		return fmt.Errorf("宿主通知桥返回空响应")
+	}
+	if !res.Success {
+		// 宿主 /host/v1/notify/send 在 SendMessage 返回 error 时仍回外层 HTTP 200 + Success:false，
+		// 必须在此转为 error：否则签到/快照日志误报已投递，论坛 webhook 也会错误记账并返回 200 阻止论坛重试。
 		pluginsdk.LogWarn("蜂巢通知渠道未匹配或未启用", map[string]any{"title": title, "message": res.Message})
+		msg := strings.TrimSpace(res.Message)
+		if msg == "" {
+			msg = "通知渠道未匹配或未启用"
+		}
+		return fmt.Errorf("宿主通知链投递失败：%s", msg)
 	}
 	return nil
 }

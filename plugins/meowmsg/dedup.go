@@ -118,19 +118,26 @@ func eventDedupKey(ev pluginsdk.PluginEvent) string {
 			break
 		}
 		return ""
-	case pluginsdk.EventSubscribeMatched, pluginsdk.EventSubscribeAdded, pluginsdk.EventSubscribeComplete:
+	case pluginsdk.EventSubscribeMatched:
 		parts = []string{
 			ev.Type,
-			toStr(firstAny(p, "subscribe_id", "sub_id")),
-			firstString(p, "title", "name", "title_year"),
-			firstString(p, "torrent_title", "original_name"),
-			firstString(p, "site", "site_name"),
-			firstString(p, "state", "status"),
+			toStr(p["subscribe_id"]),
+			toStr(p["title"]),
+			toStr(p["torrent_title"]),
+			toStr(p["site"]),
+			payloadEpisodesKey(p),
+		}
+	case pluginsdk.EventSubscribeAdded, pluginsdk.EventSubscribeComplete:
+		parts = []string{
+			ev.Type,
+			toStr(p["subscribe_id"]),
+			toStr(p["name"]),
+			toStr(p["state"]),
 			payloadEpisodesKey(p),
 		}
 	case pluginsdk.EventDownloadAdded:
-		hash := firstString(p, "download_hash", "hash", "info_hash")
-		parts = []string{ev.Type, hash, firstString(p, "title", "name"), firstString(p, "title_year"), firstString(p, "save_path", "path")}
+		hash := toStr(p["download_hash"])
+		parts = []string{ev.Type, hash, toStr(p["title"]), toStr(p["title_year"]), toStr(p["save_path"])}
 	default:
 		return ""
 	}
@@ -142,14 +149,17 @@ func eventDedupKey(ev pluginsdk.PluginEvent) string {
 func mediaIdentityKey(p map[string]any) string {
 	src := strings.ToLower(strings.TrimSpace(firstString(p, "media_source")))
 	id := strings.TrimSpace(firstString(p, "media_id", "mediaid"))
-	// download.added DTO 的 TMDB 字段名为 tmdbid，与其它事件的 tmdb_id 兼容读取。
+	// download.added / subscribe 生命周期 DTO 的 TMDB 字段名为 tmdbid，其余业务事件为 tmdb_id。
 	if tmdb := tmdbIDFromMediaIdentity(int(toInt64(firstAny(p, "tmdb_id", "tmdbid"))), src, id); tmdb > 0 {
 		return "tmdb:" + strconv.Itoa(tmdb)
 	}
 	if src != "" && id != "" {
 		return src + ":" + id
 	}
-	title := strings.TrimSpace(firstString(p, "title", "name"))
+	title := strings.TrimSpace(toStr(p["title"]))
+	if title == "" {
+		title = strings.TrimSpace(toStr(p["name"]))
+	}
 	year := strings.TrimSpace(toStr(p["year"]))
 	if titleYear := strings.TrimSpace(toStr(p["title_year"])); titleYear != "" {
 		clean, parsedYear := splitTitleYear(titleYear)
@@ -455,7 +465,7 @@ func firstNonEmptyField(payloads []map[string]any, key string) string {
 func payloadsTMDBID(payloads []map[string]any) int {
 	for _, p := range payloads {
 		src := firstString(p, "media_source")
-		id := firstString(p, "media_id", "mediaid")
+		id := firstString(p, "media_id")
 		if n := tmdbIDFromMediaIdentity(int(toInt64(firstAny(p, "tmdb_id", "tmdbid"))), src, id); n > 0 {
 			return n
 		}
@@ -750,7 +760,7 @@ func mergedSubscriptionNotice(events []pluginsdk.PluginEvent) eventNotice {
 		var totalSize int64
 		for _, p := range downloads {
 			downloaders = append(downloaders, firstString(p, "downloader"))
-			savePaths = append(savePaths, firstString(p, "save_path", "path"))
+			savePaths = append(savePaths, toStr(p["save_path"]))
 			totalSize += toInt64(p["size"])
 		}
 		addField(&pairs, "下载器", joinUniqueStrings(downloaders, "、"))
@@ -761,17 +771,17 @@ func mergedSubscriptionNotice(events []pluginsdk.PluginEvent) eventNotice {
 	// 种子列表：下载事件的 torrent_title 优先，去重后最多展示 4 条。
 	torrents := make([]string, 0, len(downloads)+len(matched))
 	for _, p := range downloads {
-		torrents = append(torrents, firstString(p, "torrent_title", "original_name"))
+		torrents = append(torrents, toStr(p["torrent_title"]))
 	}
 	for _, p := range matched {
-		torrents = append(torrents, firstString(p, "torrent_title", "original_name"))
+		torrents = append(torrents, toStr(p["torrent_title"]))
 	}
 	addField(&pairs, "种子", joinCappedItems(torrents, maxAggregatePaths, "种子"))
 
 	subIDs := make([]string, 0, len(all))
 	seenSub := map[int64]bool{}
 	for _, p := range all {
-		if id := toInt64(firstAny(p, "subscribe_id", "sub_id")); id > 0 && !seenSub[id] {
+		if id := toInt64(p["subscribe_id"]); id > 0 && !seenSub[id] {
 			seenSub[id] = true
 			subIDs = append(subIDs, strconv.FormatInt(id, 10))
 		}

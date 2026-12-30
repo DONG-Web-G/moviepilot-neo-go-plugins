@@ -26,39 +26,27 @@ type hostAPI interface {
 	DeleteStorageDirectory(ctx context.Context, req pluginsdk.DeleteStorageDirectoryRequest) (*pluginsdk.StorageDeleteResponse, error)
 }
 
-// refreshHostCapabilities 合并初始化握手与运行时探测结果。旧宿主没有 capabilities
-// 端点时回退到 InitRequest.HostFeatures；两者都没有时按“不支持”处理，绝不臆测放行。
+// refreshHostCapabilities 直接读取最新宿主 GET /host/v1/capabilities 返回的真实能力与授权权限。
+// 探测失败时不使用握手快照或 manifest 声明兜底，统一 fail-closed，避免权限撤销或宿主异常时误执行移动/删除。
 func (p *Plugin) refreshHostCapabilities(ctx context.Context) *pluginsdk.HostCapabilitiesResponse {
 	p.mu.RLock()
 	h := p.host
-	cached := append([]string(nil), p.hostFeatures...)
-	granted := append([]string(nil), p.grantedPermissions...)
 	p.mu.RUnlock()
 	if h != nil {
 		if caps, err := h.GetHostCapabilities(ctx); err == nil && caps != nil {
-			features := append([]string(nil), caps.Features...)
+			copied := *caps
+			copied.Features = append([]string(nil), caps.Features...)
+			copied.GrantedPermissions = append([]string(nil), caps.GrantedPermissions...)
 			p.mu.Lock()
-			p.hostFeatures = features
-			p.grantedPermissions = append([]string(nil), caps.GrantedPermissions...)
 			p.hostCapabilitiesKnown = true
 			p.mu.Unlock()
-			caps.Features = features
-			return caps
-		} else if err != nil && pluginsdk.IsUnsupportedCapability(err) {
-			// Old hosts without a capabilities endpoint may still provide the
-			// handshake feature snapshot; retain that compatibility fallback.
-			return &pluginsdk.HostCapabilitiesResponse{Features: cached, GrantedPermissions: granted}
-		} else {
-			// A failed capability probe must fail closed for high-risk actions;
-			// retaining the old feature list would allow moves/deletes after a
-			// revoked permission or a transient host state change.
-			p.mu.Lock()
-			p.hostCapabilitiesKnown = false
-			p.mu.Unlock()
-			return &pluginsdk.HostCapabilitiesResponse{}
+			return &copied
 		}
 	}
-	return &pluginsdk.HostCapabilitiesResponse{Features: cached, GrantedPermissions: granted}
+	p.mu.Lock()
+	p.hostCapabilitiesKnown = false
+	p.mu.Unlock()
+	return &pluginsdk.HostCapabilitiesResponse{}
 }
 
 func (p *Plugin) capabilities(ctx context.Context) CapabilitySet {
@@ -92,7 +80,7 @@ func (p *Plugin) capabilities(ctx context.Context) CapabilitySet {
 	// 真实移动：必须同时满足宿主特性 + 插件声明独立高危权限。
 	switch {
 	case !capabilityFeatureStatus(caps, pluginsdk.HostFeatureStorageMove):
-		set.StorageMove.Reason = "宿主未宣告 storage.move.v1（需要 Neo 1.0.16+）；实际移动暂不可用，当前只能预演"
+		set.StorageMove.Reason = "宿主当前未提供 storage.move.v1（无可用本地目录根来源）；实际移动暂不可用，当前只能预演"
 	case !p.permissionAvailable(caps, pluginsdk.PermStorageMove):
 		set.StorageMove.Reason = "宿主支持 storage.move.v1，但当前插件包尚未声明 storage:move 权限"
 	default:
@@ -100,7 +88,7 @@ func (p *Plugin) capabilities(ctx context.Context) CapabilitySet {
 		set.StorageMove.Reason = "宿主受控移动能力已就绪"
 	}
 
-	// 整理历史联动删除：Neo v1.0.16 起遵循 transfer.history_delete_guard.v1 安全契约
+	// 整理历史联动删除：遵循宿主 transfer.history_delete_guard.v1 安全契约
 	// （delete_src 不再隐式删种、关联 STRM 需显式 delete_strm），按配置范围声明权限与守卫要求。
 	cleanupScope := p.cleanupScope()
 	needStorageDelete := cleanupScope != "history"
@@ -113,7 +101,7 @@ func (p *Plugin) capabilities(ctx context.Context) CapabilitySet {
 	case needStorageDelete && (!capabilityFeatureStatus(caps, pluginsdk.HostFeatureStorageDelete) || !p.permissionAvailable(caps, pluginsdk.PermStorageDelete)):
 		set.CleanupHistory.Reason = "当前删除范围需要宿主 storage.delete.v1 与插件 storage:delete 权限"
 	case needDeleteGuard && !capabilityFeatureStatus(caps, pluginsdk.HostFeatureTransferHistoryDeleteGuard):
-		set.CleanupHistory.Reason = "宿主未宣告 transfer.history_delete_guard.v1；旧宿主会隐式删种或静默忽略 delete_strm，当前删除范围已拒绝自动执行，请升级宿主至 Neo 1.0.16+"
+		set.CleanupHistory.Reason = "宿主未提供 transfer.history_delete_guard.v1（delete_src 不隐式删种、delete_strm 显式受控），当前删除范围已拒绝自动执行"
 	default:
 		set.CleanupHistory.Supported = true
 		set.CleanupHistory.Reason = "宿主整理历史受控删除能力已就绪（delete_src 不删种，关联 STRM 显式删除；默认关闭，需显式开启）"
@@ -124,7 +112,7 @@ func (p *Plugin) capabilities(ctx context.Context) CapabilitySet {
 		set.DeleteTaskAfterMove.Supported = true
 		set.DeleteTaskAfterMove.Reason = "宿主已提供 added_on 代际校验"
 	} else if !capabilityFeatureStatus(caps, pluginsdk.HostFeatureDownloaderDeleteGuard) {
-		set.DeleteTaskAfterMove.Reason = "宿主未宣告 downloader.delete_guard.v1（需要 Neo 1.0.16+），当前拒绝自动删任务"
+		set.DeleteTaskAfterMove.Reason = "宿主当前未提供 downloader.delete_guard.v1 代际校验能力，拒绝自动删任务"
 	} else {
 		set.DeleteTaskAfterMove.Reason = "宿主已支持代际校验，但当前插件包尚未声明 downloader:write"
 	}
@@ -186,9 +174,8 @@ func (p *Plugin) permissionAvailable(caps *pluginsdk.HostCapabilitiesResponse, p
 	known := p.hostCapabilitiesKnown
 	p.mu.RUnlock()
 	if caps == nil || !known {
-		// 旧宿主没有 granted_permissions 时，manifest 声明即为兼容判断依据；
-		// 新宿主会返回真实授权列表并在这里 fail-closed。
-		return true
+		// 最新宿主 capabilities 响应始终携带 granted_permissions；探测结果不可信时直接 fail-closed。
+		return false
 	}
 	for _, granted := range caps.GrantedPermissions {
 		if strings.EqualFold(strings.TrimSpace(granted), perm) {

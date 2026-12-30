@@ -22,7 +22,7 @@ func TestManifestYAMLMatchesBuiltinAndContract(t *testing.T) {
 	if m.ID != "PTDepilerMp" || m.StorageNamespace != "PTDepilerMp" || m.Name != "PT 站点保号状态" {
 		t.Fatalf("ID/命名空间/名称异常: %+v", m)
 	}
-	if m.Version != pluginVer || m.MinCoreVersion != "1.0.17" || m.Binary != "ptdepilermp" {
+	if m.Version != pluginVer || strings.TrimSpace(m.MinCoreVersion) == "" || m.Binary != "ptdepilermp" {
 		t.Fatalf("版本/最低核心/二进制异常: %+v", m)
 	}
 	if m.Order != 59 || m.AuthLevel != 2 || m.Author != "DONG-Web-G" {

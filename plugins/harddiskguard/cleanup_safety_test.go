@@ -1,11 +1,22 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"testing"
 
 	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
 )
+
+type hashQueryErrorHost struct {
+	hostAPI
+	calls []pluginsdk.ListTransferHistoryRequest
+}
+
+func (h *hashQueryErrorHost) ListTransferHistory(_ context.Context, req pluginsdk.ListTransferHistoryRequest) (*pluginsdk.TransferHistoryPage, error) {
+	h.calls = append(h.calls, req)
+	return nil, errors.New("HTTP 501 Not Implemented: unsupported capability")
+}
 
 func cleanupSafetyEntry() pluginsdk.TransferHistoryEntry {
 	return pluginsdk.TransferHistoryEntry{
@@ -145,18 +156,29 @@ func TestCleanupErrorPersistsOnPendingMovedState(t *testing.T) {
 	}
 }
 
-func TestHistoryQueryUnsupportedOnlyAllowsExplicitFallback(t *testing.T) {
-	if !isHistoryQueryUnsupported(pluginsdk.ErrUnsupportedCapability) {
-		t.Fatal("ErrUnsupportedCapability must permit legacy cursor fallback")
+func TestHistoryHashQueryUnsupportedDoesNotFallbackToFullCursor(t *testing.T) {
+	base := cleanupTestHost()
+	rec := &hashQueryErrorHost{hostAPI: base}
+	p := NewPlugin()
+	p.host = rec
+	installManifest(p, futureManifest())
+	p.cfg = scanConfig(false)
+	p.cfg.CleanupDeleteScope = "history"
+	p.states = map[string]TaskState{"qb|hash1": cleanupSafetyState()}
+
+	_, err := p.cleanupMovedHistories(context.Background(), false)
+	if err == nil {
+		t.Fatal("download_hash query 501/unsupported must fail closed, not succeed via cursor fallback")
 	}
-	for _, err := range []error{
-		errors.New("HTTP 403 forbidden"),
-		errors.New("HTTP 404 not found"),
-		errors.New("HTTP 500 internal server error"),
-		errors.New("request timeout"),
-	} {
-		if isHistoryQueryUnsupported(err) {
-			t.Fatalf("ordinary query error incorrectly permits fallback: %v", err)
+	if len(rec.calls) == 0 {
+		t.Fatal("expected download_hash filtered query to be issued")
+	}
+	for _, call := range rec.calls {
+		if call.DownloadHash != "hash1" {
+			t.Fatalf("unexpected full-history fallback request: %+v", call)
 		}
+	}
+	if len(base.delHistory) != 0 || p.states["qb|hash1"].Cleanup == "done" {
+		t.Fatalf("failed hash query must not delete or mark done: del=%+v st=%+v", base.delHistory, p.states["qb|hash1"])
 	}
 }

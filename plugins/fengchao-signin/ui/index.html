@@ -447,7 +447,7 @@ img.v-img { display: block; max-width: 100%; }
 .v-field:focus-within .v-field__input::placeholder,
 .v-field.is-floating .v-field__input::placeholder { color: rgba(var(--v-theme-on-background), 0.45); }
 .v-field.is-floating .v-field__input { padding-top: 6px; }
-.v-field__clear {
+.v-field__clear, .v-field__toggle {
   appearance: none;
   border: 0;
   background: transparent;
@@ -462,7 +462,7 @@ img.v-img { display: block; max-width: 100%; }
   flex-shrink: 0;
   font-size: 18px;
 }
-.v-field__clear:hover { background: rgba(var(--v-theme-on-surface), 0.08); }
+.v-field__clear:hover, .v-field__toggle:hover { background: rgba(var(--v-theme-on-surface), 0.08); }
 .v-field__details { min-height: 0; padding: 4px 16px 0; }
 .v-hint {
   font-size: 0.75rem;
@@ -653,6 +653,12 @@ table.v-table tbody tr:hover td { background: rgba(var(--v-theme-on-surface), 0.
         <span>查看数据</span>
       </button>
       <span class="fc-spacer"></span>
+      <button type="button" class="fc-btn" id="btn-test">
+        <span id="btn-test-label">测试连接</span>
+      </button>
+      <button type="button" class="fc-btn" id="btn-checkin">
+        <span id="btn-checkin-label">立即签到</span>
+      </button>
       <button type="button" class="fc-btn fc-btn-primary" id="btn-save">
         <span class="fc-icon" id="icon-save"></span>
         <span id="btn-save-label">保存</span>
@@ -1095,7 +1101,7 @@ MDI_ICONS['mdi-eye-off'] = 'M11.83,9L15,12.16C15,12.11 15,12.05 15,12A3,3 0 0,0 
     if (clearBtn) field.appendChild(clearBtn);
     if (type === 'password') {
       var shown = false;
-      var toggleBtn = el('button', 'v-field__clear', { type: 'button', 'aria-label': '显示' + (props.label || '密钥'), title: '显示明文' });
+      var toggleBtn = el('button', 'v-field__toggle', { type: 'button', 'aria-label': '显示' + (props.label || '密钥'), title: '显示明文' });
       toggleBtn.appendChild(makeIcon('mdi-eye', 18, 'currentColor'));
       toggleBtn.addEventListener('click', function () {
         shown = !shown;
@@ -1542,6 +1548,48 @@ MDI_ICONS['mdi-eye-off'] = 'M11.83,9L15,12.16C15,12.11 15,12.05 15,12A3,3 0 0,0 
     });
   }
 
+  // ==================== 手动操作（测试连接 / 立即签到） ====================
+  var actionBusy = { test: false, checkin: false };
+  function runActionButton(kind, idleText, busyText, timeoutMs, apiCall, doneMsg, failPrefix) {
+    if (actionBusy[kind]) return;
+    var btn = document.getElementById('btn-' + kind);
+    var label = document.getElementById('btn-' + kind + '-label');
+    if (btn && btn.disabled) return;
+    actionBusy[kind] = true;
+    if (btn) btn.disabled = true;
+    if (label) label.textContent = busyText;
+    // iframe 自定义页经 bridge.fetch → ServeProxy 直连后端，不受 action_routes 网关超时截断；
+    // 超时预算与 manifest action_routes（120s/600s）对齐并留少量余量。
+    apiCall(timeoutMs).then(function (res) {
+      var extra = '';
+      if (kind === 'test' && res && res.connected === false) {
+        showToast('测试连接未成功：账号未连通', true);
+        return;
+      }
+      if (kind === 'checkin') extra = '，结果已刷新到数据页';
+      showToast(doneMsg + extra);
+      return loadState(true).catch(function () {});
+    }).catch(function (err) {
+      var msg = err && err.message ? err.message : String(err);
+      if (msg === 'Bridge timeout') msg = '请求超时（后台可能仍在执行，请稍后查看数据页确认结果）';
+      showToast(failPrefix + msg, true);
+    }).then(function () {
+      actionBusy[kind] = false;
+      if (btn) btn.disabled = false;
+      if (label) label.textContent = idleText;
+    });
+  }
+  function testConnection() {
+    runActionButton('test', '测试连接', '测试中…', 130000, function (ms) {
+      return api('fengchao_test', 'GET', null, ms);
+    }, '测试连接成功', '测试连接失败：');
+  }
+  function runManualCheckin() {
+    runActionButton('checkin', '立即签到', '签到中…', 610000, function (ms) {
+      return api('fengchao_checkin', 'POST', {}, ms);
+    }, '签到完成', '签到失败：');
+  }
+
   // ==================== 启动 ====================
   function boot() {
     // 配置页为默认页签；数据页为第二个页签（上游为两个独立弹窗）。
@@ -1577,6 +1625,8 @@ MDI_ICONS['mdi-eye-off'] = 'M11.83,9L15,12.16C15,12.11 15,12.05 15,12A3,3 0 0,0 
       });
     });
     document.getElementById('btn-save').addEventListener('click', saveConfig);
+    document.getElementById('btn-test').addEventListener('click', testConnection);
+    document.getElementById('btn-checkin').addEventListener('click', runManualCheckin);
     document.getElementById('btn-view-data').addEventListener('click', function () { setTab('data', true); });
     document.getElementById('btn-retry').addEventListener('click', function () { loadState(false).catch(function () {}); });
     document.getElementById('icon-view-data').appendChild(makeIcon('mdi-database-eye-outline', 18, 'currentColor'));

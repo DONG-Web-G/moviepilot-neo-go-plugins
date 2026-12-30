@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -250,33 +249,21 @@ func TestRound10VerifyRebuildSkipsWhenFullBestVersionDeleteFails(t *testing.T) {
 	}
 }
 
-func TestRound10GetSubscribeParsesEnvelopeAndRaw(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/api/v1/subscribe/42":
-			_, _ = w.Write([]byte(`{"success":true,"data":{"id":42,"name":"Envelope Show","type":"电视剧","state":"R","tmdbid":99,"season":1}}`))
-		case "/api/v1/subscribe/43":
-			_, _ = w.Write([]byte(`{"id":43,"name":"Raw Show","type":"电影","state":"R","tmdbid":98}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-
-	cfg := DefaultConfig()
-	cfg.MPAPIURL = srv.URL
-	cfg.MPAPIToken = "test-token"
-	mp := NewMPClient(nil, func() Config { return cfg })
-	mp.allowLegacyREST = true
+func TestRound10GetSubscribeViaNativeHostBridge(t *testing.T) {
+	hc, mock := newSAEHostClient(t)
+	season := 1
+	mock.items = []pluginsdk.SubscribeItem{
+		{ID: 42, Name: "Host Show", Type: MediaTypeTV, State: "R", TMDBID: 99, Season: &season},
+	}
+	mp := NewMPClient(hc, func() Config { return DefaultConfig() })
 
 	got, err := mp.GetSubscribe(context.Background(), 42)
-	if err != nil || got == nil || got.ID != 42 || got.Name != "Envelope Show" {
-		t.Fatalf("envelope response not parsed: got=%#v err=%v", got, err)
+	if err != nil || got == nil || got.ID != 42 || got.Name != "Host Show" {
+		t.Fatalf("host bridge GetSubscribe mismatch: got=%#v err=%v", got, err)
 	}
-	got, err = mp.GetSubscribe(context.Background(), 43)
-	if err != nil || got == nil || got.ID != 43 || got.Name != "Raw Show" {
-		t.Fatalf("raw response not parsed: got=%#v err=%v", got, err)
+	missing, err := mp.GetSubscribe(context.Background(), 999)
+	if err != nil || missing != nil {
+		t.Fatalf("404 from host GetSubscribe must return nil,nil: got=%#v err=%v", missing, err)
 	}
 }
 

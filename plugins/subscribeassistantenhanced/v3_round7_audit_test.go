@@ -336,18 +336,23 @@ func TestAuditPanelStateIncludesAcceptanceLists(t *testing.T) {
 	}
 }
 
-func TestAuditMPClientDetectsSuccessFalseResponses(t *testing.T) {
-	if err := mpAPIResponseError([]byte(`{"success":false,"message":"订阅不存在"}`)); err == nil || !strings.Contains(err.Error(), "订阅不存在") {
-		t.Fatalf("success=false response must become an error, got %v", err)
+func TestAuditMPClientSendNotifyDetectsHTTP200SuccessFalse(t *testing.T) {
+	hc, host := newSAEHostClient(t)
+	mp := NewMPClient(hc, func() Config { return DefaultConfig() })
+	host.mu.Lock()
+	host.notifyResp = pluginsdk.NotifySendResponse{Success: false, Message: "通知网关未配置"}
+	host.mu.Unlock()
+
+	err := mp.SendNotify(context.Background(), pluginsdk.NotifyMessageRequest{MType: "插件", Title: "测试", Channel: "telegram"})
+	if err == nil || !strings.Contains(err.Error(), "通知网关未配置") {
+		t.Fatalf("HTTP 200 + Success=false must surface business error, got %v", err)
 	}
-	if err := mpAPIResponseError([]byte(`{"success":false}`)); err == nil {
-		t.Fatal("success=false without message must still fail")
-	}
-	if err := mpAPIResponseError([]byte(`{"success":true,"data":{}}`)); err != nil {
-		t.Fatalf("success=true must pass, got %v", err)
-	}
-	if err := mpAPIResponseError([]byte(`[{"id":1}]`)); err != nil {
-		t.Fatalf("non-APIResponse payload must pass, got %v", err)
+
+	host.mu.Lock()
+	host.notifyResp = pluginsdk.NotifySendResponse{Success: true}
+	host.mu.Unlock()
+	if err := mp.SendNotify(context.Background(), pluginsdk.NotifyMessageRequest{MType: "插件", Title: "测试"}); err != nil {
+		t.Fatalf("Success=true notify should pass: %v", err)
 	}
 }
 

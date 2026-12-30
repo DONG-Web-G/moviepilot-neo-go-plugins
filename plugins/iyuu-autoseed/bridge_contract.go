@@ -92,14 +92,12 @@ func diffConfigMaps(before, after map[string]any) map[string]any {
 	return patch
 }
 
-// persistConfigPatch 使用 ConfigGetWithRevision + ConfigSaveIfMatch 将本次变更 patch 合并到宿主最新
-// 配置上（保留宿主 map 中插件未管理的键，并在 412 冲突时重新读取合并重试），避免整表 ConfigSave
-// 把其它入口并发写入的配置覆盖掉。旧宿主无 revision 头时回退普通 ConfigSave（仍先合并现有 map）。
-func persistConfigPatch(ctx context.Context, host *pluginsdk.HostClient, patch map[string]any, fullFallback map[string]any) error {
-	if host == nil {
-		return nil
-	}
-	if len(patch) == 0 && len(fullFallback) == 0 {
+// persistConfigPatch 使用 ConfigGetWithRevision + ConfigSaveIfMatch（CAS）将本次变更 patch 合并到宿主最新
+// 配置上（保留宿主 map 中插件未管理的键，并在 412 冲突时重新读取合并重试，最多 4 次）。
+// 仅面向支持配置 CAS 的宿主（min_core_version 1.0.19+）：不再回退无条件整表 ConfigSave，
+// GET 失败、缺失 revision 或 If-Match 非法（400）均直接报错返回。
+func persistConfigPatch(ctx context.Context, host *pluginsdk.HostClient, patch map[string]any, _ map[string]any) error {
+	if host == nil || len(patch) == 0 {
 		return nil
 	}
 	baseCtx := ctx
@@ -113,27 +111,14 @@ func persistConfigPatch(ctx context.Context, host *pluginsdk.HostClient, patch m
 		cur, rev, err := host.ConfigGetWithRevision(getCtx)
 		cancel()
 		if err != nil {
-			if fullFallback != nil {
-				return host.ConfigSave(baseCtx, fullFallback)
-			}
 			return err
-		}
-		if cur == nil {
-			cur = map[string]any{}
 		}
 		rev = strings.TrimSpace(rev)
 		if rev == "" {
-			merged := make(map[string]any, len(cur)+len(fullFallback))
-			for k, v := range cur {
-				merged[k] = v
-			}
-			for k, v := range fullFallback {
-				merged[k] = v
-			}
-			for k, v := range patch {
-				merged[k] = v
-			}
-			return host.ConfigSave(baseCtx, merged)
+			return errors.New("宿主配置接口未返回修订版本号，拒绝执行非 CAS 覆盖保存")
+		}
+		if cur == nil {
+			cur = map[string]any{}
 		}
 		merged := make(map[string]any, len(cur)+len(patch))
 		for k, v := range cur {
@@ -151,9 +136,6 @@ func persistConfigPatch(ctx context.Context, host *pluginsdk.HostClient, patch m
 		lastErr = saveErr
 		if errors.Is(saveErr, pluginsdk.ErrConfigConflict) {
 			continue
-		}
-		if pluginsdk.IsHostStatus(saveErr, http.StatusBadRequest) {
-			return host.ConfigSave(baseCtx, merged)
 		}
 		return saveErr
 	}
@@ -239,6 +221,10 @@ func cloneReqWithBufferedBody(req *http.Request, raw []byte) *http.Request {
 	return r2
 }
 
+// maxNetFetchBridgeBodyBytes 留出 JSON 转义余量（宿主 /host/v1/net/fetch 请求体上限为 1MB），
+// 超限请求不白白打桥触发 400，直接读取完整 body 走直连 HTTP（保证不截断）。
+const maxNetFetchBridgeBodyBytes = 512 << 10
+
 func (t *iyuuAPINetFetchTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	fallback := t.fallbackRT()
 	if req == nil {
@@ -254,9 +240,18 @@ func (t *iyuuAPINetFetchTransport) RoundTrip(req *http.Request) (*http.Response,
 	}
 	var raw []byte
 	if req.Body != nil {
-		b, err := io.ReadAll(io.LimitReader(req.Body, 8<<20))
+		b, err := io.ReadAll(io.LimitReader(req.Body, maxNetFetchBridgeBodyBytes+1))
 		if err != nil {
 			return nil, err
+		}
+		if len(b) > maxNetFetchBridgeBodyBytes {
+			rest, rerr := io.ReadAll(req.Body)
+			if rerr != nil {
+				return nil, rerr
+			}
+			raw = append(b, rest...)
+			t.logFallbackThrottled("IYUU 请求体超过 NetFetch 桥安全阈值，直接走直连 HTTP")
+			return fallback.RoundTrip(cloneReqWithBufferedBody(req, raw))
 		}
 		raw = b
 	}
@@ -291,7 +286,8 @@ func (t *iyuuAPINetFetchTransport) RoundTrip(req *http.Request) (*http.Response,
 		if req.Context().Err() != nil {
 			return nil, err
 		}
-		// 权限被拒或能力未宣告：关闭本进程后续 NetFetch 尝试（下次 Init/权限授予重载后重新探测）。
+		// 桥本身权限被拒（外层 403 ErrForbidden）或能力未装配：关闭本进程后续 NetFetch 尝试并回退直连。
+		// 注意：目标站 HTTP 403 在最新宿主外层 HTTP 200 中以 nfResp.StatusCode=403 返回（err=nil），不会走到这里。
 		if errors.Is(err, pluginsdk.ErrForbidden) || errors.Is(err, pluginsdk.ErrUnsupportedCapability) {
 			t.disableNetFetch(err.Error())
 		} else {
@@ -300,8 +296,8 @@ func (t *iyuuAPINetFetchTransport) RoundTrip(req *http.Request) (*http.Response,
 		// 桥超时/上游抖动等：回退原直连 http.Client 通道一次，保持上游 60s 超时与重试语义。
 		return fallback.RoundTrip(cloneReqWithBufferedBody(req, raw))
 	}
-	if nfResp == nil {
-		t.logFallbackThrottled("宿主 NetFetch 返回空响应")
+	if nfResp == nil || nfResp.StatusCode <= 0 {
+		t.logFallbackThrottled("宿主 NetFetch 返回空响应或非法状态码")
 		return fallback.RoundTrip(cloneReqWithBufferedBody(req, raw))
 	}
 	hdr := make(http.Header)

@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,7 +21,6 @@ type fakeHost struct {
 	saveErr error
 	convert func(ctx context.Context, req pluginsdk.MediaIdentityConvertRequest) (*pluginsdk.MediaCandidate, error)
 
-	features   map[string]bool
 	bridgeFn   func(ctx context.Context, req pluginsdk.LocalMediaScrapeRequest) (*pluginsdk.LocalMediaScrapeResponse, error)
 	bridgeReqs []pluginsdk.LocalMediaScrapeRequest
 	history    []pluginsdk.TransferHistoryEntry
@@ -50,12 +47,6 @@ func (f *fakeHost) ConvertMediaIdentity(ctx context.Context, req pluginsdk.Media
 		return f.convert(ctx, req)
 	}
 	return nil, nil
-}
-
-func (f *fakeHost) HasHostFeature(_ context.Context, feature string) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.features[strings.ToLower(strings.TrimSpace(feature))]
 }
 
 func (f *fakeHost) ScrapeLocalMedia(ctx context.Context, req pluginsdk.LocalMediaScrapeRequest) (*pluginsdk.LocalMediaScrapeResponse, error) {
@@ -146,47 +137,6 @@ func (f *fakeHost) historyCallCount() int {
 	return f.histCalls
 }
 
-type scrapeCall struct {
-	Method string
-	Path   string
-	APIKey string
-	Body   map[string]any
-}
-
-type captureServer struct {
-	mu    sync.Mutex
-	calls []scrapeCall
-	srv   *httptest.Server
-}
-
-func newCaptureServer(t *testing.T, handler func(w http.ResponseWriter, r *http.Request, body map[string]any)) *captureServer {
-	t.Helper()
-	cs := &captureServer{}
-	cs.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		var body map[string]any
-		_ = json.Unmarshal(raw, &body)
-		cs.mu.Lock()
-		cs.calls = append(cs.calls, scrapeCall{Method: r.Method, Path: r.URL.Path, APIKey: r.Header.Get("X-API-KEY"), Body: body})
-		cs.mu.Unlock()
-		handler(w, r, body)
-	}))
-	t.Cleanup(cs.srv.Close)
-	return cs
-}
-
-func (cs *captureServer) callCount() int {
-	cs.mu.Lock()
-	defer cs.mu.Unlock()
-	return len(cs.calls)
-}
-
-func (cs *captureServer) call(i int) scrapeCall {
-	cs.mu.Lock()
-	defer cs.mu.Unlock()
-	return cs.calls[i]
-}
-
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -230,8 +180,6 @@ func TestParseConfigNormalization(t *testing.T) {
 		"onlyonce":      "yes",
 		"cron":          "",
 		"mode":          "force_all",
-		"api_url":       "http://127.0.0.1:3001/",
-		"api_token":     " tok ",
 		"scraper_paths": "/media/movies",
 	}, false)
 	if err != nil {
@@ -246,61 +194,26 @@ func TestParseConfigNormalization(t *testing.T) {
 	if cfg.Cron != defaultCron {
 		t.Fatalf("空 cron 应回退默认，实际 %q", cfg.Cron)
 	}
-	if cfg.APIURL != "http://127.0.0.1:3001" {
-		t.Fatalf("api_url 末尾斜杠未清理: %q", cfg.APIURL)
-	}
-	if cfg.APIToken != "tok" {
-		t.Fatalf("api_token 未 trim: %q", cfg.APIToken)
-	}
 	if cfg.Mode != "force_all" {
 		t.Fatalf("mode 应保留 force_all，实际 %q", cfg.Mode)
 	}
 
 	cfg, warns, err = parseConfig(defaults(), map[string]any{
-		"cron":    "bad cron",
-		"mode":    "weird",
-		"api_url": "ftp://example.com",
+		"cron": "bad cron",
+		"mode": "weird",
 	}, false)
 	if err != nil {
 		t.Fatalf("非严格模式不应报错: %v", err)
 	}
-	if cfg.Cron != defaultCron || cfg.APIURL != defaultAPIURL || cfg.Mode != "" {
+	if cfg.Cron != defaultCron || cfg.Mode != "" {
 		t.Fatalf("非法值未回退: %+v", cfg)
 	}
-	if len(warns) != 3 {
-		t.Fatalf("期望 3 条 warning，实际 %d: %v", len(warns), warns)
+	if len(warns) != 2 {
+		t.Fatalf("期望 2 条 warning，实际 %d: %v", len(warns), warns)
 	}
 
 	if _, _, err := parseConfig(defaults(), map[string]any{"cron": "bad cron"}, true); err == nil {
 		t.Fatalf("严格模式应拒绝非法 cron")
-	}
-	if _, _, err := parseConfig(defaults(), map[string]any{"api_url": "ftp://example.com"}, true); err == nil {
-		t.Fatalf("严格模式应拒绝非法 api_url")
-	}
-}
-
-func TestResolveAPITokenAndURL(t *testing.T) {
-	t.Setenv("API_TOKEN", "env-token")
-	if got := resolveAPIToken(Config{}); got != "env-token" {
-		t.Fatalf("env token 回退失败: %q", got)
-	}
-	if got := resolveAPIToken(Config{APIToken: "cfg-token"}); got != "cfg-token" {
-		t.Fatalf("配置 token 应优先: %q", got)
-	}
-	t.Setenv("API_TOKEN", "")
-	if got := resolveAPIToken(Config{}); got != "" {
-		t.Fatalf("空 token 应为空: %q", got)
-	}
-	t.Setenv("MP_PUBLIC_URL", "http://neohost:9999/")
-	if got, err := resolveAPIURL(""); err != nil || got != "http://neohost:9999" {
-		t.Fatalf("MP_PUBLIC_URL 回退失败: %q %v", got, err)
-	}
-	t.Setenv("MP_PUBLIC_URL", "")
-	if got, err := resolveAPIURL(""); err != nil || got != defaultAPIURL {
-		t.Fatalf("默认 API 地址错误: %q %v", got, err)
-	}
-	if _, err := resolveAPIURL("not-a-url"); err == nil {
-		t.Fatalf("非法 api_url 应报错")
 	}
 }
 
@@ -538,11 +451,7 @@ func TestScanDiscoversTVSeasonAndEpisodeTargets(t *testing.T) {
 	}
 }
 
-func TestRunScrapeIdentityMappingAndAuth(t *testing.T) {
-	cs := newCaptureServer(t, func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"success":true,"message":"ok"}`))
-	})
+func TestBridgeScrapeIdentityMapping(t *testing.T) {
 	host := &fakeHost{convert: func(_ context.Context, req pluginsdk.MediaIdentityConvertRequest) (*pluginsdk.MediaCandidate, error) {
 		switch {
 		case req.Source == "imdb" && req.MediaID == "tt0133093":
@@ -559,7 +468,7 @@ func TestRunScrapeIdentityMappingAndAuth(t *testing.T) {
 		{Path: "/media/douban", Type: "电影", TargetType: "dir", MediaSource: "douban", MediaID: "12345"},
 		{Path: "/media/tv", Type: "电视剧", TargetType: "dir", MediaSource: "tvdb", MediaID: "81189"},
 	}
-	results := p.runScrape(context.Background(), items, cs.srv.URL, "secret-token")
+	results := p.runScrapeBridge(context.Background(), items)
 	if len(results) != 4 {
 		t.Fatalf("期望 4 条结果，实际 %d", len(results))
 	}
@@ -568,80 +477,40 @@ func TestRunScrapeIdentityMappingAndAuth(t *testing.T) {
 			t.Fatalf("结果 %d 应成功: %+v", i, res)
 		}
 	}
-	if cs.callCount() != 4 {
-		t.Fatalf("期望 4 次请求，实际 %d", cs.callCount())
+	if host.bridgeCount() != 4 {
+		t.Fatalf("期望 4 次桥请求，实际 %d", host.bridgeCount())
 	}
-	if got := cs.call(0); got.Path != scrapeAPIEndpoint || got.Method != http.MethodPost || got.APIKey != "secret-token" {
-		t.Fatalf("请求基础信息错误: %+v", got)
+	if got := host.bridgeCall(0); got.Path != "/media/movie" || got.Type != "movie" || got.TMDBID != 100 || got.MediaSource != "themoviedb" || got.MediaID != "100" || got.Mode != "missing_only" {
+		t.Fatalf("TMDB 请求错误: %#v", got)
 	}
-	if got := cs.call(0).Body; got["path"] != "/media/movie" || got["type_name"] != "movie" || got["tmdbid"] != float64(100) || got["media_source"] != "themoviedb" || got["mode"] != "missing_only" {
-		t.Fatalf("TMDB 请求体错误: %#v", got)
+	if got := host.bridgeCall(1); got.TMDBID != 603 || got.MediaSource != "themoviedb" {
+		t.Fatalf("IMDb 转换请求错误: %#v", got)
 	}
-	if got := cs.call(1).Body; got["tmdbid"] != float64(603) || got["media_source"] != "themoviedb" {
-		t.Fatalf("IMDb 转换请求体错误: %#v", got)
+	if got := host.bridgeCall(2); got.MediaSource != "douban" || got.MediaID != "12345" || got.TMDBID != 0 {
+		t.Fatalf("豆瓣请求错误: %#v", got)
 	}
-	if got := cs.call(2).Body; got["media_source"] != "douban" || got["media_id"] != "12345" || got["tmdbid"] != nil {
-		t.Fatalf("豆瓣请求体错误: %#v", got)
-	}
-	if got := cs.call(3).Body; got["tmdbid"] != nil || got["media_source"] != nil {
-		t.Fatalf("TVDB 转换失败应回退路径识别，实际请求体: %#v", got)
+	if got := host.bridgeCall(3); got.TMDBID != 0 || got.MediaSource != "" {
+		t.Fatalf("TVDB 转换失败应回退路径识别，实际请求: %#v", got)
 	}
 }
 
-func TestRunScrapeFailureClassification(t *testing.T) {
-	cases := []struct {
-		name     string
-		status   int
-		body     string
-		wantOK   bool
-		wantText string
-	}{
-		{"http 200 success false", http.StatusOK, `{"success":false,"message":"宿主刮削失败：未找到"}`, false, "未找到"},
-		{"http 401", http.StatusUnauthorized, `{"error":"unauthorized"}`, false, "HTTP 401"},
-		{"http 500", http.StatusInternalServerError, `{"error":"internal"}`, false, "HTTP 500"},
-		{"http 200 invalid json", http.StatusOK, `not-json`, false, "不是有效 JSON"},
-		{"http 200 success true", http.StatusOK, `{"success":true,"message":"刮削完成"}`, true, ""},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			cs := newCaptureServer(t, func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(tc.status)
-				_, _ = w.Write([]byte(tc.body))
-			})
-			p := &Plugin{}
-			results := p.runScrape(context.Background(), []ScrapeItem{{Path: "/media/x", Type: "电影", TargetType: "dir"}}, cs.srv.URL, "tok")
-			if len(results) != 1 {
-				t.Fatalf("期望 1 条结果，实际 %d", len(results))
-			}
-			if results[0].OK != tc.wantOK {
-				t.Fatalf("OK=%v, want %v (message=%q)", results[0].OK, tc.wantOK, results[0].Message)
-			}
-			if tc.wantText != "" && !strings.Contains(results[0].Message, tc.wantText) {
-				t.Fatalf("message=%q, 期望包含 %q", results[0].Message, tc.wantText)
-			}
-		})
-	}
-}
-
-func TestRunLibraryScraperRequiresTokenWithoutBridge(t *testing.T) {
-	t.Setenv("API_TOKEN", "")
+func TestRunLibraryScraperRequiresHostBridge(t *testing.T) {
 	root := t.TempDir()
 	movieDir := filepath.Join(root, "Movie")
 	writeFile(t, filepath.Join(movieDir, "movie.mkv"), "x")
-	p := &Plugin{cfg: Config{Enabled: true, ScraperPaths: movieDir, APIURL: "http://127.0.0.1:3001"}}
-	if _, err := p.runLibraryScraper(context.Background()); err == nil || !strings.Contains(err.Error(), "API Token") {
-		t.Fatalf("旧宿主缺少 token 应返回明确错误，实际 %v", err)
+	p := &Plugin{cfg: Config{Enabled: true, ScraperPaths: movieDir}}
+	if _, err := p.runLibraryScraper(context.Background()); err == nil || !strings.Contains(err.Error(), "宿主本地刮削桥未连接") {
+		t.Fatalf("无宿主连接且有目标时应返回明确桥错误，实际 %v", err)
 	}
 
-	// 无目标时即使没有 token 也应正常返回空结果。
-	p2 := &Plugin{cfg: Config{Enabled: true, ScraperPaths: filepath.Join(root, "nonexistent"), APIURL: "http://127.0.0.1:3001"}}
+	// 无目标时正常返回空结果（不发起任何桥调用）。
+	p2 := &Plugin{host: &fakeHost{}, cfg: Config{Enabled: true, ScraperPaths: filepath.Join(root, "nonexistent")}}
 	data, err := p2.runLibraryScraper(context.Background())
 	if err != nil {
-		t.Fatalf("无目标不应要求 token: %v", err)
+		t.Fatalf("无目标不应报错: %v", err)
 	}
-	if data["scanned"].(int) != 0 {
-		t.Fatalf("scanned 应为 0: %#v", data)
+	if data["scanned"].(int) != 0 || data["bridge"] != true {
+		t.Fatalf("空扫描结果异常: %#v", data)
 	}
 }
 
@@ -665,7 +534,7 @@ func TestBridgeLocalScrapeUsesHostBridge(t *testing.T) {
 	tvShow := makeTVShow(t, root, "Show", "500", map[string][]string{
 		"Season 01": {"Show.S01E01.mkv", "Show.S01E02.mkv"},
 	})
-	host := &fakeHost{features: map[string]bool{pluginsdk.HostFeatureMediaScrapeLocal: true}}
+	host := &fakeHost{}
 	p := &Plugin{host: host}
 	p.cfg = Config{Enabled: true, ScraperPaths: movieDir + "\n" + tvShow}
 	data, err := p.runLibraryScraper(context.Background())
@@ -675,8 +544,8 @@ func TestBridgeLocalScrapeUsesHostBridge(t *testing.T) {
 	if host.bridgeCount() != 5 {
 		t.Fatalf("期望 5 次桥请求（电影目录+剧集根+季目录+2 单集），实际 %d: %#v", host.bridgeCount(), host.bridgeReqs)
 	}
-	if host.historyCallCount() != 0 {
-		t.Fatalf("未宣告 transfer.history_context.v1 时不应查询整理历史，实际 %d 次", host.historyCallCount())
+	if host.historyCallCount() == 0 {
+		t.Fatalf("电视剧目标应查询整理历史获取季级剧集组")
 	}
 	req0 := host.bridgeCall(0)
 	if req0.Path != movieDir || req0.TypeName != "movie" || req0.TMDBID != 100 || req0.MediaSource != "themoviedb" || req0.Mode != "missing_only" || req0.Season != nil {
@@ -725,10 +594,6 @@ func TestBridgeEpisodeGroupsFromTransferHistory(t *testing.T) {
 		"Season 02": {"Show.S02E01.mkv"},
 	})
 	host := &fakeHost{
-		features: map[string]bool{
-			pluginsdk.HostFeatureMediaScrapeLocal:       true,
-			pluginsdk.HostFeatureTransferHistoryContext: true,
-		},
 		history: []pluginsdk.TransferHistoryEntry{
 			{ID: 1, Date: "2026-11-01 10:00:00", Status: true, MediaSource: "themoviedb", MediaID: "500", TMDBID: 500, Season: "S01", EpisodeGroup: "G0"},
 			{ID: 2, Date: "2026-12-01 10:00:00", Status: true, MediaSource: "tmdb", MediaID: "500", TMDBID: 500, Season: "S01", EpisodeGroup: "G1"},
@@ -783,10 +648,6 @@ func TestBridgeEpisodeGroupViaIMDBIdentityConversion(t *testing.T) {
 	writeFile(t, filepath.Join(tvShow, "tvshow.nfo"), `<tvshow><uniqueid type="imdb">tt1234567</uniqueid></tvshow>`)
 	writeFile(t, filepath.Join(tvShow, "Season 01", "Show.S01E01.mkv"), "x")
 	host := &fakeHost{
-		features: map[string]bool{
-			pluginsdk.HostFeatureMediaScrapeLocal:       true,
-			pluginsdk.HostFeatureTransferHistoryContext: true,
-		},
 		convert: func(_ context.Context, req pluginsdk.MediaIdentityConvertRequest) (*pluginsdk.MediaCandidate, error) {
 			if req.Source == "imdb" && req.MediaID == "tt1234567" {
 				return &pluginsdk.MediaCandidate{TMDBID: 600}, nil
@@ -830,7 +691,7 @@ func TestBridgeModeForceAllAndExistingEpisodeSkip(t *testing.T) {
 	writeFile(t, filepath.Join(seasonDir, "Show.S01E01.nfo"), `<episodedetails/>`)
 	writeFile(t, filepath.Join(seasonDir, "Show.S01E01-thumb.jpg"), "x")
 
-	host := &fakeHost{features: map[string]bool{pluginsdk.HostFeatureMediaScrapeLocal: true}}
+	host := &fakeHost{}
 	p := &Plugin{host: host}
 	p.cfg = Config{Enabled: true, ScraperPaths: tvShow}
 	data, err := p.runLibraryScraper(context.Background())
@@ -874,7 +735,6 @@ func TestBridgeFailureClassification(t *testing.T) {
 	root := t.TempDir()
 	tvShow := makeTVShow(t, root, "Show", "500", map[string][]string{"Season 01": {"Show.S01E01.mkv"}})
 	host := &fakeHost{
-		features: map[string]bool{pluginsdk.HostFeatureMediaScrapeLocal: true},
 		bridgeFn: func(_ context.Context, req pluginsdk.LocalMediaScrapeRequest) (*pluginsdk.LocalMediaScrapeResponse, error) {
 			if req.Path == filepath.Join(tvShow, "Season 01") {
 				return &pluginsdk.LocalMediaScrapeResponse{Success: false, Message: "路径越界拒绝"}, nil
@@ -913,10 +773,6 @@ func TestInitOnlyOnceSurvivesHostConvergence(t *testing.T) {
 	writeFile(t, filepath.Join(movieDir, "movie.mkv"), "x")
 	writeFile(t, filepath.Join(movieDir, "movie.nfo"), `<movie><uniqueid type="tmdb">321</uniqueid></movie>`)
 
-	cs := newCaptureServer(t, func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"success":true}`))
-	})
 	host := &fakeHost{}
 	p := &Plugin{}
 	cfg := map[string]any{
@@ -924,8 +780,6 @@ func TestInitOnlyOnceSurvivesHostConvergence(t *testing.T) {
 		"onlyonce":      true,
 		"cron":          "*/5 * * * *",
 		"scraper_paths": movieDir,
-		"api_url":       cs.srv.URL,
-		"api_token":     "tok",
 	}
 	resp, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{Config: cfg})
 	if err != nil {
@@ -938,7 +792,7 @@ func TestInitOnlyOnceSurvivesHostConvergence(t *testing.T) {
 		t.Fatalf("应在 Init 内复位 onlyonce 并持久化 false: %#v", host.saved)
 	}
 
-	// 旧宿主补发的第二次收敛 Init（无 reason、同配置、onlyonce=false）。
+	// 第二次同配置 Init（onlyonce 已为 false）。
 	saved := host.lastSaved()
 	second, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{Config: saved})
 	if err != nil {
@@ -951,13 +805,13 @@ func TestInitOnlyOnceSurvivesHostConvergence(t *testing.T) {
 		t.Fatalf("第二次 Init 不应再次回写配置，实际保存 %d 次", host.saveCount())
 	}
 
-	waitFor(t, "一次性刮削请求", func() bool { return cs.callCount() >= 1 })
+	waitFor(t, "一次性刮削请求", func() bool { return host.bridgeCount() >= 1 })
 	waitFor(t, "一次性刮削结束", func() bool { return !p.running.Load() })
-	if cs.callCount() != 1 {
-		t.Fatalf("期望只运行一次，实际 %d 次", cs.callCount())
+	if host.bridgeCount() != 1 {
+		t.Fatalf("期望只运行一次，实际 %d 次", host.bridgeCount())
 	}
-	if got := cs.call(0).Body; got["path"] != movieDir || got["tmdbid"] != float64(321) || cs.call(0).APIKey != "tok" {
-		t.Fatalf("一次性刮削请求错误: %+v", cs.call(0))
+	if got := host.bridgeCall(0); got.Path != movieDir || got.TMDBID != 321 {
+		t.Fatalf("一次性刮削请求错误: %+v", got)
 	}
 }
 
@@ -1026,14 +880,11 @@ func TestInitOnlyOncePersistFailureKeepsFlag(t *testing.T) {
 	root := t.TempDir()
 	movieDir := filepath.Join(root, "Movie")
 	writeFile(t, filepath.Join(movieDir, "movie.mkv"), "x")
-	cs := newCaptureServer(t, func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
-		_, _ = w.Write([]byte(`{"success":true}`))
-	})
 	host := &fakeHost{saveErr: errors.New("save failed")}
 	p := &Plugin{}
 	resp, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{Config: map[string]any{
 		"enabled": true, "onlyonce": true, "cron": "*/5 * * * *",
-		"scraper_paths": movieDir, "api_url": cs.srv.URL, "api_token": "tok",
+		"scraper_paths": movieDir,
 	}})
 	if err != nil {
 		t.Fatalf("Init 失败: %v", err)
@@ -1045,8 +896,8 @@ func TestInitOnlyOncePersistFailureKeepsFlag(t *testing.T) {
 		t.Fatalf("持久化失败应保留 onlyonce=true 等待重试")
 	}
 	time.Sleep(80 * time.Millisecond)
-	if cs.callCount() != 0 {
-		t.Fatalf("持久化失败不应启动一次性任务，实际请求 %d 次", cs.callCount())
+	if host.bridgeCount() != 0 {
+		t.Fatalf("持久化失败不应启动一次性任务，实际请求 %d 次", host.bridgeCount())
 	}
 }
 
@@ -1058,15 +909,11 @@ func TestHandleActionConfigAndOnlyOnce(t *testing.T) {
 	root := t.TempDir()
 	movieDir := filepath.Join(root, "Movie")
 	writeFile(t, filepath.Join(movieDir, "movie.mkv"), "x")
-	cs := newCaptureServer(t, func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"success":true}`))
-	})
 	host := &fakeHost{}
 	p := &Plugin{host: host, cfg: defaults()}
 
 	// 非法 cron 应拒绝保存且不写入宿主配置。
-	body, _ := json.Marshal(map[string]any{"enabled": true, "cron": "bad cron", "api_url": cs.srv.URL, "api_token": "tok", "scraper_paths": movieDir})
+	body, _ := json.Marshal(map[string]any{"enabled": true, "cron": "bad cron", "scraper_paths": movieDir})
 	ok, msg, _ := decodeAction(t, p.HandleAction(context.Background(), &pluginsdk.ActionRequest{Action: "/config", Method: http.MethodPost, Body: body}))
 	if ok || !strings.Contains(msg, "Cron") || host.saveCount() != 0 {
 		t.Fatalf("非法 cron 应被拒绝: ok=%v msg=%q saves=%d", ok, msg, host.saveCount())
@@ -1076,7 +923,6 @@ func TestHandleActionConfigAndOnlyOnce(t *testing.T) {
 	body, _ = json.Marshal(map[string]any{
 		"enabled": true, "onlyonce": true, "cron": "*/5 * * * *", "mode": "",
 		"scraper_paths": movieDir, "exclude_paths": "", "err_hosts": "",
-		"api_url": cs.srv.URL, "api_token": "tok",
 	})
 	ok, msg, data := decodeAction(t, p.HandleAction(context.Background(), &pluginsdk.ActionRequest{Action: "/config", Method: http.MethodPost, Body: body}))
 	if !ok {
@@ -1088,19 +934,19 @@ func TestHandleActionConfigAndOnlyOnce(t *testing.T) {
 	if host.saveCount() != 1 || host.lastSaved()["onlyonce"] != false {
 		t.Fatalf("宿主持久化 onlyonce 应为 false: %#v", host.saved)
 	}
-	waitFor(t, "onlyonce 运行", func() bool { return cs.callCount() >= 1 })
+	waitFor(t, "onlyonce 运行", func() bool { return host.bridgeCount() >= 1 })
 	waitFor(t, "onlyonce 结束", func() bool { return !p.running.Load() })
-	if cs.callCount() != 1 {
-		t.Fatalf("期望运行一次，实际 %d 次", cs.callCount())
+	if host.bridgeCount() != 1 {
+		t.Fatalf("期望运行一次，实际 %d 次", host.bridgeCount())
 	}
 
 	// 部分更新应保留既有字段。
-	part, _ := json.Marshal(map[string]any{"api_token": "new-token"})
+	part, _ := json.Marshal(map[string]any{"mode": "force_all"})
 	ok, msg, data = decodeAction(t, p.HandleAction(context.Background(), &pluginsdk.ActionRequest{Action: "/config", Method: http.MethodPost, Body: part}))
 	if !ok {
 		t.Fatalf("部分更新失败: %s", msg)
 	}
-	if data["api_token"] != "new-token" || data["cron"] != "*/5 * * * *" || data["scraper_paths"] != movieDir {
+	if data["mode"] != "force_all" || data["cron"] != "*/5 * * * *" || data["scraper_paths"] != movieDir {
 		t.Fatalf("部分更新丢失既有字段: %#v", data)
 	}
 	if host.saveCount() != 2 {
@@ -1109,33 +955,24 @@ func TestHandleActionConfigAndOnlyOnce(t *testing.T) {
 
 	// GET /config 读取与 /status 状态输出。
 	ok, _, data = decodeAction(t, p.HandleAction(context.Background(), &pluginsdk.ActionRequest{Action: "/config", Method: http.MethodGet}))
-	if !ok || data["api_token"] != "new-token" {
+	if !ok || data["mode"] != "force_all" {
 		t.Fatalf("GET /config 错误: ok=%v data=%#v", ok, data)
 	}
 	ok, _, data = decodeAction(t, p.HandleAction(context.Background(), &pluginsdk.ActionRequest{Action: "/status", Method: http.MethodGet}))
-	if !ok || data["api_token_configured"] != true {
+	if !ok || data["bridge_supported"] != true || data["mode_effective"] != "force_all" {
 		t.Fatalf("/status 错误: ok=%v data=%#v", ok, data)
-	}
-	if _, has := data["api_token"]; has {
-		t.Fatalf("/status 不应输出 api_token 原值: %#v", data)
 	}
 }
 
 func TestStatusReportsBridgeSupport(t *testing.T) {
-	host := &fakeHost{features: map[string]bool{pluginsdk.HostFeatureMediaScrapeLocal: true}}
-	p := &Plugin{host: host, cfg: Config{Enabled: true, Cron: "0 2 * * *", ScraperPaths: "/media/tv", APIToken: "secret", Mode: "force_all"}}
+	host := &fakeHost{}
+	p := &Plugin{host: host, cfg: Config{Enabled: true, Cron: "0 2 * * *", ScraperPaths: "/media/tv", Mode: "force_all"}}
 	ok, _, data := decodeAction(t, p.HandleAction(context.Background(), &pluginsdk.ActionRequest{Action: "/status", Method: http.MethodGet}))
 	if !ok {
 		t.Fatalf("/status 失败")
 	}
 	if data["bridge_supported"] != true || data["mode_effective"] != "force_all" {
 		t.Fatalf("/status 桥/模式信息错误: %#v", data)
-	}
-	if _, has := data["api_token"]; has {
-		t.Fatalf("/status 不应输出 api_token: %#v", data)
-	}
-	if data["api_token_configured"] != true {
-		t.Fatalf("旧宿主回退凭据状态错误: %#v", data)
 	}
 }
 
@@ -1144,36 +981,32 @@ func TestOnCronDispatchAndErrors(t *testing.T) {
 	movieDir := filepath.Join(root, "Movie")
 	writeFile(t, filepath.Join(movieDir, "movie.mkv"), "x")
 
-	cs := newCaptureServer(t, func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"success":true}`))
-	})
-	p := &Plugin{cfg: Config{Enabled: true, Cron: "*/5 * * * *", ScraperPaths: movieDir, APIURL: cs.srv.URL, APIToken: "tok"}}
+	host := &fakeHost{}
+	p := &Plugin{host: host, cfg: Config{Enabled: true, Cron: "*/5 * * * *", ScraperPaths: movieDir}}
 	if err := p.OnCron(context.Background(), "other-job"); err != nil {
 		t.Fatalf("未知任务应忽略: %v", err)
 	}
-	if cs.callCount() != 0 {
+	if host.bridgeCount() != 0 {
 		t.Fatalf("未知任务不应触发刮削")
 	}
 	if err := p.OnCron(context.Background(), cronJobID); err != nil {
 		t.Fatalf("OnCron 失败: %v", err)
 	}
-	if cs.callCount() != 1 {
-		t.Fatalf("期望 1 次请求，实际 %d", cs.callCount())
+	if host.bridgeCount() != 1 {
+		t.Fatalf("期望 1 次请求，实际 %d", host.bridgeCount())
 	}
 
-	failSrv := newCaptureServer(t, func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
-		_, _ = w.Write([]byte(`{"success":false,"message":"失败"}`))
-	})
-	p2 := &Plugin{cfg: Config{Enabled: true, ScraperPaths: movieDir, APIURL: failSrv.srv.URL, APIToken: "tok"}}
+	failHost := &fakeHost{bridgeFn: func(_ context.Context, req pluginsdk.LocalMediaScrapeRequest) (*pluginsdk.LocalMediaScrapeResponse, error) {
+		return &pluginsdk.LocalMediaScrapeResponse{Success: false, Message: "失败"}, nil
+	}}
+	p2 := &Plugin{host: failHost, cfg: Config{Enabled: true, ScraperPaths: movieDir}}
 	if err := p2.OnCron(context.Background(), cronJobID); err == nil {
 		t.Fatalf("全部失败时 OnCron 应返回错误")
 	}
 
-	p3 := &Plugin{cfg: Config{Enabled: true, ScraperPaths: movieDir, APIURL: failSrv.srv.URL}}
-	t.Setenv("API_TOKEN", "")
-	if err := p3.OnCron(context.Background(), cronJobID); err == nil || !strings.Contains(err.Error(), "API Token") {
-		t.Fatalf("缺少 token 错误信息不明确: %v", err)
+	p3 := &Plugin{cfg: Config{Enabled: true, ScraperPaths: movieDir}}
+	if err := p3.OnCron(context.Background(), cronJobID); err == nil {
+		t.Fatalf("宿主桥未连接时 OnCron 应返回明确错误")
 	}
 }
 
@@ -1187,7 +1020,7 @@ func TestUISchemaCoversConfigKeysAndManifest(t *testing.T) {
 	for _, tab := range schema.Tabs {
 		for _, sec := range tab.Sections {
 			if sec.ID == "settings" && sec.DataAction != "/config" {
-				t.Errorf("配置表单设置区应通过 DataAction=/config 加载当前配置（含已保存的 API Token），实际 %q", sec.DataAction)
+				t.Errorf("配置表单设置区应通过 DataAction=/config 加载当前配置，实际 %q", sec.DataAction)
 			}
 			for _, f := range sec.Fields {
 				fieldKeys[f.Key] = true
@@ -1211,8 +1044,8 @@ func TestUISchemaCoversConfigKeysAndManifest(t *testing.T) {
 	}
 	manifest := string(raw)
 	for _, want := range []string{
-		"version: " + pluginVersion,
-		`min_core_version: "1.0.17"`,
+		`version: "` + pluginVersion + `"`,
+		`min_core_version: "1.0.19-0"`,
 		"id: LibraryScraper",
 		"- metadata:read",
 		"- storage:write",
@@ -1223,7 +1056,7 @@ func TestUISchemaCoversConfigKeysAndManifest(t *testing.T) {
 		}
 	}
 	m := p.Manifest()
-	if m.Version != pluginVersion || m.MinCoreVersion != "1.0.17" || m.ID != pluginID {
+	if m.Version != pluginVersion || m.MinCoreVersion != "1.0.19-0" || m.ID != pluginID {
 		t.Fatalf("代码 Manifest 与 manifest.yaml 不一致: %+v", m)
 	}
 	for _, perm := range []string{"metadata:read", "storage:write", "transfer:read"} {

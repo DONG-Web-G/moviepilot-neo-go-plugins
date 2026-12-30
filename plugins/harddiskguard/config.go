@@ -13,7 +13,7 @@ import (
 
 const (
 	pluginID      = "HardDiskGuard"
-	pluginVersion = "0.4.7"
+	pluginVersion = "0.4.8"
 	jobID         = "HardDiskGuardJob"
 
 	// defaultDirPairs 与上游 1.7.3 DEFAULT_DIR_PAIRS 一致；插件仍默认未启用且仅预演。

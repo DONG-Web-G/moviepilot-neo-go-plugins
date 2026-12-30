@@ -21,8 +21,8 @@ type hostAPI interface {
 	ListAnnualMediaServers(ctx context.Context) ([]pluginsdk.AnnualMediaServerOverview, error)
 }
 
-// mediaServerSummaryLister 是宿主 #591 ListMediaServers 桥的可选窄接口（能力位 mediaserver.library_media.v1）。
-// *pluginsdk.HostClient 实现了该方法；仅实现 hostAPI 的旧测试替身不会触发该路径。
+// mediaServerSummaryLister 是宿主 #591 ListMediaServers 桥的窄接口。
+// *pluginsdk.HostClient 实现了该方法；未实现该方法的测试替身直接走 ListAnnualMediaServers。
 type mediaServerSummaryLister interface {
 	ListMediaServers(ctx context.Context) ([]pluginsdk.MediaServerSummary, error)
 }
@@ -34,7 +34,7 @@ const (
 	serverListCacheTTL = 30 * time.Second
 	// serverListRetryBackoff 是媒体服概览读取失败后复用最近缓存、再次重试前的最短间隔。
 	serverListRetryBackoff = 10 * time.Second
-	// serverListTimeout 是单次媒体服概览读取的超时；超时后仍可用剩余时间执行回退刷新。
+	// serverListTimeout 是单次媒体服概览读取的超时，避免阻塞批次处理。
 	serverListTimeout = 10 * time.Second
 	// serverSummaryTimeout 是轻量 ListMediaServers（本地 DB 配置 + 内存客户端清单，无外网请求）的超时。
 	serverSummaryTimeout = 5 * time.Second
@@ -77,11 +77,6 @@ type Plugin struct {
 	pendingItems  []refreshMediaItem
 	afterFunc     func(time.Duration, func()) *time.Timer // 测试可注入；nil 时使用 time.AfterFunc
 
-	// serverListSupported 表示宿主可枚举媒体服清单（stats.annual.v1 或 mediaserver.library_media.v1 任一可用）。
-	// 宿主提供了特征列表且两者均不含时直接走已选服务器 by_path 回退，
-	// 避免把“能力未装配”误判为“无服务器”；特征列表缺失时仍保守尝试调用。
-	serverListSupported bool
-	annualListDisabled  bool // InitRequest.HostFeatures 明确不含 stats.annual.v1 时置 true，避免无谓调用 /Users
 	serverCache         []mediaServerRef
 	serverCacheComplete bool       // 缓存是否已合并 annual（覆盖 Plex 等 ListMediaServers 不返回的实例）
 	serverCacheUntil    time.Time  // 缓存新鲜截止时间；失败后表示下次重试时间
@@ -168,12 +163,6 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 	}
 	p.debounceGen++
 	p.pendingItems = nil
-	// 宿主显式给出特征列表时才门控；列表为空/缺失时仍尝试调用，
-	// 避免旧宿主或未下发特征的宿主被误判为“无媒体服务器”。
-	annualSupported := len(req.HostFeatures) == 0 || req.HasHostFeature(pluginsdk.HostFeatureAnnualStats)
-	librarySummarySupported := len(req.HostFeatures) == 0 || req.HasHostFeature(pluginsdk.HostFeatureMediaServerLibraryMedia)
-	p.serverListSupported = annualSupported || librarySummarySupported
-	p.annualListDisabled = len(req.HostFeatures) > 0 && !annualSupported
 	p.serverCache = nil
 	p.serverCacheComplete = false
 	p.serverCacheUntil = time.Time{}
@@ -267,7 +256,7 @@ func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if cfg.Delay > 0 && p.serverListSupportedNow() {
+	if cfg.Delay > 0 {
 		if servers, lerr := p.mediaServerList(ctx, host); lerr == nil && len(selectedActiveServers(servers, cfg.MediaServers)) == 0 {
 			pluginsdk.LogWarn(logTag+"没有已连接的已选媒体服务器，跳过本次刷新", map[string]any{"title": data.Title})
 			return nil
@@ -288,12 +277,6 @@ func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 	}
 	p.refreshBatch(host, cfg, []refreshMediaItem{item})
 	return nil
-}
-
-func (p *Plugin) serverListSupportedNow() bool {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return p.serverListSupported
 }
 
 func (p *Plugin) afterFuncOrDefault(d time.Duration, fn func()) *time.Timer {
@@ -409,12 +392,6 @@ func (p *Plugin) serverCacheCompleteNow() bool {
 	return p.serverCacheComplete
 }
 
-func (p *Plugin) isAnnualListDisabled() bool {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return p.annualListDisabled
-}
-
 // selectedServerNames 读取当前配置的 mediaservers 选择快照。
 func (p *Plugin) selectedServerNames() []string {
 	p.mu.RLock()
@@ -434,13 +411,13 @@ func (p *Plugin) mediaServerList(ctx context.Context, host hostAPI) ([]mediaServ
 // 请求 /accounts，而上游只读本地 settings.MEDIASERVER；ListMediaServers（#591）只读
 // 本地 DB 配置与内存客户端清单、无外部 HTTP 请求，但仅覆盖 Emby/Jellyfin。因此：
 //   - 支持 ListMediaServers 时优先使用它（按 Name 供 RefreshMediaServer 匹配，绝不传 ID）；
-//   - 仅当所选服务器有未被覆盖的项（如 Plex）或 UI 选项需要全类型列表，且宿主允许 stats.annual.v1 时，
+//   - 仅当所选服务器有未被覆盖的项（如 Plex）或 UI 选项需要全类型列表时，
 //     才调用 ListAnnualMediaServers 按 Name 合并补充；
-//   - ListMediaServers 失败时回退 ListAnnualMediaServers（若可用），否则走统一缓存/重试降级；
+//   - ListMediaServers 运行时出错时改用 ListAnnualMediaServers；
 //   - 成功且包含可刷新实例（Emby/Jellyfin/Plex）时缓存短 TTL（默认 30s）；
 //   - 并发事件通过 serverListMu 合并为一次枚举，后到者复用结果；
 //   - 失败/超时：有旧缓存则沿用旧缓存，并在 10s 后重试；无旧缓存则限频返回同一错误，
-//     由调用方回退为已选服务器 by_path，绝不把失败当成“无服务器”；
+//     由调用方跳过本批刷新，不把失败当成“无服务器”；
 //   - 成功但无任何可刷新实例时不缓存空结果，保证新启用的媒体服下次事件即可被发现。
 func (p *Plugin) mediaServerListMode(ctx context.Context, host hostAPI, includeAll bool) ([]mediaServerRef, error) {
 	now := p.nowTime()
@@ -493,7 +470,7 @@ func (p *Plugin) mediaServerListMode(ctx context.Context, host hostAPI, includeA
 			}
 			allTypes := false
 			needAnnual := includeAll || len(p.missingSelectedActiveServers(refs, p.selectedServerNames())) > 0
-			if needAnnual && !p.isAnnualListDisabled() {
+			if needAnnual {
 				annual, aErr := host.ListAnnualMediaServers(listCtx)
 				if aErr == nil {
 					refs = mergeAnnualServerRefs(refs, annual)
@@ -501,19 +478,12 @@ func (p *Plugin) mediaServerListMode(ctx context.Context, host hostAPI, includeA
 				} else {
 					pluginsdk.LogWarn(logTag+"补充 Plex 等媒体服清单失败，沿用 ListMediaServers 结果", map[string]any{"error": aErr.Error()})
 				}
-			} else if p.isAnnualListDisabled() {
-				// 宿主未宣告 stats.annual.v1：无法再补 Plex，视为已尽力获取全部可得类型，避免 UI 反复重试。
-				allTypes = true
 			}
 			finished := p.nowTime()
 			p.storeServerListCache(refs, allTypes, finished.Add(ttl), finished)
 			return refs, nil
 		}
-		if p.isAnnualListDisabled() {
-			// annual 不可用且轻量清单也失败：直接走缓存/限频降级。
-			return p.handleServerListError(cached, sErr, p.nowTime())
-		}
-		pluginsdk.LogWarn(logTag+"ListMediaServers 读取失败，回退 ListAnnualMediaServers", map[string]any{"error": sErr.Error()})
+		pluginsdk.LogWarn(logTag+"ListMediaServers 读取失败，改用 ListAnnualMediaServers", map[string]any{"error": sErr.Error()})
 	}
 
 	overviews, err := host.ListAnnualMediaServers(listCtx)
@@ -669,37 +639,6 @@ func batchPathTargets(items []refreshMediaItem) []refreshPathTarget {
 	return out
 }
 
-// refreshSelectedByPathFallback 在宿主未宣告可用媒体服清单能力或枚举失败无缓存时，
-// 仍只针对用户显式选中的服务器名按路径刷新（绝不使用 Server="" 波及未选中的服务器）。
-func (p *Plugin) refreshSelectedByPathFallback(ctx context.Context, host hostAPI, cfg Config, targets []refreshPathTarget) {
-	seen := map[string]struct{}{}
-	failures := 0
-	for _, rawName := range cfg.MediaServers {
-		name := strings.TrimSpace(rawName)
-		if name == "" {
-			continue
-		}
-		if _, dup := seen[name]; dup {
-			continue
-		}
-		seen[name] = struct{}{}
-		for _, target := range targets {
-			res, rerr := host.RefreshMediaServer(ctx, pluginsdk.MediaServerRefreshRequest{
-				Server:    name,
-				Mode:      pluginsdk.RefreshModeByPath,
-				Path:      target.Path,
-				MediaType: target.MediaType,
-			})
-			if !reportRefresh(target.Path, name, "by_path", res, rerr) {
-				failures++
-			}
-		}
-	}
-	if failures > 0 {
-		pluginsdk.LogWarn(logTag+"部分媒体服务器回退刷新失败", map[string]any{"failures": failures})
-	}
-}
-
 // refreshBatch 复刻上游 1.3.3 防抖批次刷新：
 //   - 只遍历 service_infos（已配置 mediaservers 中已启用/已连接的 Emby/Jellyfin/Plex）；
 //   - 具备 refresh_library_by_items 的服务（Emby/Plex）：上游按批次传入 items，
@@ -714,19 +653,9 @@ func (p *Plugin) refreshBatch(host hostAPI, cfg Config, items []refreshMediaItem
 
 	targets := batchPathTargets(items)
 
-	p.mu.RLock()
-	serverListSupported := p.serverListSupported
-	p.mu.RUnlock()
-	if !serverListSupported {
-		pluginsdk.LogWarn(logTag+"宿主未宣告可用的媒体服清单枚举能力（stats.annual.v1 / mediaserver.library_media.v1），跳过枚举并按已选服务器回退为路径刷新", nil)
-		p.refreshSelectedByPathFallback(ctx, host, cfg, targets)
-		return
-	}
-
 	servers, err := p.mediaServerList(ctx, host)
 	if err != nil {
-		pluginsdk.LogWarn(logTag+"读取媒体服务器列表失败，按已选服务器回退为路径刷新", map[string]any{"error": err.Error()})
-		p.refreshSelectedByPathFallback(ctx, host, cfg, targets)
+		pluginsdk.LogWarn(logTag+"读取媒体服务器列表失败，跳过本批刷新并等待下次重试", map[string]any{"error": err.Error()})
 		return
 	}
 
@@ -886,15 +815,14 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 }
 
 // serverUIOptions 获取上游 get_form() VSelect 的可选媒体服务器列表（title/value 均为服务器名）。
-// 优先用轻量 ListMediaServers 补充并合并 ListAnnualMediaServers 以覆盖 Plex；枚举失败或宿主不支持任一清单桥时返回空数组，
+// 优先用轻量 ListMediaServers 补充并合并 ListAnnualMediaServers 以覆盖 Plex；枚举失败时返回空数组，
 // 前端保留已保存的选中名称不丢失。
 func (p *Plugin) serverUIOptions(ctx context.Context) []pluginsdk.UIOption {
 	out := []pluginsdk.UIOption{}
 	p.mu.RLock()
 	host := p.host
-	supported := p.serverListSupported
 	p.mu.RUnlock()
-	if host == nil || !supported {
+	if host == nil {
 		return out
 	}
 	if ctx == nil {

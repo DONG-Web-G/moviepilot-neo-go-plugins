@@ -15,7 +15,8 @@ import (
 const (
 	transferHistoryPageSize = 200
 	// transferHistoryMaxPages 限制单轮整理历史扫描页数（200*25=5000 条），避免历史超大时无限翻页。
-	// 宿主整理历史过滤接口目前不支持按 media_source/media_id 过滤，只能客户端过滤（见 README 宿主缺口）。
+	// 宿主整理历史接口支持单组 media_source/media_id 过滤，但本插件需同时按原始外部身份与换算 TMDB 身份多键匹配，
+	// 因此分页拉取成功记录后客户端多键过滤；同时用 transferHistoryMaxPages 限制单轮扫描页数上限。
 	transferHistoryMaxPages = 25
 	maxSeasonRangeSpan      = 50
 )
@@ -79,20 +80,6 @@ func historyIdentityKey(src, id string) string {
 	return s + ":" + id
 }
 
-// hostSupportsFeature 探测宿主能力；旧宿主或不支持能力端点时返回 false。
-func (p *Plugin) hostSupportsFeature(ctx context.Context, feature string) bool {
-	h := p.currentHost()
-	if h == nil {
-		return false
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	return h.HasHostFeature(cctx, feature)
-}
-
 // lookupTMDBConverted 把 NFO/历史中的非 TMDB 身份转换为 TMDB ID（带缓存，失败缓存 0 避免重复请求）。
 func (p *Plugin) lookupTMDBConverted(ctx context.Context, src, mediaID, mtype string, season *int) int {
 	s := normalizeMediaSourceKey(src)
@@ -145,12 +132,8 @@ func (p *Plugin) lookupTMDBConverted(ctx context.Context, src, mediaID, mtype st
 }
 
 // applyEpisodeGroups 从宿主整理历史读取该剧各季入库时使用的 TMDB 剧集组，并按目标季号写入 EpisodeGroup。
-// 旧宿主未宣告 transfer.history_context.v1 时直接返回，不发起任何历史查询。
 func (p *Plugin) applyEpisodeGroups(ctx context.Context, items []ScrapeItem) []ScrapeItem {
 	if len(items) == 0 {
-		return items
-	}
-	if !p.hostSupportsFeature(ctx, pluginsdk.HostFeatureTransferHistoryContext) {
 		return items
 	}
 
@@ -276,7 +259,7 @@ func (p *Plugin) loadTransferHistoryForGroups(ctx context.Context) ([]pluginsdk.
 		if res == nil || len(res.Items) == 0 {
 			return all, false, nil
 		}
-		// 兼容忽略 page/count 参数的旧宿主：连续两页首尾 ID 完全一致时停止翻页，避免重复拉取同一页 25 次。
+		// 防御分页参数异常：连续两页首尾 ID 完全一致时停止翻页，避免死循环重复拉取同一页。
 		firstID, lastID := res.Items[0].ID, res.Items[len(res.Items)-1].ID
 		if page > 1 && prevFirstID != 0 && firstID == prevFirstID && lastID == prevLastID {
 			return all, false, nil

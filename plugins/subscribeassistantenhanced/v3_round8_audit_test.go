@@ -142,11 +142,11 @@ func TestAuditHostControlledSubscribeMutations(t *testing.T) {
 	}
 	mock.subs[subTV2.ID] = subTV2
 	mock.hostMutateOK = false
-	if err := p.markBestVersionComplete(ctx, subTV2); err != nil {
-		t.Fatalf("fallback mark complete failed: %v", err)
+	if err := p.markBestVersionComplete(ctx, subTV2); err == nil {
+		t.Fatal("non-applied native mark_satisfied must return error, never fall back to protected episode_priority PUT")
 	}
-	if mock.subs[subTV2.ID].EpisodePriority["1"] != 100 || mock.subs[subTV2.ID].EpisodePriority["2"] != 100 {
-		t.Fatalf("old host fallback should keep PUT episode_priority behavior, got %+v", mock.subs[subTV2.ID].EpisodePriority)
+	if len(mock.subs[subTV2.ID].EpisodePriority) != 0 {
+		t.Fatalf("must not write protected episode_priority directly, got %+v", mock.subs[subTV2.ID].EpisodePriority)
 	}
 }
 

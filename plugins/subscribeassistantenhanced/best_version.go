@@ -677,48 +677,16 @@ func (p *Plugin) rollbackBestVersionPriorityWithEpisodes(ctx context.Context, su
 		return
 	}
 
-	patch := map[string]any{}
 	var affectedEps []int
 	if isTVSub(sub) {
-		epPri := map[string]int{}
-		for k, v := range sub.EpisodePriority {
-			epPri[k] = v
-		}
-		changedEp := false
-		for epKey, oldVal := range base.EpisodePriorityBaseline {
-			if !byEnclosure || epPri[epKey] == base.ContributedPriority {
-				epPri[epKey] = oldVal
-				changedEp = true
-				if n, err := strconv.Atoi(strings.TrimSpace(epKey)); err == nil && n > 0 {
-					affectedEps = append(affectedEps, n)
-				}
+		for epKey := range base.EpisodePriorityBaseline {
+			if n, err := strconv.Atoi(strings.TrimSpace(epKey)); err == nil && n > 0 {
+				affectedEps = append(affectedEps, n)
 			}
 		}
-		if changedEp {
-			patch["episode_priority"] = epPri
-		}
-		if isFullBestVersionSub(sub) && (!byEnclosure || sub.CurrentPriority == base.ContributedPriority) {
-			patch["current_priority"] = base.CurrentPriorityBaseline
-		}
-	} else if !byEnclosure || sub.CurrentPriority == base.ContributedPriority {
-		patch["current_priority"] = base.CurrentPriorityBaseline
 	}
-	if len(patch) > 0 {
-		if err := p.api.UpdateSubscribe(ctx, sub.ID, patch); err != nil {
-			// Neo v1.0.15 起 PUT/受控 UpdateSubscribe 严格拒绝 episode_priority/current_priority 等运行态字段；
-			// 当旧 REST/受控更新失败时回退宿主受控洗版回滚（清除受影响集优先级并解除顶档状态），避免优先级永久卡住。
-			rollbackHost(affectedEps, "原更新失败: "+nonEmptyOr(err.Error(), "未知错误"))
-		} else if isTVSub(sub) {
-			_ = p.api.RecomputeSubscribeProgress(ctx, sub.ID)
-		}
-	} else {
-		// 基线存在但宿主路径缺少可写优先级字段时同样尝试受控回滚，避免空补丁直接跳过。
-		eps := affectedEps
-		if len(eps) == 0 && !isTVSub(sub) {
-			eps = nil
-		}
-		rollbackHost(eps, "运行态字段受限")
-	}
+	// 最新宿主 episode_priority/current_priority 恒为受保护运行态字段，统一走受控洗版回滚释放目标集优先级。
+	rollbackHost(affectedEps, "运行态字段受限")
 	if byEnclosure {
 		_ = p.store.UpdateSubscribes(ctx, func(m map[string]SubscribeTask) bool {
 			t, exists := m[sid]
@@ -754,36 +722,28 @@ func (p *Plugin) backfillExistingEpisodes(ctx context.Context, sub *SubscribeRec
 	if len(unionSet) == 0 {
 		return false, 0
 	}
-	epPri := map[string]int{}
-	for k, v := range sub.EpisodePriority {
-		epPri[k] = v
-	}
 	for ep := range unionSet {
-		k := strconv.Itoa(ep)
 		// 上游 filled_episodes 统计 episode_priority 中尚无键的集；已有键的集仍交给 backfill 提升到 100。
-		if _, has := epPri[k]; !has {
+		if _, has := sub.EpisodePriority[strconv.Itoa(ep)]; !has {
 			filledCount++
 		}
-		epPri[k] = 100
 	}
 	if filledCount == 0 {
 		return false, 0
 	}
-	// 新版 Neo 提供宿主受控回填（同时写 completed_episodes/顶档优先级并重算缺集）；
-	// 旧宿主无此端点时回退原有 PUT + recompute 路径。
-	if mut, ok := p.api.(hostSubscribeMutationAPI); ok {
-		applied, herr := mut.HostBackfillSubscribeEpisodes(ctx, sub.ID, setToSortedInts(unionSet), true)
-		if herr == nil && applied {
-			return true, filledCount
-		}
-		if herr != nil {
-			p.recordAudit(ctx, "订阅洗版", formatSubscribe(sub), "存量回填失败", herr.Error())
-		}
-	}
-	if err := p.api.UpdateSubscribe(ctx, sub.ID, map[string]any{"episode_priority": epPri}); err != nil {
+	mut, ok := p.api.(hostSubscribeMutationAPI)
+	if !ok {
+		p.recordAudit(ctx, "订阅洗版", formatSubscribe(sub), "存量回填失败", "宿主受控回填接口未实现")
 		return false, 0
 	}
-	_ = p.api.RecomputeSubscribeProgress(ctx, sub.ID)
+	applied, herr := mut.HostBackfillSubscribeEpisodes(ctx, sub.ID, setToSortedInts(unionSet), true)
+	if herr != nil {
+		p.recordAudit(ctx, "订阅洗版", formatSubscribe(sub), "存量回填失败", herr.Error())
+		return false, 0
+	}
+	if !applied {
+		return false, 0
+	}
 	return true, filledCount
 }
 
@@ -827,41 +787,23 @@ func (p *Plugin) markBestVersionComplete(ctx context.Context, sub *SubscribeReco
 	if sub == nil || sub.ID <= 0 {
 		return nil
 	}
-	// 新版 Neo 通过受控语义动作维护内部 EncodePriority/状态机，优先走宿主能力；
-	// 旧宿主不支持时回退原有字段写回。
-	if mut, ok := p.api.(hostSubscribeMutationAPI); ok {
-		var eps []int
-		if isTVEpisodeBestVersionSub(sub) {
-			eps = targetEpisodeRange(sub)
-		}
-		// 全集洗版/电影传空 episodes，让宿主按整部订阅执行 mark_satisfied（含 top_tier_reached）。
-		applied, herr := mut.HostMutateBestVersion(ctx, sub.ID, "mark_satisfied", eps, false)
-		if herr == nil && applied {
-			return nil
-		}
-		if herr != nil {
-			return fmt.Errorf("宿主受控洗版达标失败: %w", herr)
-		}
+	mut, ok := p.api.(hostSubscribeMutationAPI)
+	if !ok {
+		return errors.New("宿主受控洗版变更接口未实现")
 	}
+	var eps []int
 	if isTVEpisodeBestVersionSub(sub) {
-		target := targetEpisodeRange(sub)
-		if len(target) == 0 {
-			return nil
-		}
-		epPri := map[string]int{}
-		for k, v := range sub.EpisodePriority {
-			epPri[k] = v
-		}
-		for _, ep := range target {
-			epPri[strconv.Itoa(ep)] = 100
-		}
-		if err := p.api.UpdateSubscribe(ctx, sub.ID, map[string]any{"episode_priority": epPri}); err != nil {
-			return err
-		}
-		_ = p.api.RecomputeSubscribeProgress(ctx, sub.ID)
-		return nil
+		eps = targetEpisodeRange(sub)
 	}
-	return p.api.UpdateSubscribe(ctx, sub.ID, map[string]any{"current_priority": 100})
+	// 全集洗版/电影传空 episodes，让宿主按整部订阅执行 mark_satisfied（含 top_tier_reached）。
+	applied, herr := mut.HostMutateBestVersion(ctx, sub.ID, "mark_satisfied", eps, false)
+	if herr != nil {
+		return fmt.Errorf("宿主受控洗版达标失败: %w", herr)
+	}
+	if !applied {
+		return errors.New("宿主受控洗版达标未生效")
+	}
+	return nil
 }
 
 func (p *Plugin) runBestVersionCheck(ctx context.Context, cfg Config) (checked, converted, completed int, err error) {

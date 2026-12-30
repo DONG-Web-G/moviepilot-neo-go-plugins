@@ -94,7 +94,7 @@
 4. **失败站点/错误信息最小投影**：`ListSiteUserData` 不暴露原始 `err_msg`；#590 之后最近刷新失败的站点可带 `last_refresh_ok=false`、`last_error_code`（脱敏枚举）与 `last_refresh_at`：有历史成功快照时保留原数值与 `updated_day`（插件按陈旧日期正常统计），从未成功时仅返回站点身份+失败状态（`updated_day`/`updated_at` 为空）。插件已识别后者并视为“无可用快照”，不会把全 0 占位值伪造成当日数据；`remove_failed` 为近似：`false` 时缺快照站点保留当日已存值，当日已存为空（新一天首轮）时沿用上一已存日期数据；`true` 时从空开始丢弃。旧宿主不返回 `last_refresh_ok`（`nil`）时维持原行为。
 5. **`queue_cnt` 不产生效果**：Neo 不发起站点请求，仅读宿主快照；配置保留以维持表单一致，并说明其并发语义已由宿主内置刷新任务承担。
 6. **无 `CustomSites` / 站点优先级**：上游站点选项/刷新对象包含 `CustomSites` 配置，并按 `list_order_by_pri()` 排序；Neo 仅统计宿主受管站点（`/host/v1/sites`），站点选项与 `statistic_sites` 归一顺序采用宿主 `ListSites` 返回顺序（无优先级字段）。
-7. **远程命令差异**：上游 `get_command` 经 `PluginAction` 事件广播；Neo 用 `manifest.commands` 精准投递到本插件，`events` 仅 `plugin.action`（无新增权限）。消息回执不指定 `mtype`（归入「插件」默认分类），插件在收到后台协程中发送并检查 `success`/`message` 结果（避免 2s 事件投递超时）。宿主 `DomainNotifyAdapter` 忽略 `chat_id` 且「插件」分类默认仅管理员定向，因此 Telegram 群聊回执实际发到管理员私聊（属宿主桥限制）；`channel="web"`（Web 消息中心）不是通知 Dispatcher 的注册渠道，插件侧降级为 `channel=""` 并清空 `UserID/ChatID` 投递到已启用渠道的管理员目标，但仍无法写回 Web 消息列表（见宿主 Issue 提案）。完成事件 `PluginAction action=sitedailystatistic_refresh_complete` 仍未广播（最小权限集不含 `event:emit`）。插件 `enabled=false` 时宿主不列出/不投递命令（`mp.enabled` 取自插件运行态），上游禁用时处理器仍可能响应。
+7. **远程命令差异**：上游 `get_command` 经 `PluginAction` 事件广播；Neo 用 `manifest.commands` 精准投递到本插件，`events` 仅 `plugin.action`（无新增权限）。消息回执不指定 `mtype`（归入「插件」默认分类），插件在收到后台协程中发送并检查 `success`/`message` 结果（避免 2s 事件投递超时）。宿主 #617（PR #623）已支持透传 `chat_id` 并在命令上下文（`DispatchPluginCommand` 入队授权、15 分钟非滑动 TTL）内允许「插件」分类回执回到原群 `ChatID`；插件两条回执均在 5 分钟超时预算内发出并同时携带 `UserID`/`ChatID`（超出 TTL 时宿主按 Fail-Closed 策略回退 `UserID`/管理员目标）。本插件依赖最低宿主版本原生支持的 #616（PR #625）：`channel="web"` 同步写入 Web 消息中心 `message` 表（`Action=1`）并在响应体返回结果；插件直接按原始 `channel="web"` 携带原 `UserID`/`ChatID` 发送并检查 `err` 与 `Success`，不做任何 `channel=""` 回退或外部渠道外推，失败仅记录 WARN 日志。完成事件 `PluginAction action=sitedailystatistic_refresh_complete` 仍未广播（最小权限集不含 `event:emit`）。插件 `enabled=false` 时宿主不列出/不投递命令（`mp.enabled` 取自插件运行态），上游禁用时处理器仍可能响应。
 8. **按域名 API 差异**：见上节；路径为 `/api/v1/plugin/SiteDailyStatistic/action/refresh_by_domain_daily`，鉴权由宿主 admin/API_TOKEN 完成，不能触发抓取，不落盘，`data` 为脱敏快照。
 9. **无 `SiteDeleted` 事件**：Neo 公共事件不包含站点删除；插件在 Init（非 convergence）与下次刷新时按 `ListSites` 清理选择集合并按站点顺序归一后写回，全部失效时自动禁用并复位 `onlyonce`（上游仅在 SiteDeleted 事件中禁用；若站点在插件停机期间被删，上游重启后会清空选择但仍保持启用并转而统计全部站点，Neo 选择禁用）。若宿主 `ListSites` 返回空或失败，不会误清空选择（保护性跳过）；`ListSites` 仅部分缺失时按站点已删除处理，属无 SiteDeleted 事件的近似；配置页会过滤已不存在的站点选项，保存时一并清理。
 10. **首日无基线**：首日昨日数据为空，饼图直接显示今日累计（与上游 `__sub_dict` 行为一致）；这并非 bug。若上一已存日期也不存在，`remove_failed=false` 无旧值可沿用。
@@ -113,7 +113,7 @@
 2. 新增 `GET /host/v1/sites/user-data/history?from=&to=`（每日每站取最后成功快照）；可替代插件自存，消除插件停机导致的历史空洞，并支撑 v2 4.0 风格历史聚合。
 3. 可选提供未读消息摘要（独立权限/长度/数量限制），或明确由宿主站内信巡检统一负责并在快照中标注，避免重复提醒。
 4. 失败状态最小投影已由 `last_refresh_ok`/`last_error_code`/`last_refresh_at` 提供；插件已消费 `last_refresh_ok` 跳过无历史成功快照的失败占位行（原始 `err_msg` 因安全脱敏仍不开放）。
-5. 插件命令回执桥缺口（详见 `.host-issues/g7-remind-stats-01/02`）：Web 消息中心 `channel="web"` 无插件回执通道（`SendMessage` 报 `ErrChannelNotFound` 且不写 `message` 表）；`NotifyMessageRequest.chat_id` 未参与投递目标解析，群聊命令回执无法回到原群。
+5. 插件命令回执桥（原 Issue #616/#617）已在宿主 PR #625/#623 修复并作为最低宿主版本原生依赖：`channel="web"` 同步落 Web 消息表并返回 `Delivered=1`，`chat_id` 在命令授权 TTL 内可投回原群；插件始终原样直达发送、失败绝不回退或外推。
 
 ## 测试与构建
 

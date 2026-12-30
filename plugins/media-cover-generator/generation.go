@@ -160,12 +160,6 @@ func (r *generationRun) run() (*generationSummary, error) {
 	if len(requested) == 0 {
 		return r.skipped("no_servers_selected", requested), nil
 	}
-	if !r.plugin.supportsMediaBridge() {
-		return nil, errors.New("当前宿主不支持媒体库素材读取桥接（需要 Neo v1.0.18+ 且已授权 mediaserver:read）")
-	}
-	if !r.dryRun && !r.plugin.supportsArtworkWrite() {
-		return nil, errors.New("当前宿主不支持媒体库主封面上传桥接（需要 Neo v1.0.18+ 且已授权 mediaserver:write）")
-	}
 	servers, err := r.host.ListMediaServers(r.ctx)
 	if err != nil {
 		return nil, fmt.Errorf("读取媒体服务器列表失败: %w", err)
@@ -694,21 +688,30 @@ func (r *generationRun) fetchImage(itemID, imageType, tag string) ([]byte, error
 		Type: imageType, Tag: tag,
 	})
 	if err != nil && pluginsdk.IsResponseTooLarge(err) {
-		// 原图超过宿主单图 8 MiB 上限时，让宿主/媒体服务器按目标宽度等比缩小后重试一次。
-		// max_width 仅降低传输体积，不改变上游素材选取、顺序与构图比例；失败仍返回错误且不写负缓存。
-		maxWidth := r.width() * 2
-		if maxWidth < 1920 {
-			maxWidth = 1920
+		// IsResponseTooLarge 只可能来自这一步 GetMediaServerItemImage 的响应体超限（宿主单图 8 MiB 或客户端读取上限），
+		// 与 SetMediaServerLibraryPrimaryImage 的上传 413 无关。首次请求 MaxWidth=0 为原图，重试设置正数 max_width
+		// 是让 Emby/Jellyfin 等比缩小；若较宽首档仍超限则按严格递减阶梯继续降宽（有界，最多 len(ladder) 次）。
+		// max_width 仅降低素材传输体积，不改变上游素材选取、顺序与构图比例；失败仍返回错误且不写负缓存。
+		for _, maxWidth := range maxWidthRetryLadder(r.width()) {
+			if r.ctx != nil && r.ctx.Err() != nil {
+				return nil, r.ctx.Err()
+			}
+			pluginsdk.LogDebug(logTag+"原图响应超过安全读取上限，按 max_width 等比缩图重试", map[string]any{
+				"server": r.serverID, "item": itemID, "type": imageType, "max_width": maxWidth,
+			})
+			var retryResp *pluginsdk.MediaServerItemImageResponse
+			retryResp, err = r.host.GetMediaServerItemImage(r.ctx, r.serverID, itemID, pluginsdk.MediaServerItemImageQuery{
+				Type: imageType, Tag: tag, MaxWidth: maxWidth,
+			})
+			if err == nil {
+				resp = retryResp
+				break
+			}
+			if !pluginsdk.IsResponseTooLarge(err) {
+				// 权限/参数/超时等非超限错误立即返回，不消耗剩余缩图档位。
+				break
+			}
 		}
-		if maxWidth > 4096 {
-			maxWidth = 4096
-		}
-		pluginsdk.LogDebug(logTag+"原图超过 8 MiB 上限，按 max_width 重试", map[string]any{
-			"server": r.serverID, "item": itemID, "type": imageType, "max_width": maxWidth,
-		})
-		resp, err = r.host.GetMediaServerItemImage(r.ctx, r.serverID, itemID, pluginsdk.MediaServerItemImageQuery{
-			Type: imageType, Tag: tag, MaxWidth: maxWidth,
-		})
 	}
 	if err != nil {
 		return nil, err
@@ -778,7 +781,7 @@ func (r *generationRun) previousOutputIntact(rec coverRecord) bool {
 
 func (r *generationRun) publishCover(libraryID, libraryName string, cover []byte, result *coverResult) error {
 	if !r.dryRun {
-		resp, err := r.host.SetMediaServerLibraryPrimaryImage(r.ctx, r.serverID, libraryID, cover, mimeForFormat(r.imageFormat))
+		resp, err := uploadPrimaryImageWithFallback(r.ctx, r.host, r.serverID, libraryID, cover, mimeForFormat(r.imageFormat))
 		if err != nil {
 			return fmt.Errorf("上传媒体库主封面失败: %w", err)
 		}

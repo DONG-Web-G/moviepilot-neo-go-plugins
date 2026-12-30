@@ -26,7 +26,7 @@ func v1018CloneConfig(src map[string]any) map[string]any {
 
 // TestV1018InitReasonMatrix 固化 #563（宿主 main 94a9913）：config_convergence 轮只应用最新配置并
 // 计算运行态，跳过一次性开关消费（不清缓存、不 ConfigSave、不启动运行）；startup/user_save/reload
-// 仍按原语义消费；旧宿主 reason 为空时保留原有消费逻辑。
+// 仍按原语义消费。
 func TestV1018InitReasonMatrix(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -37,7 +37,7 @@ func TestV1018InitReasonMatrix(t *testing.T) {
 		{"startup", pluginsdk.InitReasonStartup, true},
 		{"user_save", pluginsdk.InitReasonUserSave, true},
 		{"reload", pluginsdk.InitReasonReload, true},
-		{"old_host_empty_reason", "", true},
+		{"default_empty_reason", "", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

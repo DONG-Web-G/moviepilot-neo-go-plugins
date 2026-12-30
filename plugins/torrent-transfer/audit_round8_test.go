@@ -197,10 +197,9 @@ func TestRound8AlreadyExistsUnknownStateDoesNotDeleteSource(t *testing.T) {
 
 // 转种请求在“已入种但校验/响应失败”后返回错误时，应以 Recheck=false 幂等探测拿到目标实际 hash，
 // 建立待跟踪队列并补发校验；Hybrid 源/目标 hash 不同场景不再误判失败。
-func TestRound8TransferErrorProbeRecoversTargetHash(t *testing.T) {
+func TestRound8TransferBareErrorDoesNotProbeAgain(t *testing.T) {
 	host, mock := newTTMockHost(t)
 	srcHash := ttHash(96)
-	dstHash := ttHash(97)
 	srcTorrent := ttSeedState(srcHash, "seeding", 100, true)
 	srcTorrent["save_path"] = "/data"
 	srcTorrent["tags"] = []any{"电影"}
@@ -208,46 +207,30 @@ func TestRound8TransferErrorProbeRecoversTargetHash(t *testing.T) {
 		{Name: "src", Type: "qbittorrent", Torrents: []map[string]any{srcTorrent}},
 		{Name: "dst", Type: "qbittorrent"},
 	}
-	calls := 0
 	mock.onTransfer = func(_ *ttMockHost, req pluginsdk.TransferTorrentRequest) (int, any) {
-		calls++
-		if calls == 1 {
-			return 500, map[string]any{"success": false, "message": "种子已写入目标但触发 recheck 失败: timeout"}
-		}
-		if req.Recheck {
-			return 500, map[string]any{"success": false, "message": "probe must disable recheck"}
-		}
-		return 200, pluginsdk.TransferTorrentResponse{
-			Success: true, AlreadyExists: true, SourceDownloader: req.SourceDownloader,
-			TargetDownloader: req.TargetDownloader, SourceHash: srcHash, Hash: dstHash,
-		}
+		return 500, map[string]any{"success": false, "message": "种子写入目标失败: rpc timeout"}
 	}
 	p := NewPlugin()
 	p.host = host
-	p.cfg = Config{Enabled: true, FromDownloader: "src", ToDownloader: "dst", AutoStart: true, DeleteSource: true, AddTorrentTags: "转移做种"}
+	p.cfg = Config{Enabled: true, FromDownloader: "src", ToDownloader: "dst", ToType: "qbittorrent", AutoStart: true, DeleteSource: true, AddTorrentTags: "转移做种"}
 	msg, err := p.runTransfer(context.Background())
 	if err != nil {
 		t.Fatalf("runTransfer failed: %v", err)
 	}
-	if !strings.Contains(msg, "成功 1 个") || !strings.Contains(msg, "失败 0 个") {
-		t.Fatalf("probe-confirmed transfer should count as success, got %q", msg)
+	if !strings.Contains(msg, "成功 0 个") || !strings.Contains(msg, "失败 1 个") {
+		t.Fatalf("bare transfer error on latest host must count as failure without probe recovery, got %q", msg)
 	}
-	key := srcHash + "|src|dst"
 	p.mu.RLock()
-	pr, ok := p.pendingRemovals[key]
+	pendingN := len(p.pendingRemovals)
 	p.mu.RUnlock()
-	if !ok || pr.Hash != srcHash || pr.TargetHash != dstHash || !pr.AutoStart || !pr.DeleteSource {
-		t.Fatalf("pending entry should use probed target hash and keep queue flags, got ok=%v %#v", ok, pr)
+	if pendingN != 0 {
+		t.Fatalf("failed transfer must not enqueue pending removal, got %d", pendingN)
 	}
 	mock.mu.Lock()
 	transfers := append([]pluginsdk.TransferTorrentRequest(nil), mock.transferReqs...)
-	ctrls := append([]pluginsdk.ControlTorrentsRequest(nil), mock.controlReqs...)
 	mock.mu.Unlock()
-	if len(transfers) != 2 || !transfers[0].Recheck || transfers[1].Recheck {
-		t.Fatalf("expected one normal transfer followed by one Recheck=false probe, got %#v", transfers)
-	}
-	if len(ctrls) != 1 || ctrls[0].Action != "recheck" || len(ctrls[0].Hashes) != 1 || ctrls[0].Hashes[0] != dstHash {
-		t.Fatalf("probe recovery must re-issue recheck with target hash %s, got %#v", dstHash, ctrls)
+	if len(transfers) != 1 || !transfers[0].Recheck {
+		t.Fatalf("latest host bare error must issue exactly one TransferTorrent and no Recheck=false probe, got %#v", transfers)
 	}
 }
 

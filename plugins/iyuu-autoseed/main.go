@@ -29,7 +29,7 @@ import (
 )
 
 const (
-	pluginVersion = "1.0.46"
+	pluginVersion = "1.0.47"
 	iyuuVersion   = "8.2.0"
 	kvHistoryKey  = "history"
 	kvLastRunKey  = "last_run_stats"
@@ -600,7 +600,7 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 	}
 	// #563（宿主 main 94a9913）：config_convergence 轮只应用最新配置并计算运行态，
 	// 跳过一次性开关消费（不清缓存、不 ConfigSave、不启动一次性运行），避免宿主补发收敛 Init 时
-	// 重复运行或重复回写；startup/user_save/reload 仍按原语义消费；旧宿主 reason 为空时保留原逻辑。
+	// 重复运行或重复回写；其它非收敛 Init（含缺省 reason）按正常语义消费。
 	// 本插件不登记可被后续 Init 取消的 pending 定时器，收敛轮不会取消或重复启动异步一次性运行。
 	if strings.TrimSpace(req.Reason) == pluginsdk.InitReasonConfigConvergence {
 		pluginsdk.LogInfo("IYUUAutoSeed 收敛初始化：跳过一次性开关消费与配置回写", map[string]any{"reason": req.Reason})
@@ -746,27 +746,39 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	beforeMap := p.configMapLocked()
 	p.applyConfigMap(body)
 	// 「清除缓存后运行 / 立即运行一次」为一次性开关：在持久化前复位并只发起一次保存，
-	// 避免旧版先写 true、触发 consumeOneShot 再写 false 的两次全量覆盖造成的竞态与冗余请求。
+	// 避免先写 true、触发 consumeOneShot 再写 false 的两次保存造成的竞态与冗余请求。
 	clear := p.cfg.ClearCache
 	once := p.cfg.OnlyOnce
 	if clear || once {
 		p.cfg.ClearCache = false
 		p.cfg.OnlyOnce = false
 	}
+	nextCfg := p.cfg
 	cfgMap := p.configMapLocked()
 	patch := diffConfigMaps(beforeMap, cfgMap)
+	if clear {
+		patch["clearcache"] = false
+	}
+	if once {
+		patch["onlyonce"] = false
+	}
+	// CAS 网络持久化完成前先恢复活内存配置，避免后台辅种读到尚未落盘的新配置。
+	p.cfg = oldCfg
 	host := p.host
 	p.mu.Unlock()
 
 	if host != nil {
 		if err := persistConfigPatch(ctx, host, patch, cfgMap); err != nil {
-			// 持久化失败时回滚内存配置，避免出现“界面报错但运行期配置已变”的不一致状态。
-			p.mu.Lock()
-			p.cfg = oldCfg
-			p.mu.Unlock()
+			// 持久化失败时内存 p.cfg 从未提交新值，无需整体回滚覆盖并发修改。
 			return err
 		}
 	}
+	p.mu.Lock()
+	p.cfg = nextCfg
+	tokenSet := strings.TrimSpace(p.cfg.Token) != ""
+	cronExpr := p.cfg.Cron
+	en := p.cfg.Enabled
+	p.mu.Unlock()
 	if clear {
 		if cerr := p.clearCachesNow(context.WithoutCancel(ctx), host); cerr != nil {
 			return fmt.Errorf("配置已保存，但清空缓存落盘失败: %w", cerr)
@@ -775,12 +787,8 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	if clear || once {
 		p.runOnceAsync()
 	}
-	p.mu.RLock()
-	tokenSet := strings.TrimSpace(p.cfg.Token) != ""
-	cronExpr := p.cfg.Cron
-	p.mu.RUnlock()
 	pluginsdk.LogInfo("IYUUAutoSeed 配置已保存", map[string]any{
-		"enabled": p.cfg.Enabled, "cron": cronExpr, "token_configured": tokenSet,
+		"enabled": en, "cron": cronExpr, "token_configured": tokenSet,
 		"clear_cache": clear, "only_once": once,
 	})
 	return nil
@@ -1883,46 +1891,42 @@ func (p *Plugin) consumeOneShot(ctx context.Context) (bool, error) {
 	p.cfgMu.Lock()
 	defer p.cfgMu.Unlock()
 
-	p.mu.Lock()
+	p.mu.RLock()
 	clear := p.cfg.ClearCache
 	once := p.cfg.OnlyOnce
+	host := p.host
+	p.mu.RUnlock()
 	if !clear && !once {
-		p.mu.Unlock()
 		return false, nil
 	}
-	p.cfg.ClearCache = false
-	p.cfg.OnlyOnce = false
-	cfgMap := p.configMapLocked()
-	host := p.host
-	p.mu.Unlock()
 
+	commitConsumed := func() {
+		p.mu.Lock()
+		p.cfg.ClearCache = false
+		p.cfg.OnlyOnce = false
+		p.mu.Unlock()
+	}
 	if host != nil {
 		saveCtx := context.WithoutCancel(ctx)
-		if err := persistConfigPatch(saveCtx, host, map[string]any{"clearcache": false, "onlyonce": false}, cfgMap); err != nil {
-			// 持久化失败时不消费开关、不清空缓存，避免重启后开关与缓存状态不一致。
-			p.mu.Lock()
-			p.cfg.ClearCache = clear
-			p.cfg.OnlyOnce = once
-			p.mu.Unlock()
+		// 持久化成功前不改动活内存开关；失败时直接返回错误，开关与缓存自然保持原值。
+		if err := persistConfigPatch(saveCtx, host, map[string]any{"clearcache": false, "onlyonce": false}, nil); err != nil {
 			return false, err
 		}
+		commitConsumed()
 		if clear {
 			if err := p.clearCachesNow(saveCtx, host); err != nil {
-				p.mu.Lock()
-				p.cfg.ClearCache = clear
-				p.cfg.OnlyOnce = once
-				p.mu.Unlock()
 				return false, fmt.Errorf("清除缓存失败: %w", err)
 			}
 		}
-		return clear || once, nil
+		return true, nil
 	}
+	commitConsumed()
 	if clear {
 		if err := p.clearCachesNow(ctx, nil); err != nil {
 			return false, err
 		}
 	}
-	return clear || once, nil
+	return true, nil
 }
 
 func (p *Plugin) runOnceAsync() {
@@ -2428,7 +2432,7 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 	// 宿主 v1.0.16+ 的 SiteSummary 暴露站点访问频率流控字段（limit_interval/limit_count/limit_seconds），
 	// 且宿主 SiteFetch/FetchSiteTorrent 自身也会执行共享限流；插件在每轮读取这些字段，在每次站点请求前
 	// 按同一窗口/最小间隔等待（直连回退同样受约束），与插件自有 site_rate_limit 叠加，较严格者生效。
-	// 旧宿主不返回这些字段（全为 0）时规则为空，自动跳过，行为与之前一致。
+	// 未配置限流字段（全为 0）时规则为空，自动跳过。
 	if limiter := p.initHostSiteRateLimiter(ctx, host, hostSites); limiter != nil {
 		pluginsdk.LogInfo("IYUUAutoSeed 已启用宿主站点限流", map[string]any{"site_rules": len(limiter.rules)})
 		// 每次请求记录后都会保存；这里兜底保存一次，避免本轮最终状态未落盘。
@@ -2666,7 +2670,7 @@ type siteHostRateLimiter struct {
 
 // buildHostSiteRateRules 从宿主 SiteSummary 提取站点访问频率流控规则：
 // limit_interval 秒内最多 limit_count 次，且相邻两次请求至少间隔 limit_seconds 秒。
-// 仅处理已启用站点；字段缺失（旧宿主）或未配置限流的站点不生成规则。
+// 仅处理已启用站点；未配置限流的站点不生成规则。
 func buildHostSiteRateRules(sites []pluginsdk.SiteSummary) map[int64]siteHostRateRule {
 	rules := map[int64]siteHostRateRule{}
 	for _, s := range sites {
@@ -3323,7 +3327,7 @@ const statusTorrentTooLarge = -1001
 
 // initHostSiteRateLimiter 在每轮辅种开始时读取宿主站点访问频率流控配置并初始化前置限流器，
 // 从 KV 恢复上一轮的窗口记录。宿主 v1.0.16+ 通过 SiteSummary 暴露 limit_interval/count/seconds；
-// 旧宿主或未配置限流时返回 nil（waitHostSiteRate 直接放行）。
+// 宿主未配置站点限流时返回 nil（waitHostSiteRate 直接放行）。
 func (p *Plugin) initHostSiteRateLimiter(ctx context.Context, host *pluginsdk.HostClient, sites []pluginsdk.SiteSummary) *siteHostRateLimiter {
 	p.mu.Lock()
 	p.hostRate = nil
@@ -3358,7 +3362,7 @@ func (p *Plugin) initHostSiteRateLimiter(ctx context.Context, host *pluginsdk.Ho
 }
 
 // waitHostSiteRate 在向宿主站点发出受控请求前应用宿主站点访问频率流控（limit_interval/count/seconds）。
-// 宿主 v1.0.16+ 的 SiteSummary 提供这些字段；旧宿主或未配置限流时规则为空，直接放行。
+// SiteSummary 提供这些字段；未配置限流时规则为空，直接放行。
 // 宿主 SiteFetch/FetchSiteTorrent 自身也会执行共享限流，这里的前置等待同时覆盖插件直连回退路径。
 func (p *Plugin) waitHostSiteRate(ctx context.Context, hs *hostSiteInfo) error {
 	if p == nil || hs == nil || hs.ID <= 0 {

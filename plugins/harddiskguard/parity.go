@@ -13,8 +13,8 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
 )
 
-// isCompleted 完成状态优先使用宿主快照的 completed；旧宿主/最小快照回退到
-// progress/amount_left 与下载器状态，保持上游 seed-upload-after-seed 的兼容性。
+// isCompleted 完成状态优先使用 completed 字段；缺省时按 qB/TR 原始任务的
+// progress/amount_left 与下载器状态判断，保持上游 seed-upload-after-seed 的下载器字段语义。
 func isCompleted(task map[string]any) bool {
 	if v, ok := task["completed"]; ok && v != nil {
 		return anyBool(v)

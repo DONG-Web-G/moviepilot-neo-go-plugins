@@ -19,11 +19,11 @@ import (
 const (
 	pluginID        = "SubscribeReminder"
 	pluginName      = "订阅提醒"
-	pluginVersion   = "1.1.5"
+	pluginVersion   = "1.1.6"
 	pluginBinary    = "subscribereminder"
 	pluginOrder     = 33
 	pluginAuthLevel = 1
-	minCoreVersion  = "1.0.17"
+	minCoreVersion  = "1.0.19-0"
 	pluginAuthor    = "DONG-Web-G"
 	authorURL       = "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins"
 	pluginLabel     = "订阅,提醒,通知,TMDB"
@@ -42,7 +42,6 @@ const (
 type hostAPI interface {
 	ConfigSave(ctx context.Context, cfg map[string]any) error
 	ListAllSubscribes(ctx context.Context, username string) ([]pluginsdk.SubscribeItem, error)
-	ListSubscribes(ctx context.Context, username string) ([]pluginsdk.SubscribeItem, error)
 	ConvertMediaIdentity(ctx context.Context, req pluginsdk.MediaIdentityConvertRequest) (*pluginsdk.MediaCandidate, error)
 	GetTMDBTVEpisodesWithOptions(ctx context.Context, tmdbID int, opts pluginsdk.TMDBTVEpisodesOptions) (*pluginsdk.TMDBTVEpisodesResponse, error)
 	GetTMDBMetadata(ctx context.Context, mediaType string, tmdbID int, language string) (*pluginsdk.TMDBMetadataResponse, error)

@@ -42,6 +42,9 @@ type saeMockHost struct {
 	features        []string
 	activeItems     []pluginsdk.SubscribeItem
 	useActiveItems  bool
+	notifyReqs      []pluginsdk.NotifyMessageRequest
+	notifyResp      pluginsdk.NotifySendResponse
+	notifyStatus    int
 }
 
 func (m *saeMockHost) requestLog() []string {
@@ -168,6 +171,22 @@ func (m *saeMockHost) handler() http.Handler {
 			m.mutateReqs = append(m.mutateReqs, req)
 			m.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(pluginsdk.SubscribeMutationResponse{Success: true})
+		case r.Method == http.MethodPost && path == "/host/v1/subscribes/rollback-episodes":
+			var req pluginsdk.RollbackSubscribeEpisodesRequest
+			_ = json.Unmarshal(rawBody, &req)
+			_ = json.NewEncoder(w).Encode(pluginsdk.RollbackSubscribeEpisodesResponse{Success: true, Changed: true, RemovedEpisodes: req.Episodes})
+		case r.Method == http.MethodPost && path == "/host/v1/notify/send":
+			var nreq pluginsdk.NotifyMessageRequest
+			_ = json.Unmarshal(rawBody, &nreq)
+			m.mu.Lock()
+			m.notifyReqs = append(m.notifyReqs, nreq)
+			m.mu.Unlock()
+			if m.notifyStatus != 0 && m.notifyStatus != http.StatusOK {
+				w.WriteHeader(m.notifyStatus)
+				_ = json.NewEncoder(w).Encode(m.notifyResp)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(m.notifyResp)
 		case r.Method == http.MethodGet && path == "/host/v1/download/history":
 			_ = json.NewEncoder(w).Encode(dlHistory)
 		case r.Method == http.MethodGet && path == "/host/v1/transfer/history":
@@ -593,24 +612,23 @@ func TestRound4MPClientHostFirstPaths(t *testing.T) {
 		t.Fatalf("whitelisted update must not hit REST, hits=%d", restHits)
 	}
 
-	// 混合补丁：白名单字段成功；受保护字段不得绕过已连接的宿主桥直连 REST。
-	// 受保护字段回退失败必须明确返回错误（不能静默吞掉），同时保留宿主已生效字段。
+	// 混合补丁含受保护字段：直接拒绝且不向宿主发送部分写入，也绝不回退 REST。
+	before := len(mock.updateReqs)
 	if err := mp.UpdateSubscribe(ctx, 11, map[string]any{"name": "混合", "episode_priority": map[string]int{"1": 200}}); err == nil {
-		t.Fatal("mixed patch should report protected-field fallback failure")
-	} else if !strings.Contains(err.Error(), "受保护字段回退失败") {
-		t.Fatalf("mixed patch error should explain protected-field fallback failure: %v", err)
+		t.Fatal("mixed patch containing protected fields must be rejected")
+	} else if !strings.Contains(err.Error(), "不支持字段") {
+		t.Fatalf("mixed patch error should list unsupported protected fields: %v", err)
 	}
-	if len(mock.updateReqs) != 2 || mock.updateReqs[1].Name == nil || *mock.updateReqs[1].Name != "混合" {
-		t.Fatalf("mixed patch must still send whitelisted name to host: %#v", mock.updateReqs)
+	if len(mock.updateReqs) != before {
+		t.Fatalf("mixed patch with protected keys must not partially write whitelisted fields, got %d new requests", len(mock.updateReqs)-before)
 	}
 	if restHits != 0 {
 		t.Fatalf("mixed patch with protected keys must not bypass HostClient, hits=%d", restHits)
 	}
 
-	// 仅受保护字段：supported==0，不得向宿主发送 UpdateSubscribe（否则 422），直接 REST 回退失败。
-	before := len(mock.updateReqs)
+	// 仅受保护字段：同样直接返回明确错误，不调用宿主 UpdateSubscribe，也不回退 REST。
 	if err := mp.UpdateSubscribe(ctx, 11, map[string]any{"completed_episodes": []int{1}}); err == nil {
-		t.Fatal("protected-only patch should fail when REST fallback unavailable")
+		t.Fatal("protected-only patch must return explicit error")
 	}
 	if len(mock.updateReqs) != before {
 		t.Fatalf("protected-only patch must not call host UpdateSubscribe, got %d new requests", len(mock.updateReqs)-before)
@@ -742,11 +760,11 @@ func TestRound4PluginActionCommandRouting(t *testing.T) {
 	if reply == nil {
 		t.Fatalf("toggle command should reply via notify, got %+v", mock.notifies)
 	}
-	if reply.UserID != "10001" || reply.ChatID != "10001" || reply.Channel != "telegram" {
-		t.Fatalf("plugin.action reply must route to chat target via userid/chat_id: %#v", reply)
+	if reply.UserID != "alice" || reply.ChatID != "10001" || reply.Channel != "telegram" {
+		t.Fatalf("plugin.action reply must carry real sender userid and original chat_id for command-reply auth: %#v", reply)
 	}
-	if reply.MType != "订阅" {
-		t.Fatalf("reply mtype mismatch: %#v", reply)
+	if reply.MType != "插件" {
+		t.Fatalf("command reply mtype must be 插件 to pass host command reply whitelist: %#v", reply)
 	}
 }
 
@@ -995,71 +1013,45 @@ func TestRound4RollbackBestVersionFallsBackToHostMutation(t *testing.T) {
 
 // ---------------- 下载清理回退已完成集数（v1.0.15 受保护字段兼容） ----------------
 
-func TestRound4DeletedDownloadRollbackEpisodesFallback(t *testing.T) {
+func TestRound4DeletedDownloadRollbackEpisodesUsesNativeRollback(t *testing.T) {
 	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
 	p, mock := newTestPlugin(now)
 	ctx := context.Background()
 
-	// 1) 旧宿主允许 PUT 写 completed_episodes：直接移除受影响集。
-	legacy := &SubscribeRecord{
-		ID: 501, Name: "旧宿主剧", Type: MediaTypeTV, TMDBID: 5010, Season: intPtr(1),
-		State: "R", CompletedEpisodes: []int{1, 2, 3},
-	}
-	mock.subs[501] = legacy
-	p.rollbackDeletedDownloadEpisodes(ctx, legacy, []int{2})
-	if got := mock.subs[501].CompletedEpisodes; len(got) != 2 || got[0] != 1 || got[1] != 3 {
-		t.Fatalf("legacy host completed episodes rollback mismatch: %v", got)
-	}
-	if len(mock.hostMutateCalls) != 0 {
-		t.Fatalf("legacy successful rollback must not call host mutation, got %v", mock.hostMutateCalls)
-	}
-
-	// 2) Neo v1.0.15 拒绝 completed_episodes（422）：回退宿主受控洗版回滚并记录审计。
-	strict := &SubscribeRecord{
-		ID: 502, Name: "新宿主剧", Type: MediaTypeTV, TMDBID: 5020, Season: intPtr(1),
+	// 1) 最新宿主统一走原生受控 rollback-episodes，不裸写 completed_episodes，也不走旧 MutateBestVersion 降级。
+	sub := &SubscribeRecord{
+		ID: 501, Name: "剧集", Type: MediaTypeTV, TMDBID: 5010, Season: intPtr(1),
 		State: "R", CompletedEpisodes: []int{1, 2, 3}, BestVersion: true,
 	}
-	mock.subs[502] = strict
-	mock.updateErr = errors.New("HTTP 422 rejected_fields=[completed_episodes]")
-	mock.hostMutateOK = true
-	p.rollbackDeletedDownloadEpisodes(ctx, strict, []int{2})
-	if len(mock.hostMutateCalls) != 1 || mock.hostMutateCalls[0] != "502:rollback" {
-		t.Fatalf("strict host must fallback to controlled rollback mutation, got %v", mock.hostMutateCalls)
+	mock.subs[501] = sub
+	mock.hostRollbackOK = true
+	mock.updateErr = errors.New("must not write protected completed_episodes")
+	if !p.rollbackDeletedDownloadEpisodes(ctx, sub, []int{2}) {
+		t.Fatal("native rollback-episodes success must report rolledBack=true")
 	}
-	found := false
-	for _, it := range p.store.ReadAuditHistory(ctx) {
-		if it.Action == "回退已完成集数(宿主受控回滚)" && strings.Contains(it.Reason, "completed_episodes") {
-			found = true
-		}
+	if len(mock.hostRollbackCalls) != 1 || mock.hostRollbackCalls[0] != "501:[2]" {
+		t.Fatalf("expected native rollback-episodes call with ep 2, got %v", mock.hostRollbackCalls)
 	}
-	if !found {
-		t.Fatalf("rollback fallback should record audit, got %#v", p.store.ReadAuditHistory(ctx))
+	if len(mock.hostMutateCalls) != 0 {
+		t.Fatalf("native rollback must not call legacy MutateBestVersion fallback, got %v", mock.hostMutateCalls)
 	}
 
-	// 3) 宿主回滚同样失败：记录失败审计但不 panic。
-	mock.updateErr = errors.New("HTTP 422 rejected_fields=[completed_episodes]")
-	mock.hostMutateOK = false
-	p.rollbackDeletedDownloadEpisodes(ctx, strict, []int{3})
-	failed := false
-	for _, it := range p.store.ReadAuditHistory(ctx) {
-		if it.Action == "回退已完成集数失败" {
-			failed = true
-		}
-	}
-	if !failed {
-		t.Fatalf("failed rollback should record failure audit, got %#v", p.store.ReadAuditHistory(ctx))
-	}
-
-	// 4) 电影订阅：空 completed_episodes 回退 + 宿主回滚 eps 传空（整部）。
-	mock.updateErr = nil
-	mock.hostMutateOK = false
+	// 2) 电影原生回退传空集。
 	movie := &SubscribeRecord{
 		ID: 503, Name: "电影", Type: MediaTypeMovie, TMDBID: 5030,
 		State: "R", CompletedEpisodes: []int{0},
 	}
 	mock.subs[503] = movie
-	p.rollbackDeletedDownloadEpisodes(ctx, movie, nil)
-	if got := mock.subs[503].CompletedEpisodes; len(got) != 0 {
-		t.Fatalf("movie completed episodes should be cleared, got %v", got)
+	if !p.rollbackDeletedDownloadEpisodes(ctx, movie, nil) {
+		t.Fatal("movie native rollback should pass nil episodes and succeed")
+	}
+	if len(mock.hostRollbackCalls) != 2 || mock.hostRollbackCalls[1] != "503:[]" {
+		t.Fatalf("movie rollback must pass empty episodes, got %v", mock.hostRollbackCalls)
+	}
+
+	// 多版本缺少 version_id 时保守跳过。
+	mv := multiVersionTVSub(504)
+	if p.rollbackDeletedDownloadEpisodes(ctx, mv, []int{1}) {
+		t.Fatal("multi-version without version_id must skip rollback")
 	}
 }

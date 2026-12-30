@@ -212,6 +212,12 @@ func (m *mockHostAPI) HostMutateBestVersion(_ context.Context, subID int64, acti
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.hostMutateCalls = append(m.hostMutateCalls, fmt.Sprintf("%d:%s", subID, action))
+	if m.hostMutateOK && action == "mark_satisfied" {
+		if s := m.subs[subID]; s != nil {
+			s.CurrentPriority = 100
+			s.BestVersionSatisfied = true
+		}
+	}
 	return m.hostMutateOK, nil
 }
 

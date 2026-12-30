@@ -901,13 +901,7 @@ func (p *Plugin) runDownloadTimeoutCheck(ctx context.Context, cfg Config) (check
 
 // ==================== 3. TorrentCleanup Orchestration (download/cleanup.py) ====================
 
-// rollbackDeletedDownloadEpisodes 回退被删除/拦截下载对应的订阅已完成集数，使缺失集重新可被搜索下载。
-// 兼容三类宿主：
-//   - Neo main+（能力 subscribe.rollback_episodes.v1 / PR #438）：优先调用 HostRollbackSubscribeEpisodes，
-//     由宿主持锁移除 completed_episodes、同步清理洗版优先级/达标标记并重算缺集进度；
-//   - 旧宿主 / MoviePilot：PUT /api/v1/subscribe/{id} 允许写 completed_episodes，直接生效；
-//   - Neo v1.0.15（该能力尚未发布）：completed_episodes 属于受保护运行态字段（422），
-//     自动回退宿主受控洗版优先级回滚（清除受影响集优先级与达标标记）并记录审计，等待宿主升级后自动启用受控回退。
+// isLikelyMultiVersionSubscribe 判断订阅是否启用了多版本/多规格规则。
 func (p *Plugin) isLikelyMultiVersionSubscribe(sub *SubscribeRecord) bool {
 	if sub == nil {
 		return false
@@ -915,106 +909,62 @@ func (p *Plugin) isLikelyMultiVersionSubscribe(sub *SubscribeRecord) bool {
 	return strings.TrimSpace(sub.VersionMode) != "" || sub.IncludeVariants || len(sub.IncludeVariantTypes) > 0
 }
 
+// rollbackDeletedDownloadEpisodes 通过最新宿主原生受控 rollback-episodes 回退被删除/拦截下载对应的已完成集数，
+// 由宿主持锁移除 completed_episodes、同步清理洗版优先级/达标标记并重算缺集进度；不再裸写受保护字段或降级回退。
 func (p *Plugin) rollbackDeletedDownloadEpisodes(ctx context.Context, sub *SubscribeRecord, drop []int, versionID ...string) bool {
 	if sub == nil || sub.ID <= 0 {
 		return false
 	}
-	var patch map[string]any
-	if isTVSub(sub) && len(drop) > 0 {
-		dropSet := intSliceToSet(drop)
-		kept := make([]int, 0, len(sub.CompletedEpisodes))
-		for _, ep := range sub.CompletedEpisodes {
-			if !dropSet[ep] {
-				kept = append(kept, ep)
-			}
+	var eps []int
+	switch {
+	case isTVSub(sub) && len(drop) > 0:
+		eps = normalizePositiveInts(drop)
+		if len(eps) == 0 {
+			return false
 		}
-		patch = map[string]any{"completed_episodes": kept}
-	} else if isMovieSub(sub) {
-		patch = map[string]any{"completed_episodes": []int{}}
-	} else {
+	case isMovieSub(sub):
+		eps = nil
+	default:
 		return false
 	}
 	vID := ""
 	if len(versionID) > 0 {
 		vID = strings.TrimSpace(versionID[0])
 	}
-	// 新宿主（Neo main / PR #438）提供受控 rollback-episodes：由宿主持 SubLock 移除已完成集数、
-	// 同步清理受影响集洗版优先级/达标标记并重算缺集，无需也不应再裸写 completed_episodes。
-	if rb, ok := p.api.(hostSubscribeRollbackAPI); ok {
-		eps := normalizePositiveInts(drop)
-		if isMovieSub(sub) {
-			eps = nil
-		}
-		if !isTVSub(sub) || len(eps) > 0 {
-			// 多版本订阅缺少 version_id 时，宿主空 version_id 会回退全部版本的对应集；宁可不回退也不能误清其它版本。
-			if vID == "" && p.isLikelyMultiVersionSubscribe(sub) {
-				p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "回退已完成集数跳过", "多版本订阅缺少版本标识(version_id)，已跳过受控回退以避免误清其它版本已完成集")
-			} else {
-				res, herr := rb.HostRollbackSubscribeEpisodes(ctx, sub.ID, eps, vID)
-				if herr != nil {
-					// 宿主真实错误（如 400 集号/版本非法、500）直接记录失败，不再落入旧逻辑重复回退与误记成功。
-					p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "宿主受控回退集数失败", herr.Error())
-					return false
-				}
-				if res.Applied {
-					if res.Updated != nil {
-						if refreshed := subscribeRecordFromHostItem(*res.Updated); refreshed != nil && refreshed.ID > 0 {
-							*sub = *refreshed
-						}
-					}
-					msg := fmt.Sprintf("宿主受控回退确认集数 %v 无需回退（completed 未包含）", eps)
-					if res.Changed {
-						removed := res.Removed
-						if len(removed) == 0 {
-							removed = eps
-						}
-						msg = fmt.Sprintf("宿主受控 rollback-episodes 已回退集数 %v 并清理洗版态/重算进度", removed)
-					}
-					p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "回退已完成集数(宿主受控回退)", msg)
-					return true
-				}
-			}
-		}
-	}
-	err := p.api.UpdateSubscribe(ctx, sub.ID, patch)
-	if err == nil {
-		// 旧宿主直接移除 completed_episodes 成功后再重算，避免先重算把待回退集重新补回。
-		_ = p.api.RecomputeSubscribeProgress(ctx, sub.ID)
+	// 多版本订阅缺少 version_id 时，宿主空 version_id 会回退全部版本的对应集；宁可不回退也不能误清其它版本。
+	if vID == "" && p.isLikelyMultiVersionSubscribe(sub) {
+		p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "回退已完成集数跳过", "多版本订阅缺少版本标识(version_id)，已跳过受控回退以避免误清其它版本已完成集")
 		return false
 	}
-	if sub.BestVersion {
-		if _, ok := p.api.(hostSubscribeMutationAPI); ok {
-			eps := normalizePositiveInts(drop)
-			if isMovieSub(sub) {
-				eps = nil
-			} else if isTVSub(sub) && len(eps) == 0 {
-				// 分集洗版不得传空集（宿主空集语义=清空整部优先级）。
-				eps = nil
-			}
-			if isTVSub(sub) && !isFullBestVersionSub(sub) && len(eps) == 0 {
-				p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "回退已完成集数失败", "宿主拒绝运行态字段更新且缺少受影响集号，已跳过受控回滚: "+err.Error())
-				return false
-			}
-			// v1.0.15 回退路径（HostRollbackSubscribeEpisodes 未提供）同样必须限定版本：
-			// 多版本订阅缺少 version_id 时空版本 rollback 会清空全部版本的优先级与达标标记。
-			if vID == "" && p.isLikelyMultiVersionSubscribe(sub) {
-				p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "回退已完成集数跳过", "多版本订阅缺少版本标识(version_id)，已跳过宿主受控回滚以避免误清其它版本: "+err.Error())
-				return false
-			}
-			applied, herr := p.hostMutateBestVersionWithVersion(ctx, sub, "rollback", eps, false, vID)
-			if herr == nil && applied {
-				_ = p.api.RecomputeSubscribeProgress(ctx, sub.ID)
-				p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "回退已完成集数(宿主受控回滚)", "宿主拒绝运行态字段更新: "+err.Error()+"；已回退受影响集洗版优先级并重算进度")
-				return true
-			}
-			if herr != nil {
-				p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "回退已完成集数失败", "受控回滚失败: "+herr.Error()+"；原更新错误: "+err.Error())
-				return false
-			}
+	rb, ok := p.api.(hostSubscribeRollbackAPI)
+	if !ok {
+		p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "回退已完成集数失败", "宿主受控回退接口未实现")
+		return false
+	}
+	res, herr := rb.HostRollbackSubscribeEpisodes(ctx, sub.ID, eps, vID)
+	if herr != nil {
+		p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "宿主受控回退集数失败", herr.Error())
+		return false
+	}
+	if !res.Applied {
+		p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "回退已完成集数失败", "宿主受控回退未生效")
+		return false
+	}
+	if res.Updated != nil {
+		if refreshed := subscribeRecordFromHostItem(*res.Updated); refreshed != nil && refreshed.ID > 0 {
+			*sub = *refreshed
 		}
 	}
-	p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "回退已完成集数失败", "宿主不支持受控回退 completed_episodes: "+err.Error())
-	return false
+	msg := fmt.Sprintf("宿主受控回退确认集数 %v 无需回退（completed 未包含）", eps)
+	if res.Changed {
+		removed := res.Removed
+		if len(removed) == 0 {
+			removed = eps
+		}
+		msg = fmt.Sprintf("宿主受控 rollback-episodes 已回退集数 %v 并清理洗版态/重算进度", removed)
+	}
+	p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "回退已完成集数(宿主受控回退)", msg)
+	return true
 }
 func (p *Plugin) handleTorrentDeleted(
 	ctx context.Context,

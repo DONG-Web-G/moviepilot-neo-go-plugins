@@ -14,7 +14,7 @@ func TestManifestLoadAndValidate(t *testing.T) {
 	if m == nil || m.ID != "IYUUAutoSeed" {
 		t.Fatalf("manifest ID 不符: %#v", m)
 	}
-	if m.Version != pluginVersion || m.MinCoreVersion != "1.0.0" {
+	if m.Version != pluginVersion || m.MinCoreVersion != "1.0.19-0" {
 		t.Fatalf("version/min_core_version 不应被修改: version=%q min_core=%q", m.Version, m.MinCoreVersion)
 	}
 	if !m.HasPermission(pluginsdk.PermNetFetch) {

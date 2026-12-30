@@ -3,7 +3,7 @@
 MoviePilot Neo binary 插件，版本 `1.0.1`。移植自 **jxxghp/MoviePilot-Plugins** 的 **MediaServerRefresh v1.3.3**（上游作者 `jxxghp`，`plugins.v2/mediaserverrefresh` 为上游最新维护分支），在 Neo 上保留上游的事件触发、指定媒体服务器选择、延迟防抖聚合与 Emby/Jellyfin/Plex 刷新语义，刷新动作改由宿主媒体服务器网关执行，API Key 等凭据始终留在宿主。
 
 - 上游来源：`jxxghp/MoviePilot-Plugins` commit `f346efeefb24010af03bd1fd25f3a9eafa7203b6`，`plugins.v2/mediaserverrefresh/__init__.py`（`plugin_version = "1.3.3"`）
-- 最低宿主：Neo `1.0.17+`（需要 `mediaserver.refresh.v1`、`mediaserver:read`/`mediaserver:write` 与 `transfer.complete` 事件上下文；媒体服类型枚举复用 `stats.annual.v1`，宿主特征清单明确不含该能力时按已选服务器名回退 `by_path`）
+- 宿主基线：仅面向最新宿主 `6549ec6` 及之后（含 #591 `ListMediaServers` 轻量清单、#611 `RefreshMediaServer` `library_id`/`server` 契约修复；`min_core_version` 由发布方统一设为 `1.0.19-0`），不再保留旧宿主能力门控与盲 `by_path` 回退
 - 作者：`DONG-Web-G`
 - 类型：Neo binary 插件（hybrid iframe 配置页）
 - 图标：上游 `icons/refresh2.png`（`jxxghp/MoviePilot-Plugins`，GPL-3.0，作者 `jxxghp`），本地化为 `icon.png`
@@ -37,24 +37,24 @@ MoviePilot Neo binary 插件，版本 `1.0.1`。移植自 **jxxghp/MoviePilot-Pl
 | 上游行为 | Neo 实现 |
 |---|---|
 | `eventmanager.register(EventType.TransferComplete)` | manifest `events: [transfer.complete]` + `OnEvent`；校验 `success`（缺失时按成功兼容旧载荷）。宿主仅在成功整理路径发布 `transfer.complete`，故与上游不检查 success 无实质差异 |
-| `MediaServerHelper().get_services(name_filters=self._mediaservers)` | `ListAnnualMediaServers()` 获取媒体服概览（`mediaserver:read`），按 `mediaservers` 名称精确过滤且要求 `Enabled=true` 与类型 Emby/Jellyfin/Plex；列表失败时优先沿用最近缓存，无缓存才按已选服务器名回退 `by_path` |
+| `MediaServerHelper().get_services(name_filters=self._mediaservers)` | 优先用 `ListMediaServers()`（只读本地 DB/内存客户端清单，无外网请求）获取名称/类型/启用态；所选服务器未被覆盖（如 Plex）或 UI 选项需要全类型清单时用 `ListAnnualMediaServers()` 按 Name 合并补充；`ListMediaServers` 运行时报错时改用 `ListAnnualMediaServers()`。按 `mediaservers` 名称精确过滤且要求 `Enabled=true` 与类型 Emby/Jellyfin/Plex；列表失败时优先沿用最近缓存，无缓存时跳过本批刷新并限频重试（不盲刷 `by_path`） |
 | `self._emby.refresh_library_by_items(items)`、`self._plex.refresh_library_by_items(items)` | 对批内去重目标路径逐个 `RefreshMediaServer(server=<实例名>, mode=by_path, path=<目标路径>, media_type=<条目 media_type>)` |
-| `self._jellyfin.refresh_root_library()`（每批一次） | `RefreshMediaServer(server=<实例名>, mode=library)`（每批每服一次） |
+| `self._jellyfin.refresh_root_library()`（每批一次） | `RefreshMediaServer(server=<实例名>, mode=library, library_id="")`（每批每服一次；宿主对空 `library_id` 调 `RefreshRoot`） |
 | `debounce_delay` 滑动延迟防抖与 `_pending_items` 聚合 | 单个 `time.AfterFunc` 定时器 + `pendingItems` + 代际号 `debounceGen`；新事件顺延窗口并忽略旧代回调；`Stop` 异步提交剩余批次 |
 | `mediaservers` 未配置或 `service_infos` 为空 | 跳过本次刷新并记录 WARN |
-| 只读本地 `settings.MEDIASERVER` | 宿主媒体服概览每次会为已启用 Emby/Jellyfin 请求 `/Users`、为 Plex 请求 `/accounts`；插件对成功且含可刷新实例的枚举结果做 30s TTL 缓存，并发事件合并为一次枚举，单次枚举 10s 超时；失败/超时沿用旧缓存并在 10s 后重试，无旧缓存则限频按已选服务器回退 `by_path` |
+| 只读本地 `settings.MEDIASERVER` | 优先使用无外网请求的 `ListMediaServers()`；仅补充 Plex/UI 全类型清单或轻量清单失败时才调用 `ListAnnualMediaServers()`（其会为已启用 Emby/Jellyfin 请求 `/Users`、为 Plex 请求 `/accounts`）。插件对成功且含可刷新实例的枚举结果做 30s TTL 缓存，并发事件合并为一次枚举，单次枚举 10s 超时；失败/超时沿用旧缓存并在 10s 后重试，无旧缓存则限频返回错误并跳过本批刷新 |
 | 无 `get_page()`、`get_api()`、Cron | 无 `sidebar_nav`、`action_routes`、`cron_jobs`；若关闭 `ui:esm` 授权则回退为宿主声明式表单（`DataAction=/config`） |
 
 ## 与上游的差异与限制
 
-1. **刷新粒度（宿主桥能力边界）**：上游 Emby/Plex `refresh_library_by_items(items)` 内部按条目定位具体媒体库后做库级刷新；Neo 宿主网关仅暴露 `by_path` / `item` / `library` / `scheduled_task`，其中 `library` 模式固定调用 `RefreshRoot`（忽略 `LibraryID`，不能指定单个库），`item` 模式需要条目 ID 且面向 Emby。因此本插件以 `by_path`（批内按路径去重）作为最接近上游的局部刷新实现，无法精确做到上游的“单库级精确刷新”；Jellyfin 与上游一致使用 `library` 根库刷新（每批一次）。
+1. **刷新粒度与 #611 契约**：上游 Emby/Plex `refresh_library_by_items(items)` 内部按条目定位具体媒体库后做库级刷新；最新宿主（#611，PR #621 + `ec5c187`）的 `RefreshMediaServer` 已支持 `mode=library` 时非空 `library_id` 调 `RefreshLibrary`（单次转义校验，拒绝 `/\?#%`、`..`），空 `library_id` 调 `RefreshRoot`，且 `server` 失配会返回明确错误而非静默成功。上游 1.3.3 中 Emby/Plex 本来走 `by_path`、Jellyfin 走 `refresh_root_library()`（从不传非空 `library_id`），因此本插件保持 Emby/Plex `by_path`（批内按路径去重）与 Jellyfin `library` 空 `library_id` 根库刷新（每批每服一次）即可与上游一致，无需额外 `library_id` 补偿。
 2. **事件载荷**：Neo `transfer.complete` 不包含上游 `mediainfo.category` 字段；桥接刷新不依赖 category，行为不受影响。
 3. **异步延迟与预检查**：Neo 宿主事件投递单次超时 2s，因此 `delay > 0` 的防抖等待改为进程内异步定时器（滑动尾沿语义与上游一致，而非上游线程内 1s 粒度 sleep 轮询）；`delay = 0` 保持立即执行。`delay > 0` 时事件入队前会做选中服务器可用性预检查（复用缓存，无已连接选中服务器则直接丢弃），刷新前再次过滤。
 4. **宿主内置刷新**：Neo 整理链路本身已会对入库路径调度媒体服局部刷新（带防抖）；本插件按上游行为会再次提交刷新请求，宿主防抖队列会合并重复路径，不会造成重复扫描。
-5. **媒体服枚举开销与缓存**：`ListAnnualMediaServers` 会为已启用 Emby/Jellyfin 调 `/Users`、为 Plex 调 `/accounts`；插件对成功且含可刷新实例的清单做 30s TTL 缓存、并发合并、单次 10s 超时；失败/超时沿用旧缓存并以 10s 间隔重试，无旧缓存时按已选服务器名限频回退 `by_path`。成功返回空清单（或无 Emby/Jellyfin/Plex）时不缓存，便于新启用实例下次事件立即生效。
+5. **媒体服枚举开销与缓存**：轻量 `ListMediaServers` 只读本地配置与客户端清单；仅补充 Plex/UI 全类型清单或轻量清单运行时报错时才调用 `ListAnnualMediaServers`（会为已启用 Emby/Jellyfin 调 `/Users`、为 Plex 调 `/accounts`）。插件对成功且含可刷新实例的清单做 30s TTL 缓存、并发合并、单次 10s 超时；失败/超时沿用旧缓存并以 10s 间隔重试，无旧缓存时限频返回错误并跳过本批刷新。成功返回空清单（或无 Emby/Jellyfin/Plex）时不缓存，便于新启用实例下次事件立即生效。
 6. **实例级选择替代类型级选择**：上游 1.3.3 已通过 `mediaservers` 支持实例级选择（替代旧版全局 `settings.MEDIASERVER` 类型开关），本插件已完整对齐。
 7. **StrmOnly 实例无法过滤（v1.0.17 宿主能力缺口）**：在仍保留媒体服 `strm_only` 配置的宿主（v1.0.17 基线）上，`ListAnnualMediaServers` 返回全部已注册实例且概览不暴露 `strm_only`；插件按实例名显式刷新，因此会把 `strm_only` 实例也纳入刷新。宿主 `ScheduleRefresh` 在 `server` 为空时会跳过 `strm_only` 实例（整理链路自动刷新默认走该路径），但插件直连 `RefreshMediaServer` 桥时 `by_path` 会先解析出实例名再显式调度、`library` 模式也按实例名执行，不会触发该跳过逻辑。较新宿主已移除媒体服 `strm_only` 配置，该差异仅影响仍在使用该字段的宿主；若后续恢复该能力，可在概览/轻量清单中暴露后据此跳过。
-8. **枚举失败回退仅限已选服务器**：枚举失败且无旧缓存、或宿主未宣告 `stats.annual.v1` 时，插件只对 `mediaservers` 中显式选中的服务器名发 `by_path` 刷新（不再用 `server=""` 波及未选服务器）；此时因未知实例类型，Jellyfin 在回退中也按 `by_path` 提交而非根库刷新。
+8. **枚举失败不盲刷（已删除旧宿主回退）**：插件不再根据 `InitRequest.HostFeatures` 做 `stats.annual.v1`/`mediaserver.library_media.v1` 门控，也已删除 `serverListSupported`/`annualListDisabled` 和 `refreshSelectedByPathFallback`。枚举失败且无旧缓存时，只按 10s 退避窗口限频重试并跳过本批刷新（记 WARN），绝不因未知实例类型而把 Jellyfin 按 `by_path` 误刷或向未确认连接状态的服务器盲发刷新。
 9. **缺少刷新路径时跳过**：若 `transfer.complete` 的 `strm_path`/`dest_path`/`cloud_path` 都为空，本插件记录 WARN 并跳过；上游会用缺失的 `target_path` 继续调用（Emby 可能抛错、Plex 会退化为全库刷新、Jellyfin 仍根库刷新）。宿主成功整理事件正常都会带路径，此差异仅在异常/旧载荷下出现。
 10. 不访问任何站点、下载器或外网；无 API Token、Cookie、Passkey 存储。
 

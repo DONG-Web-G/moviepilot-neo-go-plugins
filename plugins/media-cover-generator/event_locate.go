@@ -121,7 +121,7 @@ func mediaExistsRequestForTarget(target eventMediaTarget) pluginsdk.MediaExistsR
 		MediaID:     strings.TrimSpace(target.MediaID),
 	}
 	if mediaType != "" {
-		// type 为宿主主字段，media_type 为其兼容别名；两者同时写入以兼容新旧宿主。
+		// type 为宿主主字段，media_type 为 SDK 同义字段，保持一致。
 		req.Type = mediaType
 		req.MediaType = mediaType
 	}

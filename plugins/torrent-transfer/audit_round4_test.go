@@ -49,17 +49,22 @@ func TestRound4NotifyUsesBuiltinCategoryAndRecordsFailure(t *testing.T) {
 
 // ---------------- 超时后回查必须脱离已取消父 ctx ----------------
 
-func TestRound4TransferErrorRecheckSurvivesCanceledContext(t *testing.T) {
+func TestRound4CanceledCallerContextDoesNotTriggerCompensation(t *testing.T) {
 	host, mock := newTTMockHost(t)
 	h := ttHash(61)
-	mock.snaps = []pluginsdk.DownloaderSnapshot{
-		{Name: "dst", Type: "qbittorrent", Torrents: []map[string]any{ttSeedState(h, "checkingUP", 100, true)}},
-	}
+	cfg := Config{FromDownloader: "src", ToDownloader: "dst", ToType: "qbittorrent"}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	p := NewPlugin()
-	if !p.targetHasHashAfterTransferError(ctx, host, "dst", h) {
-		t.Fatal("target snapshot recheck must use WithoutCancel(ctx) and succeed even when caller ctx is already canceled")
+	_, _, _, err := p.transferViaHostDetailed(ctx, h, host, cfg, nil, downloader.AddOptions{FileName: h + ".torrent"})
+	if err == nil {
+		t.Fatal("canceled caller context must surface transfer error")
+	}
+	mock.mu.Lock()
+	ctrlN := len(mock.controlReqs)
+	mock.mu.Unlock()
+	if ctrlN != 0 {
+		t.Fatalf("canceled transfer must not issue compensating control, got %d", ctrlN)
 	}
 }
 

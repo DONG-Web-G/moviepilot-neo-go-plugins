@@ -578,8 +578,9 @@ func (p *Plugin) setTorrentInfo(ctx context.Context, api hostAPI, svc *downloade
 		logTags = tags
 	} else {
 		// Transmission / rTorrent（以及其它非 qB 下载器）：整体设置最终标签集合。
+		// 宿主 #612 修复后桥层与非 qB 驱动均保留逗号与大小写（精确去重），直接发送原样标签。
 		if len(tags) > 0 || len(tagsToRemove) > 0 {
-			finalTags := appendUnique(nil, originalTags...)
+			finalTags := appendUnique(nil, cleanTorrentTagsForBridge(originalTags)...)
 			finalTags = appendUnique(finalTags, tags...)
 			if len(tagsToRemove) > 0 {
 				finalTags = tagsMinus(finalTags, stringSet(tagsToRemove))
@@ -609,25 +610,24 @@ func (p *Plugin) setTorrentInfo(ctx context.Context, api hostAPI, svc *downloade
 	return firstErr
 }
 
-// cleanTorrentTagsForBridge 按宿主 SetTorrentTags 的 sanitizeDownloaderTags 规则预清洗标签：
-// 去除首尾空白、丢弃空白标签与含 NUL/CR/LF 的标签、按小写去重（保留首次出现的原始大小写）。
-// 防止整批标签经宿主清洗后为空导致 mode=append/remove 被 400 拒绝。
+// cleanTorrentTagsForBridge 对齐宿主 sanitizeDownloaderTags 的精确清洗规则：
+// 仅去首尾空白、丢弃空白标签与含 NUL/CR/LF 的标签，并按区分大小写的精确字符串去重；
+// 不预拆逗号、不小写折叠，保留非 qB 原始标签。
+// 对 qB 发送含逗号标签时，桥层与 qB 驱动 NormalizeTags 仍按表单协议拆逗号，行为与上游一致；
+// 同时保证 mode=append/remove 发送的标签均非空白/非法控制字符，避免宿主 400。
 func cleanTorrentTagsForBridge(items []string) []string {
 	out := make([]string, 0, len(items))
 	seen := make(map[string]struct{}, len(items))
 	for _, item := range items {
-		for _, part := range strings.Split(item, ",") {
-			tag := strings.TrimSpace(part)
-			if tag == "" || strings.ContainsAny(tag, "\x00\r\n") {
-				continue
-			}
-			key := strings.ToLower(tag)
-			if _, dup := seen[key]; dup {
-				continue
-			}
-			seen[key] = struct{}{}
-			out = append(out, tag)
+		tag := strings.TrimSpace(item)
+		if tag == "" || strings.ContainsAny(tag, "\x00\r\n") {
+			continue
 		}
+		if _, dup := seen[tag]; dup {
+			continue
+		}
+		seen[tag] = struct{}{}
+		out = append(out, tag)
 	}
 	return out
 }
@@ -664,25 +664,14 @@ func (p *Plugin) taskDelUnusedTags(ctx context.Context) {
 		if p.delCursors == nil {
 			p.delCursors = map[string]int64{}
 		}
-		if p.delFallback == nil {
-			p.delFallback = map[string]bool{}
-		}
 		cursor, initialized := p.delCursors[svc.Name]
-		useFullFallback := p.delFallback[svc.Name]
 		p.delMu.Unlock()
-		if useFullFallback {
-			p.delUnusedTags(ctx, api, svc)
-			continue
-		}
 		if !initialized {
 			resp, err := api.SyncDownloaderChanges(ctx, pluginsdk.SyncDownloaderChangesRequest{
 				Downloader: svc.Name,
 				Cursor:     0,
 			})
 			if err != nil {
-				if p.handleSyncUnsupportedFallback(ctx, api, svc, err) {
-					continue
-				}
 				pluginsdk.LogError(logTag+"删除未使用标签公共服务，下载器："+svc.Name+"   发生了错误: "+err.Error(), nil)
 				continue
 			}
@@ -703,9 +692,6 @@ func (p *Plugin) taskDelUnusedTags(ctx context.Context) {
 			Cursor:     cursor,
 		})
 		if err != nil {
-			if p.handleSyncUnsupportedFallback(ctx, api, svc, err) {
-				continue
-			}
 			pluginsdk.LogError(logTag+"删除未使用标签公共服务，下载器："+svc.Name+"   发生了错误: "+err.Error(), nil)
 			continue
 		}
@@ -731,24 +717,6 @@ func (p *Plugin) taskDelUnusedTags(ctx context.Context) {
 			p.delUnusedTags(ctx, api, svc)
 		}
 	}
-}
-
-// handleSyncUnsupportedFallback 在宿主增量变更桥不支持（旧宿主未实现 #533 或返回 501 ErrUnsupportedCapability）时，
-// 将对应下载器切换到全量未使用标签核对，避免每 5 分钟刷错误日志且永不清理。返回 true 表示已处理。
-func (p *Plugin) handleSyncUnsupportedFallback(ctx context.Context, api hostAPI, svc *downloaderService, err error) bool {
-	if !errors.Is(err, pluginsdk.ErrUnsupportedCapability) {
-		return false
-	}
-	p.delMu.Lock()
-	if p.delFallback == nil {
-		p.delFallback = map[string]bool{}
-	}
-	p.delFallback[svc.Name] = true
-	delete(p.delCursors, svc.Name)
-	p.delMu.Unlock()
-	pluginsdk.LogWarn(logTag+"宿主不支持 qB 增量变更桥（ErrUnsupportedCapability），降级为全量核对未使用标签: "+svc.Name, nil)
-	p.delUnusedTags(ctx, api, svc)
-	return true
 }
 
 // unusedTagDeleteBatchSize 对齐宿主单次 DeleteDownloaderTags 上限（MaxDownloaderDeleteTags=500）。
@@ -797,10 +765,6 @@ func (p *Plugin) delUnusedTags(ctx context.Context, api hostAPI, svc *downloader
 	}
 	tagResp, err := api.ListDownloaderTags(ctx, svc.Name)
 	if err != nil {
-		if errors.Is(err, pluginsdk.ErrUnsupportedCapability) {
-			pluginsdk.LogWarn(logTag+"宿主不支持 qB 标签清册查询，跳过删除未使用标签操作: "+err.Error(), nil)
-			return
-		}
 		pluginsdk.LogError(logTag+"删除所有未被任何种子使用的标签时发生了错误: "+err.Error(), nil)
 		return
 	}

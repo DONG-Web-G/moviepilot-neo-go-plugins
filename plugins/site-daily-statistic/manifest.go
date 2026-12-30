@@ -11,12 +11,12 @@ import (
 const (
 	pluginID      = "SiteDailyStatistic"
 	pluginName    = "站点每日数据统计"
-	pluginVersion = "1.0.2"
+	pluginVersion = "1.0.3"
 	pluginBinary  = "sitedailystatistic"
 	pluginDesc    = "自动统计和展示当天累计站点数据；移植自 xiangt920/MoviePilot-Plugins 的 SiteDailyStatistic v3.4（上游作者 Xiang），基于宿主站点用户快照与插件 KV 历史统计。"
 	pluginAuthor  = "DONG-Web-G"
 	authorURL     = "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins"
-	minCoreVer    = "1.0.17"
+	minCoreVer    = "1.0.19-0"
 
 	upstreamRepo   = "xiangt920/MoviePilot-Plugins"
 	upstreamCommit = "9fc46e1de4ac362f85984379e062e6c6d799b24f"
@@ -111,7 +111,7 @@ func builtinManifest() pluginsdk.Manifest {
 				ID:                 "overview",
 				Title:              pluginName,
 				Description:        "当天累计站点数据与汇总",
-				Icon:               "BarChart3",
+				Icon:               "Activity",
 				Mode:               pluginsdk.DashboardWidgetModeESM,
 				IframeEntry:        "ui/dashboard.html",
 				MountProtocol:      "iframe",

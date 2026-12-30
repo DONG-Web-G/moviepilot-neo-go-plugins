@@ -157,15 +157,15 @@ func TestNonFullTitleFitUsesJSONBudget(t *testing.T) {
 	}
 }
 
-func TestNetFetchNoRedirectWhenSupported(t *testing.T) {
+func TestNetFetchNoRedirectAlwaysDisabled(t *testing.T) {
 	now, _ := fixedClock(t)
 	p, host := newReadyPlugin(t, nil, now)
-	p.features[pluginsdk.HostFeatureNetFetchNoRedirect] = true
+	p.features = nil
 	cfg := p.config()
 	card := buildCard(cfg, RenderInput{Title: "T", Text: "正文"})
 	out := p.deliverCard(context.Background(), cfg, card, true)
 	if !out.OK || host.lastFetch().FollowRedirects == nil || *host.lastFetch().FollowRedirects {
-		t.Fatalf("具备 no_redirect 能力时应禁用重定向跟随: %+v", host.lastFetch().FollowRedirects)
+		t.Fatalf("最新宿主直连应固定禁用重定向跟随: %+v", host.lastFetch().FollowRedirects)
 	}
 }
 

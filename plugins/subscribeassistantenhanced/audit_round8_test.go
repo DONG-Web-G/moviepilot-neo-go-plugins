@@ -48,9 +48,8 @@ func multiVersionTVSub(id int64) *SubscribeRecord {
 	}
 }
 
-// v1.0.15 回退路径：HostRollbackSubscribeEpisodes 未提供时，completed_episodes 更新被 422 拒绝后
-// 必须把下载历史中的 version_id 透传给受控洗版 rollback，避免空版本清空其它版本。
-func TestAudit8LegacyFallbackRollbackPassesVersionID(t *testing.T) {
+// 最新宿主原生 rollback-episodes 直接透传下载历史中的 version_id，避免空版本清空其它版本。
+func TestAudit8NativeRollbackPassesVersionID(t *testing.T) {
 	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
 	p, mock := newTestPlugin(now)
 	wrapped := &versionedMockHostAPI{mockHostAPI: mock}
@@ -59,17 +58,16 @@ func TestAudit8LegacyFallbackRollbackPassesVersionID(t *testing.T) {
 
 	sub := multiVersionTVSub(1101)
 	mock.subs[sub.ID] = sub
-	mock.updateErr = errors.New("HTTP 422 rejected_fields=[completed_episodes]")
-	mock.hostMutateOK = true
+	mock.hostRollbackOK = true
 
 	if rolled := p.rollbackDeletedDownloadEpisodes(ctx, sub, []int{2, 3}, "v2"); !rolled {
-		t.Fatal("versioned host rollback success must mark rolledBack=true")
+		t.Fatal("native host rollback-episodes success must mark rolledBack=true")
 	}
-	if len(wrapped.versionedMutateCalls) != 1 || wrapped.versionedMutateCalls[0] != "1101:rollback:v2:[2 3]" {
-		t.Fatalf("expected versioned rollback 1101:rollback:v2:[2 3], got %v", wrapped.versionedMutateCalls)
+	if len(mock.hostRollbackCalls) != 1 || mock.hostRollbackCalls[0] != "1101:[2 3]:v2" {
+		t.Fatalf("expected native rollback-episodes with version_id v2, got %v", mock.hostRollbackCalls)
 	}
-	if len(mock.hostMutateCalls) != 0 {
-		t.Fatalf("unversioned rollback must not be called when versioned bridge is available: %v", mock.hostMutateCalls)
+	if len(wrapped.versionedMutateCalls) != 0 || len(mock.hostMutateCalls) != 0 {
+		t.Fatalf("native rollback-episodes must not fall back to MutateBestVersion, got %v / %v", wrapped.versionedMutateCalls, mock.hostMutateCalls)
 	}
 }
 

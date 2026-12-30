@@ -954,7 +954,7 @@ html.history-fit #hist thead th { position: sticky; top: 0; z-index: 1; backgrou
   // 低频刷新状态/历史；未保存草稿期间暂停，避免轮询覆盖用户输入。
   setInterval(function () {
     if (document.hidden || formDirty || stateLoading) return;
-    if (document.querySelector('#btn-run:disabled,#btn-recheck:disabled,#btn-clear:disabled,#btn-save:disabled')) return;
+    if (document.querySelector('#btn-run:disabled,#btn-recheck:disabled,#btn-clear:disabled,#btn-save:disabled,#btn-dead-clean:disabled')) return;
     if (document.querySelector('.ms.open')) return;
     load(false);
   }, 30000);

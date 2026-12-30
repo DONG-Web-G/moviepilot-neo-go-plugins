@@ -212,7 +212,6 @@ func TestReinitDropsOldGenerationPendingDebounce(t *testing.T) {
 	host := newFakeRefreshHost(pluginsdk.AnnualMediaServerOverview{Name: "Emby-A", Type: "emby", Enabled: true})
 	p := NewPlugin()
 	p.host = host
-	p.serverListSupported = true
 	p.cfg = Config{Enabled: true, Delay: 10, MediaServers: []string{"Emby-A"}}
 	handles := installFakeAfterFunc(p)
 	_ = p.OnEvent(context.Background(), transferEvent(basePayload()))

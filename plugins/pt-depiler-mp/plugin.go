@@ -18,7 +18,7 @@ import (
 const (
 	pluginID    = "PTDepilerMp"
 	pluginName  = "PT 站点保号状态"
-	pluginVer   = "1.0.2"
+	pluginVer   = "1.0.3"
 	pluginOrder = 59
 
 	jobRecalcID      = "PTDepilerMpRecalc"
@@ -91,7 +91,7 @@ func builtinManifest() pluginsdk.Manifest {
 		StorageNamespace: pluginID,
 		Name:             pluginName,
 		Version:          pluginVer,
-		MinCoreVersion:   "1.0.17",
+		MinCoreVersion:   "1.0.19-0",
 		Description:      "展示PT站点当前等级、保号等级和保号缺口（移植自 zyt0339/MoviePilot-Plugins PTDepilerMp 1.38.18）；只读取宿主站点用户统计快照，不访问 PT 站点。",
 		Author:           "DONG-Web-G",
 		AuthorURL:        "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins",
@@ -123,7 +123,7 @@ func builtinManifest() pluginsdk.Manifest {
 				ID:                 "overview",
 				Title:              pluginName,
 				Description:        "展示 PT 站点当前等级、保号等级和保号缺口",
-				Icon:               "Database",
+				Icon:               "HardDrive",
 				Mode:               pluginsdk.DashboardWidgetModeESM,
 				IframeEntry:        "ui/dashboard.html",
 				MountProtocol:      "iframe",
@@ -255,16 +255,12 @@ func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 	if ev.Type != pluginsdk.EventSiteUserDataRefreshed {
 		return nil
 	}
-	scope := strings.TrimSpace(mapString(ev.Payload, "scope", ""))
-	if scope != "" && scope != "all" && scope != "sites" {
+	// 最新宿主 events.go sanitizeSiteUserDataRefreshedPayload 固定输出顶层 scope（all|site|sites）：
+	// 仅全量刷新（all）与多站聚合刷新（sites）触发离线快照重算；单站刷新（site）不触发全量重算。
+	// 不读取 site_ids/site_id 的具体数值类型，不受 UseNumber 或 UDS float64 差异影响。
+	scope := strings.ToLower(strings.TrimSpace(mapString(ev.Payload, "scope", "")))
+	if scope != "all" && scope != "sites" {
 		return nil
-	}
-	if scope == "" && ev.Payload != nil {
-		if sid, ok := ev.Payload["site_id"]; ok {
-			if f, okFloat := sid.(float64); okFloat && f > 0 {
-				return nil
-			}
-		}
 	}
 	if _, err := p.refresh(ctx); err != nil {
 		pluginsdk.LogWarn("PTDepilerMp 站点刷新事件后重算失败", map[string]any{"error": err.Error()})
@@ -430,7 +426,7 @@ func (p *Plugin) buildUISchema() *pluginsdk.UISchema {
 					Fields: []pluginsdk.UIFormField{
 						{Key: "onlyonce", Label: "立即重新计算一次", Type: "boolean", Default: false, ColSpan: 1},
 						{Key: "cron", Label: "保号数据重算周期", Type: "cron", Help: "标准 5 段 Vixie Cron（分 时 日 月 周）；留空不创建定时任务", ColSpan: 2},
-						{Key: "donor_sites", Label: "黄星/捐赠者特殊保号站点", Type: "multiselect", Help: "选项来自宿主启用站点列表（含公开站点，与上游 list_active 一致）；按站点名称匹配", ColSpan: 2},
+						{Key: "donor_sites", Label: "黄星/捐赠者特殊保号站点", Type: "multiselect", Help: "选项来自宿主启用站点列表（含公开站点，与上游 list_active 一致）；按站点名称匹配", ColSpan: 2, Options: p.donorSiteUIOptions()},
 					},
 				},
 				{ID: "note1", Kind: pluginsdk.SectionKindAlert, Tone: "info", Description: info},
@@ -441,6 +437,19 @@ func (p *Plugin) buildUISchema() *pluginsdk.UISchema {
 }
 
 // ==================== 内部状态操作 ====================
+
+// donorSiteUIOptions 为原生声明式回退 UI 的 multiselect 提供启用站点选项（与 iframe 表单同源）。
+func (p *Plugin) donorSiteUIOptions() []pluginsdk.UIOption {
+	p.mu.RLock()
+	sites := append([]pluginsdk.SiteSummary(nil), p.sites...)
+	p.mu.RUnlock()
+	names := donorSiteNames(sites)
+	opts := make([]pluginsdk.UIOption, 0, len(names))
+	for _, name := range names {
+		opts = append(opts, pluginsdk.UIOption{Label: name, Value: name})
+	}
+	return opts
+}
 
 func (p *Plugin) refresh(ctx context.Context) ([]SiteRow, error) {
 	p.refreshMu.Lock()
@@ -578,8 +587,17 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	onlyOnce := mapBool(body, "onlyonce", false)
 	host := p.currentHost()
 	if host != nil {
-		// 宿主 PUT /host/v1/config 为整表替换：保留请求体中携带的未知/扩展键，避免被 ToMap 丢弃。
-		if err := host.ConfigSave(ctx, mergeExtraConfigKeys(body, cfg.ToMap())); err != nil {
+		// 宿主 PUT /host/v1/config 为整表替换：保留宿主当前已存配置中的未知/扩展键与请求体携带的扩展键，
+		// 避免 iframe 只提交 3 个表单键时把宿主配置中的其它键冲掉。
+		saveMap := mergeExtraConfigKeys(body, cfg.ToMap())
+		if cg, ok := host.(interface {
+			ConfigGet(context.Context) (map[string]any, error)
+		}); ok {
+			if live, err := cg.ConfigGet(ctx); err == nil && live != nil {
+				saveMap = mergeExtraConfigKeys(mergeExtraConfigKeys(live, body), cfg.ToMap())
+			}
+		}
+		if err := host.ConfigSave(ctx, saveMap); err != nil {
 			p.configMu.Unlock()
 			return err
 		}

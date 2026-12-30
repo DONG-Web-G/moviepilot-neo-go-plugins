@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
+	"github.com/DONG-Web-G/moviepilot-neo-go-plugins/torrent-transfer/internal/downloader"
 )
 
 func newShortUDSClient(t *testing.T, prefix string, handler http.Handler) *pluginsdk.HostClient {
@@ -140,22 +141,26 @@ func TestRunTransferHybridPrecheckUsesAltHashes(t *testing.T) {
 	}
 }
 
-// TestLookupTargetHashAfterTransferErrorCandidates 验证转种半成功回查返回目标主索引 hash（候选匹配）。
-func TestLookupTargetHashAfterTransferErrorCandidates(t *testing.T) {
+// TestTransferViaHostDetailedHybridRecheckedFalseTargetHash 验证 Hybrid 目标 hash 在重检补偿失败时仍被保留。
+func TestTransferViaHostDetailedHybridRecheckedFalseTargetHash(t *testing.T) {
 	host, mock := newTTMockHost(t)
 	v1 := strings.Repeat("c", 40)
 	v2full := strings.Repeat("d", 64)
 	v2trunc := v2full[:40]
-	mock.snaps = []pluginsdk.DownloaderSnapshot{
-		{
-			Name: "dst", Type: "qbittorrent",
-			Torrents: []map[string]any{{"hash": v2trunc, "infohash_v1": v1, "infohash_v2": v2full}},
-		},
+	mock.onTransfer = func(m *ttMockHost, req pluginsdk.TransferTorrentRequest) (int, any) {
+		return 200, pluginsdk.TransferTorrentResponse{
+			Success: true, Hash: v2trunc, Rechecked: false,
+			Message: "种子已添加至目标下载器 dst，但触发 recheck 失败: rpc busy",
+		}
+	}
+	mock.onControl = func(req pluginsdk.ControlTorrentsRequest) (int, any) {
+		return 500, map[string]any{"success": false, "message": "busy"}
 	}
 	p := NewPlugin()
-	got, ok := p.lookupTargetHashAfterTransferError(context.Background(), host, "dst", strings.ToUpper(v1))
-	if !ok || got != v2trunc {
-		t.Fatalf("候选 hash 回查应命中目标主索引 %s，实际 (%q, %v)", v2trunc, got, ok)
+	cfg := Config{FromDownloader: "src", ToDownloader: "dst", ToType: "qbittorrent"}
+	exists, got, warn, err := p.transferViaHostDetailed(context.Background(), strings.ToUpper(v1), host, cfg, nil, downloader.AddOptions{FileName: v1 + ".torrent"})
+	if err != nil || exists || got != v2trunc || warn == "" {
+		t.Fatalf("Hybrid 部分成功应返回目标主 hash 与告警且不判失败，实际 (%v,%q,%q,%v)", exists, got, warn, err)
 	}
 }
 
@@ -243,30 +248,42 @@ func TestPersistConfigPatchCASAndMerge(t *testing.T) {
 	}
 }
 
-// TestPersistConfigPatchLegacyFallback 验证旧宿主（无 revision 头）仍回退 ConfigSave 且保留未知键。
-func TestPersistConfigPatchLegacyFallback(t *testing.T) {
-	stored := map[string]any{"external_key": "keep"}
-	saves := 0
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if r.Method == http.MethodGet {
-			_ = json.NewEncoder(w).Encode(stored)
-			return
-		}
-		saves++
-		var body map[string]any
-		raw, _ := io.ReadAll(r.Body)
-		_ = json.Unmarshal(raw, &body)
-		stored = body
-		_ = json.NewEncoder(w).Encode(map[string]any{"success": true})
-	})
-	host := newShortUDSClient(t, "ttleg", handler)
-	err := persistConfigPatch(context.Background(), host, map[string]any{"enabled": true}, map[string]any{"enabled": true, "cron": "0 1 * * *"})
-	if err != nil {
-		t.Fatalf("legacy fallback 保存失败: %v", err)
-	}
-	if saves != 1 || stored["external_key"] != "keep" || stored["cron"] != "0 1 * * *" {
-		t.Fatalf("legacy fallback 结果不符: saves=%d stored=%v", saves, stored)
+// TestPersistConfigPatchRejectsNonCASFallback 验证仅走 CAS：缺失 revision 或 PUT 400 时绝不回退无条件 ConfigSave。
+func TestPersistConfigPatchRejectsNonCASFallback(t *testing.T) {
+	for _, mode := range []string{"missing_revision", "put_400", "get_500"} {
+		t.Run(mode, func(t *testing.T) {
+			uncondSaves := 0
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodGet {
+					if mode == "get_500" {
+						w.WriteHeader(http.StatusInternalServerError)
+						_ = json.NewEncoder(w).Encode(map[string]any{"success": false})
+						return
+					}
+					if mode != "missing_revision" {
+						w.Header().Set("X-Config-Revision", "7")
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"external_key": "keep"})
+					return
+				}
+				if mode == "put_400" && r.Header.Get("If-Match") != "" {
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "message": "bad If-Match"})
+					return
+				}
+				uncondSaves++
+				_ = json.NewEncoder(w).Encode(map[string]any{"success": true})
+			})
+			host := newShortUDSClient(t, "ttcas_"+mode, handler)
+			err := persistConfigPatch(context.Background(), host, map[string]any{"enabled": true}, map[string]any{"enabled": true, "cron": "0 1 * * *"})
+			if err == nil {
+				t.Fatalf("%s: 应返回错误而非静默回退整表保存", mode)
+			}
+			if uncondSaves != 0 {
+				t.Fatalf("%s: 不应发生非 CAS 整表保存，实际 %d 次", mode, uncondSaves)
+			}
+		})
 	}
 }
 

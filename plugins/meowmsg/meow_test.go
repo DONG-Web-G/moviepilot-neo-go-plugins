@@ -359,17 +359,14 @@ func TestDeliverUnconfiguredAndCapabilityGate(t *testing.T) {
 		}
 	})
 
-	t.Run("missing net.fetch feature blocks before network", func(t *testing.T) {
+	t.Run("latest host net.fetch built-in without feature flag still pushes", func(t *testing.T) {
 		p, host := newReadyPlugin(t, nil, now)
 		p.features = map[string]bool{}
 		cfg := p.config()
 		card := buildCard(cfg, RenderInput{Title: "T", Text: "说明"})
 		out := p.deliverCard(context.Background(), cfg, card, true)
-		if out.OK || host.fetchCount() != 0 || !strings.Contains(out.Detail, "net.fetch.v1") {
-			t.Fatalf("能力门禁异常: %+v fetch=%d", out, host.fetchCount())
-		}
-		if _, st, _ := p.store.Snapshot(); st.Failed != 1 {
-			t.Fatalf("应计入失败: %+v", st)
+		if !out.OK || host.fetchCount() != 1 {
+			t.Fatalf("最新宿主内置 net.fetch，不应再按能力位拦截: %+v fetch=%d", out, host.fetchCount())
 		}
 	})
 

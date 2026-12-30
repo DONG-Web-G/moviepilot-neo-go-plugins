@@ -115,15 +115,13 @@ button:disabled { opacity: .55; cursor: not-allowed; }
     return msg;
   }
 
-  /* Bridge v2/v1 auto-negotiation: host main/v1.0.17+ requires version 2 + nonce + MessagePort;
-     v1.0.16 has no nonce and stays on v1 / window.postMessage. */
-  var isV2Bridge = !!bridgeNonce;
-  var bridgeProtocolVersion = isV2Bridge ? 2 : 1;
+  /* Bridge v2 only: 最新宿主严格校验 version === 2 与 mp_bridge_nonce（拒绝 v1），并通过 MessagePort 通信。 */
+  var bridgeProtocolVersion = 2;
   var bridgePort = null;
   var pendingTransferPort = null;
   var portHandshakeSent = false;
   var readySent = false;
-  if (isV2Bridge && typeof MessageChannel === 'function') {
+  if (typeof MessageChannel === 'function') {
     try {
       var bridgeChannel = new MessageChannel();
       if (bridgeChannel && bridgeChannel.port1 && bridgeChannel.port2) {
@@ -145,7 +143,7 @@ button:disabled { opacity: .55; cursor: not-allowed; }
   }
   function postToHost(msg) {
     var outbound = withBridgeNonce(msg);
-    if (isV2Bridge && bridgePort && portHandshakeSent) {
+    if (bridgePort && portHandshakeSent) {
       try { bridgePort.postMessage(outbound); return; } catch (e) {}
     }
     window.parent.postMessage(outbound, '*');
@@ -153,7 +151,7 @@ button:disabled { opacity: .55; cursor: not-allowed; }
   function sendReadyToHost() {
     if (readySent) return;
     var ready = withBridgeNonce({ channel: 'mp-plugin-bridge', version: bridgeProtocolVersion, type: 'ready' });
-    if (isV2Bridge && bridgePort && pendingTransferPort) {
+    if (bridgePort && pendingTransferPort) {
       var transfer = pendingTransferPort;
       pendingTransferPort = null;
       try {
@@ -161,17 +159,14 @@ button:disabled { opacity: .55; cursor: not-allowed; }
         if (typeof bridgePort.start === 'function') bridgePort.start();
         window.parent.postMessage(ready, '*', [transfer]);
         portHandshakeSent = true;
-        readySent = true;
-        lastSentHeight = 0;
-        lastSentAt = 0;
-        setTimeout(notifyResize, 0);
-        return;
       } catch (e) {
         pendingTransferPort = transfer;
         closeBridgePorts();
+        window.parent.postMessage(ready, '*');
       }
+    } else {
+      window.parent.postMessage(ready, '*');
     }
-    window.parent.postMessage(ready, '*');
     readySent = true;
     lastSentHeight = 0;
     lastSentAt = 0;
@@ -194,7 +189,6 @@ button:disabled { opacity: .55; cursor: not-allowed; }
     handleHostMessage(e.data);
   });
   window.addEventListener('pagehide', function () {
-    if (!isV2Bridge) return;
     try { postToHost({ channel: 'mp-plugin-bridge', version: bridgeProtocolVersion, type: 'unload' }); } catch (e) {}
     closeBridgePorts();
   });

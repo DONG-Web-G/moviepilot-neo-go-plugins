@@ -137,8 +137,8 @@ func TestMSRServerUIOptionsCompletesPlexAfterRefreshCachedSubset(t *testing.T) {
 	}
 }
 
-func TestMSRListMediaServersFallbackAndAnnualDisabledGate(t *testing.T) {
-	// 1. ListMediaServers 报错（如网关未装配返回 503）：回退 ListAnnualMediaServers。
+func TestMSRListMediaServersErrorFallbackAndNoCacheSkip(t *testing.T) {
+	// 1. ListMediaServers 运行时报错（如网关返回 503）：改用 ListAnnualMediaServers 正常刷新。
 	base := newFakeRefreshHost(pluginsdk.AnnualMediaServerOverview{Name: "Emby-A", Type: "emby", Enabled: true})
 	host := &summaryFakeHost{
 		fakeRefreshHost: base,
@@ -149,33 +149,30 @@ func TestMSRListMediaServersFallbackAndAnnualDisabledGate(t *testing.T) {
 		t.Fatalf("OnEvent: %v", err)
 	}
 	if host.listCallCount() != 1 || len(host.callsSnapshot()) != 1 {
-		t.Fatalf("ListMediaServers 失败应回退 annual 并正常刷新: listCalls=%d refresh=%+v", host.listCallCount(), host.callsSnapshot())
+		t.Fatalf("ListMediaServers 失败应改用 annual 并正常刷新: listCalls=%d refresh=%+v", host.listCallCount(), host.callsSnapshot())
 	}
 
-	// 2. 宿主仅有 mediaserver.library_media.v1 而无 stats.annual.v1：门控开启、annual 禁用，失败时不调 annual。
+	// 2. 轻量清单与 annual 清单同时失败且无缓存：按限频窗口重试，不盲刷 by_path。
 	p2 := NewPlugin()
 	if _, err := p2.Init(context.Background(), nil, pluginsdk.InitRequest{
-		Config:       map[string]any{"enabled": true, "mediaservers": []string{"Emby-A"}},
-		HostFeatures: []string{pluginsdk.HostFeatureMediaServerLibraryMedia},
+		Config: map[string]any{"enabled": true, "mediaservers": []string{"Emby-A"}},
 	}); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
-	if !p2.serverListSupported || !p2.annualListDisabled {
-		t.Fatalf("仅 library_media 能力时 serverListSupported 应为 true 且 annualListDisabled 为 true: %+v", p2)
-	}
+	host2Base := newFakeRefreshHost(pluginsdk.AnnualMediaServerOverview{Name: "Emby-A", Type: "emby", Enabled: true})
+	host2Base.listErr = errors.New("annual unavailable")
 	host2 := &summaryFakeHost{
-		fakeRefreshHost: newFakeRefreshHost(),
-		summaryErr:      errors.New("temporary failure"),
+		fakeRefreshHost: host2Base,
+		summaryErr:      errors.New("summary unavailable"),
 	}
 	p2.host = host2
 	p2.refreshBatch(host2, p2.cfg, []refreshMediaItem{{TargetPath: "/m/a.mkv"}})
-	if host2.listCallCount() != 0 {
-		t.Fatalf("annualListDisabled 时不应回退调用 ListAnnualMediaServers: %d", host2.listCallCount())
+	p2.refreshBatch(host2, p2.cfg, []refreshMediaItem{{TargetPath: "/m/a.mkv"}})
+	if host2.listCallCount() != 1 || host2.summaryCallCount() != 1 {
+		t.Fatalf("无缓存失败应进入限频窗口，listCalls=%d summaryCalls=%d", host2.listCallCount(), host2.summaryCallCount())
 	}
-	// 无缓存失败回退：只对已选服务器发 by_path，绝不发空 Server。
-	calls := host2.callsSnapshot()
-	if len(calls) != 1 || calls[0].req.Server != "Emby-A" {
-		t.Fatalf("无清单时应只对已选服务器做安全 by_path 回退: %+v", calls)
+	if calls := host2.callsSnapshot(); len(calls) != 0 {
+		t.Fatalf("清单失败无缓存时不应盲刷 by_path: %+v", calls)
 	}
 }
 

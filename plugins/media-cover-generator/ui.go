@@ -28,7 +28,7 @@ func chooseOptions(pairs ...string) []pluginsdk.UIOption {
 func (p *Plugin) UISchema(ctx context.Context) (*pluginsdk.UISchema, error) {
 	serverOptions := []pluginsdk.UIOption{}
 	libraryOptions := []pluginsdk.UIOption{}
-	if api := p.hostAPI(); api != nil && p.supportsMediaBridge() {
+	if api := p.hostAPI(); api != nil {
 		sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		if servers, err := api.ListMediaServers(sctx); err == nil {

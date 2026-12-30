@@ -110,11 +110,10 @@ func buildConfigSavePlan(oldCfg Config, hostMap, body map[string]any) configSave
 	return plan
 }
 
-// persistConfigMap 使用 issue502 配置 CAS（ConfigGetWithRevision + ConfigSaveIfMatch）写入配置：
-// 每次基于最新宿主配置合并本次 body patch，412 冲突自动重读重试；旧宿主无 ETag/revision 时退化为
-// 基于刚读取的最新 map 合并后普通写入，同样避免用内存旧快照整表覆盖丢键。
+// persistConfigMap 使用宿主配置 CAS（ConfigGetWithRevision + ConfigSaveIfMatch）写入配置：
+// 每次基于最新宿主配置合并本次 body patch，412 冲突自动重读重试；缺少 revision 或条件写入失败时直接报错，绝不退化为无条件整表覆盖。
 func (p *Plugin) persistConfigMap(ctx context.Context, host *pluginsdk.HostClient, body map[string]any, oldCfg Config) (configSavePlan, error) {
-	if host == nil && p.configGetWithRevFn == nil && p.configSaveIfMatchFn == nil && p.configSaveFn == nil {
+	if host == nil && p.configGetWithRevFn == nil && p.configSaveIfMatchFn == nil {
 		// 无宿主桥（单测/离线测试夹具）：不持久化，仅计算合并后的内存配置。
 		return buildConfigSavePlan(oldCfg, nil, body), nil
 	}
@@ -130,17 +129,8 @@ func (p *Plugin) persistConfigMap(ctx context.Context, host *pluginsdk.HostClien
 	if casFn == nil && host != nil {
 		casFn = host.ConfigSaveIfMatch
 	}
-	plainFn := p.configSaveFn
-	if plainFn == nil && host != nil {
-		plainFn = host.ConfigSave
-	}
-
-	if getFn == nil {
-		plan := buildConfigSavePlan(oldCfg, nil, body)
-		if plainFn == nil {
-			return plan, nil
-		}
-		return plan, plainFn(saveCtx, plan.PersistMap)
+	if getFn == nil || casFn == nil {
+		return configSavePlan{}, errors.New("宿主配置 CAS 接口不可用")
 	}
 
 	var lastErr error
@@ -151,29 +141,16 @@ func (p *Plugin) persistConfigMap(ctx context.Context, host *pluginsdk.HostClien
 		}
 		plan := buildConfigSavePlan(oldCfg, hostMap, body)
 		rev = strings.TrimSpace(rev)
-		var serr error
-		switch {
-		case casFn == nil || rev == "":
-			if plainFn == nil {
-				return plan, errors.New("宿主配置写入接口不可用")
-			}
-			serr = plainFn(saveCtx, plan.PersistMap)
-		default:
-			_, serr = casFn(saveCtx, plan.PersistMap, rev)
+		if rev == "" {
+			return plan, errors.New("宿主配置响应缺少修订版本号（ETag/X-Config-Revision），拒绝无条件覆盖写入")
 		}
+		_, serr := casFn(saveCtx, plan.PersistMap, rev)
 		if serr == nil {
 			return plan, nil
 		}
 		if pluginsdk.IsConfigConflict(serr) || pluginsdk.IsHostStatus(serr, http.StatusPreconditionFailed) {
 			lastErr = serr
 			continue
-		}
-		// 旧宿主可能不识别条件头/条件写入端点：仅对明确表示不支持的 4xx 回退普通写入；网络/5xx 错误不盲目重试非条件覆盖。
-		if rev != "" && casFn != nil && plainFn != nil &&
-			pluginsdk.IsHostStatus(serr, http.StatusBadRequest, http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented) {
-			if ferr := plainFn(saveCtx, plan.PersistMap); ferr == nil {
-				return plan, nil
-			}
 		}
 		return plan, serr
 	}

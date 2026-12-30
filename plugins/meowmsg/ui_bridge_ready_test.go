@@ -21,8 +21,11 @@ func TestUIBridgeResizeWaitsForReady(t *testing.T) {
 	if !strings.Contains(s, "var readySent = false;") && !strings.Contains(s, "var readySent = false,") && !strings.Contains(s, "var readySent = false") {
 		t.Fatal("缺少 readySent 状态变量")
 	}
-	if strings.Count(s, "readySent = true;") < 2 {
-		t.Fatalf("readySent 应在 v2/window 两条握手路径各置位一次，实际 %d", strings.Count(s, "readySent = true;"))
+	if strings.Count(s, "readySent = true;") != 1 {
+		t.Fatalf("readySent 应在统一 v2 握手出口置位一次，实际 %d", strings.Count(s, "readySent = true;"))
+	}
+	if strings.Contains(s, "isV2Bridge") || !strings.Contains(s, "var bridgeProtocolVersion = 2;") {
+		t.Fatal("UI 应固定使用 Bridge v2 直连最新宿主，不得保留 v1 降级分支")
 	}
 	if !strings.Contains(s, "lastSentHeight = 0;") || !strings.Contains(s, "lastSentAt = 0;") {
 		t.Fatal("ready 后未重置高度去重节流状态（lastSentHeight/lastSentAt），首屏 resize 会被 2s 节流吞掉")

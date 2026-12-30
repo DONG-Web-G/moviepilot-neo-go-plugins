@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -61,8 +60,6 @@ type Plugin struct {
 	// 未使用标签清理的 qB 增量游标（按下载器记录，对应上游 _del_tags_task_rid）。
 	delMu      sync.Mutex
 	delCursors map[string]int64
-	// delFallback 标记不支持增量游标桥（ErrUnsupportedCapability）的下载器，后续直接全量核对未使用标签。
-	delFallback map[string]bool
 
 	// 测试可注入。
 	onlyOnceDelay time.Duration
@@ -79,9 +76,8 @@ type Plugin struct {
 
 // onlyOnceArmed 是 Init 路径安排的 onlyonce 任务快照，用于识别宿主的配置收敛 Init。
 type onlyOnceArmed struct {
-	normalized map[string]any // 规范化已知配置（onlyonce 固定 false）
-	converged  bool           // 是否已经由宿主收敛 Init 确认过一次
-	token      chan struct{}  // 与 onceCancel 同一通道，用于确认仍是当前任务
+	converged bool          // 是否已经由宿主 config_convergence 收敛 Init 确认过一次
+	token     chan struct{} // 与 onceCancel 同一通道，用于确认仍是当前任务
 }
 
 // NewPlugin 构造插件实例（等价上游类默认属性）。
@@ -93,7 +89,6 @@ func NewPlugin() *Plugin {
 		lifecycleCancel: cancel,
 		titleCache:      map[string]any{},
 		delCursors:      map[string]int64{},
-		delFallback:     map[string]bool{},
 		onlyOnceDelay:   3 * time.Second,
 		loc:             time.Local,
 	}
@@ -235,31 +230,17 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 		cfg.TrackerMappingsStr = trackerMappingsDefault
 		dirty = true
 	}
-	// 与宿主收敛 Init 比较时只比较规范化已知配置；不比较未知键/原始 JSON 数字形态。
-	normalizedCfg := onlyOnceComparableConfig(cfg)
-	// #563：宿主显式 reason 优先。
+	// 最新宿主（#563 起，min_core_version 1.0.19 系列）始终下发显式 InitReason：
 	//   - config_convergence：仅应用配置/运行态，保留一次性任务（标记已收敛），不取消/不重排、
 	//     不写配置，跳过未使用标签游标重置与清理任务触发；
-	//   - 其它非空 reason（startup/user_save/reload）：按原有语义处理一次性开关，不再使用收敛启发式；
-	//   - 空 reason（旧宿主 v1.0.17）：保留 tryPreserveConvergedOnlyOnce 启发式兜底。
+	//   - 其它 reason（startup/user_save/reload）：按上游 init_plugin 语义取消并替换旧一次性任务调度。
 	reason := strings.TrimSpace(req.Reason)
 	convergence := reason == pluginsdk.InitReasonConfigConvergence
-	// 宿主配置 API 保存 onlyonce=true 时：
-	//   1) 第一次 Init（onlyonce=true）复位并持久化 false，安排 pending；
-	//   2) 宿主发现配置被回写后补发一次 Init（onlyonce=false，其余已知配置相同）——这是收敛，保留 pending；
-	//   3) 再下一次相同 no-op Init（或真实配置变化、Stop、saveConfig）才取消 pending。
-	// 仅 Init 路径记录 armed；saveConfig/iframe 路径不 arm，仍按“保存即取消旧任务/按新 onlyonce 安排”处理。
 	preserveOnlyOnce := false
 	if convergence {
 		preserveOnlyOnce = p.markOnlyOnceConverged()
 	} else {
-		if !onlyOnce && reason == "" {
-			preserveOnlyOnce = p.tryPreserveConvergedOnlyOnce(normalizedCfg)
-		}
-		if !preserveOnlyOnce {
-			// 新的初始化会替换旧调度：取消尚未触发的 onlyonce（对应上游 init_plugin 内的 stop_service）。
-			p.cancelOnlyOnceRun()
-		}
+		p.cancelOnlyOnceRun()
 	}
 	// 初始化时重置未使用标签任务的 RID 游标（对应上游 init_plugin 重置 _del_tags_task_rid）。
 	// 收敛 Init 不是真实重初始化，保留游标避免清理任务重扫。
@@ -312,8 +293,8 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 		}()
 	}
 	if onlyOnce && !convergence {
-		// Init 路径的 pending 记录 armed 快照，供宿主补发第二次 Init 时识别收敛。
-		p.scheduleOnlyOnceRunArmed(normalizedCfg)
+		// Init 路径的 pending 记录 armed 标记，供宿主 config_convergence Init 保留。
+		p.scheduleOnlyOnceRunArmed()
 	}
 
 	pluginsdk.LogInfo(logTag+"插件初始化完成", map[string]any{
@@ -439,36 +420,11 @@ func (p *Plugin) cronJobs() []pluginsdk.CronJobSpec {
 func (p *Plugin) resetUnusedTagCursors() {
 	p.delMu.Lock()
 	p.delCursors = map[string]int64{}
-	p.delFallback = map[string]bool{}
 	p.delMu.Unlock()
 }
 
-// onlyOnceComparableConfig 生成用于宿主收敛判断的规范化已知配置。
-// 仅比较 configToMap 的已知配置键（onlyonce 固定 false），避免原始未知键/数字形态造成误判。
-func onlyOnceComparableConfig(cfg Config) map[string]any {
-	out := configToMap(cfg)
-	out["onlyonce"] = false
-	return out
-}
-
-// tryPreserveConvergedOnlyOnce 原子判断并标记“宿主配置收敛补发的第二次 Init”。
-// 条件：存在尚未开始的 Init 路径 pending、尚未收敛、且规范化已知配置与 armed 快照完全一致。
-func (p *Plugin) tryPreserveConvergedOnlyOnce(normalized map[string]any) bool {
-	p.onceMu.Lock()
-	defer p.onceMu.Unlock()
-	if p.onceCancel == nil || p.onceArmed == nil || p.onceArmed.converged {
-		return false
-	}
-	if !reflect.DeepEqual(p.onceArmed.normalized, normalized) {
-		return false
-	}
-	p.onceArmed.converged = true
-	return true
-}
-
 // markOnlyOnceConverged 记录宿主显式 reason=config_convergence 的收敛 Init 已到达：
-// 保留尚未开始的 pending（若存在则标记 converged，供旧宿主启发式一致性使用），
-// 返回是否确实存在待执行的一次性任务。
+// 保留尚未开始的 pending（若存在则标记 converged），返回是否确实存在待执行的一次性任务。
 func (p *Plugin) markOnlyOnceConverged() bool {
 	p.onceMu.Lock()
 	defer p.onceMu.Unlock()
@@ -502,15 +458,15 @@ func (p *Plugin) cancelOnlyOnceRun() {
 // scheduleOnlyOnceRun 对应上游 onlyonce：延迟 3 秒后执行一次补全历史任务（非 Init 路径，不记录 armed）。
 // 每次安排都会替换旧任务（旧任务被取消）；只有仍为当前 generation 的定时器才能开始执行。
 func (p *Plugin) scheduleOnlyOnceRun() {
-	p.scheduleOnlyOnceRunWithArm(nil)
+	p.scheduleOnlyOnceRunWithArm(false)
 }
 
-// scheduleOnlyOnceRunArmed 是 Init 路径的 onlyonce 调度：记录规范化配置快照，供宿主收敛 Init 识别。
-func (p *Plugin) scheduleOnlyOnceRunArmed(normalized map[string]any) {
-	p.scheduleOnlyOnceRunWithArm(normalized)
+// scheduleOnlyOnceRunArmed 是 Init 路径的 onlyonce 调度：记录 armed 标记，供宿主 config_convergence Init 保留。
+func (p *Plugin) scheduleOnlyOnceRunArmed() {
+	p.scheduleOnlyOnceRunWithArm(true)
 }
 
-func (p *Plugin) scheduleOnlyOnceRunWithArm(armedNormalized map[string]any) {
+func (p *Plugin) scheduleOnlyOnceRunWithArm(armed bool) {
 	p.cancelOnlyOnceRun()
 	if p.currentHost() == nil {
 		return
@@ -523,11 +479,8 @@ func (p *Plugin) scheduleOnlyOnceRunWithArm(armedNormalized map[string]any) {
 	cancel := make(chan struct{})
 	p.onceMu.Lock()
 	p.onceCancel = cancel
-	if armedNormalized != nil {
-		p.onceArmed = &onlyOnceArmed{
-			normalized: cloneConfigMap(armedNormalized),
-			token:      cancel,
-		}
+	if armed {
+		p.onceArmed = &onlyOnceArmed{token: cancel}
 	} else {
 		p.onceArmed = nil
 	}

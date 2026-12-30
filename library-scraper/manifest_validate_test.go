@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"net/http"
 	"testing"
 	"time"
 
@@ -26,54 +25,17 @@ func TestLoadManifestValidate(t *testing.T) {
 	if len(m.Events) != 0 {
 		t.Fatalf("LibraryScraper 不应订阅事件以免刮削自激: %v", m.Events)
 	}
-}
-
-func TestHandleActionConfigPreservesEmptyAPITokenAndStatus(t *testing.T) {
-	t.Setenv("API_TOKEN", "host-env-token-must-not-leak")
-	host := &fakeHost{}
-	p := &Plugin{host: host, cfg: defaults()}
-	p.cfg.APIToken = "saved-token"
-	p.cfg.Cron = "*/10 * * * *"
-
-	post := func(body map[string]any) map[string]any {
-		raw, _ := json.Marshal(body)
-		ok, msg, data := decodeAction(t, p.HandleAction(context.Background(), &pluginsdk.ActionRequest{
-			Action: "/config", Method: http.MethodPost, Body: raw,
-		}))
-		if !ok {
-			t.Fatalf("POST /config 失败: %s", msg)
+	if len(m.Permissions) != len(code.Permissions) {
+		t.Fatalf("manifest 与代码权限数量不一致: file=%v code=%v", m.Permissions, code.Permissions)
+	}
+	codePerms := map[string]bool{}
+	for _, cp := range code.Permissions {
+		codePerms[cp] = true
+	}
+	for _, perm := range m.Permissions {
+		if !codePerms[perm] || perm == "kv:read" || perm == "kv:write" {
+			t.Fatalf("manifest 权限 %q 未在代码声明或属于未使用的 KV 权限: %v", perm, m.Permissions)
 		}
-		return data
-	}
-
-	// 声明式 password 输入框留空字符串时保留既有 Token，不覆盖宿主环境变量。
-	data := post(map[string]any{"api_token": "", "enabled": true})
-	if data["api_token"] != "saved-token" || p.currentConfig().APIToken != "saved-token" {
-		t.Fatalf("空字符串不应清空已保存 api_token: %#v", data)
-	}
-	data = post(map[string]any{"api_token": "   "})
-	if data["api_token"] != "saved-token" {
-		t.Fatalf("纯空白 api_token 应视为留空保留: %#v", data)
-	}
-	data = post(map[string]any{"cron": "0 3 * * *"})
-	if data["api_token"] != "saved-token" || data["cron"] != "0 3 * * *" {
-		t.Fatalf("省略 api_token 的部分更新丢失字段: %#v", data)
-	}
-	if host.lastSaved()["api_token"] != "saved-token" {
-		t.Fatalf("ConfigSave 持久化的 api_token 错误: %#v", host.lastSaved())
-	}
-
-	// /status 的 api_token_configured 只反映插件真实配置，不因宿主环境变量误报。
-	ok, _, st := decodeAction(t, p.HandleAction(context.Background(), &pluginsdk.ActionRequest{Action: "/status", Method: http.MethodGet}))
-	if !ok || st["api_token_configured"] != true {
-		t.Fatalf("/status api_token_configured 应为 true: %#v", st)
-	}
-	p.mu.Lock()
-	p.cfg.APIToken = ""
-	p.mu.Unlock()
-	_, _, st = decodeAction(t, p.HandleAction(context.Background(), &pluginsdk.ActionRequest{Action: "/status", Method: http.MethodGet}))
-	if st["api_token_configured"] != false {
-		t.Fatalf("配置未填 token 时 /status 不应被宿主环境变量误导为 true: %#v", st)
 	}
 }
 
@@ -105,7 +67,6 @@ func TestScrapeLocalMediaWireTagsAndBridgeDeadline(t *testing.T) {
 
 	// 桥刮削必须把带截止时间的 ctx 传给 ScrapeLocalMedia，且响应解析字段一致。
 	host := &fakeHost{
-		features: map[string]bool{pluginsdk.HostFeatureMediaScrapeLocal: true},
 		bridgeFn: func(ctx context.Context, r pluginsdk.LocalMediaScrapeRequest) (*pluginsdk.LocalMediaScrapeResponse, error) {
 			if _, ok := ctx.Deadline(); !ok {
 				t.Errorf("ScrapeLocalMedia ctx 缺少 deadline: path=%s", r.Path)
@@ -130,5 +91,38 @@ func TestScrapeLocalMediaWireTagsAndBridgeDeadline(t *testing.T) {
 	got := host.bridgeReqs[0]
 	if got.Season == nil || *got.Season != 1 || got.Episode == nil || *got.Episode != 1 {
 		t.Fatalf("桥请求季集参数丢失: %+v", got)
+	}
+}
+
+func TestMediaExistsContractAndHostFeatureConstants(t *testing.T) {
+	// LS 不通过丢弃/篡改 media_source/media_id 绕行 #613；核对 SDK 与宿主契约字面量一致。
+	req := pluginsdk.MediaExistsRequest{
+		MediaSource: "douban", MediaID: "35267215", TMDBID: 123, IMDBID: "tt1234567", Type: "电影",
+	}
+	raw, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire map[string]any
+	_ = json.Unmarshal(raw, &wire)
+	for k, want := range map[string]any{"media_source": "douban", "media_id": "35267215", "tmdb_id": float64(123), "imdb_id": "tt1234567"} {
+		if wire[k] != want {
+			t.Fatalf("MediaExistsRequest[%s]=%v, want %v (%s)", k, wire[k], want, string(raw))
+		}
+	}
+	loc := pluginsdk.MediaExistsLocation{ServerID: "s1", LibraryIDs: []string{"l1"}}
+	lraw, _ := json.Marshal(loc)
+	lmap := map[string]any{}
+	_ = json.Unmarshal(lraw, &lmap)
+	if _, ok := lmap["server_id"]; !ok {
+		t.Fatalf("MediaExistsLocation 缺少 server_id: %s", string(lraw))
+	}
+	if _, ok := lmap["library_ids"]; !ok {
+		t.Fatalf("MediaExistsLocation 缺少 library_ids: %s", string(lraw))
+	}
+	if pluginsdk.HostFeatureMediaExistsLibraries != "mediaserver.exists.libraries.v1" ||
+		pluginsdk.HostFeatureMediaScrapeLocal != "media.scrape.local.v1" ||
+		pluginsdk.HostFeatureTransferHistoryContext != "transfer.history_context.v1" {
+		t.Fatalf("宿主能力位常量字面量与契约不一致")
 	}
 }

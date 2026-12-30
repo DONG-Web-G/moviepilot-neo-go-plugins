@@ -18,7 +18,7 @@ MoviePilot Neo binary 插件，版本 `1.0.1`。移植自 **zyt0339/MoviePilot-P
 - **数据页**（与上游 `get_page()` 一致）：8 列 1250px 网格——站点、状态、当前等级、保号等级、上传/下载/分享率、保号上传/下载/分享率、总结、数据时间；4 个状态筛选卡（全部/已保号/未保号/无法判断）、批量打开站点（沙箱无弹窗，降级为 URL 弹层/复制）、排序菜单（保号状态/入站时间/上传量/分享率）、行内展开完整等级规则与当前数据、陈旧/失败标记、站点链接降级
 - **仪表盘组件**（`ui/dashboard.html`，与上游 `get_dashboard()` 一致）：4 个过滤卡 + 8 列表格 + 行内展开；整宽 1250px 内部滚动；站点链接保留 `target=_blank` 原意并在沙箱无 `allow-popups` 时降级为可复制 URL 弹层；宿主 `ui.dashboard_widget`（`mode: esm`、`iframe_entry: ui/dashboard.html`、`mount_protocol: iframe`）
 - **运行语义**：插件无 `enabled` 开关，始终启用（上游 `get_state()` 恒 True）；`onlyonce` 立即重算并回写关闭（宿主补发 `config_convergence` 时不重复消费）；空 Cron 不注册动态任务；页面筛选/排序状态按上游写入插件数据（Neo 用 KV 并在 `/state` 读取后消费；仪表盘走 `/dashboard`，不消费页面状态，对应上游 `get_dashboard()` 不调用 `_current_page_filter/_current_page_sort`）；Init/刷新/页面/仪表盘读取时按最新快照重算；`/page_filter`/`/page_sort` 缺省/空参数按上游默认（`all`/`retention`），非法 status/sort 的失败与回退语义一致
-- **权限与事件**：`config:read`、`config:write`、`kv:read`、`kv:write`、`site:read`、`site:userdata:read`、`ui:esm`；订阅 `site.userdata.refreshed`（复用 `site:userdata:read` 授权，全站刷新 `scope=all` 后离线重算缓存）；无通知、无站点抓取权限
+- **权限与事件**：`config:read`、`config:write`、`kv:read`、`kv:write`、`site:read`、`site:userdata:read`、`ui:esm`；订阅 `site.userdata.refreshed`（复用 `site:userdata:read` 授权，`scope=all` 全站刷新汇总或 `scope=sites` 多站批量刷新汇总后离线重算缓存，`scope=site` 单站刷新不触发全量缓存重算）；无通知、无站点抓取权限
 
 ## 配置项
 
@@ -40,7 +40,7 @@ MoviePilot Neo binary 插件，版本 `1.0.1`。移植自 **zyt0339/MoviePilot-P
 | `SiteOper().get_userdata_latest()` | `ListSiteUserData()`（`site:userdata:read`） | 宿主按 `site_id` 去重返回最新成功快照；关联优先 `site_id`，缺省再按站点名忽略大小写，并在同名/同 id 多行中按 `updated_day`/`updated_time` 取最新（对应上游按名称分组取最新） |
 | `user_level`、`upload`、`download`、`ratio`、`bonus`、`seeding`、`leeching`、`seeding_size`、`join_at`、`updated_day`、`updated_time` | `SiteUserDataItem` 同名字段 | 协议字段齐全；但 NexusPHP HTML 解析当前不填 `join_at`/`seeding_size`（宿主 Issue #590），对应门槛显示「数据不足」 |
 | `err_msg`/刷新失败 | `LastRefreshOK` / `LastErrorCode`（脱敏枚举） | 最近刷新失败立即判陈旧；「从未成功仅失败」的最小投影不填数值字段，避免把 Go 零值误判为已知门槛 |
-| `SiteRefreshed` 事件 | 不可用 | 宿主无该插件事件；改为 Init/刷新/读取页面与仪表盘时重算 |
+| `SiteRefreshed` 事件 | `site.userdata.refreshed`（`scope=all`/`sites`） | 宿主每批全量/多站刷新仅发布一条脱敏汇总事件（白名单 key：`scope`/`site_id`/`site_ids`/`succeeded_count`/`failed_count`/`trigger`/`refreshed_at`）；收到后只读本地快照重算缓存，不访问站点 |
 
 ## 规则与覆盖范围
 
@@ -52,11 +52,11 @@ MoviePilot Neo binary 插件，版本 `1.0.1`。移植自 **zyt0339/MoviePilot-P
 
 1. **NexusPHP 快照字段缺失**：旧版宿主 NexusPHP 路径 `join_at`/`seeding_size` 可能为空/0；本插件优先使用宿主 `SeedingSizeKnown`（明确已知 0 也可作为已知值）与 `JoinAt`，仍缺失时保持「数据不足/unknown」，绝不把未知值置零。
 2. **刷新失败判定**：新宿主通过 `LastRefreshOK`/`LastErrorCode` 暴露脱敏失败状态，失败立即判陈旧（并用 `LastRefreshAt` 补充展示时间）；老宿主缺少该特性时回退为按 `updated_day` 超过 7 天或缺失判陈旧。
-3. **刷新事件**：支持宿主时订阅 `site.userdata.refreshed`，`scope=all`（对应上游全站刷新）后重算缓存；`scope=site/sites` 不触发全站缓存重算，但读取页面/仪表盘时仍会按最新快照重算。
+3. **刷新事件**：支持宿主时订阅 `site.userdata.refreshed`（需 `site:userdata:read` 授权，宿主 fail-closed 校验），`scope=all`（对应上游全站刷新）及多站批量汇总 `scope=sites` 后重算缓存；`scope=site` 单站刷新不触发全站缓存重算（对应上游 `site_id != "*"` 口径），但读取页面/仪表盘时仍会按最新快照重算。
 4. **站点 URL**：优先使用宿主脱敏 `site.URL`（剥离 userinfo/query/fragment 的 http/https 地址），缺失时回退 `https://<domain>`；批量打开在社区沙箱中降级为 URL 弹层/复制。
 5. **站点名称规则匹配**：仅按上游名称匹配；如站点在 Neo 中改名，需要重命名站点或等待规则/directory 对应（未引入偏离上游的自动别名表）。
 6. **仪表盘容器适配**：Neo 无 V3 仪表盘父 DOM 访问；`ui/dashboard.html` 通过 Bridge 主题 token 与自身尺寸适配（模拟上游 420–760px 高度钳制、内部滚动），不读取父页面样式。
-7. **无通知/无事件/无外部 API**：与上游一致（上游只提供 `page_filter`/`page_sort` 两个内部 API）。Neo 额外提供 iframe/宿主桥接内部动作 `/state`（页面取数并消费筛选/排序）、`/dashboard`（仪表盘取数，不消费页面状态）、`/config`（配置页读写）、`/refresh`（立即重算）、`/ping`（健康检查）与 cron 动作 `/ptdepiler_recalc`，均由插件 Bridge/宿主调用，manifest 不声明 `events`、`action_routes` 或静态 `cron_jobs`。
+7. **无通知/无外部 API**：与上游一致（上游只提供 `page_filter`/`page_sort` 两个内部 API）。manifest 仅声明只读刷新事件 `site.userdata.refreshed`，不声明 `action_routes` 或静态 `cron_jobs`（定时任务经 Init 动态 `CronJobs` 注册，宿主触发 `/_internal/cron/<jobID>` 进入 `OnCron`）。Neo 额外提供 iframe/宿主桥接内部动作 `/state`（页面取数并消费筛选/排序）、`/dashboard`（仪表盘取数，不消费页面状态）、`/config`（配置页读写）、`/refresh`（立即重算）、`/ping`（健康检查）与重算动作 `/ptdepiler_recalc`，均由插件 Bridge/宿主调用。
 8. **配置保存的 Cron 校验**：保存时拒绝非法 5 段表达式（见上）；Init 读入外部配置的非法 cron 时仅告警、不建任务（与上游 `_configure_calculation_jobs` 一致）。
 9. **沙箱内站点链接**：数据页与仪表盘都保留上游 `target=_blank` 原意；社区 iframe 无 `allow-popups` 时，数据页与仪表盘均降级为可复制的 URL 弹层（上游可直接新开窗口）。
 10. **时区来源**：注册周数、7 天陈旧判定与 `generatedAt` 使用插件进程本地时区；宿主未向插件暴露 `settings.TZ`（上游 `__init__.py:344,482-488` 与 cron 调度使用 `settings.TZ`）。宿主系统时区与 MoviePilot 时区配置一致时无差异；若需严格对齐，需要宿主在 Init/能力桥暴露时区。

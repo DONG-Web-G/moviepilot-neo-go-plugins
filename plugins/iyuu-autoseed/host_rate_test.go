@@ -146,7 +146,7 @@ func TestRunReseedInitializesHostSiteRateLimiter(t *testing.T) {
 		t.Fatalf("no candidate should not consume site rate budget, got %+v", snap)
 	}
 
-	// 宿主未配置任何限流字段（或旧宿主返回全 0）时不应启用前置限流。
+	// 宿主未配置任何限流字段（或字段全为 0）时不应启用前置限流。
 	run2 := startIYUUReseedRun(t, iyuuTestHashes(iyuuTestBatchSize), map[int][]string{1: {"ok"}}, "",
 		pluginsdk.SiteSummary{ID: 11, Name: "pt", Domain: "pt.example", Enabled: true})
 	run2.plugin.mu.RLock()

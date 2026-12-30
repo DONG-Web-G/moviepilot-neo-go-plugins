@@ -3,22 +3,18 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
 )
 
-// configCASHost 是 issue502 配置乐观锁接口（*pluginsdk.HostClient 天然实现）。
-// 通过可选接口断言使用，避免迫使旧宿主适配层或测试 fake 实现额外方法。
+// configCASHost 是宿主配置乐观锁接口（最新宿主 *pluginsdk.HostClient 原生实现）。
 type configCASHost interface {
 	ConfigGetWithRevision(ctx context.Context) (map[string]any, string, error)
 	ConfigSaveIfMatch(ctx context.Context, cfg map[string]any, ifMatch string) (string, error)
-}
-
-// configGetOnlyHost 是仅支持读取宿主当前配置的接口。
-type configGetOnlyHost interface {
-	ConfigGet(ctx context.Context) (map[string]any, error)
 }
 
 func cloneConfigMap(src map[string]any) map[string]any {
@@ -29,20 +25,28 @@ func cloneConfigMap(src map[string]any) map[string]any {
 	return out
 }
 
-func isConfigCASUnsupported(err error) bool {
+func isConfigCASConflict(err error) bool {
 	if err == nil {
 		return false
 	}
-	return errors.Is(err, pluginsdk.ErrUnsupportedCapability) ||
-		pluginsdk.IsHostStatus(err, http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented)
+	return pluginsdk.IsConfigConflict(err) || errors.Is(err, pluginsdk.ErrConfigConflict) ||
+		pluginsdk.IsHostStatus(err, http.StatusPreconditionFailed, http.StatusConflict)
 }
 
-// saveConfigPreserving 保存已知配置键并保留宿主配置中未由插件 ToMap 列出的扩展键。
-// 优先使用 ConfigGetWithRevision + ConfigSaveIfMatch（If-Match）做最多 3 次 CAS 重试，
-// 避免整表覆盖冲掉并发写入或宿主扩展键；旧宿主/mock 不支持 CAS 时回退到合并后 ConfigSave。
+// saveConfigPreserving 只面向最新宿主（v1.0.19+）：强制使用 ConfigGetWithRevision +
+// ConfigSaveIfMatch（If-Match）乐观锁保存已知配置键并保留宿主配置中的未知键。
+// 冲突最多重试 3 次；冲突耗尽、ETag 缺失或读取失败时直接返回错误，绝不回退无条件
+// ConfigSave 整表盲写覆盖并发修改或冲掉未知键。
 func saveConfigPreserving(ctx context.Context, host hostAPI, known map[string]any) error {
 	if host == nil {
 		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cas, ok := host.(configCASHost)
+	if !ok {
+		return errors.New("宿主配置桥不支持乐观锁接口 ConfigGetWithRevision/ConfigSaveIfMatch")
 	}
 	overlay := func(base map[string]any) map[string]any {
 		out := cloneConfigMap(base)
@@ -52,38 +56,39 @@ func saveConfigPreserving(ctx context.Context, host hostAPI, known map[string]an
 		return out
 	}
 
-	var lastReadBase map[string]any
-	if cas, ok := host.(configCASHost); ok {
-		for attempt := 0; attempt < 3; attempt++ {
-			cur, rev, err := cas.ConfigGetWithRevision(ctx)
-			if err == nil && cur != nil {
-				lastReadBase = cur
-			}
-			if err != nil || strings.TrimSpace(rev) == "" {
-				// 宿主未返回修订版本或读取失败时回退原有保存路径。
-				break
-			}
-			_, serr := cas.ConfigSaveIfMatch(ctx, overlay(cur), rev)
-			if serr == nil {
-				return nil
-			}
-			if pluginsdk.IsConfigConflict(serr) || errors.Is(serr, pluginsdk.ErrConfigConflict) || pluginsdk.IsHostStatus(serr, http.StatusPreconditionFailed) {
-				continue
-			}
-			if isConfigCASUnsupported(serr) {
-				break
-			}
-			return serr
+	var lastConflictErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-	}
-
-	base := map[string]any{}
-	if lastReadBase != nil {
-		base = lastReadBase
-	} else if getter, ok := host.(configGetOnlyHost); ok {
-		if cur, err := getter.ConfigGet(ctx); err == nil && cur != nil {
-			base = cur
+		cur, rev, err := cas.ConfigGetWithRevision(ctx)
+		if err != nil {
+			// 读取失败（网络/权限/5xx）：不盲写整表覆盖宿主现有配置。
+			return err
 		}
+		if strings.TrimSpace(rev) == "" {
+			return errors.New("宿主未返回配置修订版本 ETag，无法执行乐观锁保存")
+		}
+		_, serr := cas.ConfigSaveIfMatch(ctx, overlay(cur), rev)
+		if serr == nil {
+			return nil
+		}
+		if isConfigCASConflict(serr) {
+			lastConflictErr = serr
+			if attempt+1 < 3 {
+				// 短退避让并发写方先完成，避免三次立即连发全部撞同一修订号。
+				delay := time.Duration(25*(1<<attempt)) * time.Millisecond
+				timer := time.NewTimer(delay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return ctx.Err()
+				case <-timer.C:
+				}
+			}
+			continue
+		}
+		return serr
 	}
-	return host.ConfigSave(ctx, overlay(base))
+	return fmt.Errorf("配置保存冲突（CAS 重试 3 次仍冲突，请稍后重试）: %w", lastConflictErr)
 }

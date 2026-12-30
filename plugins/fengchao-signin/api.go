@@ -217,6 +217,9 @@ func (p *Plugin) forumRequest(ctx context.Context, method, path string, payload 
 	}
 
 	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		req := apiTransportRequest{
 			Method:   strings.ToUpper(method),
 			URL:      baseURL + path,
@@ -398,18 +401,24 @@ func (p *Plugin) doNetFetch(ctx context.Context, host hostAPI, req apiTransportR
 		UseProxy:       req.UseProxy,
 		TimeoutSeconds: netFetchTimeoutSeconds,
 	}
-	// 上游 allow_redirects=False 对应请求级 FollowRedirects=false；仅向明确宣告
-	// net.fetch.no_redirect.v1 的宿主下发，旧宿主省略字段回退到默认跟随行为。
-	if p.hasFeature(pluginsdk.HostFeatureNetFetchNoRedirect) {
-		followRedirects := false
-		netReq.FollowRedirects = &followRedirects
-	}
+	// 最新宿主原生支持请求级 FollowRedirects=false（net.fetch.no_redirect.v1），固定下发对应上游 allow_redirects=False。
+	followRedirects := false
+	netReq.FollowRedirects = &followRedirects
 	resp, err := host.NetFetch(callCtx, netReq)
 	if err != nil {
 		elapsed := time.Since(started).Seconds()
 		msg := err.Error()
 		switch {
-		case errors.Is(err, pluginsdk.ErrForbidden) || errors.Is(err, pluginsdk.ErrPolicyBlocked):
+		case errors.Is(err, context.Canceled) || errors.Is(callCtx.Err(), context.Canceled):
+			// 调用方 ctx 主动取消：不可当作连接失败继续重试。
+			return nil, &apiError{Kind: apiKindHost, Message: "请求已取消", Raw: msg, Cause: err}
+		case errors.Is(err, pluginsdk.ErrPolicyBlocked):
+			hint := ""
+			if req.UseProxy && (strings.Contains(msg, "解析外网目标域名失败") || strings.Contains(msg, "禁止访问") || strings.Contains(msg, "SSRF")) {
+				hint = "（宿主 NetFetch 在连接代理前会对目标域名做本地 DNS 预解析，DNS 污染或本地解析失败时即使启用代理也会被策略拒绝）"
+			}
+			return nil, &apiError{Kind: apiKindHost, Message: "蜂巢 API 请求被宿主安全策略拒绝：" + msg + hint, Raw: msg}
+		case errors.Is(err, pluginsdk.ErrForbidden):
 			hint := ""
 			if req.UseProxy && (strings.Contains(msg, "解析外网目标域名失败") || strings.Contains(msg, "禁止访问") || strings.Contains(msg, "SSRF")) {
 				hint = "（宿主 NetFetch 在连接代理前会对目标域名做本地 DNS 预解析，DNS 污染或本地解析失败时即使启用代理也会被策略拒绝）"
@@ -434,7 +443,9 @@ func (p *Plugin) doNetFetch(ctx context.Context, host hostAPI, req apiTransportR
 				Message: fmt.Sprintf("等待蜂巢论坛响应超时（实际 %s 秒；宿主 NetFetch 单次超时 %d 秒，未拆分建连/读取超时，可能被本机代理或网络提前中断）", formatFloatSeconds(elapsed), netFetchTimeoutSeconds),
 				Raw:     msg,
 			}
-		case strings.Contains(msg, "网关未配置"):
+		case strings.Contains(msg, "网关未配置") || pluginsdk.IsHostStatus(err, http.StatusServiceUnavailable):
+			// /host/v1/net/fetch 外层 HTTP 503 仅出现在 m.caps.NetFetch == nil（网关未装配）；
+			// 目标站自身 503 由宿主以 HTTP 200 + NetFetchResponse.StatusCode=503 返回，不会走到这里。
 			return nil, &apiError{Kind: apiKindHost, Message: "宿主外网代发网关未配置，无法访问蜂巢论坛", Raw: msg}
 		default:
 			return nil, &apiError{Kind: apiKindConnect, Message: "无法连接蜂巢论坛，请检查 DNS、IPv4 网络和代理设置", Raw: msg}

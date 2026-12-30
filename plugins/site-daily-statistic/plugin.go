@@ -406,30 +406,25 @@ func (p *Plugin) OnEvent(_ context.Context, ev pluginsdk.PluginEvent) error {
 
 // sendCommandMessage 复刻上游 post_message(channel=..., title=..., userid=...)：
 // 不指定 mtype（宿主将空 mtype 归入“插件”默认分类），仅标题、无正文。
-// 特例：宿主 Web 消息中心（channel="web"）不是通知 Dispatcher 的已注册渠道，
-// 直接以 Channel="web" 调 SendMessage 会报 ErrChannelNotFound；而桥又未提供写入
-// Web 消息表的接口。此时回退到 Channel=""（全部已启用渠道）并清空 UserID/ChatID
-// （Web 用户名非 Telegram 管理员数字 ID，保留它会被宿主 scope=Admin 目标匹配拦截），
-// 让管理员至少能通过已配置的通知渠道收到回执。
+// 只面向最新宿主（#616 PR #625 及之后）：channel="web" 直接调 SendMessage，
+// 宿主同步写入 Web 消息中心 message 表（Action=1、Channel="web"，UserID 为空回退 ChatID）
+// 并在响应体返回 Success=true、Delivered=1，不走外部通知队列也不触发 OnDispatch 回环。
+// 任何发送失败（含 Success=false、写库失败、网络错误）只记日志、绝不回退外推到其他渠道。
+//
+// 命令回执（#617 PR #623）：命令上下文（DispatchPluginCommand 入队时记录，TTL 15 分钟、
+// 非滑动）内、MType 为「插件」类且 ChatID 非空的回执由宿主授权投递回原群 ChatID；本插件
+// 两条回执均在后台协程 5 分钟超时预算内发出（远小于 15 分钟 TTL），始终传 UserID 与 ChatID。
 func (p *Plugin) sendCommandMessage(ctx context.Context, channel, userID, chatID, title string) {
 	host := p.hostClient()
 	if host == nil {
 		return
 	}
 	targetChannel := strings.TrimSpace(channel)
-	targetUser := userID
-	targetChat := chatID
-	if strings.EqualFold(targetChannel, "web") {
-		pluginsdk.LogInfo(logTag+"Web 消息中心无插件回执渠道，命令回执降级投递到已启用通知渠道的管理员目标", map[string]any{"title": title})
-		targetChannel = ""
-		targetUser = ""
-		targetChat = ""
-	}
 	resp, err := host.SendMessage(ctx, pluginsdk.NotifyMessageRequest{
 		Channel: targetChannel,
 		Title:   title,
-		UserID:  targetUser,
-		ChatID:  targetChat,
+		UserID:  userID,
+		ChatID:  chatID,
 	})
 	if err != nil {
 		pluginsdk.LogWarn(logTag+"发送命令通知失败", map[string]any{"title": title, "channel": targetChannel, "error": err.Error()})

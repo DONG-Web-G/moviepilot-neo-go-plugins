@@ -155,13 +155,9 @@ func (p *Plugin) deliverCardAtWithAgent(ctx context.Context, cfg Config, card *C
 	if reason != "" {
 		detail = reason
 	} else {
-		// 上游 _post 固定 allow_redirects=False。宿主具备 no_redirect 能力时显式禁用跟随，
-		// 旧宿主不支持该参数时保持兼容（仅对 3xx 返回「请检查服务地址」）。
-		var followRedirects *bool
-		if p.hasFeature(pluginsdk.HostFeatureNetFetchNoRedirect) {
-			v := false
-			followRedirects = &v
-		}
+		// 上游 _post 固定 allow_redirects=False；最新宿主原生支持 follow_redirects=false，直接禁用跟随。
+		noRedirect := false
+		followRedirects := &noRedirect
 		attempt := func(targetCard *Card, tierName string) bool {
 			tier = tierName
 			recordCard = targetCard

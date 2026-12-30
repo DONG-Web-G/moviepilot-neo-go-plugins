@@ -212,8 +212,8 @@ func TestPluginInitWithNilHostAndStop(t *testing.T) {
 	if len(resp.CronJobs) != 0 {
 		t.Fatalf("Init 不应再返回定时任务: %+v", resp.CronJobs)
 	}
-	if !p.capsKnown || !p.hasFeature(pluginsdk.HostFeatureNetFetch) {
-		t.Fatalf("应使用 InitRequest.HostFeatures 作为能力回退: capsKnown=%v", p.capsKnown)
+	if p.capsKnown {
+		t.Fatalf("nil 宿主客户端时不应标记能力已探测: capsKnown=%v", p.capsKnown)
 	}
 	// 无宿主客户端时应被明确拦截而不是解引用空指针
 	if reason := p.capabilityBlockReason(); !strings.Contains(reason, "宿主未初始化") {
@@ -1248,7 +1248,7 @@ func TestFormatHelpers(t *testing.T) {
 	}
 }
 
-func TestSubscribeAddedAndDownloadAliases(t *testing.T) {
+func TestSubscribeAddedAndDownloadCanonicalPayload(t *testing.T) {
 	p, host := newReadyPlugin(t, map[string]any{
 		"event_subscribe": true,
 		"event_download":  true,
@@ -1281,21 +1281,21 @@ func TestSubscribeAddedAndDownloadAliases(t *testing.T) {
 	if err := p.OnEvent(ctx, pluginsdk.PluginEvent{
 		Type: "subscribe.complete",
 		Payload: map[string]any{
-			"subscribe_id": float64(43),
-			"title":        "羞羞的铁拳",
-			"year":         "2017",
-			"media_type":   "movie",
-			"tmdb_id":      float64(437063),
-			"season":       float64(1),
-			"site":         "测试站",
+			"subscribe_id":   float64(43),
+			"name":           "羞羞的铁拳",
+			"year":           "2017",
+			"type":           "movie",
+			"tmdbid":         float64(437063),
+			"season":         float64(1),
+			"archive_reason": "manual",
 		},
 	}); err != nil {
-		t.Fatalf("subscribe.complete 应兼容处理: %v", err)
+		t.Fatalf("subscribe.complete 应正常处理: %v", err)
 	}
 	compBody := decodeLastBody(t, host)
 	compMsg, _ := compBody["msg"].(string)
-	if !strings.Contains(compMsg, "羞羞的铁拳") || !strings.Contains(compMsg, "测试站") {
-		t.Fatalf("subscribe.complete 通知异常: %s", compMsg[:minInt(len(compMsg), 300)])
+	if !strings.Contains(compMsg, "羞羞的铁拳") || !strings.Contains(compMsg, "手动归档") || !strings.Contains(compMsg, "订阅 ID</th><td>43") {
+		t.Fatalf("subscribe.complete 通知异常: %s", compMsg[:minInt(len(compMsg), 400)])
 	}
 
 	if err := p.OnEvent(ctx, pluginsdk.PluginEvent{
@@ -1313,7 +1313,7 @@ func TestSubscribeAddedAndDownloadAliases(t *testing.T) {
 	dlMsg, _ := dlBody["msg"].(string)
 	if dlBody["title"] != "已添加下载任务" || !strings.Contains(dlMsg, "西虹市首富") ||
 		!strings.Contains(dlMsg, "Hello Mr Billionaire") || !strings.Contains(dlMsg, "MoeCat") {
-		t.Fatalf("下载通知未兼容 title_year/torrent_title/site_name: %s", dlMsg[:minInt(len(dlMsg), 300)])
+		t.Fatalf("下载通知字段异常: %s", dlMsg[:minInt(len(dlMsg), 300)])
 	}
 }
 

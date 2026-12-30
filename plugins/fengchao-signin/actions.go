@@ -56,8 +56,11 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 		if req.Method != http.MethodPost {
 			return pluginsdk.Fail("/fengchao_checkin 仅支持 POST 请求")
 		}
-		ok := p.runSignin(ctx, "手动执行", false)
-		data := map[string]any{"history": p.historySnapshot()}
+		ok, skipped := p.runSigninOutcome(ctx, "手动执行", false)
+		data := map[string]any{"history": p.historySnapshot(), "skipped": skipped}
+		if skipped {
+			return pluginsdk.Fail("已有签到任务正在执行，请稍后再试", data)
+		}
 		if !ok {
 			return pluginsdk.Fail("签到失败", data)
 		}
@@ -155,8 +158,12 @@ func (p *Plugin) ServeProxyHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		writeProxyOK(w, data, "ok")
 	case clean == "/fengchao_checkin" && r.Method == http.MethodPost:
-		ok := p.runSignin(r.Context(), "手动执行", false)
-		data := map[string]any{"history": p.historySnapshot()}
+		ok, skipped := p.runSigninOutcome(r.Context(), "手动执行", false)
+		data := map[string]any{"history": p.historySnapshot(), "skipped": skipped}
+		if skipped {
+			writeProxyJSON(w, http.StatusOK, map[string]any{"success": false, "message": "已有签到任务正在执行，请稍后再试", "data": data})
+			return
+		}
 		if !ok {
 			writeProxyJSON(w, http.StatusOK, map[string]any{"success": false, "message": "签到失败", "data": data})
 			return

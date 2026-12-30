@@ -775,7 +775,7 @@ func TestManifestMatchesPackagedYAML(t *testing.T) {
 	if m.Runtime != pluginsdk.RuntimeBinary || m.MinCoreVersion != minCoreVersion {
 		t.Fatalf("运行时/最低宿主不一致: %+v", m)
 	}
-	if minCoreVersion != "1.0.17" || m.MinCoreVersion != "1.0.17" || b.MinCoreVersion != "1.0.17" {
+	if minCoreVersion != "1.0.19-0" || m.MinCoreVersion != "1.0.19-0" || b.MinCoreVersion != "1.0.19-0" {
 		t.Fatalf("应接入 v1.0.17 宿主能力并把 min_core_version 提到 1.0.17: builtin=%q yaml=%q", b.MinCoreVersion, m.MinCoreVersion)
 	}
 	if m.Order != pluginOrder || m.AuthLevel != pluginAuthLevel {

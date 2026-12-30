@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	pluginVersion     = "1.0.43"
+	pluginVersion     = "1.0.44"
 	kvHistoryKey      = "history"
 	kvPendingRemovals = "pending_removals"
 	kvHashAliases     = "hash_aliases"
@@ -350,12 +350,11 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 	p.host = host
 	p.applyConfigMap(req.Config)
 	en := p.cfg.Enabled
-	// #563（宿主 main 94a9913）：config_convergence 轮只应用最新配置并计算运行态，跳过 onlyonce
-	// 消费/ConfigSave/异步启动，避免宿主补发收敛 Init 时重复运行或重复回写；startup/user_save/reload
-	// 仍按原语义消费；旧宿主 reason 为空时保留原逻辑（消费并写回）。
+	// #563：config_convergence 轮只应用最新配置并计算运行态，跳过 onlyonce
+	// 消费/ConfigSave/异步启动，避免宿主补发收敛 Init 时重复运行或重复回写；其余非收敛轮次按原语义消费。
 	onlyOnce := false
 	if strings.TrimSpace(req.Reason) != pluginsdk.InitReasonConfigConvergence {
-		// 旧版本保存 onlyonce=true 后若在运行完成前重启会留下持久化 true；
+		// 保存 onlyonce=true 后若在运行完成前重启会留下持久化 true；
 		// 启动/保存时消费一次并立即写回 false，再异步触发一次运行，避免开关永久卡住。
 		onlyOnce = p.cfg.OnlyOnce
 		if onlyOnce {
@@ -618,29 +617,36 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	// 一次性开关在持久化前即复位，避免运行尚未完成时宿主重启造成 onlyonce 永久为 true。
 	onlyOnce := p.cfg.OnlyOnce
 	p.cfg.OnlyOnce = false
+	nextCfg := p.cfg
 	cfgMap := p.configMapLocked()
 	patch := diffConfigMaps(beforeMap, cfgMap)
+	if onlyOnce {
+		// 一次性开关复位必须显式写入 patch（否则 before/after 均为 false 时 diff 为空，CAS 合并会保留宿主侧的 true）。
+		patch["onlyonce"] = false
+	}
+	// 持久化完成前先恢复活内存配置，避免网络等待期间 cron/手动运行读到尚未落盘的配置。
+	p.cfg = oldCfg
 	host := p.host
 	p.mu.Unlock()
 	if host != nil {
 		// 使用不随客户端断开/请求结束取消的上下文与 CAS 增量合并，避免整表覆盖并发配置修改。
+		// 持久化失败时内存 p.cfg 从未被改为新值，无需回滚（也不会误覆盖并发写入）。
 		if err := persistConfigPatch(ctx, host, patch, cfgMap); err != nil {
-			p.mu.Lock()
-			p.cfg = oldCfg
-			p.mu.Unlock()
 			return err
 		}
 	}
+	p.mu.Lock()
+	p.cfg = nextCfg
+	en, from, to := p.cfg.Enabled, p.cfg.FromDownloader, p.cfg.ToDownloader
+	autoStart, delSrc, delDup, notify := p.cfg.AutoStart, p.cfg.DeleteSource, p.cfg.DeleteDuplicate, p.cfg.Notify
+	p.mu.Unlock()
 	if onlyOnce {
 		go p.runOnceAsync()
 	}
-	p.mu.RLock()
-	from, to := p.cfg.FromDownloader, p.cfg.ToDownloader
-	p.mu.RUnlock()
 	pluginsdk.LogInfo("TorrentTransfer 配置已保存", map[string]any{
-		"enabled": p.cfg.Enabled, "from_downloader": from, "to_downloader": to,
-		"only_once": onlyOnce, "autostart": p.cfg.AutoStart, "deletesource": p.cfg.DeleteSource,
-		"deleteduplicate": p.cfg.DeleteDuplicate, "notify": p.cfg.Notify,
+		"enabled": en, "from_downloader": from, "to_downloader": to,
+		"only_once": onlyOnce, "autostart": autoStart, "deletesource": delSrc,
+		"deleteduplicate": delDup, "notify": notify,
 	})
 	return nil
 }
@@ -1154,7 +1160,7 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 		if cfg.RemainOldCat {
 			category = t.Category
 		}
-		alreadyExists, respTargetHash, aerr := p.transferViaHostOrClient(ctx, hash, host, cfg, toDL, downloader.AddOptions{
+		alreadyExists, respTargetHash, transferWarning, aerr := p.transferViaHostDetailed(ctx, hash, host, cfg, toDL, downloader.AddOptions{
 			TorrentBytes: tBytes,
 			FileName:     hash + ".torrent",
 			SavePath:     savePath,
@@ -1168,23 +1174,12 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 			// leak it into Transmission/rTorrent transfer requests.
 			SkipChecking: cfg.SkipVerify && isQBitType(cfg.ToType),
 		})
-		transferWarning := ""
 		if aerr != nil {
 			origErrText := aerr.Error()
-			// 宿主 TransferTorrent 在“种子已成功写入目标下载器但后续触发 recheck 失败”时会返回错误
-			// （如目标驱动不支持 recheck）。此处仅在转移前目标不存在的前提下回查目标快照：
-			// 若该 hash 已出现，说明种子确已加入，继续走校验/自动开始/删源队列跟踪，避免误报失败丢队列。
-			// 仅对疑似“入种后失败/超时”的错误回查，避免批量确定性失败（导出/校验参数/权限等）触发 N 次全量快照。
-			recoveredTarget := false
-			recoveredHash := ""
-			if useHostTransfer && shouldVerifyTransferError(origErrText) {
-				recoveredHash, recoveredTarget = p.lookupTargetHashAfterTransferError(ctx, host, cfg.ToDownloader, hash)
-			}
-			if recoveredTarget {
-				alreadyExists = false
-				respTargetHash = recoveredHash
-				transferWarning = "触发校验失败: " + redactErrorText(origErrText)
-			} else if useHostTransfer && strings.TrimSpace(cfg.FromTorrentPath) != "" && isHostExportFailure(origErrText) {
+			// 最新宿主（#609 修复后）的入种后重检失败以 HTTP 200 + Rechecked:false 返回，
+			// 由 transferViaHostDetailed 内部补偿并返回 transferWarning；此处 aerr != nil 仅处理
+			// 真实入种/传输错误，或旧版 qB 下载器不支持 /export 时回退本地种子文件加种（下载器侧差异）。
+			if useHostTransfer && strings.TrimSpace(cfg.FromTorrentPath) != "" && isHostExportFailure(origErrText) {
 				// 旧版 qBittorrent（<4.5）没有 /torrents/export 或宿主导出失败时，回退读取源种子备份
 				// （缺少 announce 时按 .fastresume 恢复 tracker）并通过宿主受控加种写入目标。
 				fbAlready, fbHash, fbErr := p.transferViaLocalTorrent(ctx, host, cfg, hash, downloader.AddOptions{
@@ -2315,19 +2310,30 @@ func (p *Plugin) checkPendingQueue(ctx context.Context) (string, error) {
 func (p *Plugin) transferViaHostOrClient(ctx context.Context, hash string, host *pluginsdk.HostClient, cfg Config, fallback interface {
 	AddTorrent(context.Context, downloader.AddOptions) error
 }, opts downloader.AddOptions) (alreadyExists bool, targetHash string, err error) {
+	alreadyExists, targetHash, _, err = p.transferViaHostDetailed(ctx, hash, host, cfg, fallback, opts)
+	return alreadyExists, targetHash, err
+}
+
+// transferViaHostDetailed 直接面向最新宿主（#609 修复后）的 TransferTorrent 契约：
+// 入种成功但显式 recheck 失败返回 HTTP 200 + Success:true + Hash 保留 + Rechecked:false + 告警 Message。
+// 处理原则：不当入种失败重发 TransferTorrent（避免重复入种），也不忽略 Rechecked:false：
+//   - Message 为驱动不支持显式 recheck：属正常驱动能力降级，返回成功交由队列按种子实际状态跟踪；
+//   - 其它 Rechecked:false：对目标 hash 有界补发一次 ControlTorrents(recheck)；补发仍失败则返回
+//     transferWarning（err 仍为 nil），由上层记录部分成功告警并保留 fail-closed 待跟踪队列（绝不删未就绪源）。
+func (p *Plugin) transferViaHostDetailed(ctx context.Context, hash string, host *pluginsdk.HostClient, cfg Config, fallback interface {
+	AddTorrent(context.Context, downloader.AddOptions) error
+}, opts downloader.AddOptions) (alreadyExists bool, targetHash, transferWarning string, err error) {
 	if host == nil || cfg.FromDownloader == "" || cfg.ToDownloader == "" {
 		if fallback == nil {
-			return false, "", errors.New("缺少可用目标下载器")
+			return false, "", "", errors.New("缺少可用目标下载器")
 		}
-		return false, "", fallback.AddTorrent(ctx, opts)
+		return false, "", "", fallback.AddTorrent(ctx, opts)
 	}
 	hash = strings.ToLower(strings.TrimSpace(hash))
 	if hash == "" {
 		hash = strings.ToLower(strings.TrimSpace(strings.TrimSuffix(opts.FileName, ".torrent")))
 	}
-	// V3 queue(): skip_checking 仅 qBittorrent 支持；Transmission 添加后会自行校验。
-	// Neo v1.0.15 已为 qBittorrent/Transmission/rTorrent 全部实现 TorrentRechecker；
-	// Transmission 继续依赖入种自动校验，其它驱动（qB/rTorrent）在未跳过校验时显式请求 recheck。
+	// skip_checking 仅 qBittorrent 支持；Transmission 添加后会自行校验，其它驱动（qB/rTorrent）在未跳过校验时显式请求 recheck。
 	recheck := !opts.SkipChecking && !isTransmissionType(cfg.ToType)
 	req := pluginsdk.TransferTorrentRequest{
 		SourceDownloader: cfg.FromDownloader,
@@ -2342,116 +2348,51 @@ func (p *Plugin) transferViaHostOrClient(ctx context.Context, hash string, host 
 	}
 	resp, err := host.TransferTorrent(ctx, req)
 	if err != nil {
-		// 首次请求可能在“种子已写入目标下载器，但触发校验/等待响应时失败或超时”处中断。
-		// 此时以 Recheck=false 幂等探测一次：目标已存在则宿主返回 AlreadyExists 与目标实际 hash，
-		// 使 Hybrid 等目标 hash 与源 hash 不同的场景也能建立待跟踪队列并补发校验。
-		if shouldVerifyTransferError(err.Error()) {
-			probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
-			defer cancel()
-			probeReq := req
-			probeReq.Recheck = false
-			if probeResp, probeErr := host.TransferTorrent(probeCtx, probeReq); probeErr == nil && probeResp != nil && probeResp.Success {
-				actualHash := ""
-				if h := strings.ToLower(strings.TrimSpace(probeResp.Hash)); validTorrentHash(h) {
-					actualHash = h
-				}
-				if recheck && actualHash != "" {
-					// 原请求的校验可能尚未完成或失败；按原语义补发一次 recheck（忽略本次错误，交由队列轮询收敛）。
-					_, _ = host.ControlTorrents(probeCtx, pluginsdk.ControlTorrentsRequest{
-						Downloader: cfg.ToDownloader, Hashes: []string{actualHash}, Action: "recheck",
-					})
-				}
-				// 对调用方而言这是“首次转种成功（含幂等探测确认）”，而不是预先已存在的重复种子，
-				// 因此返回 alreadyExists=false，确保按 AutoStart/DeleteSource 建立待跟踪队列。
-				return false, actualHash, nil
-			}
-		}
-		return false, "", err
+		// 最新宿主下 TransferTorrent 返回非 2xx/裸错即代表未确认入种成功，不再发送 Recheck=false 探测请求。
+		return false, "", "", err
 	}
 	if resp == nil {
-		return false, "", errors.New("宿主转种响应为空")
+		return false, "", "", errors.New("宿主转种响应为空")
 	}
 	actualHash := ""
 	if h := strings.ToLower(strings.TrimSpace(resp.Hash)); validTorrentHash(h) {
 		actualHash = h
 	}
 	if resp.AlreadyExists {
-		return true, actualHash, nil
+		return true, actualHash, "", nil
 	}
 	if !resp.Success {
 		msg := resp.Message
 		if msg == "" {
 			msg = "宿主转种失败"
 		}
-		return false, "", fmt.Errorf("宿主转种失败: %s", msg)
+		return false, "", "", fmt.Errorf("宿主转种失败: %s", msg)
 	}
-	return false, actualHash, nil
+	if !req.Recheck || resp.Rechecked || isExplicitRecheckUnsupported(resp.Message) {
+		return false, actualHash, "", nil
+	}
+	// 入种已成功（Success:true），仅显式重检触发失败：有界补发一次重检，绝不重复 TransferTorrent/AddTorrent。
+	recheckHash := actualHash
+	if recheckHash == "" {
+		recheckHash = hash
+	}
+	ctrlCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+	_, ctrlErr := host.ControlTorrents(ctrlCtx, pluginsdk.ControlTorrentsRequest{
+		Downloader: cfg.ToDownloader, Hashes: []string{recheckHash}, Action: "recheck",
+	})
+	cancel()
+	if ctrlErr == nil {
+		return false, actualHash, "", nil
+	}
+	warn := "入种成功但重检未完成，补发重检仍失败: " + redactErrorText(ctrlErr.Error())
+	if msg := strings.TrimSpace(resp.Message); msg != "" && !strings.EqualFold(msg, "ok") {
+		warn += "（宿主告警: " + redactErrorText(msg) + "）"
+	}
+	return false, actualHash, warn, nil
 }
 
-// shouldVerifyTransferError 判断 TransferTorrent 错误是否可能发生在“种子已写入目标下载器之后”
-// （触发 recheck 失败、请求超时或连接中断等）；确定性前置错误（导出失败、路径非法、权限不足）无需回查快照。
-func shouldVerifyTransferError(errText string) bool {
-	low := strings.ToLower(strings.TrimSpace(errText))
-	if low == "" {
-		return false
-	}
-	if strings.Contains(low, "recheck") || strings.Contains(low, "校验") {
-		return true
-	}
-	for _, needle := range []string{"timeout", "timed out", "deadline exceeded", "超时", "eof", "connection reset", "broken pipe"} {
-		if strings.Contains(low, needle) {
-			return true
-		}
-	}
-	return false
-}
-
-// targetHasHashAfterTransferError 在宿主 TransferTorrent 返回错误后回查目标下载器快照：
-// 仅当目标下载器快照读取成功且确实包含该 hash 时返回 true（调用前已确认转移前目标不存在该 hash）。
-// 用于识别“种子已写入目标，但触发 recheck 失败”的半成功场景，避免误报失败并漏掉自动开始/删源跟踪。
-func (p *Plugin) targetHasHashAfterTransferError(ctx context.Context, host *pluginsdk.HostClient, targetName, hash string) bool {
-	_, ok := p.lookupTargetHashAfterTransferError(ctx, host, targetName, hash)
-	return ok
-}
-
-// lookupTargetHashAfterTransferError 回查目标快照并返回命中的目标主索引 hash（按候选 hash 集合匹配，
-// 兼容源 v1 hash 入目标 qB 5.x 后按截断 v2 索引的场景，供后续对账/控制精确追踪）。
-func (p *Plugin) lookupTargetHashAfterTransferError(ctx context.Context, host *pluginsdk.HostClient, targetName, hash string) (string, bool) {
-	if host == nil || strings.TrimSpace(targetName) == "" || strings.TrimSpace(hash) == "" {
-		return "", false
-	}
-	// 调用方 ctx 可能因 TransferTorrent 超时/取消而失效；回查必须脱离已取消父 ctx，否则永远失败。
-	callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-	defer cancel()
-	snaps, err := host.ListDownloaders(callCtx)
-	if err != nil {
-		return "", false
-	}
-	wantSet := map[string]bool{}
-	for _, h := range expandSingleTorrentHash(hash) {
-		wantSet[h] = true
-	}
-	for _, snap := range snaps {
-		if !strings.EqualFold(strings.TrimSpace(snap.Name), strings.TrimSpace(targetName)) {
-			continue
-		}
-		if strings.TrimSpace(snap.Error) != "" {
-			return "", false
-		}
-		for _, m := range snap.Torrents {
-			for _, cand := range pluginsdk.TorrentMapHashCandidates(m) {
-				if wantSet[cand] {
-					primary := strings.ToLower(strings.TrimSpace(toStringAny(m["hash"])))
-					if validTorrentHash(primary) {
-						return primary, true
-					}
-					return cand, true
-				}
-			}
-		}
-		return "", false
-	}
-	return "", false
+func isExplicitRecheckUnsupported(msg string) bool {
+	return strings.Contains(strings.ToLower(msg), "不支持显式 recheck")
 }
 
 // isHostExportFailure 判断 TransferTorrent 失败是否源于源种子无法由宿主导出（旧版 qBittorrent 无

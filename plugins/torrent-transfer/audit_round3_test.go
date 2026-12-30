@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -37,6 +38,8 @@ type ttMockHost struct {
 	transferReqs []pluginsdk.TransferTorrentRequest
 	configSaves  []map[string]any
 	failConfigN  int // 接下来前 N 次 ConfigSave 返回 500
+	configRev    int
+	storedConfig map[string]any
 	notifyReqs   []pluginsdk.NotifyMessageRequest
 	notifyFail   bool
 
@@ -88,11 +91,24 @@ func (m *ttMockHost) handler() http.Handler {
 				return
 			}
 		case r.URL.Path == "/host/v1/config":
+			if m.configRev <= 0 {
+				m.configRev = 1
+			}
+			if m.storedConfig == nil {
+				m.storedConfig = map[string]any{}
+			}
 			switch r.Method {
 			case http.MethodGet:
-				writeJSON(w, 200, map[string]any{})
+				w.Header().Set("X-Config-Revision", strconv.Itoa(m.configRev))
+				writeJSON(w, 200, m.storedConfig)
 				return
 			case http.MethodPut:
+				cond := strings.Trim(strings.TrimSpace(r.Header.Get("If-Match")), `"`)
+				if cond == "" || cond != strconv.Itoa(m.configRev) {
+					w.Header().Set("X-Config-Revision", strconv.Itoa(m.configRev))
+					writeJSON(w, http.StatusPreconditionFailed, map[string]any{"success": false, "message": "config revision conflict"})
+					return
+				}
 				if m.failConfigN > 0 {
 					m.failConfigN--
 					writeJSON(w, 500, map[string]any{"success": false, "message": "mock config save failed"})
@@ -100,7 +116,10 @@ func (m *ttMockHost) handler() http.Handler {
 				}
 				var cfg map[string]any
 				_ = json.NewDecoder(r.Body).Decode(&cfg)
+				m.storedConfig = cfg
+				m.configRev++
 				m.configSaves = append(m.configSaves, cfg)
+				w.Header().Set("X-Config-Revision", strconv.Itoa(m.configRev))
 				writeJSON(w, 200, map[string]any{"success": true})
 				return
 			}
@@ -157,7 +176,7 @@ func (m *ttMockHost) handler() http.Handler {
 				writeJSON(w, code, payload)
 				return
 			}
-			writeJSON(w, 200, pluginsdk.TransferTorrentResponse{Success: true, SourceDownloader: req.SourceDownloader, TargetDownloader: req.TargetDownloader, SourceHash: req.Hash, Hash: req.Hash})
+			writeJSON(w, 200, pluginsdk.TransferTorrentResponse{Success: true, Rechecked: req.Recheck, SourceDownloader: req.SourceDownloader, TargetDownloader: req.TargetDownloader, SourceHash: req.Hash, Hash: req.Hash})
 			return
 		case r.URL.Path == "/host/v1/notify/send":
 			var req pluginsdk.NotifyMessageRequest
@@ -590,27 +609,65 @@ func TestRound3PendingUsesEntryTargetDownloaderNotCurrentConfig(t *testing.T) {
 
 // ---------------- 转移错误回查 / 批量落盘 / 面板 ----------------
 
-func TestRound3TargetHasHashAfterTransferError(t *testing.T) {
+func TestRound3TransferViaHostDetailedRecheckedFalseSemantics(t *testing.T) {
 	host, mock := newTTMockHost(t)
 	p := NewPlugin()
+	cfg := Config{FromDownloader: "src", ToDownloader: "dst", ToType: "qbittorrent"}
 	h := ttHash(50)
-	mock.snaps = []pluginsdk.DownloaderSnapshot{ttTargetSnap("dst", ttSeedState(h, "seeding", 100, true))}
-	if !p.targetHasHashAfterTransferError(context.Background(), host, "dst", strings.ToUpper(h)) {
-		t.Fatal("hash present in target snapshot should be detected")
+	dstHash := ttHash(150)
+
+	// 1) 驱动不支持显式 recheck：宿主 HTTP 200 + Success:true + Rechecked:false + 提示 Message，按正常降级处理且不补发重检。
+	mock.onTransfer = func(m *ttMockHost, req pluginsdk.TransferTorrentRequest) (int, any) {
+		return 200, pluginsdk.TransferTorrentResponse{
+			Success: true, Hash: dstHash, Rechecked: false,
+			Message: "种子已添加至目标下载器 dst，但目标驱动不支持显式 recheck",
+		}
 	}
-	mock.snaps = []pluginsdk.DownloaderSnapshot{ttTargetSnap("dst")}
-	if p.targetHasHashAfterTransferError(context.Background(), host, "dst", h) {
-		t.Fatal("absent hash must return false")
+	exists, gotHash, warn, err := p.transferViaHostDetailed(context.Background(), h, host, cfg, nil, downloader.AddOptions{FileName: h + ".torrent"})
+	if err != nil || exists || gotHash != dstHash || warn != "" {
+		t.Fatalf("unsupported recheck downgrade should be clean success, got (%v,%q,%q,%v)", exists, gotHash, warn, err)
 	}
-	mock.snaps = []pluginsdk.DownloaderSnapshot{{Name: "dst", Error: "boom"}}
-	if p.targetHasHashAfterTransferError(context.Background(), host, "dst", h) {
-		t.Fatal("snapshot error must return false")
+	mock.mu.Lock()
+	ctrlN := len(mock.controlReqs)
+	mock.mu.Unlock()
+	if ctrlN != 0 {
+		t.Fatalf("unsupported recheck must not issue extra recheck control, got %d", ctrlN)
 	}
-	if p.targetHasHashAfterTransferError(context.Background(), host, "missing", h) {
-		t.Fatal("unknown target must return false")
+
+	// 2) 真实 recheck 触发失败：HTTP 200 + Success:true + Rechecked:false，补发一次 ControlTorrents recheck 成功即视为收敛。
+	mock.transferReqs = nil
+	mock.onTransfer = func(m *ttMockHost, req pluginsdk.TransferTorrentRequest) (int, any) {
+		return 200, pluginsdk.TransferTorrentResponse{
+			Success: true, Hash: dstHash, Rechecked: false,
+			Message: "种子已添加至目标下载器 dst，但触发 recheck 失败: boom",
+		}
 	}
-	if p.targetHasHashAfterTransferError(context.Background(), nil, "dst", h) {
-		t.Fatal("nil host must return false")
+	_, gotHash, warn, err = p.transferViaHostDetailed(context.Background(), h, host, cfg, nil, downloader.AddOptions{FileName: h + ".torrent"})
+	if err != nil || warn != "" || gotHash != dstHash {
+		t.Fatalf("compensated recheck should succeed cleanly, got (%q,%q,%v)", gotHash, warn, err)
+	}
+	mock.mu.Lock()
+	transferN, ctrlN := len(mock.transferReqs), len(mock.controlReqs)
+	lastCtrl := mock.controlReqs[ctrlN-1]
+	mock.mu.Unlock()
+	if transferN != 1 || ctrlN != 1 || lastCtrl.Action != "recheck" || lastCtrl.Hashes[0] != dstHash {
+		t.Fatalf("expected 1 transfer and 1 compensating recheck on %s, got transfers=%d ctrls=%#v", dstHash, transferN, lastCtrl)
+	}
+
+	// 3) 补发重检也失败：返回 transferWarning 而非 error，不重复入种，且 targetHash 保留目标回执。
+	mock.transferReqs = nil
+	mock.onControl = func(req pluginsdk.ControlTorrentsRequest) (int, any) {
+		return 500, map[string]any{"success": false, "message": "control timeout"}
+	}
+	exists, gotHash, warn, err = p.transferViaHostDetailed(context.Background(), h, host, cfg, nil, downloader.AddOptions{FileName: h + ".torrent"})
+	if err != nil || exists || warn == "" || gotHash != dstHash {
+		t.Fatalf("failed compensation must surface warning with partial success, got (%v,%q,%q,%v)", exists, gotHash, warn, err)
+	}
+	mock.mu.Lock()
+	transferN = len(mock.transferReqs)
+	mock.mu.Unlock()
+	if transferN != 1 {
+		t.Fatalf("must never re-invoke TransferTorrent on Rechecked:false, got %d calls", transferN)
 	}
 }
 
@@ -656,30 +713,30 @@ func TestRound3TransferViaHostOrClientErrors(t *testing.T) {
 	}
 }
 
-func TestRound3RunTransferRecoversWhenRecheckFailsAfterAdd(t *testing.T) {
+func TestRound3RunTransferTracksRecheckedFalsePartialSuccessFailClosed(t *testing.T) {
 	host, mock := newTTMockHost(t)
 	h := ttHash(52)
 	srcTorrent := ttSeedState(h, "seeding", 100, true)
 	srcTorrent["save_path"] = "/data"
 	srcTorrent["tags"] = []any{"电影"}
-	dstTorrent := ttSeedState(h, "checkingUP", 100, true)
 	mock.snaps = []pluginsdk.DownloaderSnapshot{
 		{Name: "src", Type: "qbittorrent", Torrents: []map[string]any{srcTorrent}},
 		{Name: "dst", Type: "qbittorrent"},
 	}
 	mock.onTransfer = func(m *ttMockHost, req pluginsdk.TransferTorrentRequest) (int, any) {
-		// 模拟宿主已把种子写入目标下载器，但随后触发 recheck 失败返回 500。
-		m.snaps = []pluginsdk.DownloaderSnapshot{
-			{Name: "src", Type: "qbittorrent", Torrents: []map[string]any{srcTorrent}},
-			{Name: "dst", Type: "qbittorrent", Torrents: []map[string]any{dstTorrent}},
+		return 200, pluginsdk.TransferTorrentResponse{
+			Success: true, Hash: h, Rechecked: false,
+			Message: "种子已添加至目标下载器 dst，但触发 recheck 失败: rpc timeout",
 		}
-		return 500, map[string]any{"success": false, "message": "触发 recheck 失败: unsupported"}
+	}
+	mock.onControl = func(req pluginsdk.ControlTorrentsRequest) (int, any) {
+		return 500, map[string]any{"success": false, "message": "recheck unavailable"}
 	}
 
 	p := NewPlugin()
 	p.host = host
 	p.cfg = Config{
-		Enabled: true, FromDownloader: "src", ToDownloader: "dst",
+		Enabled: true, FromDownloader: "src", ToDownloader: "dst", ToType: "qbittorrent",
 		AutoStart: true, DeleteSource: true, AddTorrentTags: "转移做种",
 	}
 	msg, err := p.runTransfer(context.Background())
@@ -687,21 +744,41 @@ func TestRound3RunTransferRecoversWhenRecheckFailsAfterAdd(t *testing.T) {
 		t.Fatalf("runTransfer failed: %v", err)
 	}
 	if !strings.Contains(msg, "成功 1 个") || !strings.Contains(msg, "失败 0 个") || !strings.Contains(msg, "待跟踪 1 个") {
-		t.Fatalf("transfer should be treated as success with queue tracking, got %q", msg)
+		t.Fatalf("partial-success transfer should be tracked and counted as success, got %q", msg)
 	}
 	p.mu.RLock()
 	pr, ok := p.pendingRemovals[h+"|src|dst"]
+	mock.mu.Lock()
+	transferN := len(mock.transferReqs)
+	mock.mu.Unlock()
 	p.mu.RUnlock()
-	if !ok || !pr.AutoStart || !pr.DeleteSource || pr.Schema != 3 || pr.SourceAddedOn <= 0 {
+	if !ok || !pr.AutoStart || !pr.DeleteSource {
 		t.Fatalf("pending entry should be queued with AutoStart/DeleteSource: ok=%v %#v", ok, pr)
 	}
-	persisted := countKV(t, mock, kvPendingRemovals)
-	if !strings.Contains(string(persisted), h) {
-		t.Fatalf("pending queue must be flushed to host KV: %s", persisted)
+	if transferN != 1 {
+		t.Fatalf("Rechecked:false must not trigger duplicate TransferTorrent, got %d", transferN)
+	}
+	// 目标尚未 readyToSeed，队列对账不得自动开始或删除源任务（fail-closed）。
+	mock.snaps = []pluginsdk.DownloaderSnapshot{
+		{Name: "src", Type: "qbittorrent", Torrents: []map[string]any{srcTorrent}},
+		{Name: "dst", Type: "qbittorrent", Torrents: []map[string]any{ttSeedState(h, "checkingUP", 30, false)}},
+	}
+	p.reconcilePendingRemovals(context.Background(), host, p.cfg, buildTargetSnapshots(mock.snaps), nil, nil)
+	mock.mu.Lock()
+	delN := len(mock.deleteReqs)
+	startN := 0
+	for _, c := range mock.controlReqs {
+		if c.Action == "start" {
+			startN++
+		}
+	}
+	mock.mu.Unlock()
+	if delN != 0 || startN != 0 {
+		t.Fatalf("unverified target must not trigger source delete or auto-start: del=%d start=%d", delN, startN)
 	}
 	hist := countKV(t, mock, kvHistoryKey)
-	if !strings.Contains(string(hist), "已转移（触发校验失败") {
-		t.Fatalf("history should record warning detail: %s", hist)
+	if !strings.Contains(string(hist), "已转移（入种成功但重检未完成") {
+		t.Fatalf("history should record partial-success warning detail: %s", hist)
 	}
 }
 
@@ -870,14 +947,11 @@ func TestRound3PendingInvalidHashDroppedWithoutDelete(t *testing.T) {
 		t.Fatalf("expected invalid hash history entry, got %v", statuses)
 	}
 
-	if !shouldVerifyTransferError("种子已添加至目标下载器 qb，但触发 recheck 失败: unsupported") {
-		t.Fatal("recheck error should trigger target snapshot verification")
+	if !isExplicitRecheckUnsupported("种子已添加至目标下载器 qb，但目标驱动不支持显式 recheck") {
+		t.Fatal("explicit recheck unsupported message should be recognized")
 	}
-	if !shouldVerifyTransferError("host request timeout") || !shouldVerifyTransferError("获取宿主超时") {
-		t.Fatal("timeout-like errors should trigger target snapshot verification")
-	}
-	if shouldVerifyTransferError("宿主转种失败: 源下载器不支持导出种子") || shouldVerifyTransferError("") {
-		t.Fatal("deterministic pre-add errors must not trigger snapshot verification")
+	if isExplicitRecheckUnsupported("种子已添加至目标下载器 qb，但触发 recheck 失败: timeout") || isExplicitRecheckUnsupported("") {
+		t.Fatal("real recheck failure message must not be treated as unsupported downgrade")
 	}
 }
 

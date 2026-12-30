@@ -81,7 +81,7 @@ func TestSaveConfigFromBodyCASPreservesUnknownKeys(t *testing.T) {
 	}
 }
 
-func TestDoNetFetchFollowRedirectsCapabilityGate(t *testing.T) {
+func TestDoNetFetchAlwaysDisablesRedirects(t *testing.T) {
 	fh := newFakeHost()
 	var seen []pluginsdk.NetFetchRequest
 	fh.netHandler = func(_ context.Context, req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error) {
@@ -92,22 +92,13 @@ func TestDoNetFetchFollowRedirectsCapabilityGate(t *testing.T) {
 	ctx := context.Background()
 	req := apiTransportRequest{Method: http.MethodGet, URL: "https://fengchao.test/api/integrations/moviepilot/v1/me"}
 
+	// 最新宿主原生支持请求级关闭重定向：无论 Init 能力表是否填充，均固定下发 FollowRedirects=false。
+	p.features = map[string]bool{}
 	if _, aerr := p.doNetFetch(ctx, fh, req); aerr != nil {
 		t.Fatalf("doNetFetch 失败: %v", aerr)
 	}
 	if len(seen) != 1 || seen[0].FollowRedirects == nil || *seen[0].FollowRedirects {
-		t.Fatalf("有能力位时应下发 FollowRedirects=false: %+v", seen)
-	}
-
-	p.mu.Lock()
-	delete(p.features, strings.ToLower(pluginsdk.HostFeatureNetFetchNoRedirect))
-	p.mu.Unlock()
-	seen = nil
-	if _, aerr := p.doNetFetch(ctx, fh, req); aerr != nil {
-		t.Fatalf("doNetFetch 失败: %v", aerr)
-	}
-	if len(seen) != 1 || seen[0].FollowRedirects != nil {
-		t.Fatalf("旧宿主无 net.fetch.no_redirect.v1 时应省略 FollowRedirects: %+v", seen)
+		t.Fatalf("必须固定下发 FollowRedirects=false: %+v", seen)
 	}
 }
 

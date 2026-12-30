@@ -123,7 +123,7 @@
 - 预算常量：消息包 `4096` UTF-16 单元、信封预留 `384`、摘要上限 `560`、摘要后缀 `"\n（此通知为摘要）"`；`bodyBudget = (4096-384-json(url)-json(icon)-json(category))/2 - json(title)`，`json(s)` 计入引号/反斜杠/控制字符转义与代理对。
 - 档位生成：`full`（HTML 卡片或纯文本）、`mini_html`（有主图时生成；保留同一主图 + 90 单元摘要），预计不超预算才进入尝试列表；都没进入尝试且正文超 560 单元时先 `summary`，最后总是 `compact`。
 - 降级顺序：常规候选按预算过滤为 `full → mini_html →（summary）→ compact`；当常规 `full` 收到 413 且 `mini_html` 存在、去图后仍能生成更短的 HTML 正文时，先以 `tier=full` 去图重发一次（最多 4 次 HTTP 请求），仍 413 才回到原卡片的后续常规档位；`full` 因预计超限未发送时不会插入去图重试。
-- 重试：仅明确 413（HTTP 413 / 2xx 且整数业务码 413、`data` 显式为布尔 `false`）切下一档；401/403/404/429 与其他 4xx、业务失败不重试；超时、网络异常、408、5xx、非 `data:false` 的异常业务响应标记 `uncertain=true`（计入失败，记录为「未确认」）。宿主支持 `net.fetch.no_redirect.v1` 时禁用跟随 3xx（对齐上游 `allow_redirects=False`），旧宿主保持兼容。
+- 重试：仅明确 413（HTTP 413 / 2xx 且整数业务码 413、`data` 显式为布尔 `false`）切下一档；401/403/404/429 与其他 4xx、业务失败不重试；超时、网络异常、408、5xx、非 `data:false` 的异常业务响应标记 `uncertain=true`（计入失败，记录为「未确认」）。固定 `follow_redirects=false` 禁用跟随 3xx（对齐上游 `allow_redirects=False`，面向最新宿主原生能力）。
 - 提示文案：HTTP/业务码 200/400/401/403/404/413/429 的中文提示与 2.13.0 一致；精简档位不截断长链接（超 350 单元整条省略），超长图标回退默认图标；非 `full` 档位标题按 `_fit_text(title,72)` 以 JSON 转义长度裁剪到 72 单元。
 - 记录：每条通知只记一次（最终档位、版式、高度、状态、说明）；最近 30 条最新在前；`success/failed/day_count/day_partial/last_time`；今日计数可超过 30，日切换后从历史重新计数，历史滚满且累计更多时显示 `N+`。
 - 版式命名：左图右文 / 上图下文 / 通知富文本 / 富文本卡片 / 纯文本；极简保图为「极简保图 · 左图右文/上图下文」；摘要档为「摘要纯文本」、高度 0。
@@ -206,12 +206,12 @@ tar -czf meowmsg-linux-amd64.tar.gz manifest.yaml meowmsg ui/index.html
 - **过滤语义对齐 #535**：`categoryAllowed` 对齐宿主 `channelAllowsCategory`——显式命中放行；「115风控/插件/智能体/手动处理」未单独勾选时回退「系统」开关；自定义/未知分类仅在勾选「插件」或「系统」时放行（Fail-Closed）。未标明 `mtype` 仍按「系统」。
 - **自定义分类与「交互」**：宿主内部使用的 `MType="交互"` 与第三方自定义分类不再被强制归为「系统」，而是按自定义分类回退策略处理（勾选「系统」或「插件」时放行，与宿主一致）。
 - **手动发送分类**：`/send` 的 `category` 与卡片构建统一按宿主规则归一化（如 `下载`→资源下载、`Agent`→智能体、`其它`→系统）；未识别的自定义分类原样保留，`cleanCategory` 仍限 10 字。
-- **动作超时**：`/send` 与 `/config`（`test_on_save`）最坏经历 full → 去图 full（条件满足时）→ mini_html → compact 共 4 次请求、每次 `request_timeout` 上限 30s（最坏约 120s），超过宿主默认 60s；manifest 与内置清单声明 `action_routes`（`timeout_seconds: 180`、`min_role: admin`），iframe 保存配置的桥接等待同为 180s。`/test` 继续使用宿主内置 10m 兜底。旧宿主未实现 `action_routes` 时回退原有默认/内置规则。
+- **动作超时**：`/send` 与 `/config`（`test_on_save`）最坏经历 full → 去图 full（条件满足时）→ mini_html → compact 共 4 次请求、每次 `request_timeout` 上限 30s（最坏约 120s），超过宿主默认 60s；manifest 与内置清单声明 `action_routes`（`timeout_seconds: 180`、`min_role: admin`），iframe 保存配置的桥接等待同为 180s。`/test` 继续使用宿主内置 10m 兜底。仅面向最新宿主原生 `action_routes` 规则。
 - **宿主通知广播范围（宿主行为，非插件缺陷）**：宿主 `notice.message` 仅对全局范围不是 `admin/off` 的分类广播；默认 `资源下载/整理入库/订阅` 为 `all`，而 `站点/115风控/媒体服务器/系统`（及继承「系统」的 `插件/智能体/手动处理`）默认 `admin`，不会进入插件转发。需要通过 `notice.message` 转发这些分类时，请在宿主通知设置中调整对应分类的投递范围；本插件的 `msgtypes` 过滤只在宿主已广播的事件上生效。
 - **宿主 main `5184758e83`（PR #564/#565）复核**：`download.added` 的 `genre_ids` 改为三态 JSON（键缺失=题材未知、显式 `[]`=已判定无题材、非空=TMDB 题材 ID），订阅自动下载也会透传。MeowMsg 不按题材分类、也不直接展示数字题材 ID（卡片「类型」来自 TMDB 元数据补全），因此**不消费 `genre_ids`**，三态变化不影响过滤与卡片；已用 `genre_ids` 缺失/`[]`/非空三组用例测试。`#560`（qB trackers）与 MeowMsg 无关；`#562`（`download.added` 标题回退）仍 open，卡片同时展示「任务」（优先 `title_year`）与「种子」，可直观区分标题与资源名；`#563`（Init 收敛重发）仍 open，本插件 Init 不写配置，不触发二次收敛。
 - **未改项（核对结论）**：
   - TMDB 补查不依赖 v1.0.17 新增的 `ReleaseDate`（`EpisodeGroup` 属于订阅事件 DTO，不在 `GetTMDBMetadata` 响应中）；当前卡片所需海报/评分/类型/简介已满足，`download.added` 现在也复用同一补全能力。`GetTMDBMetadata` 的 404（无匹配）与 503/5xx（提供者异常）均按可选补全静默降级，不影响通知送达，仅记录 debug 日志。
-  - 图片是作为 HTTPS URL 交给 MeoW 服务端抓取，插件自身不下载图片；宿主 `net/fetch` 的 8MiB 响应上限、1MiB 桥接请求体上限与诊断响应头不影响当前推送流程；宿主支持 `net.fetch.no_redirect.v1` 时显式 `follow_redirects=false` 对齐上游 `allow_redirects=False`（不支持该能力的旧宿主仍按默认跟随，避免传入未知参数）。
+  - 图片是作为 HTTPS URL 交给 MeoW 服务端抓取，插件自身不下载图片；宿主 `net/fetch` 的 8MiB 响应上限、1MiB 桥接请求体上限与诊断响应头不影响当前推送流程；固定 `follow_redirects=false` 对齐上游 `allow_redirects=False`（最新宿主原生支持该参数，不再按旧宿主能力位回退）。
   - 宿主 `notice.message` 的 `notice_type` 与安全只读 `buttons`（URL 按钮）本轮未消费：render 层已有 URL 按钮（Actions）能力但当前没有输入路径；如需把宿主通知按钮映射为 Meow 卡片按钮（≤6 个），建议作为后续增强单独评估（涉及卡片预算与 413 降级）。
   - Bridge v2/v1 自动协商与宿主 `docs/plugin-sdk/bridge.js` 握手流程一致，无改动。
   - 上游参考核对：本仓库工作区可见的 `MoviePilot-Plugins/plugins.v2/meowmsg` 为早期 `1.0.1`（作者 Licardo，仅支持通知转发/测试），不是 README 所述 XIGUA MeoW `2.13.0`；因此本轮分类对齐以宿主 v1.0.17 与 V3 `MessageType` 为准。

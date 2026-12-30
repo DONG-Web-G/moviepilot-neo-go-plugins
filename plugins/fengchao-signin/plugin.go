@@ -17,7 +17,7 @@ import (
 const (
 	pluginID        = "FengchaoSignin"
 	pluginName      = "蜂巢论坛签到"
-	pluginVersion   = "1.1.4"
+	pluginVersion   = "1.1.5"
 	pluginBinary    = "fengchaosignin"
 	pluginOrder     = 24
 	pluginAuthLevel = 2
@@ -251,7 +251,7 @@ func builtinManifest() pluginsdk.Manifest {
 		StorageNamespace: pluginID,
 		Name:             pluginName,
 		Version:          pluginVersion,
-		MinCoreVersion:   "1.0.17",
+		MinCoreVersion:   "1.0.19-0",
 		Description:      "蜂巢论坛签到（移植自 madrays/MoviePilot-Plugins V3 插件 FengchaoSignin 3.1.10）：MP 专用 API Key 鉴权、每日签到、PT 人生快照同步、结果通知、论坛站外通知 Webhook、身份卡/能力画像/勋章/签到日历与签到历史。",
 		Author:           "DONG-Web-G",
 		AuthorURL:        "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins",

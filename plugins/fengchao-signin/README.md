@@ -444,5 +444,5 @@ v1.1.3（本轮审计修复；宿主 main 94a9913 预适配）验证结果（工
 
 - **NetFetch 能力位与错误分类**：`FollowRedirects=false` 改为按 `net.fetch.no_redirect.v1` 能力位门控（旧宿主无该位时省略字段回退默认跟随）；新增 `ErrUnsupportedCapability`（非重试 `host` 类并提示升级宿主）与 `ErrRateLimited`（宿主桥预检 429 限流，映射为可重试类并给出限流说明）分支；`UseProxy=true` 被本地 DNS/SSRF 策略 403 拦截时提示宿主本地 DNS 预解析原因。`Retry-After`、`x-request-id`、`x-trace-id`、`cf-ray` 均在宿主响应头白名单内，契约一致。
 - **站点统计桥缺失不再误重试**：`ListSiteUserData` 依赖的 `site.userdata.v1` 能力位缺失（宿主未实现 `SiteUserDataProvider` 时该接口固定返回 HTTP 503「站点用户统计网关未配置」，而非 501），现提前返回专用 `siteUserDataUnsupportedError`（同时兜底 `ErrUnsupportedCapability` 与该 503 文案），不再误当“统计尚未加载”触发 30s/90s/180s 本地未就绪重试。
-- **配置保存乐观锁与未知键保留**：`persistConfig`（含 `/config` 保存与一次性任务标志复位落盘）经 `saveConfigPreserving` 优先走 `ConfigGetWithRevision` + `ConfigSaveIfMatch` CAS（412 冲突最多重试 3 次），保留宿主配置中 `ToMap()` 未列出的扩展键并避免覆盖并发写入；不支持 CAS 的旧宿主/mock 自动回退原 `ConfigSave`。
+- **配置保存乐观锁与未知键保留**：`persistConfig`（含 `/config` 保存与一次性任务标志复位落盘）经 `saveConfigPreserving` 强制走最新宿主 `ConfigGetWithRevision` + `ConfigSaveIfMatch` CAS（412 冲突短退避最多重试 3 次），保留宿主配置中 `ToMap()` 未列出的扩展键并避免覆盖并发写入；冲突耗尽、ETag 缺失或读取失败直接返回错误，绝不回退无条件 `ConfigSave` 盲写。
 - **iframe 表单细节**：`renderTextInput` 兼容后端 `form.go` 使用的 `prepend_inner_icon`（下划线）键名（此前 3 个输入框前置图标不显示），并为 `type=password`（`api_key`、`webhook_mp_api_key`）补充明文显示/隐藏眼睛切换按钮。

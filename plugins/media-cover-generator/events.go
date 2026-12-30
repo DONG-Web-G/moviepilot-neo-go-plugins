@@ -93,8 +93,8 @@ func triggerEventToHostEvent(trigger string) string {
 	}
 }
 
-// OnEvent 处理宿主事件。支持按媒体定位库的宿主会收集受影响媒体身份，延迟窗口结束后
-// 仅刷新定位到的 Emby/Jellyfin 媒体库；旧宿主（无 mediaserver.exists.libraries.v1）退回全量刷新。
+// OnEvent 处理宿主事件。收集事件中的受影响媒体身份，延迟窗口结束后
+// 优先仅刷新定位到的 Emby/Jellyfin 媒体库；事件缺少身份或超上限时回退所选服务器全量刷新（业务保护）。
 func (p *Plugin) OnEvent(_ context.Context, ev pluginsdk.PluginEvent) error {
 	cfg := p.currentConfig()
 	if cfg.TriggerEvent == "" {
@@ -112,15 +112,9 @@ func (p *Plugin) OnEvent(_ context.Context, ev pluginsdk.PluginEvent) error {
 	if ev.Type != hostEvent {
 		return nil
 	}
-	details := p.supportsEventDetails()
 	if ev.Type == pluginsdk.EventMediaScraped {
-		if count, present := generatedFileCount(ev.Payload["generated_files"]); details {
-			// 新宿主仅在生成文件非空时携带 generated_files；缺失或为空按“无刮削变更”跳过（对齐上游）。
-			if count <= 0 {
-				pluginsdk.LogDebug(logTag+"刮削事件无生成文件，跳过", map[string]any{"event": ev.Type})
-				return nil
-			}
-		} else if present && count <= 0 {
+		// 宿主仅在生成文件非空时携带 generated_files；缺失或为空按“无刮削变更”跳过（对齐上游）。
+		if count, present := generatedFileCount(ev.Payload["generated_files"]); !present || count <= 0 {
 			pluginsdk.LogDebug(logTag+"刮削事件无生成文件，跳过", map[string]any{"event": ev.Type})
 			return nil
 		}
@@ -129,18 +123,14 @@ func (p *Plugin) OnEvent(_ context.Context, ev pluginsdk.PluginEvent) error {
 		pluginsdk.LogDebug(logTag+"事件触发时未选择媒体服务器，跳过", map[string]any{"event": ev.Type})
 		return nil
 	}
-	locate := p.supportsLocateLibraries()
-	var targets []eventMediaTarget
-	if locate {
-		targets = eventTargetsFromPayload(ev.Payload)
-	}
+	targets := eventTargetsFromPayload(ev.Payload)
 	key := p.nextEventKey(ev)
 	delay := clampInt(cfg.Delay, 0, 3600)
-	p.scheduleEventRefresh(ev, key, delay, targets, locate)
+	p.scheduleEventRefresh(ev, key, delay, targets)
 	return nil
 }
 
-func (p *Plugin) scheduleEventRefresh(ev pluginsdk.PluginEvent, key string, delaySeconds int, targets []eventMediaTarget, locate bool) {
+func (p *Plugin) scheduleEventRefresh(ev pluginsdk.PluginEvent, key string, delaySeconds int, targets []eventMediaTarget) {
 	p.eventMu.Lock()
 	if p.stopped {
 		p.eventMu.Unlock()
@@ -155,34 +145,32 @@ func (p *Plugin) scheduleEventRefresh(ev pluginsdk.PluginEvent, key string, dela
 	if p.eventItemKeys == nil {
 		p.eventItemKeys = map[string]struct{}{}
 	}
-	if locate {
-		if len(targets) == 0 {
-			// 事件缺少可定位的媒体身份：无法安全收敛目标库，退回全量刷新（与旧宿主行为一致）。
+	if len(targets) == 0 {
+		// 事件缺少可定位的媒体身份：无法安全收敛目标库，退回所选服务器全量刷新。
+		p.eventFullRefresh = true
+	}
+	for _, target := range targets {
+		target = normalizeEventTarget(target)
+		targetKey := target.key()
+		if targetKey == "" {
 			p.eventFullRefresh = true
+			continue
 		}
-		for _, target := range targets {
-			target = normalizeEventTarget(target)
-			targetKey := target.key()
-			if targetKey == "" {
-				p.eventFullRefresh = true
-				continue
-			}
-			if _, dup := p.eventItemKeys[targetKey]; dup {
-				continue
-			}
-			if len(p.eventItems) >= maxEventMediaTargets {
-				p.eventFullRefresh = true
-				if !p.eventOverflow {
-					p.eventOverflow = true
-					pluginsdk.LogWarn(logTag+"事件受影响媒体超过单次定位上限，退回全量刷新", map[string]any{
-						"limit": maxEventMediaTargets,
-					})
-				}
-				continue
-			}
-			p.eventItemKeys[targetKey] = struct{}{}
-			p.eventItems = append(p.eventItems, target)
+		if _, dup := p.eventItemKeys[targetKey]; dup {
+			continue
 		}
+		if len(p.eventItems) >= maxEventMediaTargets {
+			p.eventFullRefresh = true
+			if !p.eventOverflow {
+				p.eventOverflow = true
+				pluginsdk.LogWarn(logTag+"事件受影响媒体超过单次定位上限，退回全量刷新", map[string]any{
+					"limit": maxEventMediaTargets,
+				})
+			}
+			continue
+		}
+		p.eventItemKeys[targetKey] = struct{}{}
+		p.eventItems = append(p.eventItems, target)
 	}
 	if p.eventTimer == nil {
 		delay := time.Duration(delaySeconds) * time.Second
@@ -221,7 +209,7 @@ func (p *Plugin) onEventTimer() {
 		defer cancel()
 		var targets map[string]map[string]bool
 		mode := "full"
-		if p.supportsLocateLibraries() && !fullRefresh && len(items) > 0 {
+		if !fullRefresh && len(items) > 0 {
 			located, err := p.locateEventTargetLibraries(ctx, cfg, items)
 			if err != nil {
 				pluginsdk.LogWarn(logTag+"事件受影响媒体库定位失败，跳过本次事件刷新", map[string]any{
@@ -257,8 +245,7 @@ func (p *Plugin) onEventTimer() {
 	}()
 }
 
-// generatedFileCount 解析 media.scraped 的 generated_files：
-// 旧宿主/兼容测试可能给出数字，新宿主给出纯 basename 的 []string（缺失表示 0）。
+// generatedFileCount 解析 media.scraped 的 generated_files：宿主脱敏后给出纯 basename 的列表（缺失表示 0）。
 func generatedFileCount(raw any) (int, bool) {
 	switch v := raw.(type) {
 	case nil:
@@ -267,16 +254,7 @@ func generatedFileCount(raw any) (int, bool) {
 		return len(v), true
 	case []any:
 		return len(v), true
-	case string:
-		n, err := strconv.Atoi(strings.TrimSpace(v))
-		if err != nil {
-			return 0, true
-		}
-		return n, true
 	default:
-		if n, ok := intValue(v); ok {
-			return n, true
-		}
 		return 0, true
 	}
 }

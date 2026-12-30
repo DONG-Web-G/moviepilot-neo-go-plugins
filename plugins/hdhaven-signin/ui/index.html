@@ -1354,6 +1354,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
 
   document.getElementById('btn-save').addEventListener('click', function () {
     var btn = document.getElementById('btn-save');
+    if (btn.disabled) return;
     var payload;
     try {
       payload = collectConfig();

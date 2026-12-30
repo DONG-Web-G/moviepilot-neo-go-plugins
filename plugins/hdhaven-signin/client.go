@@ -196,12 +196,9 @@ func (p *Plugin) netRequestMeta(ctx context.Context, cfg Config, method, path, b
 		UseProxy:       cfg.UseProxy,
 		TimeoutSeconds: fetchTimeoutSecond,
 	}
-	// 上游 _client 固定 follow_redirects=False；仅向明确声明该能力的宿主下发，
-	// 避免旧宿主因未知字段或行为差异拒绝请求。
-	if p.hasFeature(pluginsdk.HostFeatureNetFetchNoRedirect) {
-		follow := false
-		req.FollowRedirects = &follow
-	}
+	// 最新宿主原生支持请求级关闭重定向（net.fetch.no_redirect.v1），固定下发以匹配上游 follow_redirects=False。
+	follow := false
+	req.FollowRedirects = &follow
 	resp, ferr := host.NetFetch(ctx, req)
 	if ferr != nil {
 		kind := errKindNetwork
@@ -225,13 +222,14 @@ func (p *Plugin) netRequestMeta(ctx context.Context, cfg Config, method, path, b
 				msg = "宿主站点限流，请稍后重试"
 			}
 		case errors.Is(ferr, pluginsdk.ErrUnsupportedCapability):
-			// 宿主不支持 NetFetch 端点（旧宿主 404/405/501）：属宿主能力缺失而非网络抖动，不盲目重试也不提示开代理。
+			// 宿主桥返回 NetFetch 能力不支持（404/405/501）：属宿主能力缺失而非网络抖动，不盲目重试也不提示开代理。
 			kind = errKindPolicyBlocked
 			msg = "当前宿主版本不支持 NetFetch 外网代发能力，请升级宿主版本"
-		case strings.Contains(ferr.Error(), "外网代发网关未配置"):
-			// 宿主 /host/v1/net/fetch 在未装配 NetFetch adapter 时返回 HTTP 503「外网代发网关未配置」。
+		case strings.Contains(ferr.Error(), "外网代发网关未配置") || pluginsdk.IsHostStatus(ferr, 503):
+			// 宿主 /host/v1/net/fetch 仅在 m.caps.NetFetch == nil 时返回外层 HTTP 503「外网代发网关未配置」；
+			// 目标站真实 503 以 HTTP 200 + NetFetchResponse.StatusCode=503 返回，不会走此外层错误分支。
 			kind = errKindPolicyBlocked
-			msg = "宿主外网代发网关未配置（NetFetch 桥不可用），请检查宿主版本与网络能力装配"
+			msg = "宿主外网代发网关未配置（NetFetch 桥不可用），请检查宿主网络能力装配"
 		default:
 			addProxyHint = !cfg.UseProxy
 		}

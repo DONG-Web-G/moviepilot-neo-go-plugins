@@ -121,10 +121,7 @@ func TestBridgeMultiEpisodeOmitsSingleEpisodeAndOrdersGroupedTargets(t *testing.
 	writeFile(t, single, "x")
 	writeFile(t, filepath.Join(tvShow, "tvshow.nfo"), `<tvshow><uniqueid type="tmdb">777</uniqueid></tvshow>`)
 
-	host := &fakeHost{features: map[string]bool{
-		pluginsdk.HostFeatureMediaScrapeLocal:       true,
-		pluginsdk.HostFeatureTransferHistoryContext: true,
-	}, history: []pluginsdk.TransferHistoryEntry{
+	host := &fakeHost{history: []pluginsdk.TransferHistoryEntry{
 		{ID: 9, Date: "2026-12-01 00:00:00", Status: true, MediaSource: "tmdb", MediaID: "777", Season: "S01", EpisodeGroup: "G-777"},
 	}}
 	p := &Plugin{host: host}
@@ -187,7 +184,7 @@ func TestStopCancelsPendingOnceAndInFlightBridge(t *testing.T) {
 	writeFile(t, filepath.Join(movieDir, "m.mkv"), "x")
 
 	// 1. 取消尚未触发的 once
-	host := &fakeHost{features: map[string]bool{pluginsdk.HostFeatureMediaScrapeLocal: true}}
+	host := &fakeHost{}
 	p := &Plugin{host: host, cfg: Config{ScraperPaths: movieDir}}
 	p.scheduleOnce()
 	if err := p.Stop(context.Background()); err != nil {
@@ -201,7 +198,7 @@ func TestStopCancelsPendingOnceAndInFlightBridge(t *testing.T) {
 	// 2. 取消在途桥请求，循环应终止且 Stop 立即返回
 	started := make(chan struct{})
 	var once sync.Once
-	host2 := &fakeHost{features: map[string]bool{pluginsdk.HostFeatureMediaScrapeLocal: true}}
+	host2 := &fakeHost{}
 	host2.bridgeFn = func(ctx context.Context, req pluginsdk.LocalMediaScrapeRequest) (*pluginsdk.LocalMediaScrapeResponse, error) {
 		once.Do(func() { close(started) })
 		<-ctx.Done()

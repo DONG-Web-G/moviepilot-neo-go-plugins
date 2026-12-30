@@ -202,10 +202,7 @@ func TestGeneratedFileCount(t *testing.T) {
 		present bool
 	}{
 		{"nil", nil, 0, false},
-		{"zero", float64(0), 0, true},
-		{"positive", float64(2), 2, true},
-		{"numeric string", "3", 3, true},
-		{"bad string", "abc", 0, true},
+		{"non-list legacy value", float64(0), 0, true},
 		{"empty list", []string{}, 0, true},
 		{"string list", []string{"tvshow.nfo", "poster.jpg"}, 2, true},
 		{"any list", []any{"poster.jpg"}, 1, true},
@@ -247,12 +244,11 @@ func TestOnEventGeneratedFilePolicy(t *testing.T) {
 		wantItems int
 		wantFull  bool
 	}{
-		{"new host missing generated_files skips", testEventFeatures(), identity, false, 0, 0, false},
-		{"new host empty generated_files skips", testEventFeatures(), identityWithEmptyFiles, false, 0, 0, false},
-		{"new host files and identity targets", testEventFeatures(), withFiles(identity), true, 1, 1, false},
-		{"new host files without identity falls back", testEventFeatures(), map[string]any{"generated_files": []any{"poster.jpg"}}, true, 1, 0, true},
-		{"legacy host missing generated_files schedules", testFeatures(), identity, true, 1, 0, false},
-		{"legacy host zero generated_files skips", testFeatures(), map[string]any{"generated_files": float64(0), "title": "x"}, false, 0, 0, false},
+		{"missing generated_files skips", testEventFeatures(), identity, false, 0, 0, false},
+		{"empty generated_files skips", testEventFeatures(), identityWithEmptyFiles, false, 0, 0, false},
+		{"files and identity targets", testEventFeatures(), withFiles(identity), true, 1, 1, false},
+		{"files without identity falls back", testEventFeatures(), map[string]any{"generated_files": []any{"poster.jpg"}}, true, 1, 0, true},
+		{"feature list omitted still follows latest contract", nil, withFiles(identity), true, 1, 1, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -548,10 +544,14 @@ func TestEventMissingIdentityFallsBackToFullRefresh(t *testing.T) {
 	}
 }
 
-func TestEventLegacyHostFallsBackToFullRefreshWithItems(t *testing.T) {
+func TestEventLocatesTargetLibrariesEvenWithoutFeatureList(t *testing.T) {
+	// 最新宿主契约直连：即使 InitRequest 未附特性列表或仅附旧列表，也必须调用 media/exists 定位目标库而非全量刷新。
 	host, p := setupEventTargetFixture(t, map[string]any{
 		"trigger_event": "organizer.completed", "delay": 0, "selected_servers": []any{"s1", "s2"},
 	}, testFeatures())
+	host.existsFn = func(pluginsdk.MediaExistsRequest) (*pluginsdk.MediaExistsResponse, error) {
+		return locateResponse("s1", "s1-movies"), nil
+	}
 	ev := pluginsdk.PluginEvent{
 		Type: pluginsdk.EventTransferComplete,
 		Payload: map[string]any{
@@ -561,15 +561,15 @@ func TestEventLegacyHostFallsBackToFullRefreshWithItems(t *testing.T) {
 	if err := p.OnEvent(context.Background(), ev); err != nil {
 		t.Fatalf("OnEvent: %v", err)
 	}
-	waitForUploads(t, host, 4, 30*time.Second)
+	waitForUploads(t, host, 1, 30*time.Second)
 	time.Sleep(250 * time.Millisecond)
-	if len(host.existsRequests()) != 0 {
-		t.Fatalf("legacy host must not call media/exists")
+	if len(host.existsRequests()) == 0 {
+		t.Fatalf("must call media/exists to locate target libraries")
 	}
 	gotSet := uploadSet(host.uploads())
-	wantSet := map[string]bool{"s1/s1-movies": true, "s1/s1-tv": true, "s2/s2-movies": true, "s2/s2-tv": true}
+	wantSet := map[string]bool{"s1/s1-movies": true}
 	if !reflect.DeepEqual(gotSet, wantSet) {
-		t.Fatalf("legacy fallback uploaded libraries=%v, want %v", gotSet, wantSet)
+		t.Fatalf("targeted uploads=%v, want %v", gotSet, wantSet)
 	}
 }
 
@@ -621,29 +621,22 @@ func TestGenerationTargetLibraryFilter(t *testing.T) {
 	})
 }
 
-func TestInitCapabilityFlags(t *testing.T) {
-	cases := []struct {
-		name                               string
-		features                           []string
-		wantDetails, wantLocate, wantMedia bool
-	}{
-		{"v1.0.18 legacy", testFeatures(), false, false, true},
-		{"host main with #592", testEventFeatures(), true, true, true},
-		{"no feature list", nil, false, false, true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			host := newFakeHost()
-			p := initTestPluginWithFeatures(t, host, map[string]any{}, tc.features)
-			if got := p.supportsEventDetails(); got != tc.wantDetails {
-				t.Errorf("supportsEventDetails=%v, want %v", got, tc.wantDetails)
-			}
-			if got := p.supportsLocateLibraries(); got != tc.wantLocate {
-				t.Errorf("supportsLocateLibraries=%v, want %v", got, tc.wantLocate)
-			}
-			if got := p.supportsMediaBridge(); got != tc.wantMedia {
-				t.Errorf("supportsMediaBridge=%v, want %v", got, tc.wantMedia)
-			}
-		})
+func TestInitDirectLatestHostCapabilities(t *testing.T) {
+	// 旧版能力列表或空列表均不应触发旧宿主降级分支；刮削事件无 generated_files 一律跳过。
+	for _, features := range [][]string{testFeatures(), testEventFeatures(), nil} {
+		host := newFakeHost()
+		p := initTestPluginWithFeatures(t, host, map[string]any{
+			"trigger_event": "metadata.scrape.completed", "selected_servers": []any{"s1"}, "delay": 3600,
+		}, features)
+		if err := p.OnEvent(context.Background(), pluginsdk.PluginEvent{
+			Type:    pluginsdk.EventMediaScraped,
+			Payload: map[string]any{"title": "电影A", "media_type": "电影"},
+		}); err != nil {
+			t.Fatalf("OnEvent: %v", err)
+		}
+		timer, _, _, _ := eventWindowState(p)
+		if timer {
+			t.Fatalf("features=%v: missing generated_files must skip scrape event", features)
+		}
 	}
 }

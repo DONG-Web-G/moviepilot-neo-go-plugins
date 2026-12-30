@@ -9,44 +9,26 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
 )
 
-func TestTVReminderEpisodeGroupUnsupportedFallsBackToSeason(t *testing.T) {
+func TestTVReminderEpisodeGroupUnsupportedDoesNotFallback(t *testing.T) {
 	f := newFakeHost()
-	f.episodesFn = func(id int, opts pluginsdk.TMDBTVEpisodesOptions) (*pluginsdk.TMDBTVEpisodesResponse, error) {
-		if opts.EpisodeGroup != "" {
-			return nil, pluginsdk.ErrUnsupportedCapability
-		}
-		season := 1
-		return &pluginsdk.TMDBTVEpisodesResponse{
-			TMDBID: id,
-			Season: &season,
-			Episodes: []pluginsdk.TMDBEpisodeItem{
-				{SeasonNumber: 1, EpisodeNumber: 2, AirDate: testDate},
-			},
-		}, nil
+	f.episodesFn = func(int, pluginsdk.TMDBTVEpisodesOptions) (*pluginsdk.TMDBTVEpisodesResponse, error) {
+		return nil, pluginsdk.ErrUnsupportedCapability
 	}
 	p := newTestPlugin(f, testNow())
 	sub := &pluginsdk.SubscribeItem{
-		Name: "剧集组降级", Type: mediaTypeTV, MediaSource: "themoviedb", MediaID: "42",
+		Name: "剧集组不支持不回退", Type: mediaTypeTV, MediaSource: "themoviedb", MediaID: "42",
 		Season: intPtr(1), EpisodeGroup: "grp-unsupported",
 	}
 	item, err := p.tvReminder(context.Background(), f, sub, testDate)
-	if err != nil {
-		t.Fatalf("tvReminder 应降级成功而非报错: %v", err)
-	}
-	if item == nil || item.Season != "S01" || item.Episode != "E02" {
-		t.Fatalf("降级后提醒项不正确: %#v", item)
+	if err == nil || item != nil {
+		t.Fatalf("最新宿主策略下能力不支持应原样报错、绝不按标准季切换编号: item=%#v err=%v", item, err)
 	}
 	calls := f.episodeRequests()
-	if len(calls) != 2 {
-		t.Fatalf("应调用 2 次剧集桥（带分组 + 去分组），实际 %d 次: %#v", len(calls), calls)
+	if len(calls) != 1 || calls[0].EpisodeGroup != "grp-unsupported" {
+		t.Fatalf("不应发起去分组重试（应仅 1 次带原分组调用）: %#v", calls)
 	}
-	if calls[0].EpisodeGroup != "grp-unsupported" || calls[1].EpisodeGroup != "" {
-		t.Fatalf("剧集组参数调用顺序错误: %#v", calls)
-	}
-	for _, c := range calls {
-		if c.Season == nil || *c.Season != 1 {
-			t.Fatalf("降级时不得丢失订阅季号: %#v", c)
-		}
+	if calls[0].Season == nil || *calls[0].Season != 1 {
+		t.Fatalf("首次请求不得丢失订阅季号: %#v", calls[0])
 	}
 }
 
@@ -76,41 +58,34 @@ func TestTVReminderEpisodeGroupDataNotFoundDoesNotFallback(t *testing.T) {
 	}
 }
 
-func TestSendReminderListAllUnsupportedFallsBackToActive(t *testing.T) {
+func TestSendReminderListAllErrorDoesNotFallback(t *testing.T) {
+	// 最新宿主策略下，即使 ListAllSubscribes 报 ErrUnsupportedCapability 也直接返回错误，
+	// 绝不回退 ListSubscribes（仅 N/R/H 活跃范围）导致漏提醒或调用范围漂移。
 	f := newFakeHost()
 	f.listErr = pluginsdk.ErrUnsupportedCapability
-	f.activeListSubs = []pluginsdk.SubscribeItem{
+	f.subs = []pluginsdk.SubscribeItem{
 		{
-			Name: "活跃剧", Type: mediaTypeTV, MediaSource: "themoviedb", MediaID: "77", Season: intPtr(1),
+			Name: "暂停剧", Type: mediaTypeTV, State: "S", MediaSource: "themoviedb", MediaID: "77", Season: intPtr(1),
 		},
-	}
-	f.episodesFn = func(int, pluginsdk.TMDBTVEpisodesOptions) (*pluginsdk.TMDBTVEpisodesResponse, error) {
-		return &pluginsdk.TMDBTVEpisodesResponse{
-			Episodes: []pluginsdk.TMDBEpisodeItem{{SeasonNumber: 1, EpisodeNumber: 1, AirDate: testDate}},
-		}, nil
 	}
 	p := newTestPlugin(f, testNow())
 	p.cfg = DefaultConfig()
-	if err := p.sendReminder(context.Background()); err != nil {
-		t.Fatalf("ListAllSubscribes 不支持时应回退 ListSubscribes 完成提醒: %v", err)
+	if err := p.sendReminder(context.Background()); err == nil {
+		t.Fatal("ListAllSubscribes 报错时应直接返回错误，不回退 ListSubscribes")
 	}
-	if f.activeListCalls != 1 || f.listCalls != 1 {
-		t.Fatalf("订阅列表调用次数不符合预期: all=%d active=%d", f.listCalls, f.activeListCalls)
-	}
-	if len(f.sendCalls) != 1 {
-		t.Fatalf("应推送 1 批提醒: %d", len(f.sendCalls))
+	if f.listCalls != 1 || len(f.sendCalls) != 0 {
+		t.Fatalf("不应有二次列表调用或推送: listCalls=%d send=%d", f.listCalls, len(f.sendCalls))
 	}
 
-	// 普通存储/网络错误不得回退为活跃订阅（避免静默缩小订阅范围）。
 	f2 := newFakeHost()
 	f2.listErr = errors.New("database locked")
 	p2 := newTestPlugin(f2, testNow())
 	p2.cfg = DefaultConfig()
 	if err := p2.sendReminder(context.Background()); err == nil {
-		t.Fatal("非能力缺失错误应原样返回")
+		t.Fatal("存储/网络错误应原样返回")
 	}
-	if f2.activeListCalls != 0 {
-		t.Fatalf("普通错误不应调用 ListSubscribes 回退，实际调用 %d 次", f2.activeListCalls)
+	if f2.listCalls != 1 || len(f2.sendCalls) != 0 {
+		t.Fatalf("普通错误只应调用 1 次 ListAllSubscribes: listCalls=%d", f2.listCalls)
 	}
 }
 
@@ -127,7 +102,7 @@ func TestManifestRunActionRouteAndFrozenFields(t *testing.T) {
 	if !reflect.DeepEqual(m.ActionRoutes, wantRoutes) {
 		t.Fatalf("action_routes 不符合预期: %#v", m.ActionRoutes)
 	}
-	if m.Version != pluginVersion || m.MinCoreVersion != "1.0.17" {
+	if m.Version != pluginVersion || m.MinCoreVersion != "1.0.19-0" {
 		t.Fatalf("version/min_core_version 不得改动: %s / %s", m.Version, m.MinCoreVersion)
 	}
 	wantPerms := []string{"config:read", "config:write", "subscribe:read", "metadata:read", "notify:send", "ui:esm"}

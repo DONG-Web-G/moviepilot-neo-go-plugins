@@ -877,6 +877,8 @@ button,input,select,textarea{font-family:inherit}
   function setOpsBusy(busy){
     opsBusy = busy;
     document.querySelectorAll('.op-card .btn').forEach(function(x){ x.disabled = busy; });
+    var runBtn = document.getElementById('btn-run');
+    if (runBtn) runBtn.disabled = busy;
   }
   function runOpsAction(act, btn){
     if (opsBusy) { toast('已有运维动作执行中，请稍候', true); return; }
@@ -913,7 +915,7 @@ button,input,select,textarea{font-family:inherit}
       var box = document.createElement('div'); box.className = 'op-card';
       var t = document.createElement('div'); t.className = 'op-title'; t.textContent = act.label;
       var d = document.createElement('div'); d.className = 'op-desc'; d.textContent = act.desc;
-      var b = document.createElement('button'); b.type = 'button'; b.className = 'btn ' + (act.danger ? 'danger' : 'soft'); b.textContent = act.label;
+      var b = document.createElement('button'); b.type = 'button'; b.className = 'btn ' + (act.danger ? 'danger' : 'soft'); b.textContent = act.label; b.disabled = opsBusy;
       b.addEventListener('click', function(){
         if (act.confirm) openConfirm(act.confirm[0], act.confirm[1], function(){ runOpsAction(act, b); });
         else runOpsAction(act, b);
@@ -1080,7 +1082,9 @@ button,input,select,textarea{font-family:inherit}
     }).catch(function(e){ toast('保存失败：' + e.message, true); }).finally(function(){ btn.disabled=false; sp.textContent=old; });
   });
   document.getElementById('btn-run').addEventListener('click', function(){
-    var btn=this; btn.disabled=true; var sp=btn.querySelector('span'); var old=sp.textContent; sp.textContent='运行中…';
+    if (opsBusy) { toast('已有运维动作执行中，请稍候', true); return; }
+    var btn=this, sp=btn.querySelector('span'), old=sp.textContent;
+    setOpsBusy(true); sp.textContent='运行中…';
     // 对齐上游 runOnce：先保存当前草稿增量（一次性动作交由本次运行完成，不同时触发重置），再立即执行巡检。
     cfg.onlyonce=false; cfg.reset_task=false; cfg.backfill_best_version_now=false;
     var payload = dirtyPayload();
@@ -1090,7 +1094,7 @@ button,input,select,textarea{font-family:inherit}
     }).then(function(r){
       toast((r && r.message) || (r && r.data && r.data.message) || '执行完成', false);
       return load(true);
-    }).catch(function(e){ toast('运行失败：' + e.message, true); return load(true); }).finally(function(){ btn.disabled=false; sp.textContent=old; });
+    }).catch(function(e){ toast('运行失败：' + e.message, true); return load(true); }).finally(function(){ setOpsBusy(false); sp.textContent=old; });
   });
   document.getElementById('btn-close').addEventListener('click', function(){
     callBridge('navigate', {to:'/plugins'}, 3000).catch(function(){ try { window.history.back(); } catch(e){} });

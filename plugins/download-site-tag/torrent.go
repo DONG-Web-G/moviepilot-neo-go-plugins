@@ -42,9 +42,9 @@ func newTorrentView(row map[string]any) torrentView {
 }
 
 // parseTorrentTrackers 读取种子全部 tracker：
-//   - 宿主 v1.0.17（#537）快照/下载上下文提供脱敏 `trackers` 数组（`scheme://host[:port]`；
+//   - 宿主快照/下载上下文提供脱敏 `trackers` 数组（`scheme://host[:port]`；
 //     qB/TR/rTorrent 统一投影），这里优先使用该数组（兼容字符串或 {url|announce,tier} 形态）；
-//   - 单 `tracker` 字段仅作为旧宿主/缺数组时的兼容回退（scheme://host，无 passkey）；
+//   - 数组缺失或为空时使用单 `tracker` 字段（对应上游 qB dict 的 `tracker` 字段补充读取）；
 //   - tier < 0 的伪条目（DHT/PeX/LSD）与空值跳过，与上游 _get_trackers 的 tier >= 0 过滤一致。
 func parseTorrentTrackers(row map[string]any) []string {
 	out := make([]string, 0, 2)

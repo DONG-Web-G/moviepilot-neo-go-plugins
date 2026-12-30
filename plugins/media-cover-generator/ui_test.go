@@ -2,15 +2,12 @@ package main
 
 import (
 	"crypto/sha256"
-	"encoding/hex"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 )
-
-const officialBridgeSHA256 = "846aeaffe2f052042bab532377f749c0f95a63ba83f96e2ee17136c4391777f5"
 
 func readUIText(t *testing.T, name string) string {
 	t.Helper()
@@ -26,12 +23,16 @@ func TestUIOfficialBridgeAndEntry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bridge.js missing: %v", err)
 	}
-	sum := sha256.Sum256(bridge)
-	if got := hex.EncodeToString(sum[:]); got != officialBridgeSHA256 {
-		t.Errorf("ui/bridge.js 与宿主 v1.0.18 官方 bridge.js 不一致: %s", got)
+	hostBridge, err := os.ReadFile(filepath.Join("..", "..", "..", "moviepilot-neo-go", "internal", "api", "plugin_bridge.js"))
+	if err != nil {
+		t.Fatalf("read host plugin_bridge.js: %v", err)
+	}
+	hostNorm := strings.ReplaceAll(string(hostBridge), "\r\n", "\n")
+	if string(bridge) != hostNorm {
+		t.Errorf("ui/bridge.js 与最新宿主 plugin_bridge.js（LF 归一化）不一致: sha256=%x", sha256.Sum256(bridge))
 	}
 	bridgeText := string(bridge)
-	for _, want := range []string{"mp-plugin-bridge", "mp_bridge_nonce", "MessageChannel", "VERSION_V2"} {
+	for _, want := range []string{"mp-plugin-bridge", "mp_bridge_nonce", "MessageChannel", "VERSION_V2", "pickDirectory"} {
 		if !strings.Contains(bridgeText, want) {
 			t.Errorf("bridge.js missing %q", want)
 		}

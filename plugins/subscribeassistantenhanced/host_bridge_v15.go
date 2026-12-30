@@ -10,7 +10,7 @@ import (
 // ---------------- Neo v1.0.15 宿主能力桥 DTO 映射 ----------------
 // v1.0.15 在 HostClient 上开放了受控订阅 CRUD/更新、强制搜索、同源决策/证据、历史分页、
 // 整理历史删除、最近搜索候选与默认电视剧配置读取等能力。以下映射保证插件优先走宿主 UDS
-// 能力桥（无需本机 REST API Token），并保留旧宿主 REST 回退路径。
+// 能力桥（无需本机 REST API Token），所有读写直接走最新宿主原生受控端点。
 
 func anyToBoolPtr(v any) *bool {
 	if v == nil {
@@ -374,6 +374,10 @@ func bestVersionTimeoutDaysPtr(rawVal any) (*int, bool) {
 		}
 		n = parsed
 	default:
+		switch rawVal.(type) {
+		case bool, map[string]any, []any:
+			return nil, false
+		}
 		n = toInt64Any(rawVal)
 	}
 	if n < 0 {
@@ -499,6 +503,18 @@ func addSubscribeRequestFromPayload(payload map[string]any) (pluginsdk.AddSubscr
 			req.SearchIMDBID = boolFromAny(rawVal)
 		case "skip_library_check":
 			req.SkipLibraryCheck = boolFromAny(rawVal)
+		case "upgrade_min_delta":
+			req.UpgradeMinDelta = int(toInt64Any(rawVal))
+		case "include_variants":
+			req.IncludeVariants = boolFromAny(rawVal)
+		case "include_variant_types":
+			if arr, ok := anyToStringSlice(rawVal); ok && len(arr) > 0 {
+				req.IncludeVariantTypes = arr
+			}
+		case "version_mode":
+			req.VersionMode = strings.TrimSpace(anyToString(rawVal))
+		case "media_category":
+			req.MediaCategory = strings.TrimSpace(anyToString(rawVal))
 		case "state":
 			req.State = anyToString(rawVal)
 		case "user_note":
@@ -619,37 +635,6 @@ func decisionCandidatesFromHost(resp *pluginsdk.LastSearchResultsResponse) []Dec
 			HasSiteMeta:     true,
 			HasIdentityMeta: it.TMDBID > 0,
 		})
-	}
-	return out
-}
-
-// createSubscribeFollowUpPatch 提取宿主 AddSubscribeRequest 尚未提供、但 UpdateSubscribeRequest
-// 白名单已支持的 v1.0.15 订阅配置字段（upgrade_min_delta / include_variants / include_variant_types /
-// version_mode），在宿主受控创建订阅成功后通过受控 UpdateSubscribe 补齐，避免洗版/纠错重建订阅时丢失多版本配置。
-func createSubscribeFollowUpPatch(payload map[string]any) map[string]any {
-	out := map[string]any{}
-	for rawKey, rawVal := range payload {
-		if rawVal == nil {
-			continue
-		}
-		switch strings.ToLower(strings.TrimSpace(rawKey)) {
-		case "upgrade_min_delta":
-			out["upgrade_min_delta"] = int(toInt64Any(rawVal))
-		case "include_variants":
-			out["include_variants"] = boolFromAny(rawVal)
-		case "include_variant_types":
-			if arr, ok := anyToStringSlice(rawVal); ok && len(arr) > 0 {
-				out["include_variant_types"] = arr
-			}
-		case "version_mode":
-			if v := strings.TrimSpace(anyToString(rawVal)); v != "" {
-				out["version_mode"] = v
-			}
-		case "media_category":
-			if v := strings.TrimSpace(anyToString(rawVal)); v != "" {
-				out["media_category"] = v
-			}
-		}
 	}
 	return out
 }

@@ -982,13 +982,13 @@ func TestV1017RecognizeTitleDegradedAndNoMatch(t *testing.T) {
 		}
 	})
 
-	t.Run("old host without identity feature keeps legacy semantics", func(t *testing.T) {
+	t.Run("recognized=false always means no match regardless of feature advertisement", func(t *testing.T) {
 		mp := newRecognizeClient(t, pluginsdk.MediaRecognizeResponse{
-			TMDBID: 0, DoubanID: "456", Title: "旧宿主",
+			Recognized: false, TMDBID: 0, DoubanID: "456", Title: "未识别",
 		}, []string{})
-		mi, err := mp.RecognizeTitle(context.Background(), "旧宿主", "", MediaTypeTV)
-		if err != nil || mi == nil || mi.DoubanID != "456" {
-			t.Fatalf("old host legacy behavior broken: mi=%+v err=%v", mi, err)
+		mi, err := mp.RecognizeTitle(context.Background(), "未识别", "", MediaTypeTV)
+		if err != nil || mi != nil {
+			t.Fatalf("latest host Recognized=false must return nil,nil without local-title fallback: mi=%+v err=%v", mi, err)
 		}
 	})
 

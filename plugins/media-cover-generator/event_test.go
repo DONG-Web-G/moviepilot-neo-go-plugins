@@ -125,7 +125,7 @@ func TestOnEventSkipsSyncScrapeNoChangesAndNoServers(t *testing.T) {
 		}
 	})
 
-	t.Run("scrape event schedules", func(t *testing.T) {
+	t.Run("scrape event without generated_files skips", func(t *testing.T) {
 		p := initTestPlugin(t, host, map[string]any{
 			"trigger_event": "metadata.scrape.completed", "selected_servers": []any{"s1"}, "delay": 3600,
 		})
@@ -136,8 +136,24 @@ func TestOnEventSkipsSyncScrapeNoChangesAndNoServers(t *testing.T) {
 		}
 		p.eventMu.Lock()
 		defer p.eventMu.Unlock()
+		if p.eventTimer != nil {
+			t.Fatalf("expected media.scraped without generated_files to skip")
+		}
+	})
+
+	t.Run("scrape event with generated_files schedules", func(t *testing.T) {
+		p := initTestPlugin(t, host, map[string]any{
+			"trigger_event": "metadata.scrape.completed", "selected_servers": []any{"s1"}, "delay": 3600,
+		})
+		if err := p.OnEvent(context.Background(), pluginsdk.PluginEvent{
+			Type: pluginsdk.EventMediaScraped, Payload: map[string]any{"title": "电影", "target_path": "/media/x", "generated_files": []any{"poster.jpg"}},
+		}); err != nil {
+			t.Fatalf("OnEvent: %v", err)
+		}
+		p.eventMu.Lock()
+		defer p.eventMu.Unlock()
 		if p.eventTimer == nil {
-			t.Fatalf("expected media.scraped to schedule")
+			t.Fatalf("expected media.scraped with generated_files to schedule")
 		}
 	})
 }
@@ -146,6 +162,9 @@ func TestOnEventTriggersGeneration(t *testing.T) {
 	host, p := setupGenerationFixture(t, map[string]any{
 		"trigger_event": "organizer.completed", "delay": 0,
 	})
+	host.existsFn = func(pluginsdk.MediaExistsRequest) (*pluginsdk.MediaExistsResponse, error) {
+		return locateResponse("s1", "s1-movies"), nil
+	}
 	ev := pluginsdk.PluginEvent{
 		Type:    pluginsdk.EventTransferComplete,
 		Payload: map[string]any{"transfer_id": float64(1), "title": "测试电影", "success": true},

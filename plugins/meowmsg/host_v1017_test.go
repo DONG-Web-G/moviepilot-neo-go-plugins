@@ -389,7 +389,7 @@ func TestDownloadAddedEventAdaptsNewFields(t *testing.T) {
 		}
 		payload := map[string]any{
 			"download_hash": "abc123", "downloader": "qB",
-			"title": "星尘物语", "title_year": "星尘物语 (2026)", "type": "电视剧",
+			"title": "星尘物语", "title_year": "星尘物语 (2026)", "media_type": "tv",
 			"season_episode": "S01E01-E03", "download_episodes": "E01-E03",
 			"site_name": "ExampleIndexer", "torrent_title": "星尘物语 S01E01 1080p",
 			"size": int64(1073741824), "save_path": "/downloads/tv",

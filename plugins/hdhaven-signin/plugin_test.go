@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +22,7 @@ type fakeHost struct {
 	savedConfig map[string]any
 	saveCount   int
 	saveErr     error
+	cfgRev      int
 
 	fetchFn   func(req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error)
 	fetches   []pluginsdk.NetFetchRequest
@@ -73,7 +75,39 @@ func (f *fakeHost) ConfigSave(_ context.Context, cfg map[string]any) error {
 	}
 	f.saveCount++
 	f.savedConfig = cfg
+	f.cfgRev++
 	return nil
+}
+
+func (f *fakeHost) ConfigGetWithRevision(_ context.Context) (map[string]any, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.cfgRev == 0 {
+		f.cfgRev = 1
+	}
+	out := make(map[string]any, len(f.savedConfig))
+	for k, v := range f.savedConfig {
+		out[k] = v
+	}
+	return out, `"` + strconv.Itoa(f.cfgRev) + `"`, nil
+}
+
+func (f *fakeHost) ConfigSaveIfMatch(_ context.Context, cfg map[string]any, ifMatch string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.saveErr != nil {
+		return "", f.saveErr
+	}
+	if f.cfgRev == 0 {
+		f.cfgRev = 1
+	}
+	if strings.Trim(ifMatch, `"`) != strconv.Itoa(f.cfgRev) {
+		return "", &pluginsdk.ConfigConflictError{StatusCode: 412}
+	}
+	f.saveCount++
+	f.savedConfig = cloneConfigMap(cfg)
+	f.cfgRev++
+	return `"` + strconv.Itoa(f.cfgRev) + `"`, nil
 }
 
 func (f *fakeHost) NetFetch(_ context.Context, req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error) {

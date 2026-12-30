@@ -3,8 +3,8 @@ runtime: binary
 id: SiteDailyStatistic
 storage_namespace: SiteDailyStatistic
 name: 站点每日数据统计
-version: 1.0.2
-min_core_version: "1.0.17"
+version: "1.0.3"
+min_core_version: "1.0.19-0"
 description: 自动统计和展示当天累计站点数据；移植自 xiangt920/MoviePilot-Plugins 的 SiteDailyStatistic v3.4（上游作者 Xiang），基于宿主站点用户快照与插件 KV 历史统计。
 author: DONG-Web-G
 author_url: https://github.com/DONG-Web-G/moviepilot-neo-go-plugins
@@ -74,7 +74,7 @@ ui:
     id: overview
     title: 站点每日数据统计
     description: 当天累计站点数据与汇总
-    icon: BarChart3
+    icon: Activity
     mode: esm
     iframe_entry: ui/dashboard.html
     mount_protocol: iframe

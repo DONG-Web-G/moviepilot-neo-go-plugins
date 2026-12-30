@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"net/http"
+	"fmt"
 	"reflect"
 	"strings"
 	"time"
@@ -70,15 +70,13 @@ func diffConfigMaps(before, after map[string]any) map[string]any {
 	return patch
 }
 
-// persistConfigPatch 优先使用宿主 issue502 配置 CAS（ConfigGetWithRevision + ConfigSaveIfMatch）
-// 做增量补丁合并：只把本次实际修改的 patch 覆盖到宿主最新配置上，既保留宿主侧未在插件
-// configMap 中声明的未知键，也避免用旧快照整表覆盖其它入口刚写入的配置。
-// 兼容回退：宿主不返回 revision 头（旧宿主）时退化为 ConfigSave，但仍先合并宿主现有 map 以保留未知键。
-func persistConfigPatch(ctx context.Context, host *pluginsdk.HostClient, patch map[string]any, fullFallback map[string]any) error {
-	if host == nil {
-		return nil
-	}
-	if len(patch) == 0 && len(fullFallback) == 0 {
+// persistConfigPatch 使用宿主配置 CAS（ConfigGetWithRevision + ConfigSaveIfMatch）做增量补丁合并：
+// 只把本次实际修改的 patch 覆盖到宿主最新配置上，既保留宿主侧未在插件 configMap 中声明的未知键，
+// 也避免用旧快照整表覆盖其它入口刚写入的配置；412 冲突最多重新读取合并重试 4 次。
+// 仅面向支持配置 CAS 的宿主（min_core_version 1.0.19+）：不再回退无条件整表 ConfigSave，
+// GET 失败、缺失 revision 或 If-Match 非法（400）均直接报错，由调用方保持原内存配置不变。
+func persistConfigPatch(ctx context.Context, host *pluginsdk.HostClient, patch map[string]any, _ map[string]any) error {
+	if host == nil || len(patch) == 0 {
 		return nil
 	}
 	baseCtx := ctx
@@ -92,28 +90,14 @@ func persistConfigPatch(ctx context.Context, host *pluginsdk.HostClient, patch m
 		cur, rev, err := host.ConfigGetWithRevision(getCtx)
 		cancel()
 		if err != nil {
-			// 读取最新配置失败（如旧宿主/mock 不支持 GET）：按原全量保存语义回退。
-			if fullFallback != nil {
-				return host.ConfigSave(baseCtx, fullFallback)
-			}
 			return err
-		}
-		if cur == nil {
-			cur = map[string]any{}
 		}
 		rev = strings.TrimSpace(rev)
 		if rev == "" {
-			merged := make(map[string]any, len(cur)+len(fullFallback))
-			for k, v := range cur {
-				merged[k] = v
-			}
-			for k, v := range fullFallback {
-				merged[k] = v
-			}
-			for k, v := range patch {
-				merged[k] = v
-			}
-			return host.ConfigSave(baseCtx, merged)
+			return errors.New("宿主配置接口未返回修订版本号，拒绝执行非 CAS 覆盖保存")
+		}
+		if cur == nil {
+			cur = map[string]any{}
 		}
 		merged := make(map[string]any, len(cur)+len(patch))
 		for k, v := range cur {
@@ -132,15 +116,10 @@ func persistConfigPatch(ctx context.Context, host *pluginsdk.HostClient, patch m
 		if errors.Is(saveErr, pluginsdk.ErrConfigConflict) {
 			continue
 		}
-		// 非版本冲突错误（如权限/网络）：直接返回错误交由调用方回滚内存配置。
-		if pluginsdk.IsHostStatus(saveErr, http.StatusBadRequest) {
-			// 极个别宿主不支持 If-Match 头时兜底普通保存（merged 已合并宿主最新 map）。
-			return host.ConfigSave(baseCtx, merged)
-		}
 		return saveErr
 	}
 	if lastErr != nil {
 		return lastErr
 	}
-	return pluginsdk.ErrConfigConflict
+	return fmt.Errorf("%w", pluginsdk.ErrConfigConflict)
 }

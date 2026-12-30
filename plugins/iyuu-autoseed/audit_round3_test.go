@@ -30,6 +30,8 @@ type mockHostBridge struct {
 	kv               map[string]json.RawMessage
 	configSaves      []map[string]any
 	failConfigN      int // 接下来前 N 次 ConfigSave 返回 500
+	configRev        int
+	storedConfig     map[string]any
 	failKVGet        bool
 	snaps            []pluginsdk.DownloaderSnapshot
 	sites            []pluginsdk.SiteSummary
@@ -89,11 +91,24 @@ func (m *mockHostBridge) handler() http.Handler {
 				return
 			}
 		case r.URL.Path == "/host/v1/config":
+			if m.configRev <= 0 {
+				m.configRev = 1
+			}
+			if m.storedConfig == nil {
+				m.storedConfig = map[string]any{}
+			}
 			switch r.Method {
 			case http.MethodGet:
-				writeJSON(w, 200, map[string]any{})
+				w.Header().Set("X-Config-Revision", fmt.Sprint(m.configRev))
+				writeJSON(w, 200, m.storedConfig)
 				return
 			case http.MethodPut:
+				cond := strings.Trim(strings.TrimSpace(r.Header.Get("If-Match")), `"`)
+				if cond == "" || cond != fmt.Sprint(m.configRev) {
+					w.Header().Set("X-Config-Revision", fmt.Sprint(m.configRev))
+					writeJSON(w, http.StatusPreconditionFailed, map[string]any{"success": false, "message": "config revision conflict"})
+					return
+				}
 				if m.failConfigN > 0 {
 					m.failConfigN--
 					m.configSaves = append(m.configSaves, map[string]any{"__failed__": true})
@@ -102,7 +117,10 @@ func (m *mockHostBridge) handler() http.Handler {
 				}
 				var cfg map[string]any
 				_ = json.NewDecoder(r.Body).Decode(&cfg)
+				m.storedConfig = cfg
+				m.configRev++
 				m.configSaves = append(m.configSaves, cfg)
+				w.Header().Set("X-Config-Revision", fmt.Sprint(m.configRev))
 				writeJSON(w, 200, map[string]any{"success": true})
 				return
 			}

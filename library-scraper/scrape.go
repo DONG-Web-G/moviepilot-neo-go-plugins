@@ -1,13 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -23,26 +19,6 @@ type scrapeResult struct {
 	OK       bool   `json:"ok"`
 	Message  string `json:"message"`
 	Response string `json:"response,omitempty"`
-}
-
-// scrapeRequestBody 对齐宿主 REST POST /api/v1/media/scrape/{storage} 的请求字段。
-type scrapeRequestBody struct {
-	Path         string `json:"path"`
-	TypeName     string `json:"type_name,omitempty"`
-	MediaSource  string `json:"media_source,omitempty"`
-	MediaID      string `json:"media_id,omitempty"`
-	TMDBID       int    `json:"tmdbid,omitempty"`
-	Season       *int   `json:"season,omitempty"`
-	Episode      *int   `json:"episode,omitempty"`
-	EpisodeGroup string `json:"episode_group,omitempty"`
-	Mode         string `json:"mode,omitempty"`
-}
-
-// scrapeEnvelope 是宿主 REST APIResponse 的最小投影。
-type scrapeEnvelope struct {
-	Success *bool           `json:"success"`
-	Message string          `json:"message"`
-	Data    json.RawMessage `json:"data"`
 }
 
 func effectiveScrapeMode(cfg Config) string {
@@ -101,28 +77,6 @@ func (p *Plugin) resolveScrapeIdentity(ctx context.Context, it ScrapeItem) resol
 		out.MediaID = strconv.Itoa(tmdb)
 	}
 	return out
-}
-
-func (p *Plugin) buildScrapeBody(ctx context.Context, it ScrapeItem, mode string) scrapeRequestBody {
-	id := p.resolveScrapeIdentity(ctx, it)
-	body := scrapeRequestBody{
-		Path:         it.Path,
-		TypeName:     id.TypeName,
-		MediaSource:  id.MediaSource,
-		MediaID:      id.MediaID,
-		TMDBID:       id.TMDBID,
-		EpisodeGroup: strings.TrimSpace(it.EpisodeGroup),
-		Mode:         mode,
-	}
-	if it.Season != nil {
-		s := *it.Season
-		body.Season = &s
-	}
-	if it.Episode != nil && !hasMultiEpisodeRange(it.Path) {
-		e := *it.Episode
-		body.Episode = &e
-	}
-	return body
 }
 
 func (p *Plugin) buildLocalScrapeRequest(ctx context.Context, it ScrapeItem, mode string) pluginsdk.LocalMediaScrapeRequest {
@@ -234,89 +188,6 @@ func orderBridgeItems(items []ScrapeItem, mode string) []ScrapeItem {
 			out = append(out, files...)
 			out = append(out, showRoot...)
 		}
-	}
-	return out
-}
-
-// runScrape 是旧宿主/桥不可用时的 REST 回退实现（需要管理员配置 api_url 与 api_token）。
-func (p *Plugin) runScrape(ctx context.Context, items []ScrapeItem, apiURL, token string) []scrapeResult {
-	out := make([]scrapeResult, 0, len(items))
-	client := &http.Client{}
-	endpoint := strings.TrimRight(apiURL, "/") + scrapeAPIEndpoint
-	mode := effectiveScrapeMode(p.currentConfig())
-	for _, it := range items {
-		if ctx != nil && ctx.Err() != nil {
-			pluginsdk.LogWarn("LibraryScraper REST 刮削已取消或超时，停止后续目标", map[string]any{"processed": len(out)})
-			break
-		}
-		res := scrapeResult{Path: it.Path}
-		body := p.buildScrapeBody(ctx, it, mode)
-		raw, merr := json.Marshal(body)
-		if merr != nil {
-			res.Message = "构造刮削请求失败: " + merr.Error()
-			out = append(out, res)
-			continue
-		}
-		reqCtx, cancel := ensureDeadline(ctx, defaultRunTimeout)
-		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(raw))
-		if err != nil {
-			cancel()
-			res.Message = err.Error()
-			out = append(out, res)
-			continue
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "application/json")
-		if token != "" {
-			req.Header.Set("X-API-KEY", token)
-		}
-		resp, derr := client.Do(req)
-		cancel()
-		if derr != nil {
-			res.Message = derr.Error()
-			pluginsdk.LogWarn("LibraryScraper REST 刮削目标失败", map[string]any{"path": it.Path, "error": res.Message})
-			out = append(out, res)
-			continue
-		}
-		rawBody, rerr := io.ReadAll(io.LimitReader(resp.Body, maxScrapeBody))
-		_ = resp.Body.Close()
-		if rerr != nil {
-			res.Message = "读取宿主响应失败: " + rerr.Error()
-			pluginsdk.LogWarn("LibraryScraper REST 刮削目标失败", map[string]any{"path": it.Path, "error": res.Message})
-			out = append(out, res)
-			continue
-		}
-		res.Response = truncateText(strings.TrimSpace(string(rawBody)), 4096)
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			res.Message = fmt.Sprintf("宿主返回 HTTP %d: %s", resp.StatusCode, truncateText(res.Response, 300))
-			pluginsdk.LogWarn("LibraryScraper REST 刮削目标失败", map[string]any{"path": it.Path, "status": resp.StatusCode, "message": res.Message})
-			out = append(out, res)
-			continue
-		}
-		var env scrapeEnvelope
-		if uerr := json.Unmarshal(rawBody, &env); uerr != nil {
-			res.Message = "宿主响应不是有效 JSON: " + truncateText(string(rawBody), 200)
-			pluginsdk.LogWarn("LibraryScraper REST 刮削目标失败", map[string]any{"path": it.Path, "error": res.Message})
-			out = append(out, res)
-			continue
-		}
-		if env.Success != nil && !*env.Success {
-			res.Message = env.Message
-			if res.Message == "" {
-				res.Message = "宿主刮削失败（未返回原因）"
-			}
-			pluginsdk.LogWarn("LibraryScraper REST 刮削目标失败", map[string]any{"path": it.Path, "message": res.Message})
-			out = append(out, res)
-			continue
-		}
-		res.OK = true
-		res.Message = env.Message
-		pluginsdk.LogInfo("LibraryScraper REST 刮削目标完成", map[string]any{
-			"path": it.Path, "type": it.Type, "target_type": it.TargetType,
-			"media_source": body.MediaSource, "media_id": body.MediaID, "mode": mode,
-			"season": ptrIntValue(body.Season), "episode": ptrIntValue(body.Episode), "episode_group": it.EpisodeGroup,
-		})
-		out = append(out, res)
 	}
 	return out
 }

@@ -660,7 +660,6 @@ func TestHostNetFetch413AndPolicyContract(t *testing.T) {
 	now, _ := fixedClock(t)
 	t.Run("HTTP 413 返回 NetFetchResponse 触发降级档位", func(t *testing.T) {
 		p, host := newReadyPlugin(t, nil, now)
-		p.features[pluginsdk.HostFeatureNetFetchNoRedirect] = true
 		host.fetchFn = func(req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error) {
 			// 宿主 pluginNetFetchAdapter.NetFetch 对 413 返回 &NetFetchResponse{StatusCode:413, Body:...}, nil（HTTP 200 桥响应）。
 			return &pluginsdk.NetFetchResponse{StatusCode: http.StatusRequestEntityTooLarge, Body: `{"status":413,"data":false}`}, nil

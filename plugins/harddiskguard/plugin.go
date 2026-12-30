@@ -17,6 +17,7 @@ import (
 type Plugin struct {
 	mu                    sync.RWMutex
 	persistMu             sync.Mutex
+	configMu              sync.Mutex
 	runMu                 sync.Mutex
 	host                  hostAPI
 	cfg                   Config
@@ -26,8 +27,6 @@ type Plugin struct {
 	lastScheduled         time.Time
 	configBackup          ConfigBackup
 	handledHistory        map[int64]bool
-	hostFeatures          []string
-	grantedPermissions    []string
 	hostCapabilitiesKnown bool
 	// stateLoaded 标记本进程是否已成功从宿主 KV 加载过任务状态/历史/配置备份。
 	// 热更新/收敛 Init 运行在同一进程内，内存状态可能比 KV 更新（在途长任务结束才 flush），
@@ -82,16 +81,12 @@ func (p *Plugin) initWithHost(ctx context.Context, host hostAPI, req pluginsdk.I
 	}
 	p.mu.Lock()
 	prevHost, prevCfg := p.host, p.cfg
-	prevFeatures := append([]string(nil), p.hostFeatures...)
-	prevGranted := append([]string(nil), p.grantedPermissions...)
 	prevCapsKnown := p.hostCapabilitiesKnown
 	p.host = host
 	p.cfg = cfg
-	p.hostFeatures = append([]string(nil), req.HostFeatures...)
-	p.grantedPermissions = nil
 	// A new handshake must not inherit the result of a previous capability
-	// probe.  Otherwise a failed/unsupported probe can accidentally keep stale
-	// granted permissions and make the next validation run less conservative.
+	// probe. Otherwise a failed probe can accidentally keep stale granted
+	// permissions and make the next validation run less conservative.
 	p.hostCapabilitiesKnown = false
 	p.mu.Unlock()
 	// Validate before load/apply backup: a bad enabled config must never poison
@@ -114,8 +109,6 @@ func (p *Plugin) initWithHost(ctx context.Context, host hostAPI, req pluginsdk.I
 			p.mu.Lock()
 			p.host = prevHost
 			p.cfg = prevCfg
-			p.hostFeatures = prevFeatures
-			p.grantedPermissions = prevGranted
 			p.hostCapabilitiesKnown = prevCapsKnown
 			p.mu.Unlock()
 			return nil, fmt.Errorf("读取插件状态失败，已暂停初始化以避免覆盖历史与任务状态，请稍后重试")
@@ -158,11 +151,10 @@ func (p *Plugin) validateEnabledConfig(ctx context.Context, cfg Config) error {
 	if p.host == nil {
 		return fmt.Errorf("宿主未初始化，无法验证目录白名单")
 	}
-	// 初始化时仍允许旧宿主/最小假宿主先完成握手；真实移动会在 run 前
-	// 再做 capabilities + MoveStorage fail-closed 检查。仅当宿主明确暴露
-	// storage bridge 且调用目录配置失败时才阻止启用。
-	if !p.capabilities(ctx).BrowseDirectories.Supported && len(p.hostFeatures) > 0 {
-		return fmt.Errorf("宿主未提供目录白名单读取能力，无法安全启用")
+	// 启用前必须具备宿主受控目录读取能力；真实移动在 run 前再做
+	// storage.move.v1 与权限 fail-closed 检查。
+	if !p.capabilities(ctx).BrowseDirectories.Supported {
+		return fmt.Errorf("宿主未提供目录白名单读取能力或 storage:read 权限，无法安全启用")
 	}
 	hostDirs, err := p.host.ListDirectories(ctx)
 	if err != nil {
@@ -599,6 +591,8 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 }
 
 func (p *Plugin) restoreConfigAction(ctx context.Context) *pluginsdk.ActionResponse {
+	p.configMu.Lock()
+	defer p.configMu.Unlock()
 	p.mu.RLock()
 	backup := p.configBackup
 	old := p.cfg
@@ -618,7 +612,13 @@ func (p *Plugin) restoreConfigAction(ctx context.Context) *pluginsdk.ActionRespo
 	p.configBackup.RestoredAt = nowText()
 	p.mu.Unlock()
 	if h := p.getHost(); h != nil {
-		if err := h.ConfigSave(ctx, overlayConfigMap(backup.Config, restored.ToMap())); err != nil {
+		base := overlayConfigMap(backup.Config, nil)
+		if cg, ok := h.(hostConfigGetter); ok {
+			if live, gErr := cg.ConfigGet(ctx); gErr == nil && live != nil {
+				base = overlayConfigMap(live, base)
+			}
+		}
+		if err := h.ConfigSave(ctx, overlayConfigMap(base, restored.ToMap())); err != nil {
 			p.mu.Lock()
 			p.cfg = old
 			p.configBackup.RestoredAt = prevRestoredAt
@@ -650,8 +650,28 @@ func overlayConfigMap(base, overlay map[string]any) map[string]any {
 	return out
 }
 
+// hostConfigGetter 可选能力：*pluginsdk.HostClient 天然实现，测试假宿主未实现时自动跳过。
+type hostConfigGetter interface {
+	ConfigGet(ctx context.Context) (map[string]any, error)
+}
+
 func (p *Plugin) saveConfig(ctx context.Context, m map[string]any) error {
-	c, err := parseConfigMap(m)
+	p.configMu.Lock()
+	defer p.configMu.Unlock()
+
+	// 以当前生效配置为底，避免部分字段提交（如只改 enabled）把未提交字段重置回出厂默认值。
+	p.mu.RLock()
+	baseInput := p.cfg.ToMap()
+	p.mu.RUnlock()
+	_, hasDirPairs := m["dir_pairs"]
+	hasLegacyMapping := m["path_mappings"] != nil || m["seed_paths"] != nil || m["upload_paths"] != nil
+	if !hasDirPairs && hasLegacyMapping {
+		// 请求显式提交旧版迁移字段时，允许 configDirPairs 走旧字段迁移而不是被当前 dir_pairs 挡住。
+		delete(baseInput, "dir_pairs")
+	}
+	mergedInput := overlayConfigMap(baseInput, m)
+
+	c, err := parseConfigMap(mergedInput)
 	if err != nil {
 		return err
 	}
@@ -664,8 +684,22 @@ func (p *Plugin) saveConfig(ctx context.Context, m map[string]any) error {
 	old := p.cfg
 	p.cfg = c
 	p.mu.Unlock()
-	if h := p.getHost(); h != nil {
-		if err := h.ConfigSave(ctx, overlayConfigMap(m, c.ToMap())); err != nil {
+	h := p.getHost()
+	if h != nil {
+		// 宿主 PUT /host/v1/config 为整表替换：扩展键优先保留宿主最新已存配置 + 本次请求携带的扩展键，
+		// 避免 UI 快照中的 config（仅含已知键）把宿主里其它扩展键冲掉。
+		unknownBase := map[string]any{}
+		if cg, ok := h.(hostConfigGetter); ok {
+			if live, gErr := cg.ConfigGet(ctx); gErr == nil && live != nil {
+				for k, v := range live {
+					unknownBase[k] = v
+				}
+			}
+		}
+		for k, v := range m {
+			unknownBase[k] = v
+		}
+		if err := h.ConfigSave(ctx, overlayConfigMap(unknownBase, c.ToMap())); err != nil {
 			p.mu.Lock()
 			p.cfg = old
 			p.mu.Unlock()
@@ -677,7 +711,11 @@ func (p *Plugin) saveConfig(ctx context.Context, m map[string]any) error {
 	}
 	p.flush(ctx)
 	if runOnce {
-		go func() { _, _ = p.run(context.Background(), "once", true) }()
+		go func() {
+			runCtx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+			defer cancel()
+			_, _ = p.run(runCtx, "once", true)
+		}()
 	}
 	return nil
 }

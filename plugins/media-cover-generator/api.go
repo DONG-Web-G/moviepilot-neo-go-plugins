@@ -456,9 +456,6 @@ func (p *Plugin) applyHistory(ctx context.Context, id string) error {
 	if api == nil {
 		return errors.New("宿主尚未就绪")
 	}
-	if !p.supportsArtworkWrite() {
-		return errors.New("当前宿主不支持媒体库主封面上传桥接")
-	}
 	servers, err := api.ListMediaServers(ctx)
 	if err != nil {
 		return fmt.Errorf("读取媒体服务器列表失败: %w", err)
@@ -488,7 +485,7 @@ func (p *Plugin) applyHistory(ctx context.Context, id string) error {
 	if !foundLib {
 		return errors.New("媒体库已删除")
 	}
-	resp, err := api.SetMediaServerLibraryPrimaryImage(ctx, row.ServerID, row.LibraryID, data, historyMime(row.Suffix))
+	resp, err := uploadPrimaryImageWithFallback(ctx, api, row.ServerID, row.LibraryID, data, historyMime(row.Suffix))
 	if err != nil {
 		return fmt.Errorf("上传媒体库主封面失败: %w", err)
 	}
@@ -520,7 +517,7 @@ func (p *Plugin) applyHistory(ctx context.Context, id string) error {
 func (p *Plugin) apiState(ctx context.Context) (map[string]any, error) {
 	cfg := p.configMap()
 	data := map[string]any{"config": cfg}
-	if api := p.hostAPI(); api != nil && p.supportsMediaBridge() {
+	if api := p.hostAPI(); api != nil {
 		if servers, err := api.ListMediaServers(ctx); err == nil {
 			data["servers"] = servers
 		}
@@ -532,9 +529,6 @@ func (p *Plugin) apiTargets(ctx context.Context, serversQuery string) (map[strin
 	api := p.hostAPI()
 	if api == nil {
 		return nil, errors.New("宿主尚未就绪")
-	}
-	if !p.supportsMediaBridge() {
-		return nil, errors.New("当前宿主不支持媒体库素材读取桥接（需要 Neo v1.0.18+）")
 	}
 	if strings.TrimSpace(serversQuery) == "" {
 		serversQuery = "[]"

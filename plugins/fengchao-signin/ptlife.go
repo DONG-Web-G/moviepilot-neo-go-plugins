@@ -228,6 +228,9 @@ func (p *Plugin) pushStatsWithRetries(ctx context.Context, retryCount int, batch
 	}
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		result, err := p.apiPushStats(ctx)
 		if err == nil {
 			return result, nil
@@ -378,7 +381,7 @@ func (p *Plugin) getSiteStatistics(ctx context.Context) ([]pluginsdk.SiteUserDat
 			pluginsdk.LogWarn("读取 MoviePilot 站点用户统计被宿主拒绝：" + pyStr(err))
 			return nil, &siteUserDataForbiddenError{message: siteUserDataForbiddenMessage}
 		}
-		if errors.Is(err, pluginsdk.ErrUnsupportedCapability) || strings.Contains(err.Error(), "站点用户统计网关未配置") {
+		if errors.Is(err, pluginsdk.ErrUnsupportedCapability) || strings.Contains(err.Error(), "站点用户统计网关未配置") || pluginsdk.IsHostStatus(err, 503) {
 			pluginsdk.LogWarn("宿主站点用户统计桥不可用：" + pyStr(err))
 			return nil, &siteUserDataUnsupportedError{message: siteUserDataUnsupportedMessage}
 		}

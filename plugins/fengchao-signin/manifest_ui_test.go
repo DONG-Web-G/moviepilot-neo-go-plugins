@@ -21,7 +21,7 @@ func TestManifestMatchesBuiltinAndRequirements(t *testing.T) {
 	if m.Name != "蜂巢论坛签到" || m.Version != pluginVersion || m.Binary != "fengchaosignin" {
 		t.Errorf("名称/版本/二进制异常: %s/%s/%s", m.Name, m.Version, m.Binary)
 	}
-	if m.MinCoreVersion != "1.0.17" || m.Author != "DONG-Web-G" {
+	if m.MinCoreVersion != "1.0.19-0" || m.Author != "DONG-Web-G" {
 		t.Errorf("min_core_version/author 异常: %s/%s", m.MinCoreVersion, m.Author)
 	}
 	if m.UI.Mode != pluginsdk.RenderModeHybrid || m.UI.IframeEntry != "ui/index.html" || m.UI.MountProtocol != "iframe" {

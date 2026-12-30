@@ -227,41 +227,15 @@ func (p *Plugin) pickImage(images []string) string {
 	return images[idx]
 }
 
-// isBridgeCapabilityUnsupported reports host capability-endpoint gaps
-// (SDK ErrUnsupportedCapability or an explicit HTTP 501 from an older/partial
-// bridge), without confusing data-level 404s with missing bridge endpoints.
-func isBridgeCapabilityUnsupported(err error) bool {
-	return errors.Is(err, pluginsdk.ErrUnsupportedCapability) ||
-		pluginsdk.IsHostStatus(err, http.StatusNotImplemented)
-}
-
-// listSubscribesForReminder prefers all non-archived subscriptions (N/R/H/S/P),
-// matching upstream SubscribeReminder scope. Bridges that do not implement the
-// include_inactive query (HTTP 501 / ErrUnsupportedCapability) fall back to
-// active subscriptions (N/R/H) so reminders still run instead of aborting.
-func listSubscribesForReminder(ctx context.Context, host hostAPI) ([]pluginsdk.SubscribeItem, error) {
-	subscribes, err := host.ListAllSubscribes(ctx, "")
-	if err == nil {
-		return subscribes, nil
-	}
-	if !isBridgeCapabilityUnsupported(err) {
-		return nil, err
-	}
-	logWarn("宿主订阅桥不支持 include_inactive 全量查询，本次回退为活跃订阅（N/R/H）范围", map[string]any{"error": err.Error()})
-	fallback, fbErr := host.ListSubscribes(ctx, "")
-	if fbErr != nil {
-		return nil, fbErr
-	}
-	return fallback, nil
-}
-
 // sendReminder mirrors SubscribeReminder.__send_notify.
+// 直接依赖最新宿主的 ListAllSubscribes（include_inactive=true，返回 N/R/H/S/P
+// 全部未归档订阅），不做旧宿主 ListSubscribes（仅 N/R/H）回退。
 func (p *Plugin) sendReminder(ctx context.Context) error {
 	host := p.currentHost()
 	if host == nil {
 		return errors.New("宿主未连接")
 	}
-	subscribes, err := listSubscribesForReminder(ctx, host)
+	subscribes, err := host.ListAllSubscribes(ctx, "")
 	if err != nil {
 		return fmt.Errorf("获取订阅列表失败: %w", err)
 	}
@@ -389,24 +363,12 @@ func (p *Plugin) tvReminder(ctx context.Context, host hostAPI, subscribe *plugin
 
 	season := *subscribe.Season
 	group := strings.TrimSpace(subscribe.EpisodeGroup)
+	// 最新宿主原生支持 metadata.tmdb_episode_group.v1：直接按订阅原剧集组请求，
+	// 不做 501/能力不支持的去分组重试，避免悄悄切换集号编号造成误报。
 	resp, err := host.GetTMDBTVEpisodesWithOptions(ctx, tmdbID, pluginsdk.TMDBTVEpisodesOptions{
 		Season:       &season,
 		EpisodeGroup: group,
 	})
-	if err != nil && group != "" && isBridgeCapabilityUnsupported(err) {
-		// Host bridge lacks metadata.tmdb_episode_group.v1 (or its gateway
-		// answers 501): retry the plain season endpoint instead of failing
-		// the whole TV reminder. Group 404 is NOT retried here — a missing
-		// episode group is a data miss and must not silently switch numbering.
-		logWarn(fmt.Sprintf("订阅 %s 剧集组能力在当前宿主不可用，回退按标准季号查询剧集", subscribe.Name), map[string]any{
-			"tmdb_id": tmdbID,
-			"season":  season,
-			"error":   err.Error(),
-		})
-		resp, err = host.GetTMDBTVEpisodesWithOptions(ctx, tmdbID, pluginsdk.TMDBTVEpisodesOptions{
-			Season: &season,
-		})
-	}
 	if err != nil {
 		// A missing season or episode group is a data condition. Upstream
 		// async_tmdb_episodes returns [] in that case, so skip silently.

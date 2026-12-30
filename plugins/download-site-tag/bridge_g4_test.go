@@ -56,59 +56,61 @@ func TestDelUnusedTagsOnlyInvalidTagsSkipsRequest(t *testing.T) {
 	}
 }
 
-// TestTaskDelUnusedTagsFallsBackWhenSyncUnsupported 旧宿主/未装配增量桥返回 ErrUnsupportedCapability（含 501 包装）时，
-// 降级为全量核对未使用标签且后续不再重复请求失败的增量接口。
-func TestTaskDelUnusedTagsFallsBackWhenSyncUnsupported(t *testing.T) {
-	host, p, _ := unusedTagFixture(3)
-	cfg := testConfig()
-	cfg.Enabled = true
-	cfg.EnabledDelTags = true
-	p.cfg = cfg
+// TestTaskDelUnusedTagsUsesNativeSyncWithoutFallback 最新宿主直接使用原生 SyncDownloaderChanges 增量桥；
+// 拉取失败（含任何错误）只记录错误、不触发全量删除兜底，下一轮继续重试增量接口。
+func TestTaskDelUnusedTagsUsesNativeSyncWithoutFallback(t *testing.T) {
+	for _, syncErr := range []error{
+		errors.New("qB 连接超时"),
+		errors.Join(errors.New("bridge"), pluginsdk.ErrUnsupportedCapability),
+	} {
+		host, p, _ := unusedTagFixture(3)
+		cfg := testConfig()
+		cfg.Enabled = true
+		cfg.EnabledDelTags = true
+		p.cfg = cfg
+		host.syncErr = syncErr
 
-	// 场景 1：真正的 errors.Is 包装
-	host.syncErr = errors.Join(errors.New("bridge"), pluginsdk.ErrUnsupportedCapability)
-	p.taskDelUnusedTags(context.Background())
-	if !p.delFallback["qb"] {
-		t.Fatal("ErrUnsupportedCapability 应记录 delFallback 标记")
-	}
-	if len(host.deleteTags) == 0 {
-		t.Fatal("不支持增量游标时应降级执行全量未使用标签清理")
-	}
-	if len(host.syncCalls) != 1 {
-		t.Fatalf("首次失败仅应调用一次增量桥，got=%d", len(host.syncCalls))
-	}
-
-	// 场景 2：后续轮次直接走全量核对，不再调用增量接口
-	p.taskDelUnusedTags(context.Background())
-	if len(host.syncCalls) != 1 {
-		t.Fatalf("进入降级模式后不应再调用 SyncDownloaderChanges，got=%d", len(host.syncCalls))
+		p.taskDelUnusedTags(context.Background())
+		p.taskDelUnusedTags(context.Background())
+		if len(host.syncCalls) != 2 {
+			t.Fatalf("每轮失败都应继续尝试原生增量桥，got=%d", len(host.syncCalls))
+		}
+		if len(host.deleteTags) != 0 {
+			t.Fatalf("增量拉取失败不得触发全量删除兜底，got=%+v", host.deleteTags)
+		}
 	}
 }
 
-// TestTaskDelUnusedTagsNonUnsupportedErrorKeepsRetry 普通错误不进入降级模式（保持上游异常记录语义）。
-func TestTaskDelUnusedTagsNonUnsupportedErrorKeepsRetry(t *testing.T) {
-	host, p, _ := unusedTagFixture(3)
-	cfg := testConfig()
-	cfg.EnabledDelTags = true
-	p.cfg = cfg
-	host.syncErr = errors.New("qB 连接超时")
-
-	p.taskDelUnusedTags(context.Background())
-	if p.delFallback["qb"] {
-		t.Fatal("普通网络错误不应标记为永久不支持增量桥")
-	}
-	if len(host.deleteTags) != 0 {
-		t.Fatal("普通增量拉取失败时不应误触发全量删除")
-	}
-}
-
-// TestCleanTorrentTagsForBridge 与宿主 sanitizeDownloaderTags 对齐，防止清洗后为空导致 append/remove 400。
+// TestCleanTorrentTagsForBridge 对齐宿主 sanitizeDownloaderTags：保留逗号与大小写、精确去重，
+// 仅剔除空白与 \x00/\r\n 标签，防止清洗后为空导致 append/remove 400。
 func TestCleanTorrentTagsForBridge(t *testing.T) {
-	in := []string{" SiteA ", "sitea", "  ", "\r\n", "B,C", "x\x00y"}
+	in := []string{" SiteA ", "sitea", "  ", "\r\n", "B,C", "x\x00y", "SiteA"}
 	got := cleanTorrentTagsForBridge(in)
-	want := []string{"SiteA", "B", "C"}
+	want := []string{"SiteA", "sitea", "B,C"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("cleanTorrentTagsForBridge got=%q want=%q", got, want)
+	}
+}
+
+// TestSetTorrentInfoNonQBPreservesRawTagsDirectly 非 qB 直接按原始标签 mode=set 写回，不做拆逗号/小写兼容预清洗。
+func TestSetTorrentInfoNonQBPreservesRawTagsDirectly(t *testing.T) {
+	host := newFakeHost()
+	p := newTestPlugin(host, testConfig())
+	svc := &downloaderService{Name: "TR-实例", Type: "transmission"}
+	tv := torrentView{Hash: strings.Repeat("b", 40), Name: "Seed", Tags: []string{"Keep,Comma", "SiteA"}}
+	if err := p.setTorrentInfo(context.Background(), host, svc, tv.Hash, &tv,
+		[]string{"sitea", "Title,X"}, "", tv.Tags, true, nil); err != nil {
+		t.Fatalf("setTorrentInfo: %v", err)
+	}
+	if len(host.setTags) != 1 {
+		t.Fatalf("非 qB 应恰好一次 mode=set，got=%d", len(host.setTags))
+	}
+	want := []string{"Keep,Comma", "SiteA", "sitea", "Title,X"}
+	if host.setTags[0].Mode != pluginsdk.TorrentTagModeSet || !reflect.DeepEqual(host.setTags[0].Tags, want) {
+		t.Fatalf("非 qB 标签应原样保留逗号与大小写: %+v", host.setTags[0])
+	}
+	if host.listDownloadersCalls != 0 {
+		t.Fatalf("直接写回不应额外读快照探测: calls=%d", host.listDownloadersCalls)
 	}
 }
 

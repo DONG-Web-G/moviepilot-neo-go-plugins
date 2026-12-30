@@ -1,14 +1,13 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -112,29 +111,16 @@ type hostSubscribeRollbackAPI interface {
 	HostRollbackSubscribeEpisodes(ctx context.Context, subID int64, episodes []int, versionID string) (hostRollbackEpisodesResult, error)
 }
 
-// MPClient is the production HostAPI implementation combining HostClient UDS + local MP REST + TMDB NetFetch.
+// MPClient is the production HostAPI implementation using the native HostClient UDS bridge (and TMDB NetFetch via host).
 type MPClient struct {
-	host    *pluginsdk.HostClient
-	httpCli *http.Client
-	getCfg  func() Config
-	// allowLegacyREST is deliberately false in production.  It is only enabled
-	// by isolated unit-test fixtures that exercise the pre-UDS compatibility
-	// parser; a running plugin must never fall back to the host's local REST API.
-	allowLegacyREST bool
-	// taskIDsProvider 返回插件本地任务存在且可能处于暂停(S)/待定(P)的订阅 ID，
-	// 用于补齐宿主 /host/v1/subscribes 仅返回 N/R/H 的缺口（v1.0.15 行为）。
-	taskIDsProvider func(context.Context) []int64
+	host   *pluginsdk.HostClient
+	getCfg func() Config
 
 	cacheMu     sync.RWMutex
 	tmdbCache   map[string]cachedEntry
 	epCache     map[string]cachedEntry
 	lastSearchC []DecisionCandidateBrief
 	lastSearchT time.Time
-
-	// hostFeatures 缓存宿主 /host/v1/capabilities 探测结果，避免每次受控回退都重复请求能力端点。
-	featureMu       sync.Mutex
-	hostFeatures    map[string]bool
-	hostFeaturesSet bool
 }
 
 type cachedEntry struct {
@@ -145,7 +131,6 @@ type cachedEntry struct {
 func NewMPClient(host *pluginsdk.HostClient, getCfg func() Config) *MPClient {
 	return &MPClient{
 		host:      host,
-		httpCli:   &http.Client{Timeout: 25 * time.Second},
 		getCfg:    getCfg,
 		tmdbCache: map[string]cachedEntry{},
 		epCache:   map[string]cachedEntry{},
@@ -156,39 +141,6 @@ func (c *MPClient) SetHost(host *pluginsdk.HostClient) {
 	c.cacheMu.Lock()
 	c.host = host
 	c.cacheMu.Unlock()
-	c.featureMu.Lock()
-	c.hostFeatures = nil
-	c.hostFeaturesSet = false
-	c.featureMu.Unlock()
-}
-
-// hostFeature 返回宿主是否宣告指定能力特性；成功探测后缓存结果，探测失败不缓存以便下次重试。
-func (c *MPClient) hostFeature(ctx context.Context, feature string) bool {
-	h := c.hostClient()
-	if h == nil {
-		return false
-	}
-	c.featureMu.Lock()
-	defer c.featureMu.Unlock()
-	if !c.hostFeaturesSet {
-		caps, err := h.GetHostCapabilities(ctx)
-		if err != nil || caps == nil {
-			return false
-		}
-		c.hostFeatures = make(map[string]bool, len(caps.Features))
-		for _, f := range caps.Features {
-			c.hostFeatures[f] = true
-		}
-		c.hostFeaturesSet = true
-	}
-	return c.hostFeatures[feature]
-}
-
-// SetTaskIDsProvider 注入本地任务订阅 ID 提供器，供 ListAllSubscribes 补查暂停/待定订阅。
-func (c *MPClient) SetTaskIDsProvider(fn func(context.Context) []int64) {
-	c.cacheMu.Lock()
-	c.taskIDsProvider = fn
-	c.cacheMu.Unlock()
 }
 
 func (c *MPClient) hostClient() *pluginsdk.HostClient {
@@ -198,343 +150,117 @@ func (c *MPClient) hostClient() *pluginsdk.HostClient {
 	return h
 }
 
-func (c *MPClient) apiBaseAndToken() (string, string) {
-	cfg := c.getCfg()
-	base := strings.TrimRight(nonEmptyOr(cfg.MPAPIURL, defaultMPAPIURL), "/")
-	token := strings.TrimSpace(cfg.MPAPIToken)
-	return base, token
-}
-
-func (c *MPClient) doMP(ctx context.Context, method, path string, body any) ([]byte, int, error) {
-	// Production plugins must use the scoped UDS HostClient.  The local REST
-	// path is available only to explicit host-less unit-test fixtures and can
-	// never be reached by a normal NewPlugin/Init runtime.
-	if c.hostClient() != nil || !c.allowLegacyREST {
-		return nil, 0, fmt.Errorf("宿主能力桥请求失败：禁止插件直连本机 REST API (%s)", path)
-	}
-	base, token := c.apiBaseAndToken()
-	if token == "" {
-		return nil, 0, fmt.Errorf("未配置显式 MP API Token；请改用宿主能力桥")
-	}
-	var rdr io.Reader
-	if body != nil {
-		raw, err := json.Marshal(body)
-		if err != nil {
-			return nil, 0, err
-		}
-		rdr = bytes.NewReader(raw)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, base+path, rdr)
-	if err != nil {
-		return nil, 0, err
-	}
-	req.Header.Set("X-API-KEY", token)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := c.httpCli.Do(req)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer resp.Body.Close()
-	rawResp, rerr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-	if rerr != nil {
-		return nil, resp.StatusCode, rerr
-	}
-	return rawResp, resp.StatusCode, nil
-}
-
 func (c *MPClient) ListAllSubscribes(ctx context.Context) ([]*SubscribeRecord, error) {
-	// 优先宿主 UDS 订阅桥（Neo v1.0.15 SubscribeItem 已含完整字段，且不依赖本机 REST Token/端口）。
-	if h := c.hostClient(); h != nil {
-		if items, herr := h.ListAllSubscribes(ctx, ""); herr == nil {
-			out := make([]*SubscribeRecord, 0, len(items))
-			seen := make(map[int64]bool, len(items))
-			for _, it := range items {
-				if rec := subscribeRecordFromHostItem(it); rec != nil && rec.ID > 0 {
-					out = append(out, rec)
-					seen[rec.ID] = true
-				}
-			}
-			// 宿主 v1.0.15 的 /host/v1/subscribes 只返回活跃态 N/R/H，暂停(S)/待定(P)订阅不会出现；
-			// 对插件本地仍持有任务（暂停记录/待定保护）的订阅逐条回查补齐，避免后续误判“订阅消失”清空任务。
-			c.cacheMu.RLock()
-			provider := c.taskIDsProvider
-			c.cacheMu.RUnlock()
-			if provider != nil {
-				for _, id := range provider(ctx) {
-					if id <= 0 || seen[id] {
-						continue
-					}
-					if it, gerr := h.GetSubscribe(ctx, id); gerr == nil && it != nil && it.ID != 0 {
-						if rec := subscribeRecordFromHostItem(*it); rec != nil {
-							out = append(out, rec)
-							seen[id] = true
-						}
-					}
-				}
-			}
-			return filterNilSubscribes(out), nil
-		}
+	h := c.hostClient()
+	if h == nil {
+		return nil, errors.New("宿主客户端不可用，无法读取订阅列表")
 	}
-	raw, code, err := c.doMP(ctx, http.MethodGet, "/api/v1/subscribe", nil)
-	if err == nil && code == http.StatusOK {
-		var list []*SubscribeRecord
-		if json.Unmarshal(raw, &list) == nil && list != nil {
-			return filterNilSubscribes(list), nil
-		}
-		var env struct {
-			Data []*SubscribeRecord `json:"data"`
-		}
-		if json.Unmarshal(raw, &env) == nil && env.Data != nil {
-			return filterNilSubscribes(env.Data), nil
-		}
-	}
+	// 最新宿主 ListAllSubscribes 携带 include_inactive=true，原生返回 N/R/H/S/P 全部未归档订阅。
+	items, err := h.ListAllSubscribes(ctx, "")
 	if err != nil {
 		return nil, err
 	}
-	return nil, fmt.Errorf("获取订阅列表失败 (HTTP %d)", code)
+	out := make([]*SubscribeRecord, 0, len(items))
+	for _, it := range items {
+		if rec := subscribeRecordFromHostItem(it); rec != nil && rec.ID > 0 {
+			out = append(out, rec)
+		}
+	}
+	return filterNilSubscribes(out), nil
 }
 
 func (c *MPClient) GetSubscribe(ctx context.Context, id int64) (*SubscribeRecord, error) {
 	if id <= 0 {
 		return nil, nil
 	}
-	// Neo v1.0.15 提供受控单条订阅读取（含完整字段），优先宿主 UDS 能力桥。
-	if h := c.hostClient(); h != nil {
-		if it, herr := h.GetSubscribe(ctx, id); herr == nil && it != nil && it.ID != 0 {
-			return subscribeRecordFromHostItem(*it), nil
-		}
+	h := c.hostClient()
+	if h == nil {
+		return nil, errors.New("宿主客户端不可用，无法读取订阅详情")
 	}
-	raw, code, err := c.doMP(ctx, http.MethodGet, fmt.Sprintf("/api/v1/subscribe/%d", id), nil)
-	if err == nil && code == http.StatusNotFound {
-		return nil, nil
-	}
-	if err == nil && code >= 200 && code < 300 {
-		var rec SubscribeRecord
-		if uerr := json.Unmarshal(raw, &rec); uerr == nil && rec.ID != 0 {
-			return &rec, nil
-		}
-		// 兼容 {"success":true,"data":{...}} 包装响应，避免把有效订阅误判为不存在。
-		var env struct {
-			Data *SubscribeRecord `json:"data"`
-		}
-		if uerr := json.Unmarshal(raw, &env); uerr == nil && env.Data != nil && env.Data.ID != 0 {
-			return env.Data, nil
-		}
-	}
-	// REST 不可用或返回异常时回退宿主 subscribe:read 列表接口，按 ID 读取。
-	if h := c.hostClient(); h != nil {
-		if items, herr := h.ListSubscribes(ctx, ""); herr == nil {
-			for _, it := range items {
-				if it.ID == id {
-					return subscribeRecordFromHostItem(it), nil
-				}
-			}
+	it, err := h.GetSubscribe(ctx, id)
+	if err != nil {
+		if pluginsdk.IsHostStatus(err, http.StatusNotFound) {
 			return nil, nil
 		}
-	}
-	if err != nil {
 		return nil, err
 	}
-	if code >= 200 && code < 300 {
-		return nil, fmt.Errorf("GET /api/v1/subscribe/%d 响应缺少订阅记录", id)
+	if it == nil || it.ID == 0 {
+		return nil, nil
 	}
-	return nil, fmt.Errorf("GET /api/v1/subscribe/%d 返回 HTTP %d: %s", id, code, strings.TrimSpace(string(raw)))
+	return subscribeRecordFromHostItem(*it), nil
 }
 
 func (c *MPClient) UpdateSubscribe(ctx context.Context, id int64, patch map[string]any) error {
 	if len(patch) == 0 {
 		return nil
 	}
-	var hostErr error
-	if h := c.hostClient(); h != nil {
-		req, supported, unsupported := updateSubscribeRequestFromPatch(id, patch)
-		if supported > 0 {
-			res, herr := h.UpdateSubscribe(ctx, req)
-			switch {
-			case herr == nil && res != nil && res.Success:
-				if len(unsupported) == 0 {
-					return nil
-				}
-				// 白名单配置字段已由宿主受控接口生效；受保护运行态字段（episode_priority/current_priority/
-				// completed_episodes 等）尝试旧 REST 兼容路径，新宿主严格 422 拒绝时保留已成功的配置变更。
-				if rerr := c.updateSubscribeViaREST(ctx, id, patch); rerr != nil {
-					return fmt.Errorf("宿主已更新受支持字段，但受保护字段回退失败: %w", rerr)
-				}
-				return nil
-			case herr != nil:
-				hostErr = herr
-			case res != nil && strings.TrimSpace(res.Message) != "":
-				hostErr = fmt.Errorf("%s", strings.TrimSpace(res.Message))
-			}
-		}
+	h := c.hostClient()
+	if h == nil {
+		return errors.New("宿主客户端不可用，无法更新订阅")
 	}
-	if err := c.updateSubscribeViaREST(ctx, id, patch); err == nil {
+	req, supported, unsupported := updateSubscribeRequestFromPatch(id, patch)
+	if len(unsupported) > 0 {
+		sort.Strings(unsupported)
+		return fmt.Errorf("宿主受控更新订阅不支持字段（须使用受控变更接口）: %s", strings.Join(unsupported, ", "))
+	}
+	if supported == 0 {
 		return nil
-	} else if hostErr != nil {
-		return fmt.Errorf("宿主更新订阅失败: %v；本机 API 回退失败: %v", hostErr, err)
-	} else {
-		return err
 	}
-}
-
-func (c *MPClient) updateSubscribeViaREST(ctx context.Context, id int64, patch map[string]any) error {
-	payload := make(map[string]any, len(patch)+1)
-	for k, v := range patch {
-		payload[k] = v
+	res, herr := h.UpdateSubscribe(ctx, req)
+	if herr != nil {
+		return herr
 	}
-	payload["id"] = id
-	raw, code, err := c.doMP(ctx, http.MethodPut, fmt.Sprintf("/api/v1/subscribe/%d", id), payload)
-	if err == nil && code >= 200 && code < 300 {
-		if aerr := mpAPIResponseError(raw); aerr == nil {
-			return nil
-		}
+	if res == nil {
+		return errors.New("宿主更新订阅响应为空")
 	}
-	// REST 不可用/失败时，仅状态切换可回退宿主能力桥 SetSubscribeState（subscribe:write），
-	// 避免无本机 API Token 时暂停/恢复完全失效。
-	if len(patch) == 1 {
-		if st, ok := patch["state"].(string); ok {
-			st = strings.ToUpper(strings.TrimSpace(st))
-			if st == "S" || st == "R" {
-				if h := c.hostClient(); h != nil {
-					if res, herr := h.SetSubscribeState(ctx, pluginsdk.SetSubscribeStateRequest{IDs: []int64{id}, State: st}); herr == nil && res != nil {
-						if _, failed := res.FailedIDs[id]; !failed {
-							return nil
-						}
-					}
-				}
-			}
-		}
-	}
-	if err != nil {
-		return err
-	}
-	if code < 200 || code >= 300 {
-		return fmt.Errorf("PUT /api/v1/subscribe/%d 返回 HTTP %d: %s", id, code, strings.TrimSpace(string(raw)))
-	}
-	if aerr := mpAPIResponseError(raw); aerr != nil {
-		return fmt.Errorf("PUT /api/v1/subscribe/%d 失败: %w", id, aerr)
+	if !res.Success {
+		return fmt.Errorf("宿主更新订阅失败: %s", nonEmptyOr(strings.TrimSpace(res.Message), "未知错误"))
 	}
 	return nil
 }
 
 func (c *MPClient) CreateSubscribe(ctx context.Context, payload map[string]any) (int64, error) {
-	var hostErr error
-	if h := c.hostClient(); h != nil {
-		if req, ok := addSubscribeRequestFromPayload(payload); ok {
-			res, herr := h.CreateSubscribe(ctx, pluginsdk.CreateSubscribeRequest(req))
-			switch {
-			case herr == nil && res != nil && res.Success && res.SubscribeID > 0:
-				// 宿主 AddSubscribeRequest 暂未覆盖 upgrade_min_delta/include_variants/include_variant_types/version_mode，
-				// 创建成功后立即通过受控 UpdateSubscribe 补齐（失败不回收已创建订阅，保留已生效部分）。
-				if follow := createSubscribeFollowUpPatch(payload); len(follow) > 0 {
-					if ureq, supported, _ := updateSubscribeRequestFromPatch(res.SubscribeID, follow); supported > 0 {
-						_, _ = h.UpdateSubscribe(ctx, ureq)
-					}
-				}
-				return res.SubscribeID, nil
-			case herr == nil && res != nil && strings.TrimSpace(res.Message) != "":
-				hostErr = fmt.Errorf("%s", strings.TrimSpace(res.Message))
-			case herr == nil:
-				hostErr = fmt.Errorf("宿主创建订阅响应缺少订阅 ID")
-			default:
-				hostErr = herr
-			}
-		}
+	h := c.hostClient()
+	if h == nil {
+		return 0, errors.New("宿主客户端不可用，无法创建订阅")
 	}
-	raw, code, err := c.doMP(ctx, http.MethodPost, "/api/v1/subscribe", payload)
-	if err != nil {
-		if hostErr != nil {
-			return 0, fmt.Errorf("宿主创建订阅失败: %v；本机 API 回退失败: %v", hostErr, err)
-		}
-		return 0, err
+	req, ok := addSubscribeRequestFromPayload(payload)
+	if !ok {
+		return 0, errors.New("创建订阅参数无效：缺少名称(title/name)或类型(type)")
 	}
-	if code < 200 || code >= 300 {
-		restErr := fmt.Errorf("POST /api/v1/subscribe 返回 HTTP %d: %s", code, strings.TrimSpace(string(raw)))
-		if hostErr != nil {
-			return 0, fmt.Errorf("宿主创建订阅失败: %v；%v", hostErr, restErr)
-		}
-		return 0, restErr
+	res, herr := h.CreateSubscribe(ctx, pluginsdk.CreateSubscribeRequest(req))
+	if herr != nil {
+		return 0, herr
 	}
-	var resp struct {
-		Success bool   `json:"success"`
-		Message string `json:"message"`
-		Data    struct {
-			ID int64 `json:"id"`
-		} `json:"data"`
-		ID int64 `json:"id"`
+	if res == nil {
+		return 0, errors.New("宿主创建订阅响应为空")
 	}
-	if json.Unmarshal(raw, &resp) == nil {
-		if resp.Data.ID > 0 {
-			return resp.Data.ID, nil
-		}
-		if resp.ID > 0 {
-			return resp.ID, nil
-		}
-		if !resp.Success {
-			msg := strings.TrimSpace(resp.Message)
-			if msg == "" {
-				msg = "添加订阅失败"
-			}
-			if hostErr != nil {
-				return 0, fmt.Errorf("宿主创建订阅失败: %v；%s", hostErr, msg)
-			}
-			return 0, fmt.Errorf("%s", msg)
-		}
-		if hostErr != nil {
-			return 0, fmt.Errorf("宿主创建订阅失败: %v；添加订阅响应缺少订阅 ID", hostErr)
-		}
-		return 0, fmt.Errorf("添加订阅响应缺少订阅 ID")
+	if !res.Success || res.SubscribeID <= 0 {
+		return 0, fmt.Errorf("宿主创建订阅失败: %s", nonEmptyOr(strings.TrimSpace(res.Message), "宿主创建订阅响应缺少订阅 ID"))
 	}
-	if aerr := mpAPIResponseError(raw); aerr != nil {
-		if hostErr != nil {
-			return 0, fmt.Errorf("宿主创建订阅失败: %v；%v", hostErr, aerr)
-		}
-		return 0, aerr
-	}
-	return 0, fmt.Errorf("解析添加订阅响应失败")
+	return res.SubscribeID, nil
 }
 
 func (c *MPClient) DeleteSubscribe(ctx context.Context, id int64) error {
-	var hostErr error
-	if h := c.hostClient(); h != nil {
-		if res, herr := h.RemoveSubscribes(ctx, []int64{id}); herr == nil && res != nil {
-			if msg, failed := res.FailedIDs[id]; failed {
-				low := strings.ToLower(strings.TrimSpace(msg))
-				if strings.Contains(msg, "不存在") || strings.Contains(low, "not found") || strings.Contains(low, "no such") {
-					return nil
-				}
-				hostErr = fmt.Errorf("%s", strings.TrimSpace(msg))
-			} else {
+	h := c.hostClient()
+	if h == nil {
+		return errors.New("宿主客户端不可用，无法删除订阅")
+	}
+	res, herr := h.RemoveSubscribes(ctx, []int64{id})
+	if herr != nil {
+		if pluginsdk.IsHostStatus(herr, http.StatusNotFound) {
+			return nil
+		}
+		return herr
+	}
+	if res != nil {
+		if msg, failed := res.FailedIDs[id]; failed {
+			low := strings.ToLower(strings.TrimSpace(msg))
+			if strings.Contains(msg, "不存在") || strings.Contains(low, "not found") || strings.Contains(low, "no such") {
 				return nil
 			}
-		} else if herr != nil {
-			hostErr = herr
+			return fmt.Errorf("宿主删除订阅失败: %s", strings.TrimSpace(msg))
 		}
-	}
-	raw, code, err := c.doMP(ctx, http.MethodDelete, fmt.Sprintf("/api/v1/subscribe/%d", id), nil)
-	if err != nil {
-		if hostErr != nil {
-			return fmt.Errorf("宿主删除订阅失败: %v；本机 API 回退失败: %v", hostErr, err)
-		}
-		return err
-	}
-	if code == http.StatusNotFound {
-		return nil
-	}
-	if code < 200 || code >= 300 {
-		restErr := fmt.Errorf("DELETE /api/v1/subscribe/%d 返回 HTTP %d: %s", id, code, strings.TrimSpace(string(raw)))
-		if hostErr != nil {
-			return fmt.Errorf("宿主删除订阅失败: %v；%v", hostErr, restErr)
-		}
-		return restErr
-	}
-	if aerr := mpAPIResponseError(raw); aerr != nil {
-		if hostErr != nil {
-			return fmt.Errorf("宿主删除订阅失败: %v；DELETE /api/v1/subscribe/%d 失败: %v", hostErr, id, aerr)
-		}
-		return fmt.Errorf("DELETE /api/v1/subscribe/%d 失败: %w", id, aerr)
 	}
 	return nil
 }
@@ -618,109 +344,57 @@ func (c *MPClient) ArchiveSubscribeHistory(ctx context.Context, sub *SubscribeRe
 	return h.AddSubscribeHistory(ctx, buildArchiveSubscribeRequest(sub))
 }
 
-// mpAPIResponseError 识别主程序 HTTP 200 但 {"success":false} 的业务失败响应，
-// 避免把订阅不存在、站点鉴权阻断等失败误判为操作成功。
-func mpAPIResponseError(raw []byte) error {
-	var env struct {
-		Success *bool  `json:"success"`
-		Message string `json:"message"`
+func (c *MPClient) ForceSearchSubscribe(ctx context.Context, id int64) error {
+	h := c.hostClient()
+	if h == nil {
+		return errors.New("宿主客户端不可用，无法触发强制搜索")
 	}
-	if len(raw) == 0 || json.Unmarshal(raw, &env) != nil || env.Success == nil || *env.Success {
+	res, herr := h.ForceSearchSubscribe(ctx, id)
+	if herr != nil {
+		return herr
+	}
+	if res != nil && res.Success {
+		// 宿主明确 skipped（如并发/冷却）时保持上游语义：不视为错误，原因由宿主日志体现。
 		return nil
 	}
-	msg := strings.TrimSpace(env.Message)
-	if msg == "" {
-		msg = "主程序返回操作失败"
+	msg := "未知错误"
+	if res != nil && strings.TrimSpace(res.Message) != "" {
+		msg = strings.TrimSpace(res.Message)
+	} else if res == nil {
+		msg = "宿主强制搜索响应无效"
 	}
-	return fmt.Errorf("%s", msg)
-}
-
-func (c *MPClient) ForceSearchSubscribe(ctx context.Context, id int64) error {
-	var hostErr error
-	if h := c.hostClient(); h != nil {
-		res, herr := h.ForceSearchSubscribe(ctx, id)
-		switch {
-		case herr == nil && res != nil && res.Success:
-			if strings.EqualFold(strings.TrimSpace(res.Status), "skipped") && strings.TrimSpace(res.Message) != "" {
-				// 宿主明确跳过（如并发/冷却）时保持与原 REST 路径一致：不视为传输异常但记录原因由调用方日志体现。
-				return nil
-			}
-			return nil
-		case herr == nil && res != nil && strings.TrimSpace(res.Message) != "":
-			hostErr = fmt.Errorf("%s", strings.TrimSpace(res.Message))
-		case herr != nil:
-			hostErr = herr
-		default:
-			hostErr = fmt.Errorf("宿主强制搜索响应无效")
-		}
-	}
-	raw, code, err := c.doMP(ctx, http.MethodPost, fmt.Sprintf("/api/v1/subscribe/%d/force-search", id), map[string]any{})
-	if err != nil {
-		if hostErr != nil {
-			return fmt.Errorf("宿主强制搜索失败: %v；本机 API 回退失败: %v", hostErr, err)
-		}
-		return err
-	}
-	if code < 200 || code >= 300 {
-		restErr := fmt.Errorf("POST /api/v1/subscribe/%d/force-search 返回 HTTP %d: %s", id, code, strings.TrimSpace(string(raw)))
-		if hostErr != nil {
-			return fmt.Errorf("宿主强制搜索失败: %v；%v", hostErr, restErr)
-		}
-		return restErr
-	}
-	if aerr := mpAPIResponseError(raw); aerr != nil {
-		if hostErr != nil {
-			return fmt.Errorf("宿主强制搜索失败: %v；POST /api/v1/subscribe/%d/force-search 失败: %v", hostErr, id, aerr)
-		}
-		return fmt.Errorf("POST /api/v1/subscribe/%d/force-search 失败: %w", id, aerr)
-	}
-	return nil
+	return fmt.Errorf("宿主强制搜索失败: %s", msg)
 }
 
 func (c *MPClient) RecomputeSubscribeProgress(ctx context.Context, id int64) error {
-	// 优先使用宿主受控重算（复用宿主媒体库/整理历史，且不依赖本机 API Token）。
-	if h := c.hostClient(); h != nil {
-		if res, herr := h.RefreshSubscribeProgress(ctx, id); herr == nil && res != nil && res.Success {
-			return nil
+	h := c.hostClient()
+	if h == nil {
+		return errors.New("宿主客户端不可用，无法重算订阅进度")
+	}
+	res, herr := h.RefreshSubscribeProgress(ctx, id)
+	if herr != nil {
+		return herr
+	}
+	if res == nil || !res.Success {
+		msg := "未知错误"
+		if res != nil && strings.TrimSpace(res.Message) != "" {
+			msg = strings.TrimSpace(res.Message)
 		}
-	}
-	raw, code, err := c.doMP(ctx, http.MethodPost, fmt.Sprintf("/api/v1/subscribe/%d/recompute-progress", id), map[string]any{})
-	if err != nil {
-		return err
-	}
-	if code < 200 || code >= 300 {
-		return fmt.Errorf("POST /api/v1/subscribe/%d/recompute-progress 返回 HTTP %d: %s", id, code, strings.TrimSpace(string(raw)))
-	}
-	if aerr := mpAPIResponseError(raw); aerr != nil {
-		return fmt.Errorf("POST /api/v1/subscribe/%d/recompute-progress 失败: %w", id, aerr)
+		return fmt.Errorf("宿主重算订阅进度失败: %s", msg)
 	}
 	return nil
 }
 
 func (c *MPClient) GetSubscribeDecisions(ctx context.Context, id int64) (*SubscribeDecisionSummary, error) {
-	if h := c.hostClient(); h != nil {
-		if resp, herr := h.GetSubscribeDecisions(ctx, id); herr == nil && resp != nil {
-			if summary := subscribeDecisionSummaryFromHost(resp); summary != nil {
-				return summary, nil
-			}
-		}
+	h := c.hostClient()
+	if h == nil {
+		return nil, errors.New("宿主客户端不可用，无法读取订阅决策")
 	}
-	raw, code, err := c.doMP(ctx, http.MethodGet, fmt.Sprintf("/api/v1/subscribe/%d/decisions", id), nil)
-	if err != nil || code != http.StatusOK {
-		return nil, err
+	resp, herr := h.GetSubscribeDecisions(ctx, id)
+	if herr != nil {
+		return nil, herr
 	}
-	var env struct {
-		Success bool                      `json:"success"`
-		Data    *SubscribeDecisionSummary `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &env); err == nil && env.Data != nil {
-		return env.Data, nil
-	}
-	var direct SubscribeDecisionSummary
-	if err := json.Unmarshal(raw, &direct); err == nil && len(direct.Rounds) > 0 {
-		return &direct, nil
-	}
-	return nil, nil
+	return subscribeDecisionSummaryFromHost(resp), nil
 }
 
 func (c *MPClient) ListSubscribeHistory(ctx context.Context, mtype string, limit int) ([]*SubscribeRecord, error) {
@@ -731,25 +405,18 @@ func (c *MPClient) ListSubscribeHistory(ctx context.Context, mtype string, limit
 	if limit <= 0 {
 		limit = 100
 	}
-	if h := c.hostClient(); h != nil {
-		if page, herr := h.ListSubscribeHistoryPage(ctx, pluginsdk.ListSubscribeHistoryRequest{Type: seg, Page: 1, Count: limit}); herr == nil && page != nil {
-			return subscribeRecordsFromHistoryItems(page.Items, mtype), nil
-		}
-		if items, herr := h.ListSubscribeHistory(ctx, limit); herr == nil {
-			return subscribeRecordsFromHistoryItems(items, mtype), nil
-		}
+	h := c.hostClient()
+	if h == nil {
+		return nil, errors.New("宿主客户端不可用，无法读取订阅归档历史")
 	}
-	raw, code, err := c.doMP(ctx, http.MethodGet, fmt.Sprintf("/api/v1/subscribe/history/%s?page=1&count=%d", seg, limit), nil)
-	if err == nil && code == http.StatusOK {
-		var list []*SubscribeRecord
-		if json.Unmarshal(raw, &list) == nil {
-			return filterNilSubscribes(list), nil
-		}
+	page, herr := h.ListSubscribeHistoryPage(ctx, pluginsdk.ListSubscribeHistoryRequest{Type: seg, Page: 1, Count: limit})
+	if herr != nil {
+		return nil, herr
 	}
-	if err != nil {
-		return nil, err
+	if page == nil {
+		return nil, nil
 	}
-	return nil, nil
+	return subscribeRecordsFromHistoryItems(page.Items, mtype), nil
 }
 
 // subscribeRecordsFromHistoryItems 将宿主归档历史摘要映射为插件内部订阅记录，
@@ -808,28 +475,17 @@ func filterNilSubscribes(in []*SubscribeRecord) []*SubscribeRecord {
 }
 
 func (c *MPClient) GetDefaultTVSubscribeMode(ctx context.Context) (bool, bool) {
-	if h := c.hostClient(); h != nil {
-		if resp, herr := h.GetDefaultTVSubscribeConfig(ctx); herr == nil && resp != nil && resp.Found && resp.Config != nil {
-			bv := parseFlexBool(resp.Config, "best_version", false)
-			bvf := bv && parseFlexBool(resp.Config, "best_version_full", false)
-			return bv, bvf
-		}
-	}
-	raw, code, err := c.doMP(ctx, http.MethodGet, "/api/v1/system/setting/DefaultTvSubscribeConfig", nil)
-	if err != nil || code != http.StatusOK {
+	h := c.hostClient()
+	if h == nil {
 		return false, false
 	}
-	var env struct {
-		Data struct {
-			Value map[string]any `json:"value"`
-		} `json:"data"`
+	resp, herr := h.GetDefaultTVSubscribeConfig(ctx)
+	if herr != nil || resp == nil || !resp.Found || resp.Config == nil {
+		return false, false
 	}
-	if json.Unmarshal(raw, &env) == nil && env.Data.Value != nil {
-		bv := parseFlexBool(env.Data.Value, "best_version", false)
-		bvf := bv && parseFlexBool(env.Data.Value, "best_version_full", false)
-		return bv, bvf
-	}
-	return false, false
+	bv := parseFlexBool(resp.Config, "best_version", false)
+	bvf := bv && parseFlexBool(resp.Config, "best_version_full", false)
+	return bv, bvf
 }
 
 // ---- TMDB / Douban Metadata ----
@@ -1375,18 +1031,13 @@ func (c *MPClient) fetchTMDBEpisodesDirect(ctx context.Context, tmdbID int, seas
 	return eps, nil
 }
 
-// fetchTMDBEpisodesFromHost 通过宿主 metadata:read 能力桥读取逐集列表。
-// 仅在宿主支持剧集组能力时才传递 episode_group，否则返回 ErrUnsupportedCapability
-// 让调用方决定是否回退直连。
+// fetchTMDBEpisodesFromHost 通过宿主 metadata:read 能力桥读取逐集列表，直接传递 episode_group。
 func (c *MPClient) fetchTMDBEpisodesFromHost(ctx context.Context, h *pluginsdk.HostClient, tmdbID int, season int, epGroup string) ([]TMDBEpisode, error) {
 	if h == nil {
 		return nil, errors.New("宿主客户端不可用")
 	}
 	opts := pluginsdk.TMDBTVEpisodesOptions{Season: &season, Language: "zh-CN"}
 	if epGroup != "" {
-		if !c.hostFeature(ctx, pluginsdk.HostFeatureTMDBEpisodeGroup) {
-			return nil, fmt.Errorf("%w: 宿主不支持 TMDB 剧集组查询", pluginsdk.ErrUnsupportedCapability)
-		}
 		opts.EpisodeGroup = epGroup
 	}
 	resp, err := h.GetTMDBTVEpisodesWithOptions(ctx, tmdbID, opts)
@@ -1435,14 +1086,27 @@ func (c *MPClient) CheckMediaExists(ctx context.Context, sub *SubscribeRecord) (
 		if h == nil {
 			return false, nil, nil, nil
 		}
-		resp, err := h.CheckMediaExists(ctx, pluginsdk.MediaExistsRequest{
-			Title:  sub.Name,
-			Year:   extractYearStr(sub.Year),
-			Type:   "电影",
-			TMDBID: sub.TMDBID,
-		})
+		// 最新宿主 #613 原生支持 media_source/media_id 与 raise_on_query_failure：
+		// 非 TMDB 主身份电影直接透传规范身份，避免标题误匹配；查询失败返回 502 而非静默按“不存在”处理。
+		source, mediaID := subscribeMediaIdentity(sub)
+		mreq := pluginsdk.MediaExistsRequest{
+			Title:               sub.Name,
+			Year:                extractYearStr(sub.Year),
+			Type:                "电影",
+			TMDBID:              sub.TMDBID,
+			IMDBID:              strings.TrimSpace(sub.IMDBID),
+			RaiseOnQueryFailure: true,
+		}
+		if source != "" && mediaID != "" {
+			mreq.MediaSource = source
+			mreq.MediaID = mediaID
+		}
+		resp, err := h.CheckMediaExists(ctx, mreq)
 		if err != nil || resp == nil {
 			return false, nil, nil, err
+		}
+		if resp.QueryFailed {
+			return false, nil, nil, fmt.Errorf("媒体库电影存在性查询失败: %s", nonEmptyOr(resp.QueryError, "未知错误"))
 		}
 		return resp.MovieExists, nil, nil, nil
 	}
@@ -1547,9 +1211,8 @@ func (c *MPClient) RecognizeTitle(ctx context.Context, title, subtitle, mediaTyp
 		}
 		return nil, fmt.Errorf("%w（error_code=%s）", errRecognizeDegraded, code)
 	}
-	// 未宣告 media.recognize.identity.v1 的旧宿主不会填充 Recognized，保持旧语义；
-	// 新宿主上 Recognized=false 表示仅本地解析且确认无匹配，不返回本地解析标题。
-	if c.hostFeature(ctx, pluginsdk.HostFeatureMediaRecognizeIdentity) && !resp.Recognized {
+	// 最新宿主 Recognized=false 表示仅本地解析且确认无匹配（Degraded=true 已在上方单独返回错误）。
+	if !resp.Recognized {
 		return nil, nil
 	}
 	tmdbID := resp.TMDBID
@@ -1617,143 +1280,93 @@ func (c *MPClient) ListDownloadersSnapshot(ctx context.Context) (map[string][]No
 
 func (c *MPClient) DeleteTorrent(ctx context.Context, downloader, hash string, deleteFiles bool) (bool, error) {
 	h := c.hostClient()
-	if h != nil {
-		ok, msg, err := h.DeleteTorrent(ctx, pluginsdk.DeleteTorrentRequest{
-			Downloader:  downloader,
-			Hash:        hash,
-			DeleteFiles: deleteFiles,
-		})
-		if err == nil {
-			return ok, nil
-		}
-		// Fallback to REST API if host bridge fails
-		if msg != "" {
-			_ = msg
-		}
+	if h == nil {
+		return false, errors.New("宿主客户端不可用，无法删除种子")
 	}
-	q := url.Values{}
-	if downloader != "" {
-		q.Set("name", downloader)
-	}
-	if deleteFiles {
-		q.Set("delete_files", "true")
-	}
-	raw, code, err := c.doMP(ctx, http.MethodDelete, fmt.Sprintf("/api/v1/download/%s?%s", url.PathEscape(hash), q.Encode()), nil)
+	ok, msg, err := h.DeleteTorrent(ctx, pluginsdk.DeleteTorrentRequest{
+		Downloader:  downloader,
+		Hash:        hash,
+		DeleteFiles: deleteFiles,
+	})
 	if err != nil {
+		if strings.TrimSpace(msg) != "" {
+			return false, fmt.Errorf("%s: %w", strings.TrimSpace(msg), err)
+		}
 		return false, err
 	}
-	if code < 200 || code >= 300 {
-		return false, fmt.Errorf("DELETE /api/v1/download/%s HTTP %d: %s", hash, code, strings.TrimSpace(string(raw)))
-	}
-	return true, nil
+	return ok, nil
 }
 
 func (c *MPClient) ListDownloadHistory(ctx context.Context, count int) ([]DownloadHistoryRow, error) {
 	if count <= 0 {
 		count = 200
 	}
-	if h := c.hostClient(); h != nil {
-		if page, herr := h.ListDownloadHistory(ctx, pluginsdk.ListDownloadHistoryRequest{Page: 1, Count: count}); herr == nil && page != nil {
-			return downloadHistoryRowsFromHost(page.Items), nil
-		}
+	h := c.hostClient()
+	if h == nil {
+		return nil, errors.New("宿主客户端不可用，无法读取下载历史")
 	}
-	raw, code, err := c.doMP(ctx, http.MethodGet, fmt.Sprintf("/api/v1/history/download?page=1&count=%d", count), nil)
-	if err != nil || code != http.StatusOK {
-		return nil, err
+	page, herr := h.ListDownloadHistory(ctx, pluginsdk.ListDownloadHistoryRequest{Page: 1, Count: count})
+	if herr != nil {
+		return nil, herr
 	}
-	var list []DownloadHistoryRow
-	if json.Unmarshal(raw, &list) == nil {
-		return list, nil
+	if page == nil {
+		return nil, nil
 	}
-	return nil, nil
+	return downloadHistoryRowsFromHost(page.Items), nil
 }
 
 func (c *MPClient) ListTransferHistory(ctx context.Context, title string, count int) ([]TransferHistoryEntry, error) {
 	if count <= 0 {
 		count = 100
 	}
-	if h := c.hostClient(); h != nil {
-		// 必须同时传 page/count 走宿主过滤分页路径（ORDER BY id DESC，最新优先）；
-		// 仅传 limit 时宿主会按 since_id 游标升序返回最旧的 limit 条，与整理记录页语义相反。
-		if page, herr := h.ListTransferHistory(ctx, pluginsdk.ListTransferHistoryRequest{Title: strings.TrimSpace(title), Page: 1, Count: count}); herr == nil && page != nil {
-			return transferHistoryEntriesFromHost(page.Items), nil
-		}
+	h := c.hostClient()
+	if h == nil {
+		return nil, errors.New("宿主客户端不可用，无法读取整理历史")
 	}
-	q := url.Values{"page": {"1"}, "count": {strconv.Itoa(count)}}
-	if strings.TrimSpace(title) != "" {
-		q.Set("title", strings.TrimSpace(title))
+	// 必须同时传 page/count 走宿主过滤分页路径（ORDER BY id DESC，最新优先）；
+	// 仅传 limit 时宿主会按 since_id 游标升序返回最旧的 limit 条，与整理记录页语义相反。
+	page, herr := h.ListTransferHistory(ctx, pluginsdk.ListTransferHistoryRequest{Title: strings.TrimSpace(title), Page: 1, Count: count})
+	if herr != nil {
+		return nil, herr
 	}
-	raw, code, err := c.doMP(ctx, http.MethodGet, "/api/v1/history/transfer?"+q.Encode(), nil)
-	if err != nil || code != http.StatusOK {
-		return nil, err
+	if page == nil {
+		return nil, nil
 	}
-	var env struct {
-		Success bool `json:"success"`
-		Data    struct {
-			List []TransferHistoryEntry `json:"list"`
-		} `json:"data"`
-	}
-	if json.Unmarshal(raw, &env) == nil {
-		return env.Data.List, nil
-	}
-	return nil, nil
+	return transferHistoryEntriesFromHost(page.Items), nil
 }
 
 func (c *MPClient) DownloadDirectories(ctx context.Context) ([]DownloadDirectory, error) {
-	// 优先走宿主目录能力桥（storage:read），不依赖主程序 API Token。
-	if h := c.hostClient(); h != nil {
-		if dirs, err := h.ListDirectories(ctx); err == nil {
-			out := make([]DownloadDirectory, 0, len(dirs))
-			for _, d := range dirs {
-				dl := strings.TrimSpace(d.DownloadPath)
-				if dl == "" {
-					continue
-				}
-				out = append(out, DownloadDirectory{
-					Name:         d.Name,
-					Storage:      d.Storage,
-					DownloadPath: dl,
-					SavePath:     dl,
-					MediaType:    d.MediaType,
-				})
-			}
-			if len(out) > 0 {
-				return out, nil
-			}
-		}
+	h := c.hostClient()
+	if h == nil {
+		return nil, errors.New("宿主客户端不可用，无法读取下载目录")
 	}
-	// 回退主程序 /api/v1/download/paths（包含 save_path 字段）。
-	raw, code, err := c.doMP(ctx, http.MethodGet, "/api/v1/download/paths", nil)
+	dirs, err := h.ListDirectories(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if code != http.StatusOK {
-		return nil, fmt.Errorf("GET /api/v1/download/paths HTTP %d: %s", code, strings.TrimSpace(string(raw)))
+	out := make([]DownloadDirectory, 0, len(dirs))
+	for _, d := range dirs {
+		dl := strings.TrimSpace(d.DownloadPath)
+		if dl == "" {
+			continue
+		}
+		out = append(out, DownloadDirectory{
+			Name:         d.Name,
+			Storage:      d.Storage,
+			DownloadPath: dl,
+			SavePath:     dl,
+			MediaType:    d.MediaType,
+		})
 	}
-	var dirs []DownloadDirectory
-	if json.Unmarshal(raw, &dirs) == nil {
-		return dirs, nil
-	}
-	var env struct {
-		Success bool                `json:"success"`
-		Data    []DownloadDirectory `json:"data"`
-	}
-	if json.Unmarshal(raw, &env) == nil {
-		return env.Data, nil
-	}
-	return nil, nil
+	// 用户未配置任何下载目录属于正常业务结果，直接返回空列表，不做任何降级回退。
+	return out, nil
 }
 
-// errStorageFileDeleteUnsupported 表示宿主未提供 /host/v1/storage/delete-file 端点（非“文件不存在”）。
-var errStorageFileDeleteUnsupported = errors.New("宿主不支持受控存储文件删除端点")
-
+// isStorageFileNotFoundError 判断存储删除失败是否为目标文件/目录不存在（HTTP 404）。
+// 403 为策略/白名单/符号链接拒绝或权限不足，必须如实报错，不能按 404 幂等吞掉。
 func isStorageFileNotFoundError(err error) bool {
-	if err == nil || isHostEndpointUnsupportedError(err) {
-		return false
-	}
-	msg := err.Error()
-	// pluginsdk hostStatusError 格式为 "宿主返回错误 (404): ..."；网关或路由未配置时 message 不会进入该格式或已被上方排除。
-	return strings.Contains(msg, "(404)")
+	return err != nil && pluginsdk.IsHostStatus(err, http.StatusNotFound) &&
+		!errors.Is(err, pluginsdk.ErrUnsupportedCapability)
 }
 
 func (c *MPClient) DeleteMediaFile(ctx context.Context, storage, path string) (bool, error) {
@@ -1771,63 +1384,35 @@ func (c *MPClient) DeleteMediaFile(ctx context.Context, storage, path string) (b
 	})
 	if err != nil {
 		if isStorageFileNotFoundError(err) {
-			return true, nil // 旧目标文件已被新整理覆盖或外部移除，幂等视为成功
-		}
-		if isHostEndpointUnsupportedError(err) || (strings.Contains(err.Error(), "(404)") && strings.Contains(strings.ToLower(err.Error()), "not found")) {
-			return false, fmt.Errorf("%w: %v", errStorageFileDeleteUnsupported, err)
+			return true, nil // 目标文件已被新整理覆盖或外部移除（#610 ErrStorageNotFound -> HTTP 404），幂等视为成功
 		}
 		return false, err
 	}
 	if res == nil {
 		return false, errors.New("宿主存储文件删除响应为空")
 	}
-	if !res.Success {
+	if !res.Success && !res.Deleted {
 		return false, fmt.Errorf("宿主存储文件删除失败: %s", nonEmptyOr(res.Message, "未知错误"))
 	}
 	return true, nil
 }
 
 func (c *MPClient) DeleteTransferHistory(ctx context.Context, id int64, deleteSrc, deleteDest, deleteSTRM bool) error {
-	var hostErr error
-	if h := c.hostClient(); h != nil {
-		res, herr := h.DeleteTransferHistory(ctx, pluginsdk.DeleteTransferHistoryRequest{
-			ID: id, DeleteSrc: deleteSrc, DeleteDest: deleteDest, DeleteSTRM: deleteSTRM,
-		})
-		switch {
-		case herr == nil && res != nil && res.Success:
-			return nil
-		case herr == nil && res != nil && strings.TrimSpace(res.Message) != "":
-			hostErr = fmt.Errorf("%s", strings.TrimSpace(res.Message))
-		case herr != nil:
-			hostErr = herr
-		default:
-			hostErr = fmt.Errorf("宿主删除整理历史响应无效")
-		}
+	h := c.hostClient()
+	if h == nil {
+		return errors.New("宿主客户端不可用，无法删除整理历史")
 	}
-	q := url.Values{
-		"id":         {strconv.FormatInt(id, 10)},
-		"deletesrc":  {strconv.FormatBool(deleteSrc)},
-		"deletedest": {strconv.FormatBool(deleteDest)},
+	res, herr := h.DeleteTransferHistory(ctx, pluginsdk.DeleteTransferHistoryRequest{
+		ID: id, DeleteSrc: deleteSrc, DeleteDest: deleteDest, DeleteSTRM: deleteSTRM,
+	})
+	if herr != nil {
+		return herr
 	}
-	raw, code, err := c.doMP(ctx, http.MethodDelete, "/api/v1/history/transfer?"+q.Encode(), nil)
-	if err != nil {
-		if hostErr != nil {
-			return fmt.Errorf("宿主删除整理历史失败: %v；本机 API 回退失败: %v", hostErr, err)
-		}
-		return err
+	if res == nil {
+		return errors.New("宿主删除整理历史响应为空")
 	}
-	if code < 200 || code >= 300 {
-		restErr := fmt.Errorf("DELETE /api/v1/history/transfer HTTP %d: %s", code, strings.TrimSpace(string(raw)))
-		if hostErr != nil {
-			return fmt.Errorf("宿主删除整理历史失败: %v；%v", hostErr, restErr)
-		}
-		return restErr
-	}
-	if aerr := mpAPIResponseError(raw); aerr != nil {
-		if hostErr != nil {
-			return fmt.Errorf("宿主删除整理历史失败: %v；DELETE /api/v1/history/transfer 失败: %v", hostErr, aerr)
-		}
-		return fmt.Errorf("DELETE /api/v1/history/transfer 失败: %w", aerr)
+	if !res.Success {
+		return fmt.Errorf("宿主删除整理历史失败: %s", nonEmptyOr(strings.TrimSpace(res.Message), "未知错误"))
 	}
 	return nil
 }
@@ -1841,49 +1426,15 @@ func (c *MPClient) ListLastSearchCandidates(ctx context.Context) ([]DecisionCand
 	}
 	c.cacheMu.RUnlock()
 
-	if h := c.hostClient(); h != nil {
-		if resp, herr := h.GetLastSearchResults(ctx); herr == nil && resp != nil {
-			out := decisionCandidatesFromHost(resp)
-			c.cacheMu.Lock()
-			c.lastSearchC = out
-			c.lastSearchT = time.Now()
-			c.cacheMu.Unlock()
-			return out, nil
-		}
+	h := c.hostClient()
+	if h == nil {
+		return nil, errors.New("宿主客户端不可用，无法读取最近搜索结果")
 	}
-	raw, code, err := c.doMP(ctx, http.MethodGet, "/api/v1/search/last", nil)
-	if err != nil || code != http.StatusOK {
-		return nil, err
+	resp, herr := h.GetLastSearchResults(ctx)
+	if herr != nil {
+		return nil, herr
 	}
-	var items []struct {
-		TorrentInfo struct {
-			Title       string `json:"title"`
-			Description string `json:"description"`
-			SiteName    string `json:"site_name"`
-			Enclosure   string `json:"enclosure"`
-			PageURL     string `json:"page_url"`
-		} `json:"torrent_info"`
-		MetaInfo struct {
-			EpisodeList []int `json:"episode_list"`
-		} `json:"meta_info"`
-	}
-	if json.Unmarshal(raw, &items) != nil {
-		return nil, nil
-	}
-	out := make([]DecisionCandidateBrief, 0, len(items))
-	for _, it := range items {
-		if strings.TrimSpace(it.TorrentInfo.Title) == "" {
-			continue
-		}
-		out = append(out, DecisionCandidateBrief{
-			Title:       it.TorrentInfo.Title,
-			Description: it.TorrentInfo.Description,
-			SiteName:    it.TorrentInfo.SiteName,
-			Enclosure:   it.TorrentInfo.Enclosure,
-			PageURL:     it.TorrentInfo.PageURL,
-			Episodes:    it.MetaInfo.EpisodeList,
-		})
-	}
+	out := decisionCandidatesFromHost(resp)
 	c.cacheMu.Lock()
 	c.lastSearchC = out
 	c.lastSearchT = time.Now()
@@ -1891,23 +1442,7 @@ func (c *MPClient) ListLastSearchCandidates(ctx context.Context) ([]DecisionCand
 	return out, nil
 }
 
-// isHostEndpointUnsupportedError 判断 HostClient 错误是否表示旧宿主尚未提供该端点（可回退旧路径），
-// 与宿主真实执行失败（如 400/500 / Success=false）区分，避免把真实失败静默吞掉。
-func isHostEndpointUnsupportedError(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(strings.TrimSpace(err.Error()))
-	for _, needle := range []string{"接口路径不存在", "路径不存在", "未知路径", "method not allowed", "not implemented", "未实现", "page not found"} {
-		if strings.Contains(msg, needle) {
-			return true
-		}
-	}
-	return false
-}
-
-// HostBackfillSubscribeEpisodes 调用宿主受控回填能力；旧宿主无此端点时返回 (false,nil) 由调用方回退，
-// 新宿主真实失败时返回错误，交由调用方记录审计/提示，不再静默丢弃。
+// HostBackfillSubscribeEpisodes 调用宿主原生受控回填能力；失败直接返回错误，不做旧宿主降级回退。
 func (c *MPClient) HostBackfillSubscribeEpisodes(ctx context.Context, subID int64, episodes []int, markBestSatisfied bool) (bool, error) {
 	return c.HostBackfillSubscribeEpisodesVersioned(ctx, subID, episodes, "", markBestSatisfied)
 }
@@ -1916,7 +1451,7 @@ func (c *MPClient) HostBackfillSubscribeEpisodes(ctx context.Context, subID int6
 func (c *MPClient) HostBackfillSubscribeEpisodesVersioned(ctx context.Context, subID int64, episodes []int, versionID string, markBestSatisfied bool) (bool, error) {
 	h := c.hostClient()
 	if h == nil {
-		return false, nil
+		return false, errors.New("宿主客户端不可用，无法回填订阅集数")
 	}
 	res, err := h.BackfillSubscribeEpisodes(ctx, pluginsdk.BackfillSubscribeEpisodesRequest{
 		SubscribeID:       subID,
@@ -1925,9 +1460,6 @@ func (c *MPClient) HostBackfillSubscribeEpisodesVersioned(ctx context.Context, s
 		MarkBestSatisfied: markBestSatisfied,
 	})
 	if err != nil {
-		if isHostEndpointUnsupportedError(err) {
-			return false, nil
-		}
 		return false, err
 	}
 	if res == nil {
@@ -1943,12 +1475,11 @@ func (c *MPClient) HostBackfillSubscribeEpisodesVersioned(ctx context.Context, s
 	return true, nil
 }
 
-// HostRollbackSubscribeEpisodes 调用宿主受控已完成集数回退（PR #438 / subscribe.rollback_episodes.v1）：
-// 先探测宿主能力，旧宿主返回 Applied=false,nil 交由旧兼容路径；新宿主真实失败保留错误不再回退旧逻辑。
+// HostRollbackSubscribeEpisodes 直接调用最新宿主原生受控已完成集数回退端点（subscribe.rollback_episodes.v1）。
 func (c *MPClient) HostRollbackSubscribeEpisodes(ctx context.Context, subID int64, episodes []int, versionID string) (hostRollbackEpisodesResult, error) {
 	h := c.hostClient()
-	if h == nil || !c.hostFeature(ctx, pluginsdk.HostFeatureSubscribeRollbackEpisodes) {
-		return hostRollbackEpisodesResult{}, nil
+	if h == nil {
+		return hostRollbackEpisodesResult{}, errors.New("宿主客户端不可用，无法回退订阅集数")
 	}
 	res, err := h.RollbackSubscribeEpisodes(ctx, pluginsdk.RollbackSubscribeEpisodesRequest{
 		SubscribeID: subID,
@@ -1956,9 +1487,6 @@ func (c *MPClient) HostRollbackSubscribeEpisodes(ctx context.Context, subID int6
 		VersionID:   strings.TrimSpace(versionID),
 	})
 	if err != nil {
-		if isHostEndpointUnsupportedError(err) || errors.Is(err, pluginsdk.ErrUnsupportedCapability) {
-			return hostRollbackEpisodesResult{}, nil
-		}
 		return hostRollbackEpisodesResult{}, err
 	}
 	if res == nil {
@@ -1979,8 +1507,7 @@ func (c *MPClient) HostRollbackSubscribeEpisodes(ctx context.Context, subID int6
 	}, nil
 }
 
-// HostMutateBestVersion 调用宿主受控洗版达标/回滚能力；旧宿主无此端点时返回 (false,nil) 由调用方回退，
-// 新宿主真实失败时保留错误，便于调用方记录审计并感知优先级状态未变更。
+// HostMutateBestVersion 调用宿主受控洗版达标/回滚能力；失败直接返回错误，不做旧宿主降级回退。
 func (c *MPClient) HostMutateBestVersion(ctx context.Context, subID int64, action string, episodes []int, archiveIfComplete bool) (bool, error) {
 	return c.HostMutateBestVersionVersioned(ctx, subID, action, episodes, "", archiveIfComplete)
 }
@@ -1989,7 +1516,7 @@ func (c *MPClient) HostMutateBestVersion(ctx context.Context, subID int64, actio
 func (c *MPClient) HostMutateBestVersionVersioned(ctx context.Context, subID int64, action string, episodes []int, versionID string, archiveIfComplete bool) (bool, error) {
 	h := c.hostClient()
 	if h == nil {
-		return false, nil
+		return false, errors.New("宿主客户端不可用，无法执行洗版变更")
 	}
 	res, err := h.MutateSubscribeBestVersion(ctx, pluginsdk.MutateSubscribeBestVersionRequest{
 		SubscribeID:       subID,
@@ -1999,9 +1526,6 @@ func (c *MPClient) HostMutateBestVersionVersioned(ctx context.Context, subID int
 		ArchiveIfComplete: archiveIfComplete,
 	})
 	if err != nil {
-		if isHostEndpointUnsupportedError(err) {
-			return false, nil
-		}
 		return false, err
 	}
 	if res == nil {
@@ -2020,10 +1544,20 @@ func (c *MPClient) HostMutateBestVersionVersioned(ctx context.Context, subID int
 func (c *MPClient) SendNotify(ctx context.Context, req pluginsdk.NotifyMessageRequest) error {
 	h := c.hostClient()
 	if h == nil {
-		return nil
+		return errors.New("宿主客户端不可用，无法发送通知")
 	}
-	_, err := h.SendMessage(ctx, req)
-	return err
+	// 宿主 /host/v1/notify/send 业务失败时返回 HTTP 200 + NotifySendResponse{Success:false, Message:...}，必须检查 Success。
+	res, err := h.SendMessage(ctx, req)
+	if err != nil {
+		return err
+	}
+	if res == nil {
+		return errors.New("宿主通知发送响应为空")
+	}
+	if !res.Success {
+		return fmt.Errorf("宿主通知发送失败: %s", nonEmptyOr(strings.TrimSpace(res.Message), "未知错误"))
+	}
+	return nil
 }
 
 // ---- Normalization Helpers ----

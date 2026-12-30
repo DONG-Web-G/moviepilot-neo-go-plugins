@@ -22,7 +22,7 @@ import (
 const (
 	manifestID  = "MeowMsg"
 	pluginTitle = "MeoW消息通知"
-	pluginVer   = "1.0.38"
+	pluginVer   = "1.0.39"
 )
 
 // hostAPI 是本插件实际使用的 HostClient 能力子集；*pluginsdk.HostClient 天然实现该接口。
@@ -123,7 +123,7 @@ func builtinManifest() pluginsdk.Manifest {
 		StorageNamespace: manifestID,
 		Name:             pluginTitle,
 		Version:          pluginVer,
-		MinCoreVersion:   "1.0.16",
+		MinCoreVersion:   "1.0.19-0",
 		Description:      "参考 MeoW 2.13.0 功能在 Neo SDK 上重新设计的 MeoW 通知插件：富文本/HTTPS 图片卡片、413 分档降级、历史统计、消息类型过滤与测试发送",
 		Author:           "DONG-Web-G",
 		AuthorURL:        "https://github.com/DONG-Web-G",
@@ -217,25 +217,21 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 	p.store = store
 	p.mu.Unlock()
 
-	p.detectCapabilities(ctx, req.HostFeatures)
+	p.detectCapabilities(ctx)
 	p.startWorker()
 
 	pluginsdk.LogInfo("MeoW 插件初始化完成", map[string]any{
 		"enabled": cfg.Enabled, "configured": cfg.Nickname != "", "render_mode": cfg.RenderMode,
-		"net_fetch": p.hasFeature(pluginsdk.HostFeatureNetFetch), "caps_known": p.capsKnown,
+		"caps_known": p.capsKnown, "core_version": p.coreVersion,
 	})
 	return &pluginsdk.InitResponse{OK: true, Enabled: cfg.Enabled}, nil
 }
 
-func (p *Plugin) detectCapabilities(ctx context.Context, initFeatures []string) {
+func (p *Plugin) detectCapabilities(ctx context.Context) {
 	p.mu.RLock()
 	host := p.host
 	p.mu.RUnlock()
-	features := map[string]bool{}
-	for _, f := range initFeatures {
-		features[strings.ToLower(strings.TrimSpace(f))] = true
-	}
-	known := len(features) > 0
+	known := false
 	granted := map[string]bool{}
 	haveGranted := false
 	core := ""
@@ -246,9 +242,6 @@ func (p *Plugin) detectCapabilities(ctx context.Context, initFeatures []string) 
 		cancel()
 		if err == nil && caps != nil {
 			known = true
-			for _, f := range caps.Features {
-				features[strings.ToLower(strings.TrimSpace(f))] = true
-			}
 			if len(caps.GrantedPermissions) > 0 {
 				haveGranted = true
 				for _, perm := range caps.GrantedPermissions {
@@ -256,14 +249,14 @@ func (p *Plugin) detectCapabilities(ctx context.Context, initFeatures []string) 
 				}
 			}
 			core = caps.CoreVersion
-		} else if err != nil && !errors.Is(err, pluginsdk.ErrUnsupportedCapability) {
-			pluginsdk.LogDebug("MeoW 宿主能力探测失败，按未知能力降级", map[string]any{"error": err.Error()})
+		} else if err != nil {
+			pluginsdk.LogDebug("MeoW 宿主能力查询失败，保留运行期权限探测", map[string]any{"error": err.Error()})
 		}
 	}
 
 	p.mu.Lock()
 	p.capsKnown = known
-	p.features = features
+	p.features = nil
 	if haveGranted {
 		p.granted = granted
 	} else {
@@ -380,24 +373,12 @@ func (p *Plugin) getStore() *Store {
 	return p.store
 }
 
-func (p *Plugin) hasFeature(feature string) bool {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return p.features[strings.ToLower(strings.TrimSpace(feature))]
-}
-
-// capabilityBlockReason 返回当前宿主能力不足以调用 net/fetch 的原因；为空表示可尝试推送。
+// capabilityBlockReason 返回当前无法调用 net/fetch 的运行原因（宿主未初始化或未授予 net:fetch 权限）；为空表示可推送。
 func (p *Plugin) capabilityBlockReason() string {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	if p.host == nil {
 		return "宿主未初始化，无法调用宿主能力"
-	}
-	if !p.capsKnown {
-		return ""
-	}
-	if !p.features[strings.ToLower(pluginsdk.HostFeatureNetFetch)] {
-		return "当前宿主不支持 net.fetch.v1 能力，无法推送 MeoW"
 	}
 	if len(p.granted) > 0 && !p.granted[pluginsdk.PermNetFetch] {
 		return "宿主未授予 net:fetch 权限，无法调用 net/fetch"
@@ -1704,7 +1685,7 @@ func (p *Plugin) sendEventWithOutcome(ctx context.Context, cfg Config, en eventN
 				image = poster
 			}
 			// 宿主 main #570：消费结构化 Status / NextEpisodeToAir / LastEpisodeToAir。
-			// 旧宿主这些字段为空/缺省时不新增任何行，既有卡片内容保持不变。
+			// 宿主未提供这些字段（空/缺省）时不新增对应行，其余卡片内容保持不变。
 			if meta.MediaType == "tv" || en.MediaType == "tv" {
 				if st := tmdbTVStatusLabel(meta.Status); st != "" {
 					pairs = append(pairs, [2]string{"连载状态", st})
@@ -1885,10 +1866,9 @@ func (p *Plugin) fetchTMDB(ctx context.Context, mediaType string, tmdbID int) *p
 }
 
 func (p *Plugin) handleTransferEvent(ctx context.Context, cfg Config, payload map[string]any) error {
-	// 宿主 main #568 (event.transfer_complete.context.v1)：规范媒体身份与剧集组。
-	// 旧宿主为空；仅 TMDB 身份可安全推导 tmdb_id（其余来源无法在 metadata:read 下映射）。
+	// 宿主 transfer.complete 规范媒体身份与剧集组：仅 TMDB 身份可安全推导 tmdb_id（其余来源无法在 metadata:read 下映射）。
 	mediaSource := firstString(payload, "media_source")
-	mediaID := firstString(payload, "media_id", "mediaid")
+	mediaID := firstString(payload, "media_id")
 	episodeGroup := firstString(payload, "episode_group")
 	rawTMDBID := int(toInt64(payload["tmdb_id"]))
 	tmdbID := tmdbIDFromMediaIdentity(rawTMDBID, mediaSource, mediaID)
@@ -1917,7 +1897,7 @@ func (p *Plugin) handleTransferEvent(ctx context.Context, cfg Config, payload ma
 	pairs := [][2]string{}
 	addField(&pairs, "媒体", joinTitleYear(d.Title, d.Year))
 	addField(&pairs, "季集", formatTransferEpisode(d.MediaType, d.Season, d.Episode, d.Episodes))
-	// 剧集组只在宿主提供时展示（旧宿主为空，不新增行）；非 TMDB 主身份展示为「来源:ID」。
+	// 剧集组在宿主提供时展示；非 TMDB 主身份展示为「来源:ID」。
 	addField(&pairs, "剧集组", d.EpisodeGroup)
 	if d.MediaSource != "" && d.MediaID != "" {
 		if src := strings.ToLower(strings.TrimSpace(d.MediaSource)); src != "tmdb" && src != "themoviedb" {
@@ -1944,18 +1924,16 @@ func (p *Plugin) handleTransferEvent(ctx context.Context, cfg Config, payload ma
 }
 
 func (p *Plugin) handleSubscribeEvent(ctx context.Context, cfg Config, payload map[string]any) error {
-	mediaSource := firstString(payload, "media_source")
-	mediaID := firstString(payload, "media_id", "mediaid")
-	tmdbID := tmdbIDFromMediaIdentity(int(toInt64(firstAny(payload, "tmdb_id", "tmdbid"))), mediaSource, mediaID)
+	tmdbID := int(toInt64(payload["tmdb_id"]))
 	d := pluginsdk.SubscribeMatchedEventData{
-		SubscribeID:  toInt64(firstAny(payload, "subscribe_id", "sub_id")),
-		Title:        firstString(payload, "title", "name", "title_year"),
+		SubscribeID:  toInt64(payload["subscribe_id"]),
+		Title:        toStr(payload["title"]),
 		Year:         toStr(payload["year"]),
-		MediaType:    normalizeMediaType(firstString(payload, "media_type", "type")),
+		MediaType:    normalizeMediaType(toStr(payload["media_type"])),
 		TMDBID:       tmdbID,
 		Season:       payloadSeason(payload),
-		TorrentTitle: firstString(payload, "torrent_title", "original_name"),
-		Site:         firstString(payload, "site", "site_name"),
+		TorrentTitle: toStr(payload["torrent_title"]),
+		Site:         toStr(payload["site"]),
 	}
 	if d.Title == "" && d.TorrentTitle == "" {
 		return nil
@@ -1972,30 +1950,21 @@ func (p *Plugin) handleSubscribeEvent(ctx context.Context, cfg Config, payload m
 }
 
 func (p *Plugin) handleSubscribeLifecycleEvent(ctx context.Context, cfg Config, eventType string, payload map[string]any) error {
-	title := firstString(payload, "title", "name")
-	titleYear := firstString(payload, "title_year")
-	if title == "" {
-		title = titleYear
-	}
+	// SubscribeLifecycleEventData 原生字段：name/type/tmdbid/subscribe_id/state/sites/poster/archive_reason。
+	name := toStr(payload["name"])
 	year := toStr(payload["year"])
-	name := firstString(payload, "name", "title", "title_year")
-	if name == "" {
-		name = title
-	}
-	state := firstString(payload, "state", "status")
-	mediaType := firstString(payload, "media_type", "type")
+	state := toStr(payload["state"])
+	mediaType := toStr(payload["type"])
 	mediaSource := firstString(payload, "media_source")
-	mediaID := firstString(payload, "media_id", "mediaid")
-	tmdbID := tmdbIDFromMediaIdentity(int(toInt64(firstAny(payload, "tmdb_id", "tmdbid"))), mediaSource, mediaID)
+	mediaID := firstString(payload, "media_id")
+	tmdbID := tmdbIDFromMediaIdentity(int(toInt64(payload["tmdbid"])), mediaSource, mediaID)
 	d := pluginsdk.SubscribeMatchedEventData{
-		SubscribeID:  toInt64(firstAny(payload, "subscribe_id", "sub_id")),
-		Title:        name,
-		Year:         year,
-		MediaType:    normalizeMediaType(mediaType),
-		TMDBID:       tmdbID,
-		Season:       payloadSeason(payload),
-		TorrentTitle: firstString(payload, "torrent_title", "original_name"),
-		Site:         firstString(payload, "site", "site_name"),
+		SubscribeID: toInt64(payload["subscribe_id"]),
+		Title:       name,
+		Year:        year,
+		MediaType:   normalizeMediaType(mediaType),
+		TMDBID:      tmdbID,
+		Season:      payloadSeason(payload),
 	}
 	if d.Title == "" {
 		return nil
@@ -2013,7 +1982,6 @@ func (p *Plugin) handleSubscribeLifecycleEvent(ctx context.Context, cfg Config, 
 		// 订阅完成事件本身即代表归档完成：有归档原因时优先展示具体原因，避免暴露 R/N 等内部码。
 		addField(&pairs, "状态", firstNonEmptyString(archiveReason, "已完成归档"))
 	}
-	addField(&pairs, "站点", d.Site)
 	if d.SubscribeID > 0 {
 		addField(&pairs, "订阅 ID", strconv.FormatInt(d.SubscribeID, 10))
 	}
@@ -2031,8 +1999,33 @@ func (p *Plugin) handleSubscribeLifecycleEvent(ctx context.Context, cfg Config, 
 	}
 	return p.sendEventWith(ctx, cfg, eventNotice{
 		Title: cardTitle, Category: "订阅", Pairs: pairs, TMDBID: d.TMDBID, MediaType: d.MediaType,
-		Link: tmdbLink(d.MediaType, d.TMDBID), Image: strings.TrimSpace(toStr(payload["poster"])),
+		Link: tmdbLink(d.MediaType, d.TMDBID), Image: subscribePosterImageURL(payload["poster"]),
 	})
+}
+
+// subscribePosterImageURL 将宿主 sanitizeSubscribePoster 放行的海报值归一化为 HTTPS 图片 URL。
+// 宿主脱敏允许公网 http(s) 绝对地址或相对 TMDB 路径（/abc.jpg、/t/p/w500/abc.jpg）；
+// 卡片 normalizePicture 仅接受 HTTPS 绝对地址，因此相对路径需补全域名与尺寸前缀，避免未开启
+// EnrichMetadata 或 TMDB 补查失败时海报被静默丢弃。
+func subscribePosterImageURL(raw any) string {
+	p := strings.TrimSpace(toStr(raw))
+	if p == "" {
+		return ""
+	}
+	if strings.HasPrefix(p, "https://") || strings.HasPrefix(p, "http://") {
+		return tmdbPoster(p)
+	}
+	if strings.HasPrefix(p, "/t/p/") {
+		u := TMDBImageOrigin + p
+		if v, ok := safeURL(u, true); ok {
+			return v
+		}
+		return ""
+	}
+	if strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "//") {
+		return tmdbPoster(p)
+	}
+	return ""
 }
 
 func firstNonEmptyString(vals ...string) string {
@@ -2075,45 +2068,43 @@ func subscribeArchiveReasonLabel(reason string) string {
 }
 
 func (p *Plugin) handleDownloadEvent(ctx context.Context, cfg Config, payload map[string]any) error {
-	// 宿主 v1.0.17 #537 / main #561 的 download.added 载荷字段（title/title_year/torrent_title/
-	// site_name/media_type/tmdbid/season_episode/download_episodes/genre_ids 等）在这里兼容读取：
-	// 标题优先使用带年份的 title_year（宿主为 title + year），种子标题单独展示；
-	// 旧宿主/旧载荷缺少新字段时保持原行为。genre_ids 不消费（见下方说明）。
-	// 宿主 main #562 新增 title_is_fallback：true 表示 title 只是回退资源名（干净片名/种子名），
-	// 不能当作干净媒体标题；此时优先展示 title_year，资源名只以「种子」展示一次，避免重复/误标。
-	rawTitle := firstString(payload, "title", "name")
-	titleYear := firstString(payload, "title_year")
-	rawTorrentTitle := firstString(payload, "torrent_title", "original_name")
+	// download.added 原生 DTO 字段：title/title_year/torrent_title/site_name/media_type/tmdbid/season_episode/
+	// download_episodes/genre_ids 等；标题优先使用带年份的 title_year，种子标题单独展示。genre_ids 不消费（见下方说明）。
+	// title_is_fallback=true 时 title 只是回退资源名（种子名），不能当作干净媒体标题；此时优先展示 title_year，
+	// 资源名只以「种子」展示一次，避免重复/误标。
+	rawTitle := toStr(payload["title"])
+	titleYear := toStr(payload["title_year"])
+	rawTorrentTitle := toStr(payload["torrent_title"])
 	titleIsFallback := toBoolDefault(payload["title_is_fallback"], false)
 	mediaSource := firstString(payload, "media_source")
-	mediaID := firstString(payload, "media_id", "mediaid")
+	mediaID := firstString(payload, "media_id")
 
-	title := firstString(payload, "title_year", "title", "name")
-	torrentTitle := firstString(payload, "torrent_title", "original_name")
+	title := firstString(payload, "title_year", "title")
+	torrentTitle := rawTorrentTitle
 	if title == "" {
 		title = torrentTitle
 		torrentTitle = ""
 	}
-	mediaType := normalizeMediaType(firstString(payload, "media_type", "type"))
-	rawTMDBID := int(toInt64(firstAny(payload, "tmdbid", "tmdb_id")))
+	mediaType := normalizeMediaType(toStr(payload["media_type"]))
+	rawTMDBID := int(toInt64(payload["tmdbid"]))
 	tmdbID := tmdbIDFromMediaIdentity(rawTMDBID, mediaSource, mediaID)
 	d := pluginsdk.DownloadAddedEventData{
-		DownloadHash:     firstString(payload, "download_hash", "hash", "info_hash"),
-		Downloader:       firstString(payload, "downloader"),
-		SiteName:         firstString(payload, "site_name", "site"),
+		DownloadHash:     toStr(payload["download_hash"]),
+		Downloader:       toStr(payload["downloader"]),
+		SiteName:         toStr(payload["site_name"]),
 		Title:            title,
 		TitleIsFallback:  titleIsFallback,
-		TitleYear:        firstString(payload, "title_year"),
-		MediaType:        firstString(payload, "media_type", "type"),
+		TitleYear:        titleYear,
+		MediaType:        toStr(payload["media_type"]),
 		MediaSource:      mediaSource,
 		MediaID:          mediaID,
 		TorrentTitle:     torrentTitle,
-		SeasonEpisode:    firstString(payload, "season_episode"),
-		DownloadEpisodes: firstString(payload, "download_episodes"),
+		SeasonEpisode:    toStr(payload["season_episode"]),
+		DownloadEpisodes: toStr(payload["download_episodes"]),
 		TMDBID:           rawTMDBID,
-		SavePath:         firstString(payload, "save_path", "path"),
-		Size:             toInt64(firstAny(payload, "size", "size_bytes")),
-		SubscribeID:      toInt64(firstAny(payload, "subscribe_id", "sub_id")),
+		SavePath:         toStr(payload["save_path"]),
+		Size:             toInt64(payload["size"]),
+		SubscribeID:      toInt64(payload["subscribe_id"]),
 	}
 	if d.DownloadHash == "" && d.Title == "" {
 		return nil
@@ -2121,7 +2112,7 @@ func (p *Plugin) handleDownloadEvent(ctx context.Context, cfg Config, payload ma
 	pairs := [][2]string{}
 	if titleIsFallback {
 		// title_is_fallback=true：title 只是资源名。干净标题优先取 title_year；
-		// 资源名（torrent_title，旧载荷回退 title）只展示一次，避免「任务」「种子」两行重复。
+		// 资源名（torrent_title，缺省时回退 title）只展示一次，避免「任务」「种子」两行重复。
 		cleanTitle := titleYear
 		resourceTitle := rawTorrentTitle
 		if strings.TrimSpace(resourceTitle) == "" {
@@ -2132,7 +2123,7 @@ func (p *Plugin) handleDownloadEvent(ctx context.Context, cfg Config, payload ma
 		}
 		addField(&pairs, "种子", resourceTitle)
 	} else {
-		// 旧宿主/旧载荷：保持原字段行为（title_year > title > 种子名兜底）。
+		// 常规：title_year > title > 种子名兜底。
 		addField(&pairs, "任务", d.Title)
 		addField(&pairs, "种子", d.TorrentTitle)
 	}
@@ -2159,13 +2150,13 @@ func (p *Plugin) handleDownloadEvent(ctx context.Context, cfg Config, payload ma
 
 func (p *Plugin) handleScrapedEvent(ctx context.Context, cfg Config, payload map[string]any) error {
 	mediaSource := firstString(payload, "media_source")
-	mediaID := firstString(payload, "media_id", "mediaid")
-	tmdbID := tmdbIDFromMediaIdentity(int(toInt64(firstAny(payload, "tmdb_id", "tmdbid"))), mediaSource, mediaID)
+	mediaID := firstString(payload, "media_id")
+	tmdbID := tmdbIDFromMediaIdentity(int(toInt64(payload["tmdb_id"])), mediaSource, mediaID)
 	d := pluginsdk.MediaScrapedEventData{
 		TargetPath:  toStr(payload["target_path"]),
 		Title:       toStr(payload["title"]),
 		Year:        toStr(payload["year"]),
-		MediaType:   normalizeMediaType(firstString(payload, "media_type", "type")),
+		MediaType:   normalizeMediaType(toStr(payload["media_type"])),
 		TMDBID:      tmdbID,
 		MediaSource: mediaSource,
 		MediaID:     mediaID,
@@ -2190,19 +2181,19 @@ func (p *Plugin) handleScrapedEvent(ctx context.Context, cfg Config, payload map
 	return p.sendEventWith(ctx, cfg, eventNotice{Title: "媒体刮削完成", Category: "媒体服务器", Pairs: pairs, TMDBID: d.TMDBID, MediaType: d.MediaType, Link: tmdbLink(d.MediaType, d.TMDBID)})
 }
 
-// parseNotice 从 notice.message 事件载荷解析通知字段。
-// Neo v1.0.16 起宿主也会附带结构化 content（title/subtitle/summary/fields/blocks/links）；
-// 顶层 title/text 为空时回退到结构化内容，避免纯结构化通知被静默跳过。
+// parseNotice 从 notice.message 事件载荷解析通知字段（原生 DTO 键）。
+// 宿主同时附带结构化 content（title/subtitle/summary/fields/blocks/links）时；
+// 顶层 title/text 为空可回退到结构化内容，避免纯结构化通知被静默跳过。
 func parseNotice(payload map[string]any) pluginsdk.NoticeMessageEventData {
 	d := pluginsdk.NoticeMessageEventData{
 		Channel:  toStr(payload["channel"]),
-		MType:    firstString(payload, "mtype", "msg_type"),
-		Title:    firstString(payload, "title", "name"),
-		Text:     firstString(payload, "text", "message"),
-		Image:    firstString(payload, "image", "poster"),
+		MType:    toStr(payload["mtype"]),
+		Title:    toStr(payload["title"]),
+		Text:     toStr(payload["text"]),
+		Image:    toStr(payload["image"]),
 		Link:     toStr(payload["link"]),
-		UserID:   firstString(payload, "userid", "user_id"),
-		Username: firstString(payload, "username", "user"),
+		UserID:   toStr(payload["userid"]),
+		Username: toStr(payload["username"]),
 	}
 	if content, ok := payload["content"].(map[string]any); ok && content != nil {
 		if strings.TrimSpace(d.Title) == "" {

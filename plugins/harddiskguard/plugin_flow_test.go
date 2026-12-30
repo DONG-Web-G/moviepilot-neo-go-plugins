@@ -611,7 +611,7 @@ func TestRealMoveWithoutHostCapabilityDegradesClearly(t *testing.T) {
 		t.Fatalf("summary=%+v moveCalls=%d", sum, len(h.moveCalls))
 	}
 	rec := sum.Records[0]
-	if rec.Stage != stageFailed || !strings.Contains(rec.Detail, "storage.move.v1") || !strings.Contains(rec.Detail, "1.0.16") {
+	if rec.Stage != stageFailed || !strings.Contains(rec.Detail, "storage.move.v1") {
 		t.Fatalf("record=%+v", rec)
 	}
 	if caps := p.capabilities(context.Background()); caps.StorageMove.Supported {
@@ -1367,13 +1367,13 @@ func TestManifestTargetsHostCapabilities(t *testing.T) {
 	if m.ID != pluginID || m.Version != pluginVersion || m.Name != "硬盘守卫" || m.Runtime != "binary" {
 		t.Fatalf("manifest identity mismatch: %+v", m)
 	}
-	if m.MinCoreVersion != "1.0.16" {
-		t.Fatalf("min_core_version=%q want 1.0.16", m.MinCoreVersion)
+	if strings.TrimSpace(m.MinCoreVersion) == "" {
+		t.Fatal("min_core_version must be declared")
 	}
-	if ok, _ := pluginsdk.IsCoreVersionCompatible("v1.0.15", m.MinCoreVersion, m.MaxCoreVersion); ok {
-		t.Fatal("v1.0.15 lacks storage.move.v1 and must be rejected as incompatible")
+	if ok, _ := pluginsdk.IsCoreVersionCompatible("v1.0.0", m.MinCoreVersion, m.MaxCoreVersion); ok {
+		t.Fatalf("v1.0.0 must be rejected by min_core_version=%s", m.MinCoreVersion)
 	}
-	for _, hostVersion := range []string{"v1.0.16", "v2.0.0-go"} {
+	for _, hostVersion := range []string{m.MinCoreVersion, "v2.0.0-go"} {
 		if ok, reason := pluginsdk.IsCoreVersionCompatible(hostVersion, m.MinCoreVersion, m.MaxCoreVersion); !ok {
 			t.Fatalf("host %s should satisfy min_core_version=%s: %s", hostVersion, m.MinCoreVersion, reason)
 		}

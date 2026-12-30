@@ -174,7 +174,7 @@ func TestRealHostClientBridgeFlow(t *testing.T) {
 	if err != nil || resp == nil || !resp.OK || !resp.Enabled {
 		t.Fatalf("Init 失败: resp=%+v err=%v", resp, err)
 	}
-	if !p.capsKnown || !p.hasFeature(pluginsdk.HostFeatureNetFetch) || !p.granted[pluginsdk.PermNetFetch] || p.coreVersion != "v2.0.0-go" {
+	if !p.capsKnown || !p.granted[pluginsdk.PermNetFetch] || p.coreVersion != "v2.0.0-go" {
 		t.Fatalf("能力探测结果异常: capsKnown=%v features=%v granted=%v", p.capsKnown, p.features, p.granted)
 	}
 	if p.capabilityBlockReason() != "" {

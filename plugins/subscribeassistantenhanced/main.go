@@ -66,11 +66,10 @@ type Plugin struct {
 	refreshHookSubs   sync.Map // map[int64]int64（unix 秒）：最近触发 episodes_refresh 钩子的订阅
 	selectionHookSubs sync.Map // map[int64]int64（unix 秒）：最近触发 resource.selection 钩子的订阅
 
-	// 配置保存串行化与 issue502 CAS 函数接缝（nil 时使用 host 对应方法）。
+	// 配置保存串行化与配置 CAS 函数接缝（nil 时使用 host 对应方法）。
 	configSaveMu        sync.Mutex
 	configGetWithRevFn  func(context.Context) (map[string]any, string, error)
 	configSaveIfMatchFn func(context.Context, map[string]any, string) (string, error)
-	configSaveFn        func(context.Context, map[string]any) error
 }
 
 // onlyOnceRun 是一次性全量巡检的取消令牌；用指针身份区分不同 Init 登记的巡检。
@@ -106,23 +105,6 @@ func NewPlugin() *Plugin {
 		onlyOnceDelay:       3 * time.Second,
 	}
 	mp := NewMPClient(nil, p.currentConfig)
-	mp.SetTaskIDsProvider(func(ctx context.Context) []int64 {
-		if p.store == nil {
-			return nil
-		}
-		var ids []int64
-		for k, task := range p.store.ReadSubscribes(ctx) {
-			if strings.TrimSpace(task.PauseReason) == "" && len(normalizePendingSources(task)) == 0 &&
-				!strings.EqualFold(task.State, "P") && !strings.EqualFold(task.State, "S") {
-				continue
-			}
-			if id, err := strconv.ParseInt(strings.TrimSpace(k), 10, 64); err == nil && id > 0 {
-				ids = append(ids, id)
-			}
-		}
-		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-		return ids
-	})
 	p.api = mp
 	p.recGuard = NewRecognitionGuard(mp, p.cfg.RecognitionGuardCacheMaxsize)
 	return p
@@ -1691,14 +1673,18 @@ func (p *Plugin) handleMessageActionCommand(ctx context.Context, cfg Config, pay
 	if reply != "" {
 		userID := payloadText(payload, "userid", "user")
 		chatID := payloadText(payload, "chat_id")
-		replyTarget := firstNonEmpty(chatID, userID)
-		_ = p.api.SendNotify(ctx, pluginsdk.NotifyMessageRequest{
-			MType:   "订阅",
+		// 命令会话回执契约（宿主 isPluginCommandReplyMType + isAuthorizedCommandReply）：
+		// MType 必须是插件消息类（"插件"），UserID 必须是真实发送者而非 chat_id，配合 ChatID/Channel 命中四元组会话授权，
+		// 由宿主将回执定向投递回原群会话（原代码把 UserID 填成 chat_id 且 MType="订阅"，导致授权失败、回执外溢）。
+		if err := p.api.SendNotify(ctx, pluginsdk.NotifyMessageRequest{
+			MType:   "插件",
 			Title:   reply,
-			UserID:  replyTarget,
+			UserID:  userID,
 			ChatID:  chatID,
 			Channel: payloadText(payload, "channel"),
-		})
+		}); err != nil {
+			p.recordAudit(ctx, "远程命令", "subscribe_toggle", "命令回执发送失败", err.Error())
+		}
 	}
 }
 

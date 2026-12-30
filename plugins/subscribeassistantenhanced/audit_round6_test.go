@@ -105,39 +105,20 @@ func TestRound6CreateFollowUpPatch(t *testing.T) {
 		"save_path":             "/downloads/tv",
 		"media_category":        "anime",
 	}
-	follow := createSubscribeFollowUpPatch(payload)
-	if len(follow) != 5 {
-		t.Fatalf("expected 5 follow-up fields (skip_library_check is handled on create), got %#v", follow)
+	req, ok := addSubscribeRequestFromPayload(payload)
+	if !ok {
+		t.Fatal("addSubscribeRequestFromPayload must accept native create payload")
 	}
-	if follow["upgrade_min_delta"] != 20 || follow["include_variants"] != true || follow["version_mode"] != "multi" || follow["media_category"] != "anime" {
-		t.Fatalf("follow-up scalar fields mismatch: %#v", follow)
-	}
-	vt, ok := follow["include_variant_types"].([]string)
-	if !ok || len(vt) != 2 || vt[0] != "Plus" || vt[1] != "Special" {
-		t.Fatalf("follow-up include_variant_types mismatch: %#v", follow["include_variant_types"])
-	}
-	if _, exists := follow["skip_library_check"]; exists {
-		t.Fatalf("skip_library_check is supported by AddSubscribeRequest and must not be duplicated: %#v", follow)
-	}
-	req, supported, unsupported := updateSubscribeRequestFromPatch(9001, follow)
-	if supported != 5 || len(unsupported) != 0 || req.ID != 9001 {
-		t.Fatalf("follow-up patch must be fully supported by UpdateSubscribe: supported=%d unsupported=%v", supported, unsupported)
-	}
-	if req.UpgradeMinDelta == nil || *req.UpgradeMinDelta != 20 || req.IncludeVariants == nil || !*req.IncludeVariants ||
-		req.VersionMode == nil || *req.VersionMode != "multi" || len(req.IncludeVariantTypes) != 2 ||
-		req.MediaCategory == nil || *req.MediaCategory != "anime" {
-		t.Fatalf("follow-up update request mismatch: %#v", req)
-	}
-	if empty := createSubscribeFollowUpPatch(map[string]any{"name": "x", "type": MediaTypeTV}); len(empty) != 0 {
-		t.Fatalf("payload without v1.0.15 fields must not produce follow-up patch: %#v", empty)
+	if req.UpgradeMinDelta != 20 || !req.IncludeVariants || req.VersionMode != "multi" || req.MediaCategory != "anime" ||
+		len(req.IncludeVariantTypes) != 2 || req.IncludeVariantTypes[0] != "Plus" || req.IncludeVariantTypes[1] != "Special" ||
+		!req.SkipLibraryCheck {
+		t.Fatalf("native AddSubscribeRequest must carry all multi-version fields directly: %#v", req)
 	}
 }
 
-func TestRound6HostCreateAppliesFollowUpUpdate(t *testing.T) {
+func TestRound6HostCreatePassesMultiVersionFieldsNatively(t *testing.T) {
 	hc, mock := newSAEHostClient(t)
-	cfg := DefaultConfig()
-	cfg.MPAPIURL = "http://127.0.0.1:1"
-	mp := NewMPClient(hc, func() Config { return cfg })
+	mp := NewMPClient(hc, func() Config { return DefaultConfig() })
 	ctx := context.Background()
 
 	newID, err := mp.CreateSubscribe(ctx, map[string]any{
@@ -157,16 +138,14 @@ func TestRound6HostCreateAppliesFollowUpUpdate(t *testing.T) {
 	if len(mock.createReqs) != 1 || mock.createReqs[0].Title != "创建带新字段" {
 		t.Fatalf("host create request mismatch: %#v", mock.createReqs)
 	}
-	if len(mock.updateReqs) != 1 {
-		t.Fatalf("expected one follow-up UpdateSubscribe after host create, got %d", len(mock.updateReqs))
+	cr := mock.createReqs[0]
+	if cr.UpgradeMinDelta != 35 || !cr.IncludeVariants ||
+		cr.VersionMode != "multi" || len(cr.IncludeVariantTypes) != 1 || cr.IncludeVariantTypes[0] != "Plus" ||
+		cr.MediaCategory != "anime" {
+		t.Fatalf("native create request must include multi-version fields without follow-up PUT: %#v", cr)
 	}
-	up := mock.updateReqs[0]
-	if up.ID != 9001 || up.UpgradeMinDelta == nil || *up.UpgradeMinDelta != 35 ||
-		up.IncludeVariants == nil || !*up.IncludeVariants ||
-		up.VersionMode == nil || *up.VersionMode != "multi" ||
-		len(up.IncludeVariantTypes) != 1 || up.IncludeVariantTypes[0] != "Plus" ||
-		up.MediaCategory == nil || *up.MediaCategory != "anime" {
-		t.Fatalf("follow-up update request mismatch: %#v", up)
+	if len(mock.updateReqs) != 0 {
+		t.Fatalf("native create must not issue follow-up UpdateSubscribe, got %d updates", len(mock.updateReqs))
 	}
 }
 

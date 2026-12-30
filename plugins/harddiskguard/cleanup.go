@@ -95,8 +95,8 @@ func (p *Plugin) cleanupMovedHistories(ctx context.Context, dry bool) (CleanupRe
 		res.Message = "未配置保种目录，无法匹配整理记录"
 		return res, nil
 	}
-	// 预演只需要 transfer:read；真实删除才需要 storage:delete。不要因为旧宿主
-	// 没有删除权限而阻断只读预览。
+	// 预演只需要 transfer:read；真实删除才需要 storage:delete。
+	// 未配置删除权限不应阻断只读预览。
 	manifest := p.Manifest()
 	if !dry {
 		_, deleteDest, _ := deleteScopeFlags(scope)
@@ -136,15 +136,12 @@ func (p *Plugin) cleanupMovedHistories(ctx context.Context, dry bool) (CleanupRe
 		if allHistoryLoaded {
 			entries = allHistory
 		} else {
-			entries, qerr = p.listHistoryForState(ctx, h, strings.TrimSpace(st.Hash))
 			if strings.TrimSpace(st.Hash) == "" {
+				// 仅对任务本身缺少 hash 的数据形态走全量分页读取；最新宿主原生支持
+				// download_hash 过滤，查询报错（含 501/不支持）不做游标回退，直接 pending。
 				entries, qerr = loadAll()
-			} else if qerr != nil && isHistoryQueryUnsupported(qerr) {
-				// download_hash 过滤是优化而不是安全边界。只有明确的旧宿主
-				// “端点/功能不存在”（ErrUnsupportedCapability、501 或
-				// NotImplemented）才允许回退完整游标；权限、超时、500、坏响应
-				// 均直接 pending，避免用不完整结果扩大删除范围。
-				entries, qerr = loadAll()
+			} else {
+				entries, qerr = p.listHistoryForState(ctx, h, strings.TrimSpace(st.Hash))
 			}
 		}
 		if qerr != nil {
@@ -583,8 +580,8 @@ func cleanupSafePath(raw string) string {
 	return clean
 }
 
-// listAllLocalHistory 是 download_hash 过滤无命中/不可用时的兼容回退：通过页码
-// 分页读取整理历史。宿主的 since_id 是“向后增量”游标，不能用于回溯更早历史，
+// listAllLocalHistory 通过页码分页完整读取本地整理历史，用于无 hash 任务与精确匹配后的
+// 完整性复核（发现同 source path 的无 hash 记录）。宿主的 since_id 是“向后增量”游标，不能用于回溯更早历史，
 // 因此这里明确使用 page/count；空页、重复页、total 不足或达到页数上限仍有更多
 // 数据时都视为不完整，调用方不得执行删除。
 func (p *Plugin) listAllLocalHistory(ctx context.Context, h hostAPI, seedRoots []string) ([]pluginsdk.TransferHistoryEntry, error) {
@@ -713,19 +710,4 @@ func isTransferNotFound(err error) bool {
 	return strings.Contains(text, "not found") || strings.Contains(text, "不存在") ||
 		strings.Contains(text, "未找到") || strings.Contains(text, "no rows") ||
 		strings.Contains(text, "404")
-}
-
-func isHistoryQueryUnsupported(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, pluginsdk.ErrUnsupportedCapability) {
-		return true
-	}
-	text := strings.ToLower(strings.TrimSpace(err.Error()))
-	if strings.Contains(text, "unsupported capability") || strings.Contains(text, "不支持该能力") {
-		return true
-	}
-	return (strings.Contains(text, "501") && (strings.Contains(text, "http") || strings.Contains(text, "status") || strings.Contains(text, "not implemented"))) ||
-		strings.Contains(text, "not implemented")
 }

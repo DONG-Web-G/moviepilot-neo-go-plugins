@@ -139,6 +139,24 @@ func (f *fakeHost) ConfigSave(_ context.Context, cfg map[string]any) error {
 	return nil
 }
 
+func (f *fakeHost) ConfigGetWithRevision(_ context.Context) (map[string]any, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return cloneJSONMap(f.config), fmt.Sprintf(`"%d"`, len(f.configSaves)+1), nil
+}
+
+func (f *fakeHost) ConfigSaveIfMatch(_ context.Context, cfg map[string]any, ifMatch string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	want := fmt.Sprintf(`"%d"`, len(f.configSaves)+1)
+	if strings.TrimSpace(ifMatch) != want {
+		return "", &pluginsdk.ConfigConflictError{StatusCode: 412}
+	}
+	f.config = cloneJSONMap(cfg)
+	f.configSaves = append(f.configSaves, cloneJSONMap(cfg))
+	return fmt.Sprintf(`"%d"`, len(f.configSaves)+1), nil
+}
+
 func (f *fakeHost) NetFetch(ctx context.Context, req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error) {
 	f.mu.Lock()
 	copied := req
