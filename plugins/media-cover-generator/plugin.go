@@ -29,8 +29,10 @@ type Plugin struct {
 	dataDir string
 	tempDir string
 
-	libraryMediaSupported bool
-	artworkWriteSupported bool
+	libraryMediaSupported    bool
+	artworkWriteSupported    bool
+	eventDetailsSupported    bool
+	locateLibrariesSupported bool
 
 	state   *stateStore
 	genMu   sync.Mutex
@@ -40,10 +42,14 @@ type Plugin struct {
 	wedgeSampleData []byte
 	wedgeSampleAt   time.Time
 
-	eventMu    sync.Mutex
-	eventTimer *time.Timer
-	eventKeys  map[string]struct{}
-	stopped    bool
+	eventMu          sync.Mutex
+	eventTimer       *time.Timer
+	eventKeys        map[string]struct{}
+	eventItems       []eventMediaTarget
+	eventItemKeys    map[string]struct{}
+	eventFullRefresh bool
+	eventOverflow    bool
+	stopped          bool
 
 	now func() time.Time
 }
@@ -55,6 +61,7 @@ func NewPlugin() *Plugin {
 		artworkWriteSupported: true,
 		preview:               newPreviewManager(),
 		eventKeys:             map[string]struct{}{},
+		eventItemKeys:         map[string]struct{}{},
 		now:                   time.Now,
 	}
 }
@@ -157,6 +164,9 @@ func (p *Plugin) initWithAPI(ctx context.Context, api hostAPI, req pluginsdk.Ini
 	}
 	mediaOK := len(req.HostFeatures) == 0 || req.HasHostFeature(pluginsdk.HostFeatureMediaServerLibraryMedia)
 	artworkOK := len(req.HostFeatures) == 0 || req.HasHostFeature(pluginsdk.HostFeatureMediaServerLibraryArtworkWrite)
+	// #592 能力只在宿主显式宣告时启用；旧宿主或缺少特性清单时退回 V1 的事件全量刷新。
+	eventDetailsOK := len(req.HostFeatures) > 0 && req.HasHostFeature(pluginsdk.HostFeatureEventMediaScrapedDetails)
+	locateOK := len(req.HostFeatures) > 0 && req.HasHostFeature(pluginsdk.HostFeatureMediaExistsLibraries)
 
 	p.mu.Lock()
 	if api != nil {
@@ -172,6 +182,8 @@ func (p *Plugin) initWithAPI(ctx context.Context, api hostAPI, req pluginsdk.Ini
 	p.tempDir = tempDir
 	p.libraryMediaSupported = mediaOK
 	p.artworkWriteSupported = artworkOK
+	p.eventDetailsSupported = eventDetailsOK
+	p.locateLibrariesSupported = locateOK
 	if p.preview == nil {
 		p.preview = newPreviewManager()
 	}
@@ -183,6 +195,7 @@ func (p *Plugin) initWithAPI(ctx context.Context, api hostAPI, req pluginsdk.Ini
 		"reason": req.Reason, "enabled": cfg.Enabled, "cron": cfg.Cron,
 		"trigger_event": cfg.TriggerEvent, "selected_servers": len(cfg.SelectedServers),
 		"library_targets": len(cfg.LibraryTargets), "media_bridge": mediaOK, "artwork_write": artworkOK,
+		"event_details": eventDetailsOK, "locate_libraries": locateOK,
 	})
 	return &pluginsdk.InitResponse{
 		OK:       true,
@@ -203,6 +216,10 @@ func (p *Plugin) Stop(context.Context) error {
 		p.eventTimer = nil
 	}
 	p.eventKeys = map[string]struct{}{}
+	p.eventItems = nil
+	p.eventItemKeys = map[string]struct{}{}
+	p.eventFullRefresh = false
+	p.eventOverflow = false
 	p.eventMu.Unlock()
 	if p.preview != nil {
 		p.preview.cancelAll()
@@ -250,6 +267,20 @@ func (p *Plugin) supportsArtworkWrite() bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.artworkWriteSupported
+}
+
+// supportsEventDetails 表示宿主 media.scraped 事件携带 #592 的脱敏扩展字段。
+func (p *Plugin) supportsEventDetails() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.eventDetailsSupported
+}
+
+// supportsLocateLibraries 表示宿主 /host/v1/media/exists 支持返回媒体库定位结果。
+func (p *Plugin) supportsLocateLibraries() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.locateLibrariesSupported
 }
 
 func (p *Plugin) saveConfig(ctx context.Context, raw map[string]any) error {

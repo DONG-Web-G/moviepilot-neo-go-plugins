@@ -38,6 +38,11 @@ type fakeHost struct {
 	config         map[string]any
 	configSaveErr  error
 	configSaved    map[string]any
+
+	// media/exists 媒体库定位（#592 / PR #601）测试替身。
+	existsFn    func(req pluginsdk.MediaExistsRequest) (*pluginsdk.MediaExistsResponse, error)
+	existsErr   error
+	existsCalls []pluginsdk.MediaExistsRequest
 }
 
 func newFakeHost() *fakeHost {
@@ -144,6 +149,32 @@ func (f *fakeHost) uploads() []uploadCall {
 	return append([]uploadCall(nil), f.uploadCalls...)
 }
 
+// CheckMediaExists 返回测试设定的媒体库定位结果；默认未命中。
+func (f *fakeHost) CheckMediaExists(_ context.Context, req pluginsdk.MediaExistsRequest) (*pluginsdk.MediaExistsResponse, error) {
+	f.mu.Lock()
+	f.existsCalls = append(f.existsCalls, req)
+	fn := f.existsFn
+	err := f.existsErr
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if fn != nil {
+		return fn(req)
+	}
+	return &pluginsdk.MediaExistsResponse{
+		Exists:     false,
+		LibraryIDs: []string{},
+		Locations:  []pluginsdk.MediaExistsLocation{},
+	}, nil
+}
+
+func (f *fakeHost) existsRequests() []pluginsdk.MediaExistsRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]pluginsdk.MediaExistsRequest(nil), f.existsCalls...)
+}
+
 func (f *fakeHost) calls() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -157,14 +188,27 @@ func testFeatures() []string {
 	}
 }
 
+// testEventFeatures 模拟包含 #592（PR #601）能力的宿主（v1.0.18 之后的 main / 后续正式版）。
+func testEventFeatures() []string {
+	return append(testFeatures(),
+		pluginsdk.HostFeatureEventMediaScrapedDetails,
+		pluginsdk.HostFeatureMediaExistsLibraries,
+	)
+}
+
 func initTestPlugin(t *testing.T, host *fakeHost, cfg map[string]any) *Plugin {
+	t.Helper()
+	return initTestPluginWithFeatures(t, host, cfg, testFeatures())
+}
+
+func initTestPluginWithFeatures(t *testing.T, host *fakeHost, cfg map[string]any, features []string) *Plugin {
 	t.Helper()
 	p := NewPlugin()
 	req := pluginsdk.InitRequest{
 		DataDir:      t.TempDir(),
 		TempDir:      t.TempDir(),
 		Config:       cfg,
-		HostFeatures: testFeatures(),
+		HostFeatures: append([]string(nil), features...),
 	}
 	if _, err := p.initWithAPI(context.Background(), host, req); err != nil {
 		t.Fatalf("init plugin: %v", err)

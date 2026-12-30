@@ -29,7 +29,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | 媒体库服务器刷新 | `MediaServerRefresh` | `1.0.1` | 入库后自动刷新 Emby/Jellyfin/Plex 服务器海报墙（上游 `jxxghp/MoviePilot-Plugins` MediaServerRefresh 1.2；事件 `transfer.complete`、延迟刷新、Jellyfin 根库、媒体服清单短缓存；需 Neo 1.0.17+） | `plugins/media-server-refresh/media-server-refresh-linux-amd64.tar.gz` |
 | 站点每日数据统计 | `SiteDailyStatistic` | `1.0.1` | 基于宿主站点用户快照统计每日数据（上游 `xiangt920/MoviePilot-Plugins` SiteDailyStatistic 3.4；总览/今日饼图/明细表/仪表盘/通知/远程命令/按域 API；需 Neo 1.0.17+） | `plugins/site-daily-statistic/site-daily-statistic-linux-amd64.tar.gz` |
 | PT 站点保号状态 | `PTDepilerMp` | `1.0.1` | 离线规则计算 PT 站点当前等级、保号状态与缺口（上游 `zyt0339/MoviePilot-Plugins` PTDepilerMp 1.38.18；内置 258 站规则；8 列详情页 + 仪表盘；需 Neo 1.0.17+） | `plugins/pt-depiler-mp/pt-depiler-mp-linux-amd64.tar.gz` |
-| 媒体库视觉封面 | `MediaCoverGenerator` | `1.0.0` | 为媒体库生成并上传静态/动态封面（CineCircuit `media_cover_generator` 1.0.10；17 种构图、15 种中/英文字体预设、文字质感、动态 WebP/APNG/GIF、预览与历史；需 Neo 1.0.18+ 与 ffmpeg；#592 事件按所选媒体库刷新降级） | `plugins/media-cover-generator/media-cover-generator-linux-amd64.tar.gz` |
+| 媒体库视觉封面 | `MediaCoverGenerator` | `1.0.1` | 为媒体库生成并上传静态/动态封面（CineCircuit `media_cover_generator` 1.0.10；17 种构图、15 种中/英文字体预设、文字质感、动态 WebP/APNG/GIF、预览与历史；事件按受影响媒体定位媒体库（需宿主含 #592/PR #601，旧宿主回退）；需 Neo 1.0.18+ 与 ffmpeg） | `plugins/media-cover-generator/media-cover-generator-linux-amd64.tar.gz` |
 
 > 旧版 `subscribe-assistant-enhanced`（0.1.0）已废弃并从仓库与索引中移除；请使用 `SubscribeAssistantEnhanced`。
 >
@@ -40,6 +40,8 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 > **第 6 轮补充（2026-12-30）**：三款移植插件再次与上游逐项对比查漏并升至 1.0.1（媒体服清单缓存/图标、站点格式化/命令/按域 API/图标、PT 舍入/规则解析/API 默认参数/仪表盘取数）；发布时保留远端并行提交 MeowMsg 1.0.37、SubscribeReminder 1.1.4（并修复并行提交对根 README/registry 中 SubscribeReminder 1.1.4 与第 6 轮记录的覆盖）。详见文末第 6 轮记录。
 >
 > **第 7 轮补充（2026-12-30）**：宿主 `v1.0.18` 正式版已发布（tag/main `85a680f3`；#590/PR #597、#591/PR #595 已合入并关闭；**#592 仍 open**：无同步/整理/刮削完成事件与按媒体定位库）。本轮新增第 14 款插件 **媒体库视觉封面（MediaCoverGenerator 1.0.0）**，按用户确认“按上游原样打包”字体与样例素材（上游 GPL-3.0，来源与许可见插件 README 及包内 `SOURCES.md`/OFL 文本）。因 #592 未实现，事件触发降级为延迟后按所选媒体库/所选服务器全部库刷新。详见文末第 7 轮记录。
+>
+> **第 8 轮补充（2026-12-30）**：宿主 `#592` 已由 PR #601 合入 `main`（实现 `5338a97a`，合并 `21d2cde0`；`main` 现 `bea2535f`；正式版仍为 `v1.0.18`）。维护者方案：不新增 `sync.completed`/批级事件；`media.scraped` 向后兼容扩展 `items`/`media_source`/`media_id`/`generated_files`，`media/exists` 扩展 `locations` 库定位（能力位 `event.media_scraped.details.v1`、`mediaserver.exists.libraries.v1`）。本轮将 **媒体库视觉封面升至 1.0.1**：事件延迟窗口聚合受影响媒体→定位受影响媒体库→仅刷新这些库；`sync.completed` 仍不触发；旧宿主 v1.0.18 自动回退旧的全量刷新。详见文末第 8 轮记录。
 
 ### 媒体库刮削（LibraryScraper）
 
@@ -356,8 +358,8 @@ go test -mod=mod -count=1 ./...
 
 ### 媒体库视觉封面（MediaCoverGenerator）
 
-- 版本：`1.0.0`
-- 最低宿主：Neo `1.0.18+`（需媒体库桥 `mediaserver.library_media.v1` 与主封面写入 `mediaserver.library_artwork.write.v1`；`requires.binaries: [ffmpeg]`）
+- 版本：`1.0.1`
+- 最低宿主：Neo `1.0.18+`（需媒体库桥 `mediaserver.library_media.v1` 与主封面写入 `mediaserver.library_artwork.write.v1`；`requires.binaries: [ffmpeg]`）。按受影响媒体定位库另需宿主含 #592/PR #601（`event.media_scraped.details.v1`、`mediaserver.exists.libraries.v1`）；未包含时回退旧的全量刷新，`min_core_version` 仍为 `1.0.18`
 - 来源：移植自 CineCircuit 上游 `misthanl/cinecircuit-plugins` 的 `media_cover_generator` v1.0.10（上游作者 `misthanl`，GPL-3.0）
 - 作者：`DONG-Web-G`
 
@@ -369,13 +371,14 @@ go test -mod=mod -count=1 ./...
 - 跳过/保留/历史：源签名与成品 SHA-256 跳过未变化库；素材读取失败且已有素材时保留旧封面；历史记录原图 + 640×360 缩略图，支持查看/下载/重新应用/批量清理与每库保留数量
 - 预览：配置页内置构图样例与“预览当前设置”（只用随包样例源图，不读取/写入媒体服务器；动态预览固定输出 WebP）
 - 自动触发：`enabled` 动态 Cron（留空默认 `0 0 * * *`）；事件 `transfer.complete` → 整理完成、`media.scraped` → 刮削完成，延迟窗口内合并重复事件；手动“立即生成”/动作 `/generate` 使用已保存配置
+- 事件定位（1.0.1）：宿主含 #592/PR #601 时，延迟窗口结束后按事件中的受影响媒体身份调用 `media/exists` 定位 Emby/Jellyfin 媒体库，与所选服务器/`library_targets` 求交后**只刷新受影响的库**；`sync.completed` 宿主不提供（不触发）；无媒体身份或单窗口超过 64 个媒体时退回全量刷新；旧宿主（如 v1.0.18）自动回退为按所选媒体库/所选服务器全部库刷新
 - 容器适配：hybrid iframe 单页，用「配置」「数据统计」两个页签承载上游配置页与历史弹窗，底部提供保存/取消/立即生成
 
 权限：`config:read`、`config:write`、`mediaserver:read`、`mediaserver:write`、`ui:esm`；事件 `transfer.complete`、`media.scraped`；`resources.max_memory_mb: 1024`；动作路由 `/generate`（admin，600s）；`http_proxy` 4 MiB / 并发 4。
 
 限制：
 
-- 事件触发降级：宿主 #592 未实现，暂无 `sync.completed` 与“按媒体定位库”；“同步完成”配置项保留但不触发（仅记日志）；事件延迟窗口结束后按 `library_targets`（非空）或所选服务器全部库刷新，可能多刷新其他库；延迟队列仅存在内存中，插件/宿主重启后未执行任务丢失
+- 事件定位降级：宿主 `sync.completed` 不提供（保留配置不触发）；`organizer.completed` 以逐条 `transfer.complete` 聚合替代；事件可解析媒体身份但宿主未返回任何库（媒体未入库/服务器离线/Plex）时跳过本次并记录日志；无身份或单窗口超过 64 个媒体时退回全量刷新；定位并发 2、单条 30s、整体 2 分钟；延迟队列仅存在内存中，插件/宿主重启后未执行任务丢失
 - 宿主媒体库桥仅覆盖 Emby/Jellyfin（不支持飞牛影视；上游本身不支持 Plex）
 - 渲染迁移到 Go 后布局/配色/几何按上游算法实现，但字体栅格化、模糊、旋转、取色、颗粒与 JPEG 编码与 Pillow 不同，成品像素/体积不逐字节一致；JosefinSans 可变字体使用默认字重
 - 历史由单进程 JSON 索引 + 互斥锁实现（上游为 SQLite + FileLock）；旧版历史/状态迁移未实现
@@ -383,7 +386,7 @@ go test -mod=mod -count=1 ./...
 - 未在真实 Emby/Jellyfin 上做浏览器端到端验证；本机 ffmpeg 仅支持 GIF 编码器，WebP/APNG 真机集成用例跳过（合成与校验用例覆盖），建议先 `dry_run` 预览再对单库上传确认
 - 字体与样例按用户确认随上游原样打包（上游 GPL-3.0，字体 OFL/来源说明随包）；文道潮黑、粗雅宋、Phosphate 的再分发权以上游声明为准
 
-验证：112 个顶层测试函数（含子用例共 221 项）PASS / 0 FAIL / 4 SKIP（WebP/APNG ffmpeg 集成 2 项、Windows 符号链接 2 项）；`go vet`、`gofmt` 通过；UI 静态检查 567 项通过、Chromium 模拟宿主冒烟 23 项通过（配置/目标/动态样例/预览/保存→生成/历史/重新应用/批量清理，0 页面错误）。
+验证：125 个顶层测试函数（含子用例共 264 项）PASS / 0 FAIL / 4 SKIP（WebP/APNG ffmpeg 集成 2 项、Windows 符号链接 2 项）；`go vet`、`gofmt` 通过；UI 静态检查 567 项通过、Chromium 模拟宿主冒烟 23 项通过（配置/目标/动态样例/预览/保存→生成/历史/重新应用/批量清理，0 页面错误）；全量 14 款 1195 顶层 / 2113 项 PASS / 5 SKIP。
 
 ## 目录结构
 
@@ -405,7 +408,7 @@ go test -mod=mod -count=1 ./...
 │   ├── media-server-refresh/           MediaServerRefresh 1.0.1
 │   ├── site-daily-statistic/           SiteDailyStatistic 1.0.1
 │   ├── pt-depiler-mp/                  PTDepilerMp 1.0.1
-│   └── media-cover-generator/          MediaCoverGenerator 1.0.0
+│   └── media-cover-generator/          MediaCoverGenerator 1.0.1
 ├── main.go / manifest.yaml             早期 MeowNotify 1.0.0 示例（非当前发布插件）
 └── vendor/                             Plugin SDK 依赖
 ```
@@ -427,6 +430,15 @@ go test -mod=mod -count=1 ./...
 - **限制与降级**：#592 未实现，事件触发在延迟窗口结束后按所选媒体库/所选服务器全部库刷新（`sync.completed` 不触发），延迟队列仅内存；“按媒体定位库”缺失会多刷新其他库。宿主媒体库桥仅 Emby/Jellyfin。渲染为 Go 重实现，视觉等价但非逐字节一致；历史为 JSON 索引而非 SQLite；WebP/APNG 真机集成用例因本机 ffmpeg 仅带 GIF 编码器而跳过（编码器探测与输出校验用例覆盖）；未在真实 Emby/Jellyfin 上做浏览器端到端验证。字体与样例按用户确认随上游原样打包（GPL-3.0 + OFL/来源说明），文道潮黑、粗雅宋、Phosphate 再分发权以上游声明为准。
 - **验证与发布**：插件 `go test` 112 顶层 / 221 项 PASS（含子用例）/ 4 SKIP / 0 FAIL，`go vet`、`gofmt` 通过；全量 14 款插件 `go test` 顶层 1182 / 2070 项 PASS（含子用例）/ 0 FAIL / 5 SKIP（MGC 4 + MeowMsg 既有 Windows 1），`go vet` 全部通过、`gofmt` clean。重建 Linux amd64 二进制（33,497,248 字节）与安装包（44,713,493 字节，sha256 `73958593fdd5b4a95728a3ead58a898964c08ebb070a40c3aff35c6ba58d25af`，含 UI 全部样例/缩略图、README、LICENSE、字体 OFL 与样例来源说明）；更新 `registry.json`（第 14 条 `MediaCoverGenerator`，`min_core_version: 1.0.18`，`requires.binaries: [ffmpeg]`）与 `updated_at`；共享 SDK vendor 同步到宿主 v1.0.18。
 - **版本**：新增 `MediaCoverGenerator 1.0.0`；其余 13 款版本不变（LibraryScraper 3.3.0、TorrentTransfer 1.0.42、MeowMsg 1.0.37、IYUUAutoSeed 1.0.45、SubscribeAssistantEnhanced 0.9.32、HDHavenSignIn 1.2.13、HardDiskGuard 0.4.6、FengchaoSignin 1.1.3、DownloadSiteTag 1.1.3、SubscribeReminder 1.1.4、MediaServerRefresh 1.0.1、SiteDailyStatistic 1.0.1、PTDepilerMp 1.0.1）。
+
+### 2026-12-30（第 8 轮：宿主 #592/PR #601 落地，MediaCoverGenerator 1.0.1 接入按媒体定位库）
+
+宿主 `#592` 已关闭：PR #601（实现 `5338a97a`，合并 `21d2cde0`）合入 `main`，`main` 现 `bea2535f`；正式版仍为 `v1.0.18`。维护者方案为**不新增** `sync.completed`、批级 `organizer.completed`、`metadata.scrape.completed` 或 `mediaserver.refresh`；整理完成沿用逐条 `transfer.complete`（插件侧防抖聚合）；向后兼容扩展 `media.scraped` 与 `POST /host/v1/media/exists`。本轮将媒体库视觉封面升至 1.0.1；完整证据、能力位、定位/降级规则与发布校验见 `_port-upstream/issues/RESOLUTIONS-round8.md`：
+
+- **媒体库视觉封面 1.0.1**：新增能力探测（`event.media_scraped.details.v1`、`mediaserver.exists.libraries.v1`）；`media.scraped` 解析 `items`/`media_source`/`media_id`/`generated_files`（新宿主无生成文件则跳过）；`transfer.complete` 逐条事件在延迟窗口内按媒体身份聚合去重（缺失身份时支持上游式路径解析）；窗口结束后逐条调用 `media/exists` 取 `locations`，与所选服务器/`library_targets` 求交，仅刷新受影响媒体库；`sync.completed` 仍不触发；无身份或单窗口超过 64 个媒体退回全量刷新；旧宿主 v1.0.18 自动回退旧行为。UI 增加触发事件提示；新测试覆盖聚合→定位→定向生成、未命中/失败跳过、部分失败、能力位与旧宿主回退。
+- **共享 SDK vendor**：同步 `main` 的 `pkg/pluginsdk`（`events.go`、`hostclient.go`、`protocol.go` 3 文件：`MediaScrapedItem`/`generated_files`/`items`、`MediaExistsLocation`/`Exists`/`Locations` 与两个能力位；另含 #509 的 `ui.directory_picker.v1` 常量）。
+- **验证与发布**：MGC `go test` 125 顶层 / 264 项 PASS（含子用例）/ 4 SKIP / 0 FAIL；全量 14 款 1195 顶层 / 2113 项 PASS / 0 FAIL / 5 SKIP；`go vet`、`gofmt` 全部通过；UI 静态 567 项、Chromium 冒烟 23 项通过；重建二进制（33,546,400 字节）与安装包（44,731,149 字节，sha256 `42112d941a66cb26e2693b7ef133b7403af096eead7e176a0b4e5887d0202896`，49 成员）；更新 `registry.json`（MGC 1.0.1）与根 README；发布提交与逐文件校验见 RESOLUTIONS-round8.md。
+- **版本**：`MediaCoverGenerator 1.0.0 → 1.0.1`；其余 13 款版本不变（LibraryScraper 3.3.0、TorrentTransfer 1.0.42、MeowMsg 1.0.37、IYUUAutoSeed 1.0.45、SubscribeAssistantEnhanced 0.9.32、HDHavenSignIn 1.2.13、HardDiskGuard 0.4.6、FengchaoSignin 1.1.3、DownloadSiteTag 1.1.3、SubscribeReminder 1.1.4、MediaServerRefresh 1.0.1、SiteDailyStatistic 1.0.1、PTDepilerMp 1.0.1）；`min_core_version` 保持 `1.0.18`（新能力按宿主能力位启用，旧宿主回退）。
 
 ### 2026-12-30（第 6 轮：三款移植插件二次上游对比查漏，MediaServerRefresh / SiteDailyStatistic / PTDepilerMp 1.0.1）
 

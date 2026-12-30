@@ -51,13 +51,14 @@
             </div>
             <div class="field select-field select-clearable" data-field="trigger_event">
               <label class="field-label" for="f-trigger_event">触发事件</label>
-              <select id="f-trigger_event" data-model="trigger_event" data-type="select">
+              <select id="f-trigger_event" data-model="trigger_event" data-type="select" aria-describedby="hint-trigger_event">
                 <option value="organizer.completed">整理完成</option>
                 <option value="sync.completed">同步完成</option>
                 <option value="metadata.scrape.completed">刮削完成</option>
               </select>
               <span class="field-chevron" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><use href="#icon-chevron"></use></svg></span>
               <button type="button" class="field-clear" id="trigger-clear" aria-label="清除触发事件" hidden><svg class="icon" viewBox="0 0 24 24"><use href="#icon-close"></use></svg></button>
+              <p class="field-hint" id="hint-trigger_event">不选择时关闭事件触发。整理完成按逐条入库事件聚合；刮削完成按受影响媒体定位媒体库；同步完成在 Neo 中无宿主事件，不会触发。</p>
             </div>
             <div class="field" data-field="delay">
               <label class="field-label" for="f-delay">触发后延迟执行（秒）</label>

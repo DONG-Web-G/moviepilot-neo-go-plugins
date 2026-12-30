@@ -14,11 +14,11 @@ const (
 	pluginID      = "MediaCoverGenerator"
 	pluginName    = "媒体库视觉封面"
 	pluginBinary  = "mediacovergenerator"
-	pluginVersion = "1.0.0"
+	pluginVersion = "1.0.1"
 	minCoreVer    = "1.0.18"
 	pluginAuthor  = "DONG-Web-G"
 	authorURL     = "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins"
-	pluginDesc    = "为媒体库生成并上传静态/动态封面；移植自 CineCircuit media_cover_generator v1.0.10（上游作者 misthanl），通过宿主 v1.0.18+ 媒体库素材与主封面上传桥接工作。"
+	pluginDesc    = "为媒体库生成并上传静态/动态封面；移植自 CineCircuit media_cover_generator v1.0.10（上游作者 misthanl），通过宿主 v1.0.18+ 媒体库素材与主封面上传桥接工作；按受影响媒体定位媒体库（需宿主含 #592/PR #601，旧宿主自动回退）。"
 	pluginOrder   = 59
 )
 

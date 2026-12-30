@@ -130,6 +130,7 @@ func TestUILabelsAndAPIEndpoints(t *testing.T) {
 		"暂无历史封面。开启“保留最近生成封面”后，新成品会保存在这里。",
 		"仅删除本地历史文件和对应记录，不影响媒体服务器当前封面。此操作不可撤销。",
 		"将替换该历史封面所属媒体库的当前封面。",
+		"不选择时关闭事件触发。整理完成按逐条入库事件聚合；刮削完成按受影响媒体定位媒体库；同步完成在 Neo 中无宿主事件，不会触发。",
 	} {
 		if !strings.Contains(combined, want) {
 			t.Errorf("UI missing expected text: %q", want)
@@ -148,6 +149,9 @@ func TestUILabelsAndAPIEndpoints(t *testing.T) {
 		if strings.Contains(app, forbidden) {
 			t.Errorf("app.js must use proxy-root paths, found %q", forbidden)
 		}
+	}
+	if !strings.Contains(html, `aria-describedby="hint-trigger_event"`) || !strings.Contains(html, `id="hint-trigger_event"`) {
+		t.Errorf("index.html should expose the trigger_event hint for Neo event capabilities")
 	}
 	// 静态样式生成结果可能是内部渲染名，历史页必须能映射为中文标签。
 	for _, internal := range []string{"spotlight", "mosaic", "mosaic_focus", "split", "triptych", "filmstrip"} {

@@ -1,7 +1,7 @@
 {
     "schema_version":  1,
     "name":  "MoviePilot Neo Go 插件",
-    "updated_at":  "2026-12-30T14:25:00Z",
+    "updated_at":  "2026-12-30T15:30:00Z",
     "plugins":  [
                     {
                         "id":  "LibraryScraper",
@@ -384,17 +384,17 @@
                     {
                         "id":  "MediaCoverGenerator",
                         "name":  "媒体库视觉封面",
-                        "version":  "1.0.0",
+                        "version":  "1.0.1",
                         "api_version":  1,
                         "runtime":  "binary",
-                        "description":  "为媒体库生成并上传静态/动态封面（移植自 CineCircuit media_cover_generator 1.0.10，GPL-3.0）；17 种构图、字体与文字质感、动态 WebP/APNG/GIF、预览与历史；经宿主 v1.0.18 媒体库素材与主封面桥接工作，需 ffmpeg。",
+                        "description":  "为媒体库生成并上传静态/动态封面（移植自 CineCircuit media_cover_generator 1.0.10，GPL-3.0）；17 种构图、字体与文字质感、动态 WebP/APNG/GIF、预览与历史；经宿主 v1.0.18 媒体库素材与主封面桥接工作，事件按受影响媒体定位媒体库（需宿主含 #592/PR #601，旧宿主回退），需 ffmpeg。",
                         "author":  "DONG-Web-G",
                         "author_url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins",
                         "artifacts":  {
                                           "linux/amd64":  {
                                                               "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/media-cover-generator/media-cover-generator-linux-amd64.tar.gz",
-                                                              "size":  44713493,
-                                                              "sha256":  "73958593fdd5b4a95728a3ead58a898964c08ebb070a40c3aff35c6ba58d25af"
+                                                              "size":  44731149,
+                                                              "sha256":  "42112d941a66cb26e2693b7ef133b7403af096eead7e176a0b4e5887d0202896"
                                                           }
                                       },
                         "permissions":  [

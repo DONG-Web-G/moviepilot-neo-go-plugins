@@ -1,12 +1,12 @@
 # 媒体库视觉封面（MediaCoverGenerator）
 
-MoviePilot Neo binary 插件，版本 `1.0.0`。移植自 **misthanl/cinecircuit-plugins** 的 **`media_cover_generator` v1.0.10**（上游作者 misthanl，上游项目 GPL-3.0），在 Neo 上保留上游的 14 个样式选项（含多图拼贴 4 种变体与 3 种动态样式，共 17 种构图）、文字/背景效果、动态封面、预览、历史与事件触发语义；媒体库素材读取与主封面上传改由宿主 v1.0.18+ 的受控桥接执行，媒体服务器凭据始终留在宿主。
+MoviePilot Neo binary 插件，版本 `1.0.1`。移植自 **misthanl/cinecircuit-plugins** 的 **`media_cover_generator` v1.0.10**（上游作者 misthanl，上游项目 GPL-3.0），在 Neo 上保留上游的 14 个样式选项（含多图拼贴 4 种变体与 3 种动态样式，共 17 种构图）、文字/背景效果、动态封面、预览、历史与事件触发语义；媒体库素材读取与主封面上传改由宿主 v1.0.18+ 的受控桥接执行，媒体服务器凭据始终留在宿主。1.0.1 接入宿主 #592（PR #601）：`media.scraped` 扩展字段与 `media/exists` 媒体库定位，事件触发只刷新受影响媒体库（旧宿主自动回退）。
 
 ## 宿主与权限
 
-- 最低宿主：**Neo `1.0.18+`**（需要 `mediaserver.library_media.v1` 与 `mediaserver.library_artwork.write.v1`，分别用于媒体库/条目/图片字节读取与库主封面上传；上游 #591 在 v1.0.18 正式发布）。
+- 最低宿主：**Neo `1.0.18+`**（需要 `mediaserver.library_media.v1` 与 `mediaserver.library_artwork.write.v1`，分别用于媒体库/条目/图片字节读取与库主封面上传；上游 #591 在 v1.0.18 正式发布）。按媒体定位受影响库另需宿主包含 #592/PR #601（`event.media_scraped.details.v1` 与 `mediaserver.exists.libraries.v1`，main `bea2535f` 起；正式版待发布）；未包含时按旧行为降级，`min_core_version` 仍为 `1.0.18`。
 - 权限：`config:read`、`config:write`、`mediaserver:read`、`mediaserver:write`、`ui:esm`。
-- 事件：`transfer.complete`、`media.scraped`。
+- 事件：`transfer.complete`、`media.scraped`；能力位（运行时探测）：`mediaserver.library_media.v1`、`mediaserver.library_artwork.write.v1`、`event.media_scraped.details.v1`、`mediaserver.exists.libraries.v1`。
 - 外部依赖：`ffmpeg`（宿主 v1.0.18 媒体镜像已包含；动态封面编码必需，静态封面不依赖）。`requires.binaries: [ffmpeg]`。
 - 宿主不支持飞牛影视；Plex 也不在 #591 媒体库桥范围内，因此目标选择只列出已启用的 **Emby / Jellyfin** 服务器（与上游支持飞牛不同，见“限制”）。
 
@@ -22,7 +22,7 @@ MoviePilot Neo binary 插件，版本 `1.0.0`。移植自 **misthanl/cinecircuit
 - **预览与样例**：配置页提供构图样例与“预览当前设置”；预览只用随包样例源图，不读取/写入媒体服务器；异步渲染并轮询，动态预览固定输出 WebP；风格/配置变化后旧预览自动失效。
 - **自动生成**：
   - 定时：`enabled=true` 时注册动态 cron；`cron` 留空默认每日 **`0 0 * * *`**；`enabled=false` 时清空调度。
-  - 事件：`trigger_event` 可选整理完成/同步完成/刮削完成；映射到宿主 `transfer.complete`/`media.scraped`/（同步完成暂无宿主事件）；延迟窗口内合并重复事件，窗口结束后生成一次。
+  - 事件：`trigger_event` 可选整理完成/同步完成/刮削完成；整理完成映射宿主逐条 `transfer.complete`，刮削完成映射 `media.scraped`，同步完成在 Neo 无宿主事件（不触发）；延迟窗口内聚合受影响媒体，宿主支持定位时只刷新定位到的受影响媒体库，否则退回旧的全量刷新；详见“事件与定时”。
   - 手动：配置页「立即生成」/动作 `/generate` 使用**已保存配置**；若表单未保存会提示先保存。
 - **容器适配（相对上游新增）**：Neo 插件页只有一个 iframe，本插件用「配置」「数据统计」两个页签承载上游配置页与历史弹窗，并在底部提供保存/取消/立即生成入口。
 
@@ -49,13 +49,20 @@ MoviePilot Neo binary 插件，版本 `1.0.0`。移植自 **misthanl/cinecircuit
 6. 若成品 SHA-256 与上次一致且非 `dry_run`，标记 `unchanged`（不上传）；否则按 `dry_run` 记录 `preview` 或上传并记录 `updated`。
 7. 写本地状态与历史；按 `clean_images` 清理图片缓存。
 
-## 事件与定时（宿主能力限制）
+## 事件与定时（#592 能力与降级）
 
-宿主 v1.0.18 的 #592 仍处于 open 状态，尚未提供 `sync.completed`、批量 `organizer.completed` 或“按媒体定位目标库”的接口。因此本插件的自动触发作如下**明确降级**：
+宿主 #592 已由 PR #601 合入 main（实现提交 `5338a97a`，合并 `21d2cde0`；正式版待发布）。维护者方案为：**不新增** `sync.completed`、批级 `organizer.completed`、`metadata.scrape.completed` 或 `mediaserver.refresh`；整理完成沿用逐条 `transfer.complete`（插件侧延迟聚合）；向后兼容扩展 `media.scraped` 与 `POST /host/v1/media/exists`。
 
-- 整理完成 → `transfer.complete`（逐条）；刮削完成 → `media.scraped`（逐条）；同步完成暂时没有宿主事件，配置项保留但事件不会触发（日志记录）。
-- 事件触发**不能只刷新包含该媒体的库**：延迟窗口结束后，按当前 `library_targets`（非空）刷新所选媒体库；若为空则刷新所选服务器的全部库。可能比上游多生成/刷新其他库。
-- 事件延迟窗口内重复事件合并；定时器仅存在内存中，插件重启/宿主重启后未执行的延迟任务会丢失（README 明示；不静默补偿）。
+- 能力位：`event.media_scraped.details.v1`（`media.scraped` 携带 `media_source`/`media_id`/`generated_files`/`items`）与 `mediaserver.exists.libraries.v1`（`media/exists` 返回 `exists`/`server_id`/`library_ids`/`locations`）。插件通过 `InitRequest.HostFeatures` 探测；旧宿主（如 v1.0.18）按未宣告处理并退回旧行为。
+- 事件映射：整理完成 → `transfer.complete`（逐条，同一媒体在延迟窗口内合并）；刮削完成 → `media.scraped`（新宿主要求 `generated_files` 非空，否则按无变更跳过；旧宿主保持原行为）；同步完成在宿主无对应事件，配置保留但不会触发（UI 提示与日志说明）。
+- 定位流程（宿主宣告两项能力时）：
+  1. 延迟窗口（`delay` 秒）内收集受影响媒体身份：`media.scraped` 的 `items[]`/顶层字段，或 `transfer.complete` 的 `media_source`/`media_id`/`tmdb_id`/`title`/`year`/`media_type`；缺少身份时按上游 `event_refresh.py` 从脱敏路径解析标题/年份；同一媒体按规范身份/TMDB ID/标题+年份+类型去重。
+  2. 窗口结束后逐条调用 `POST /host/v1/media/exists`（仅 `mediaserver:read`），把返回的 `locations` 与当前 `selected_servers` 求交；配置了 `library_targets` 时再与所选媒体库求交。
+  3. 至少定位到一个媒体库时，仅生成/刷新这些库（`max_libraries`、任务超时等限制不变）；媒体库读取/主封面上传仍走原有桥接。
+  4. 若事件没有可解析的媒体身份，或单窗口受影响媒体超过 **64** 个（超出单次定位上限），退回旧行为：按当前 `library_targets`（非空）或所选服务器全部库刷新。若媒体身份可解析但宿主未返回任何库（例如媒体不在实时 Emby/Jellyfin 库、所选服务器离线或为 Plex），则跳过本次刷新并记录日志，不退回全量。
+- 旧宿主（未宣告 `mediaserver.exists.libraries.v1`，如 v1.0.18）：不调用 `media/exists`，按旧行为刷新所选媒体库/所选服务器全部库。
+- 事件延迟窗口内重复事件合并；定时器与待定位媒体列表仅存在内存中，插件重启/宿主重启后未执行任务丢失（不静默补偿）。
+- 定位并发 2、单条超时 30 秒、整体 2 分钟；定位失败或部分失败的单条跳过，其他媒体仍可定位。
 - 定时生成受 `enabled` 控制；手动「立即生成」与事件触发不受 `enabled` 限制（与上游一致）。
 - 宿主定时任务/动作约 10 分钟上限；高分辨率、高帧率、多库动画可能超时，请降低 `max_libraries`、`animation_fps`、`animation_duration` 或 `animation_resolution`。
 
@@ -68,7 +75,7 @@ MoviePilot Neo binary 插件，版本 `1.0.0`。移植自 **misthanl/cinecircuit
 5. **字体**：为保持与上游视觉一致，默认字体/样例素材按上游随包提供；`render/assets/fonts/SOURCES.md` 与 OFL 文本记录来源与许可，其中文道潮黑、粗雅宋、Phosphate 上游声明不授予再分发权，公开再分发前请确认权利。Noto CJK 字体已随包，不再首次运行时下载；`clean_fonts` 仅清理数据目录中的同名 Noto 缓存（若存在），内置字体不受影响。Go 不支持可变字体轴，JosefinSans 使用默认字重。
 6. **预览**：预览任务保留 120 秒；单次只允许一个渲染中的预览；异步/同步与失败文案对齐上游；二进制传输替代上游 `image_words` 打包（Neo iframe 可用）。
 7. **素材缓存/清理**：仅当 tag 非空且 `clean_images=false` 时写缓存；`clean_images=true` 在生成结束后清空；缓存上限 128 项/48 MiB。
-8. **自动触发**：见上节；`sync.completed` 暂不可用，无按媒体定位库；事件队列仅内存、无重启恢复。
+8. **自动触发**：见上节；`sync.completed` 宿主不提供（保留配置不触发）；`organizer.completed` 以逐条 `transfer.complete` 聚合替代；宿主含 #592 时按 `media/exists` 定位受影响库，旧宿主退回全量刷新；事件队列仅内存、无重启恢复；单窗口超过 64 个媒体退回全量刷新。
 9. **停用语义**：Neo 插件进程停用后 iframe/动作/历史都不可用；仅配置 `enabled=false` 时插件仍运行、可手动生成/预览/查历史，只是不注册定时任务。
 10. **UI 回退**：若宿主未授权 `ui:esm` 或 iframe 不可用，宿主可使用声明式 UI Schema 编辑全部可见配置与查看历史列表，但没有实时样例/当前设置预览/条件布局（请在 grant `ui:esm` 后使用 iframe 页面）。
 11. **默认 cron**：上游由宿主按 `schedule_seconds=86400` 决定时刻；Neo 约定 `0 0 * * *`。
@@ -98,7 +105,8 @@ MoviePilot Neo binary 插件，版本 `1.0.0`。移植自 **misthanl/cinecircuit
 
 ## 验证
 
-- `go test -mod=mod -count=1 ./...`：112 个顶层测试函数（含子用例共 221 项）PASS / 0 FAIL / 4 SKIP（WebP/APNG ffmpeg 集成 2 项、Windows 符号链接 2 项）；`go vet`、`gofmt` 通过。
+- `go test -mod=mod -count=1 ./...`：125 个顶层测试函数（含子用例共 264 项）PASS / 0 FAIL / 4 SKIP（WebP/APNG ffmpeg 集成 2 项、Windows 符号链接 2 项）；`go vet`、`gofmt` 通过。新增 #592 事件/定位测试覆盖：`media.scraped` 扩展字段与生成文件策略、`transfer.complete` 聚合去重、`media/exists` 请求与库定位过滤（已选服务器/`library_targets`）、未命中/全部失败跳过、部分失败、无身份或超过 64 个媒体回退全量刷新、旧宿主回退、生成目标库过滤、能力位初始化。
+- 全量 14 款：1195 顶层 / 2113 项（含子用例）PASS / 0 FAIL / 5 SKIP（MGC 4 + MeowMsg 既有 Windows 1）；其余 13 款与第 7 轮一致。
 - UI：静态/语法断言 567 项通过；Chromium 模拟宿主冒烟 23 项通过（配置加载、目标选择、动态样例、预览、保存→生成、历史加载、重新应用、批量清理，0 页面错误）；`ui/bridge.js` 与宿主 v1.0.18 官方文件 SHA-256 一致（`ui_test.go` 断言）。
 - 本机 ffmpeg 真机集成：GIF 动态生成端到端通过；本机 ffmpeg 4.2.4 仅带 GIF 编码器，WebP/APNG 真机集成跳过（编码器探测与输出校验用例覆盖）。未在真实 Emby/Jellyfin 上做浏览器端到端；建议安装后先使用 `dry_run` 预览，再对单个媒体库执行上传并确认主封面生效。
 
@@ -107,4 +115,3 @@ MoviePilot Neo binary 插件，版本 `1.0.0`。移植自 **misthanl/cinecircuit
 - 上游：`misthanl/cinecircuit-plugins` `cinecircuit_plugins/media_cover_generator` v1.0.10（GPL-3.0）。
 - 字体/样例：上游 `assets/fonts`、`assets/sample-*`、`assets/source-*`；字体许可见 `render/assets/fonts/SOURCES.md` 与同目录 OFL 文本，样例来源见 `render/assets/sources/sample-sources.json`。
 - 上游 GPL-3.0 许可证文本随插件源码见 `LICENSE`；本插件修改与宿主适配代码同样按 GPL-3.0 分发。
-

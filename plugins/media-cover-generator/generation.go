@@ -77,9 +77,11 @@ type generationRun struct {
 	imageFormat   string
 	frameCount    int
 	serverID      string
-	results       []coverResult
-	errors        []generationError
-	cleanupErrs   []map[string]string
+	// targetLibraries 非 nil 时只处理其中命中的服务器/媒体库（事件按媒体定位后的结果）。
+	targetLibraries map[string]map[string]bool
+	results         []coverResult
+	errors          []generationError
+	cleanupErrs     []map[string]string
 }
 
 func minInt(a, b int) int {
@@ -96,7 +98,6 @@ func (p *Plugin) runGeneration(ctx context.Context, trigger string, targetLibrar
 	defer p.genMu.Unlock()
 
 	_ = trigger
-	_ = targetLibraries
 	cfg := p.currentConfig()
 	api := p.hostAPI()
 	if api == nil {
@@ -130,6 +131,7 @@ func (p *Plugin) runGeneration(ctx context.Context, trigger string, targetLibrar
 		history: hist, dataDir: dataDir, tempDir: tempDir, coversRoot: coversRoot, outputDir: outputDir,
 		fontDir: p.fontDir(), dryRun: cfg.DryRun, skipUnchanged: cfg.SkipUnchanged,
 		animated: animated, style: style, imageFormat: cfg.EffectiveFormat(), serverID: "",
+		targetLibraries: targetLibraries,
 	}
 	run.frameCount = 0
 	if animated {
@@ -221,6 +223,9 @@ func (r *generationRun) planLibraries(requested []string, selectedTargets map[st
 				continue
 			}
 		}
+		if r.targetLibraries != nil && len(r.targetLibraries[serverID]) == 0 {
+			continue
+		}
 		libs, err := r.host.ListMediaServerLibraries(r.ctx, serverID)
 		if err != nil {
 			name := serverID
@@ -239,6 +244,9 @@ func (r *generationRun) planLibraries(requested []string, selectedTargets map[st
 		if len(chosen) > remaining {
 			chosen = chosen[:remaining]
 		}
+		if len(chosen) == 0 {
+			continue
+		}
 		plans = append(plans, libraryPlan{serverID: serverID, libraries: chosen})
 		remaining -= len(chosen)
 	}
@@ -246,6 +254,23 @@ func (r *generationRun) planLibraries(requested []string, selectedTargets map[st
 }
 
 func (r *generationRun) chooseLibraries(serverID string, libs []pluginsdk.MediaServerLibrary, selectedTargets map[string]map[string]bool) ([]pluginsdk.MediaServerLibrary, error) {
+	if r.targetLibraries != nil {
+		// 与上游 generation.py:_choose_libraries 的 target_libraries 分支一致：
+		// 只保留事件定位到的媒体库，不再按 library_targets 校验其余库（定位阶段已与所选目标求交）。
+		// 这里仍与 selectedTargets 求交作为防御，避免直接把未选中的库传入事件目标。
+		want := r.targetLibraries[serverID]
+		var allowed map[string]bool
+		if len(selectedTargets) > 0 {
+			allowed = selectedTargets[serverID]
+		}
+		out := make([]pluginsdk.MediaServerLibrary, 0, len(want))
+		for _, lib := range libs {
+			if want[lib.ID] && (allowed == nil || allowed[lib.ID]) {
+				out = append(out, lib)
+			}
+		}
+		return out, nil
+	}
 	if selectedTargets != nil && len(selectedTargets) > 0 {
 		want := selectedTargets[serverID]
 		existing := map[string]bool{}
