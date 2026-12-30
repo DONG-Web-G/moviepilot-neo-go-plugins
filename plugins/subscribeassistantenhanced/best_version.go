@@ -440,6 +440,16 @@ func (p *Plugin) convertEpisodeBestVersionToFullIfReady(ctx context.Context, cfg
 		return false
 	}
 
+	// Step 0: 上游 BestVersionConverter.convert_to_full 顺序固定为「先登记完成快照 → 写订阅历史 → 原地更新」；
+	// 快照写入失败时上游立即中止并发送失败通知，绝不先归档再漏记完成快照。
+	if err := saveCompletionSnapshot(ctx, p.store, sub, mi, "", p.now()); err != nil {
+		p.recordAudit(ctx, "订阅洗版", formatSubscribe(sub), "分集转全集完成快照登记失败", err.Error())
+		if cfg.Notify {
+			p.notifyBestVersion(ctx, sub, mi, fmt.Sprintf("%s 转为全集洗版订阅失败", formatSubscribeDescWithMedia(sub, mi)), err.Error(), "请检查订阅状态", true, 0)
+		}
+		return false
+	}
+
 	// Step 1: Archive original episode best-version subscription to history
 	if err := p.api.ArchiveSubscribeHistory(ctx, sub); err != nil {
 		p.recordAudit(ctx, "订阅洗版", formatSubscribe(sub), "分集转全集归档失败", err.Error())
@@ -450,12 +460,13 @@ func (p *Plugin) convertEpisodeBestVersionToFullIfReady(ctx context.Context, cfg
 	}
 
 	// Step 3: In-place patch preserving subscribe ID, completed_episodes & episode_priority
+	// current_priority 属宿主保护字段（写入必 422/部分成功假失败）；仅在需要归零基线时
+	// 在更新成功后经宿主受控 rollback 动作清零优先级，其余情况保持宿主原 CurrentPriority 不变。
 	overrideSavePath := p.resolveBestVersionSavePath(ctx, cfg.BestVersionTVSavePath, "分集转全集洗版")
 	patch := map[string]any{
 		"best_version":         true,
 		"best_version_full":    true,
 		"manual_total_episode": false,
-		"current_priority":     fullPriority,
 		"state":                "N",
 	}
 	if overrideSavePath != "" {
@@ -468,11 +479,18 @@ func (p *Plugin) convertEpisodeBestVersionToFullIfReady(ctx context.Context, cfg
 		}
 		return false
 	}
+	if fullPriority == 0 {
+		if applied, herr := p.hostMutateBestVersionWithVersion(ctx, sub, "rollback", nil, false, ""); herr != nil || !applied {
+			detail := "宿主未应用受控回滚"
+			if herr != nil {
+				detail = herr.Error()
+			}
+			p.recordAudit(ctx, "订阅洗版", formatSubscribe(sub), "分集转全集优先级基线回滚未完成（非致命）", detail)
+		}
+	}
+	sub.CurrentPriority = fullPriority
 	// 受控 UpdateSubscribe 仅保存白名单配置字段，不重算派生进度；转换后显式刷新宿主进度与缺集口径。
 	_ = p.api.RecomputeSubscribeProgress(ctx, sub.ID)
-	// 仅归档与更新都成功后保存完成快照，避免失败时每轮巡检重复追加 subscribehistory 与不一致快照。
-	saveCompletionSnapshot(ctx, p.store, sub, mi, "", p.now())
-
 	// Step 4: Clean plugin tasks (non-fatal)
 	p.store.ClearTasks(ctx, sub.ID)
 
@@ -742,10 +760,11 @@ func (p *Plugin) backfillExistingEpisodes(ctx context.Context, sub *SubscribeRec
 	}
 	for ep := range unionSet {
 		k := strconv.Itoa(ep)
-		if epPri[k] < 100 {
-			epPri[k] = 100
+		// 上游 filled_episodes 统计 episode_priority 中尚无键的集；已有键的集仍交给 backfill 提升到 100。
+		if _, has := epPri[k]; !has {
 			filledCount++
 		}
+		epPri[k] = 100
 	}
 	if filledCount == 0 {
 		return false, 0

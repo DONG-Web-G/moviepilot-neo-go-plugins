@@ -111,6 +111,11 @@ func (f *fakeRefreshHost) savedSnapshot() []map[string]any {
 // newTestPlugin 直接注入宿主与配置，避免依赖 *pluginsdk.HostClient。
 func newTestPlugin(host hostAPI, cfg Config) *Plugin {
 	p := NewPlugin()
+	// 上游 1.3.3 仅刷新 mediaservers 中选中的服务器；旧测试未显式指定时默认选中三个常用测试实例，
+	// 传非 nil 空切片 []string{} 则测试“空选择不刷新任何服务器”。
+	if cfg.MediaServers == nil {
+		cfg.MediaServers = []string{"Emby-A", "Jellyfin-B", "Plex-C"}
+	}
 	p.host = host
 	p.cfg = cfg
 	p.serverListSupported = true
@@ -284,37 +289,47 @@ func TestOnEventDelayDefersRefresh(t *testing.T) {
 	}
 }
 
-func TestStopCancelsPendingDelayedRefresh(t *testing.T) {
+func TestStopFlushesPendingDelayedRefresh(t *testing.T) {
+	// 上游 1.3.3 stop_service 把 _end_time 置 0（未清空 _pending_items），放弃等待并立即刷新剩余批次。
 	host := newFakeRefreshHost(pluginsdk.AnnualMediaServerOverview{Name: "Emby-A", Type: "emby", Enabled: true})
-	p := newTestPlugin(host, Config{Enabled: true, Delay: 0.15})
+	p := newTestPlugin(host, Config{Enabled: true, Delay: 30, MediaServers: []string{"Emby-A"}})
 	if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
 		t.Fatalf("OnEvent: %v", err)
 	}
 	if err := p.Stop(context.Background()); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
-	time.Sleep(300 * time.Millisecond)
-	if n := len(host.callsSnapshot()); n != 0 {
-		t.Fatalf("Stop 后不应再执行延迟刷新: %d", n)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(host.callsSnapshot()) > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	if n := host.listCallCount(); n != 0 {
-		t.Fatalf("Stop 后不应再枚举媒体服: %d", n)
+	calls := host.callsSnapshot()
+	if len(calls) != 1 || calls[0].req.Server != "Emby-A" {
+		t.Fatalf("Stop 应立即刷新 pending 批次一次: %+v", calls)
+	}
+	// 稍后原 30s 定时器不会再次触发。
+	time.Sleep(50 * time.Millisecond)
+	if n := len(host.callsSnapshot()); n != 1 {
+		t.Fatalf("Stop 后不应有重复延迟刷新: %d", n)
 	}
 }
 
-func TestRefreshFallsBackToAllServersByPathWhenListFails(t *testing.T) {
+func TestRefreshFallsBackToSelectedServersByPathWhenListFails(t *testing.T) {
 	host := newFakeRefreshHost()
 	host.listErr = context.DeadlineExceeded
-	p := newTestPlugin(host, Config{Enabled: true})
+	p := newTestPlugin(host, Config{Enabled: true, MediaServers: []string{"Emby-A"}})
 	if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
 		t.Fatalf("OnEvent: %v", err)
 	}
 	calls := host.callsSnapshot()
 	if len(calls) != 1 {
-		t.Fatalf("列表失败应回退为单次路径刷新: %+v", calls)
+		t.Fatalf("列表失败应按已选服务器回退为单次路径刷新: %+v", calls)
 	}
-	if call := calls[0].req; call.Server != "" || call.Mode != pluginsdk.RefreshModeByPath || call.Path != "/strm/电影/星际穿越 (2014)/星际穿越.strm" {
-		t.Fatalf("回退刷新参数错误: %+v", call)
+	if call := calls[0].req; call.Server != "Emby-A" || call.Mode != pluginsdk.RefreshModeByPath || call.Path != "/strm/电影/星际穿越 (2014)/星际穿越.strm" {
+		t.Fatalf("回退刷新不应波及未选中服务器: %+v", call)
 	}
 }
 

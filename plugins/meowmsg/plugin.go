@@ -22,7 +22,7 @@ import (
 const (
 	manifestID  = "MeowMsg"
 	pluginTitle = "MeoW消息通知"
-	pluginVer   = "1.0.37"
+	pluginVer   = "1.0.38"
 )
 
 // hostAPI 是本插件实际使用的 HostClient 能力子集；*pluginsdk.HostClient 天然实现该接口。
@@ -52,6 +52,7 @@ type tmdbCacheEntry struct {
 // Plugin 实现 pluginsdk.Plugin / UISchemaPlugin / EventPlugin / RuntimeStatusPlugin。
 type Plugin struct {
 	mu           sync.RWMutex
+	initMu       sync.Mutex // 串行化 Init/Stop，避免并发热更新启动多个 worker 或 Stop 后重启 worker
 	host         hostAPI
 	cfg          Config
 	manifest     pluginsdk.Manifest
@@ -134,7 +135,7 @@ func builtinManifest() pluginsdk.Manifest {
 			pluginsdk.PermConfigRead, pluginsdk.PermConfigWrite, pluginsdk.PermKVRead, pluginsdk.PermKVWrite,
 			pluginsdk.PermNotifyRead, pluginsdk.PermMetadataRead, pluginsdk.PermNetFetch, pluginsdk.PermUIESM,
 		},
-		// /send 与 /config（test_on_save）最坏 3 档 × 30s ≈ 90s，需显式声明超过宿主默认 60s 的预算。
+		// /send 与 /config（test_on_save）最坏含去图 full 共 4 次 × 30s ≈ 120s，需显式声明超过宿主默认 60s 的预算。
 		ActionRoutes: []pluginsdk.ActionRouteSpec{
 			{Prefix: "/send", MinRole: "admin", TimeoutSeconds: 180},
 			{Prefix: "/config", MinRole: "admin", TimeoutSeconds: 180},
@@ -184,6 +185,8 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 }
 
 func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.InitRequest) (*pluginsdk.InitResponse, error) {
+	p.initMu.Lock()
+	defer p.initMu.Unlock()
 	// 宿主热更新配置（PUT /api/v1/plugin/{id}）会直接重发 Init 而不调用 Stop；
 	// 必须先停止旧 worker，避免旧队列 goroutine 永久泄漏。
 	p.stopWorker(1500 * time.Millisecond)
@@ -225,6 +228,9 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 }
 
 func (p *Plugin) detectCapabilities(ctx context.Context, initFeatures []string) {
+	p.mu.RLock()
+	host := p.host
+	p.mu.RUnlock()
 	features := map[string]bool{}
 	for _, f := range initFeatures {
 		features[strings.ToLower(strings.TrimSpace(f))] = true
@@ -234,9 +240,9 @@ func (p *Plugin) detectCapabilities(ctx context.Context, initFeatures []string) 
 	haveGranted := false
 	core := ""
 
-	if p.host != nil {
+	if host != nil {
 		cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		caps, err := p.host.GetHostCapabilities(cctx)
+		caps, err := host.GetHostCapabilities(cctx)
 		cancel()
 		if err == nil && caps != nil {
 			known = true
@@ -314,6 +320,8 @@ func (p *Plugin) refreshCapabilities(ctx context.Context) {
 }
 
 func (p *Plugin) Stop(context.Context) error {
+	p.initMu.Lock()
+	defer p.initMu.Unlock()
 	p.stopWorker(1500 * time.Millisecond)
 	return nil
 }
@@ -614,8 +622,12 @@ func (p *Plugin) saveConfig(ctx context.Context, body []byte) *pluginsdk.ActionR
 			card := buildCard(cfg, testInput(cfg, p.now()))
 			out := p.deliverCard(ctx, cfg, card, true)
 			if !out.OK {
-				// 测试失败时也返回已复位后的配置快照，避免前端开关停留在 true。
-				return pluginsdk.Fail("配置已保存，但测试通知未送达："+out.Message(), cfg.ToMap())
+				// 测试失败时也返回已复位后的配置快照，避免前端开关停留在 true；
+				// 显式附带 test_failed 标记，供前端区分「已保存但测试失败」与「保存本身失败」。
+				failData := cfg.ToMap()
+				failData["saved"] = true
+				failData["test_failed"] = true
+				return pluginsdk.Fail("配置已保存，但测试通知未送达："+out.Message(), failData)
 			}
 			msg += "；测试通知：" + out.Message()
 		}
@@ -1016,9 +1028,8 @@ func (p *Plugin) startWorker() {
 			}
 			batch := pending
 			pending = nil
-			ctx, cancel := context.WithTimeout(workerCtx, 90*time.Second)
-			p.processBatch(ctx, batch)
-			cancel()
+			// 每组在 processBatch 内单独按 RequestTimeout×4 预算限时，避免前一组慢请求耗尽整批 90s。
+			p.processBatch(workerCtx, batch)
 		}
 		// 整理合并缓冲：整理入库成功 / 媒体刮削从首条到达起等待 organize_window，
 		// 让同一部剧陆续入库的多集（如 E01 先入库、E02-E05 几分钟后入库）合成一张卡片。
@@ -1040,11 +1051,14 @@ func (p *Plugin) startWorker() {
 			}
 			batch := orgPending
 			orgPending = nil
-			ctx, cancel := context.WithTimeout(workerCtx, 90*time.Second)
-			p.processBatch(ctx, batch)
-			cancel()
+			p.processBatch(workerCtx, batch)
 		}
 		for {
+			if workerCtx.Err() != nil {
+				stopFlushTimer()
+				stopOrgTimer()
+				return
+			}
 			select {
 			case <-stopCh:
 				if len(pending) > 0 {
@@ -1065,9 +1079,17 @@ func (p *Plugin) startWorker() {
 				flushOrg()
 			case ev := <-queue:
 				cfg := p.config()
-				// 整理入库失败不等待合并窗口，立即通知。
+				// 整理入库失败不等待合并窗口，也不因冲刷快速缓冲里的网络请求而延后，立即通知。
 				failedTransfer := ev.Type == pluginsdk.EventTransferComplete && ev.Payload != nil && !toBoolDefault(ev.Payload["success"], true)
-				if aggregatableEvent(cfg, ev) && !failedTransfer {
+				if failedTransfer {
+					ctx, eventCancel := context.WithTimeout(workerCtx, eventProcessTimeout(cfg))
+					if err := p.processEvent(ctx, ev); err != nil && workerCtx.Err() == nil {
+						pluginsdk.LogWarn("MeoW 事件处理失败", map[string]any{"type": ev.Type, "error": err.Error()})
+					}
+					eventCancel()
+					continue
+				}
+				if aggregatableEvent(cfg, ev) {
 					if delayedOrganizeEvent(ev) {
 						window := time.Duration(cfg.OrganizeWindow) * time.Second
 						if window <= 0 {
@@ -1125,11 +1147,11 @@ func (p *Plugin) startWorker() {
 					}
 					continue
 				}
-				// 非合并事件（如宿主批次通知）与整理失败：只冲刷快速缓冲；
+				// 其他非合并事件（如宿主批次通知）：只冲刷快速缓冲；
 				// 整理缓冲继续等待长窗口，避免打断多集合并。
 				flushBatch()
-				ctx, eventCancel := context.WithTimeout(workerCtx, 45*time.Second)
-				if err := p.processEvent(ctx, ev); err != nil {
+				ctx, eventCancel := context.WithTimeout(workerCtx, eventProcessTimeout(cfg))
+				if err := p.processEvent(ctx, ev); err != nil && workerCtx.Err() == nil {
 					pluginsdk.LogWarn("MeoW 事件处理失败", map[string]any{"type": ev.Type, "error": err.Error()})
 				}
 				eventCancel()
@@ -1152,6 +1174,8 @@ func (p *Plugin) enqueue(ev pluginsdk.PluginEvent) bool {
 	default:
 	}
 	select {
+	case <-stopCh:
+		return false
 	case queue <- ev:
 		return true
 	default:
@@ -1179,7 +1203,7 @@ func (p *Plugin) OnEvent(_ context.Context, ev pluginsdk.PluginEvent) error {
 	async := p.asyncEvents && p.queue != nil && p.workerReady
 	p.mu.RUnlock()
 	if !async {
-		// Stop/Init transition: never execute a 45s network operation inline on
+		// Stop/Init transition: never execute a long network operation inline on
 		// the host event RPC (which has a hard ~2s delivery budget).
 		p.mu.RLock()
 		stopping := p.workerStopping
@@ -1188,7 +1212,7 @@ func (p *Plugin) OnEvent(_ context.Context, ev pluginsdk.PluginEvent) error {
 			pluginsdk.LogWarn("MeoW 事件 worker 不可用，丢弃事件", map[string]any{"type": ev.Type})
 			return errors.New("MeoW 事件 worker 不可用")
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), eventProcessTimeout(cfg))
 		defer cancel()
 		return p.processEvent(ctx, ev)
 	}
@@ -1272,9 +1296,22 @@ func (p *Plugin) shouldHandleEvent(cfg Config, ev pluginsdk.PluginEvent) bool {
 	return false
 }
 
+// eventProcessTimeout 返回单条事件（含 TMDB 补查与最多 4 次 413 降级请求）的处理预算。
+// 旧实现固定 45s，request_timeout=30 时连第 2 档降级都可能被外层 context 提前截断。
+func eventProcessTimeout(cfg Config) time.Duration {
+	reqTimeout := cfg.RequestTimeout
+	if reqTimeout < 3 {
+		reqTimeout = 10
+	}
+	return time.Duration(reqTimeout*4+15) * time.Second
+}
+
 // processEvent 是事件的实际处理逻辑（由 worker 或测试同步调用）：
 // 先按配置做窗口内去重，再分派到具体事件处理函数。
 func (p *Plugin) processEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	cfg := p.config()
 	if !cfg.Enabled {
 		return nil
@@ -1352,9 +1389,19 @@ func (p *Plugin) processBatch(ctx context.Context, events []pluginsdk.PluginEven
 		g.evs = append(g.evs, ev)
 		g.keys = append(g.keys, keptKeys[i])
 	}
-	for _, gk := range order {
+	for idx, gk := range order {
+		if ctx.Err() != nil {
+			// 尚未发送的分组撤销预占的去重键，避免取消后重投被静默抑制。
+			for _, rest := range order[idx:] {
+				for _, k := range groups[rest].keys {
+					p.seen.forget(k)
+				}
+			}
+			return
+		}
 		g := groups[gk]
 		var err error
+		groupCtx, groupCancel := context.WithTimeout(ctx, eventProcessTimeout(cfg))
 		if g.aggregate && len(g.evs) > 1 {
 			payloads := make([]map[string]any, 0, len(g.evs))
 			for _, ev := range g.evs {
@@ -1377,22 +1424,25 @@ func (p *Plugin) processBatch(ctx context.Context, events []pluginsdk.PluginEven
 				notice = mergedSubscriptionNotice(g.evs)
 			}
 			if notice.Title == "" && len(notice.Pairs) == 0 {
-				err = p.dispatchEvent(ctx, cfg, g.evs[0])
+				err = p.dispatchEvent(groupCtx, cfg, g.evs[0])
 			} else {
 				pluginsdk.LogInfo("MeoW 同批事件已合并推送", map[string]any{"type": g.evs[0].Type, "events": len(g.evs)})
-				err = p.sendEventWith(ctx, cfg, notice)
+				err = p.sendEventWith(groupCtx, cfg, notice)
 				if err == nil && hasTransfer {
 					p.rememberOrganizeEvents(g.evs)
 				}
 			}
 		} else {
-			err = p.dispatchEvent(ctx, cfg, g.evs[0])
+			err = p.dispatchEvent(groupCtx, cfg, g.evs[0])
 		}
+		groupCancel()
 		if err != nil {
 			for _, k := range g.keys {
 				p.seen.forget(k)
 			}
-			pluginsdk.LogWarn("MeoW 事件处理失败", map[string]any{"type": g.evs[0].Type, "count": len(g.evs), "error": err.Error()})
+			if ctx.Err() == nil {
+				pluginsdk.LogWarn("MeoW 事件处理失败", map[string]any{"type": g.evs[0].Type, "count": len(g.evs), "error": err.Error()})
+			}
 		}
 	}
 }
@@ -1573,6 +1623,19 @@ func formatTransferEpisode(mediaType string, season, episode *int, episodes []in
 		return fmt.Sprintf("S%02d%s", *season, epText)
 	}
 	return epText
+}
+
+// formatEventSeasonEpisode 统一订阅/刮削事件的季集展示：电影不展示宿主零值 S00，
+// 有集号/多集范围时展示完整区间，缺集号时退化为季号。
+func formatEventSeasonEpisode(mediaType string, p map[string]any) string {
+	if mediaType == "movie" {
+		return ""
+	}
+	season := payloadSeason(p)
+	if eps := payloadEpisodeNumbers(p); len(eps) > 0 {
+		return formatTransferEpisode("tv", season, nil, eps)
+	}
+	return formatEpisode(season, nil)
 }
 
 func normalizeMediaType(raw string) string {
@@ -1772,6 +1835,18 @@ func (p *Plugin) fetchTMDB(ctx context.Context, mediaType string, tmdbID int) *p
 	if host == nil {
 		return nil
 	}
+	metadataGranted := func() bool {
+		p.mu.RLock()
+		defer p.mu.RUnlock()
+		return p.granted == nil || p.granted[pluginsdk.PermMetadataRead]
+	}
+	if !metadataGranted() {
+		// 授权可能在运行期补授；显式缺失 metadata:read 时先刷新权限快照再决定是否跳过。
+		p.refreshCapabilities(ctx)
+		if !metadataGranted() {
+			return nil
+		}
+	}
 	key := fmt.Sprintf("%s:%d", mediaType, tmdbID)
 	now := p.now()
 	p.metaMu.Lock()
@@ -1781,11 +1856,21 @@ func (p *Plugin) fetchTMDB(ctx context.Context, mediaType string, tmdbID int) *p
 	}
 	p.metaMu.Unlock()
 
-	cctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	meta, err := host.GetTMDBMetadata(cctx, mediaType, tmdbID, "zh-CN")
-	cancel()
+	fetch := func() (*pluginsdk.TMDBMetadataResponse, error) {
+		cctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		return host.GetTMDBMetadata(cctx, mediaType, tmdbID, "zh-CN")
+	}
+	meta, err := fetch()
+	if errors.Is(err, pluginsdk.ErrForbidden) {
+		// 快照过期或服务端返回授权拒绝时复查一次权限，补授后立即生效。
+		p.refreshCapabilities(ctx)
+		if metadataGranted() && ctx.Err() == nil {
+			meta, err = fetch()
+		}
+	}
 	if err != nil || meta == nil {
-		if err != nil {
+		if err != nil && ctx.Err() == nil {
 			pluginsdk.LogDebug("MeoW 补查 TMDB 元数据失败，已跳过海报与简介", map[string]any{"tmdb_id": tmdbID, "error": err.Error()})
 		}
 		return nil
@@ -1859,13 +1944,16 @@ func (p *Plugin) handleTransferEvent(ctx context.Context, cfg Config, payload ma
 }
 
 func (p *Plugin) handleSubscribeEvent(ctx context.Context, cfg Config, payload map[string]any) error {
+	mediaSource := firstString(payload, "media_source")
+	mediaID := firstString(payload, "media_id", "mediaid")
+	tmdbID := tmdbIDFromMediaIdentity(int(toInt64(firstAny(payload, "tmdb_id", "tmdbid"))), mediaSource, mediaID)
 	d := pluginsdk.SubscribeMatchedEventData{
-		SubscribeID:  toInt64(payload["subscribe_id"]),
+		SubscribeID:  toInt64(firstAny(payload, "subscribe_id", "sub_id")),
 		Title:        firstString(payload, "title", "name", "title_year"),
 		Year:         toStr(payload["year"]),
 		MediaType:    normalizeMediaType(firstString(payload, "media_type", "type")),
-		TMDBID:       int(toInt64(firstAny(payload, "tmdb_id", "tmdbid"))),
-		Season:       toIntPtr(payload["season"]),
+		TMDBID:       tmdbID,
+		Season:       payloadSeason(payload),
 		TorrentTitle: firstString(payload, "torrent_title", "original_name"),
 		Site:         firstString(payload, "site", "site_name"),
 	}
@@ -1874,7 +1962,7 @@ func (p *Plugin) handleSubscribeEvent(ctx context.Context, cfg Config, payload m
 	}
 	pairs := [][2]string{}
 	addField(&pairs, "订阅", joinTitleYear(d.Title, d.Year))
-	addField(&pairs, "季集", formatEpisode(d.Season, nil))
+	addField(&pairs, "季集", formatEventSeasonEpisode(d.MediaType, payload))
 	addField(&pairs, "站点", d.Site)
 	addField(&pairs, "种子", d.TorrentTitle)
 	if d.SubscribeID > 0 {
@@ -1896,24 +1984,35 @@ func (p *Plugin) handleSubscribeLifecycleEvent(ctx context.Context, cfg Config, 
 	}
 	state := firstString(payload, "state", "status")
 	mediaType := firstString(payload, "media_type", "type")
+	mediaSource := firstString(payload, "media_source")
+	mediaID := firstString(payload, "media_id", "mediaid")
+	tmdbID := tmdbIDFromMediaIdentity(int(toInt64(firstAny(payload, "tmdb_id", "tmdbid"))), mediaSource, mediaID)
 	d := pluginsdk.SubscribeMatchedEventData{
-		SubscribeID:  toInt64(payload["subscribe_id"]),
+		SubscribeID:  toInt64(firstAny(payload, "subscribe_id", "sub_id")),
 		Title:        name,
 		Year:         year,
 		MediaType:    normalizeMediaType(mediaType),
-		TMDBID:       int(toInt64(firstAny(payload, "tmdb_id", "tmdbid"))),
-		Season:       toIntPtr(payload["season"]),
+		TMDBID:       tmdbID,
+		Season:       payloadSeason(payload),
 		TorrentTitle: firstString(payload, "torrent_title", "original_name"),
 		Site:         firstString(payload, "site", "site_name"),
 	}
 	if d.Title == "" {
 		return nil
 	}
+	// 宿主 SubscribeLifecycleEventData.state 为订阅状态码（N/R/P/S/H），archive_reason 来自 #603 生命周期归档原因。
+	stateLabel := subscribeStateLabel(state)
+	archiveReason := subscribeArchiveReasonLabel(firstString(payload, "archive_reason"))
 	pairs := [][2]string{}
 	addField(&pairs, "订阅", joinTitleYear(d.Title, d.Year))
-	addField(&pairs, "季集", formatEpisode(d.Season, nil))
-	addField(&pairs, "媒体类型", mediaType)
-	addField(&pairs, "状态", state)
+	addField(&pairs, "季集", formatEventSeasonEpisode(d.MediaType, payload))
+	addField(&pairs, "媒体类型", mediaTypeLabel(d.MediaType))
+	if eventType != pluginsdk.EventSubscribeComplete {
+		addField(&pairs, "状态", stateLabel)
+	} else {
+		// 订阅完成事件本身即代表归档完成：有归档原因时优先展示具体原因，避免暴露 R/N 等内部码。
+		addField(&pairs, "状态", firstNonEmptyString(archiveReason, "已完成归档"))
+	}
 	addField(&pairs, "站点", d.Site)
 	if d.SubscribeID > 0 {
 		addField(&pairs, "订阅 ID", strconv.FormatInt(d.SubscribeID, 10))
@@ -1930,7 +2029,49 @@ func (p *Plugin) handleSubscribeLifecycleEvent(ctx context.Context, cfg Config, 
 	default:
 		cardTitle = "订阅命中"
 	}
-	return p.sendEventWith(ctx, cfg, eventNotice{Title: cardTitle, Category: "订阅", Pairs: pairs, TMDBID: d.TMDBID, MediaType: d.MediaType, Link: tmdbLink(d.MediaType, d.TMDBID)})
+	return p.sendEventWith(ctx, cfg, eventNotice{
+		Title: cardTitle, Category: "订阅", Pairs: pairs, TMDBID: d.TMDBID, MediaType: d.MediaType,
+		Link: tmdbLink(d.MediaType, d.TMDBID), Image: strings.TrimSpace(toStr(payload["poster"])),
+	})
+}
+
+func firstNonEmptyString(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// subscribeStateLabel 将宿主订阅状态码映射为中文；非内置编码（如宿主已返回中文描述）原样保留。
+func subscribeStateLabel(state string) string {
+	switch strings.ToUpper(strings.TrimSpace(state)) {
+	case "N":
+		return "新建"
+	case "R":
+		return "订阅中"
+	case "P":
+		return "待定"
+	case "S":
+		return "暂停"
+	case "H":
+		return "洗版待机"
+	}
+	return state
+}
+
+func subscribeArchiveReasonLabel(reason string) string {
+	switch strings.TrimSpace(reason) {
+	case "":
+		return ""
+	case "best_version_timeout":
+		return "洗版超时自动归档"
+	case "manual":
+		return "手动归档"
+	default:
+		return "归档原因：" + strings.TrimSpace(reason)
+	}
 }
 
 func (p *Plugin) handleDownloadEvent(ctx context.Context, cfg Config, payload map[string]any) error {
@@ -2017,21 +2158,31 @@ func (p *Plugin) handleDownloadEvent(ctx context.Context, cfg Config, payload ma
 }
 
 func (p *Plugin) handleScrapedEvent(ctx context.Context, cfg Config, payload map[string]any) error {
+	mediaSource := firstString(payload, "media_source")
+	mediaID := firstString(payload, "media_id", "mediaid")
+	tmdbID := tmdbIDFromMediaIdentity(int(toInt64(firstAny(payload, "tmdb_id", "tmdbid"))), mediaSource, mediaID)
 	d := pluginsdk.MediaScrapedEventData{
-		TargetPath: toStr(payload["target_path"]),
-		Title:      toStr(payload["title"]),
-		Year:       toStr(payload["year"]),
-		MediaType:  normalizeMediaType(toStr(payload["media_type"])),
-		TMDBID:     int(toInt64(payload["tmdb_id"])),
-		Season:     toIntPtr(payload["season"]),
-		Episode:    toIntPtr(payload["episode"]),
+		TargetPath:  toStr(payload["target_path"]),
+		Title:       toStr(payload["title"]),
+		Year:        toStr(payload["year"]),
+		MediaType:   normalizeMediaType(firstString(payload, "media_type", "type")),
+		TMDBID:      tmdbID,
+		MediaSource: mediaSource,
+		MediaID:     mediaID,
+		Season:      payloadSeason(payload),
+		Episode:     toIntPtr(payload["episode"]),
 	}
 	if d.Title == "" && d.TargetPath == "" {
 		return nil
 	}
 	pairs := [][2]string{}
 	addField(&pairs, "媒体", joinTitleYear(d.Title, d.Year))
-	addField(&pairs, "季集", formatEpisode(d.Season, d.Episode))
+	addField(&pairs, "季集", formatEventSeasonEpisode(d.MediaType, payload))
+	if mediaSource != "" && mediaID != "" {
+		if src := strings.ToLower(strings.TrimSpace(mediaSource)); src != "tmdb" && src != "themoviedb" {
+			addField(&pairs, "媒体标识", mediaSource+":"+mediaID)
+		}
+	}
 	addField(&pairs, "目标路径", d.TargetPath)
 	if len(pairs) == 0 {
 		return nil
@@ -2045,13 +2196,13 @@ func (p *Plugin) handleScrapedEvent(ctx context.Context, cfg Config, payload map
 func parseNotice(payload map[string]any) pluginsdk.NoticeMessageEventData {
 	d := pluginsdk.NoticeMessageEventData{
 		Channel:  toStr(payload["channel"]),
-		MType:    toStr(payload["mtype"]),
-		Title:    toStr(payload["title"]),
-		Text:     toStr(payload["text"]),
-		Image:    toStr(payload["image"]),
+		MType:    firstString(payload, "mtype", "msg_type"),
+		Title:    firstString(payload, "title", "name"),
+		Text:     firstString(payload, "text", "message"),
+		Image:    firstString(payload, "image", "poster"),
 		Link:     toStr(payload["link"]),
-		UserID:   toStr(payload["userid"]),
-		Username: toStr(payload["username"]),
+		UserID:   firstString(payload, "userid", "user_id"),
+		Username: firstString(payload, "username", "user"),
 	}
 	if content, ok := payload["content"].(map[string]any); ok && content != nil {
 		if strings.TrimSpace(d.Title) == "" {

@@ -97,7 +97,7 @@ func TestUIEmbeddedTreeMatchesUpstreamGetFormStructure(t *testing.T) {
 	}
 	rows := tree[0].Content
 
-	// 与上游 get_form() 完全一致的 12 行 / 列栅格 / 告警位置。
+	// 与上游 3.4.0 get_form() 完全一致的 13 行 / 列栅格 / 告警位置。
 	type colSpec struct {
 		cols int
 		md   int
@@ -117,6 +117,7 @@ func TestUIEmbeddedTreeMatchesUpstreamGetFormStructure(t *testing.T) {
 		{cols: []colSpec{{12, 0}}},
 		{cols: []colSpec{{12, 3}, {12, 3}, {6, 3}, {6, 3}}},
 		{alert: alert2},
+		{cols: []colSpec{{12, 0}}},
 		{cols: []colSpec{{12, 0}}},
 		{cols: []colSpec{{12, 0}}},
 		{cols: []colSpec{{12, 0}}},
@@ -182,6 +183,7 @@ func TestUIEmbeddedTreeMatchesUpstreamGetFormStructure(t *testing.T) {
 		"downloaders",
 		"interval", "interval_cron", "interval_time", "interval_unit",
 		"category_movie", "category_tv", "category_anime",
+		"site_tag_aliases",
 		"tracker_mappings_str",
 	}
 	gotOrder := make([]string, 0, len(fields))
@@ -202,7 +204,8 @@ func TestUIEmbeddedTreeMatchesUpstreamGetFormStructure(t *testing.T) {
 		"enabled_media_recognize": "VCheckboxBtn", "site_prefix": "VTextField", "media_prefix": "VTextField",
 		"downloaders": "VSelect", "interval": "VSelect", "interval_cron": "VTextField",
 		"interval_time": "VTextField", "interval_unit": "VSelect", "category_movie": "VTextField",
-		"category_tv": "VTextField", "category_anime": "VTextField", "tracker_mappings_str": "VTextarea",
+		"category_tv": "VTextField", "category_anime": "VTextField", "site_tag_aliases": "VTextarea",
+		"tracker_mappings_str": "VTextarea",
 	}
 	labelWant := map[string]string{
 		"enabled": "启用插件", "enabled_tag": "自动站点标签", "enabled_media_tag": "自动剧名标签",
@@ -212,6 +215,7 @@ func TestUIEmbeddedTreeMatchesUpstreamGetFormStructure(t *testing.T) {
 		"interval": "定时任务", "interval_cron": "计划任务设置", "interval_time": "固定间隔设置, 间隔每",
 		"interval_unit": "单位", "category_movie": "电影分类名称(默认: 电影)",
 		"category_tv": "电视分类名称(默认: 电视)", "category_anime": "动漫分类名称(默认: 动漫)",
+		"site_tag_aliases":     "站点标签别名",
 		"tracker_mappings_str": "Tracker域名映射规则",
 	}
 	for _, model := range wantOrder {
@@ -233,6 +237,10 @@ func TestUIEmbeddedTreeMatchesUpstreamGetFormStructure(t *testing.T) {
 		"category_movie": {"电影", "请填写下载器里已创建的电影分类名称"},
 		"category_tv":    {"电视", "请填写下载器里已创建的电视分类名称"},
 		"category_anime": {"动漫", "请填写下载器里已创建的动漫分类名称"},
+		"site_tag_aliases": {
+			"馒头 -> MT",
+			"每行一条：原站点名 -> 标签别名；未匹配时保持原名，前缀在替换后添加。",
+		},
 		"tracker_mappings_str": {
 			"每行一个映射，格式：tracker域名 -> 映射域名\n例如：chdbits.xyz -> ptchdbits.co",
 			"支持的分隔符：->, →, :, ：，空格",
@@ -248,7 +256,10 @@ func TestUIEmbeddedTreeMatchesUpstreamGetFormStructure(t *testing.T) {
 		}
 	}
 	if rows := propInt(byModel["tracker_mappings_str"].Props["rows"]); rows != 8 {
-		t.Errorf("VTextarea rows 应为 8，got %d", rows)
+		t.Errorf("VTextarea tracker_mappings_str rows 应为 8，got %d", rows)
+	}
+	if rows := propInt(byModel["site_tag_aliases"].Props["rows"]); rows != 3 {
+		t.Errorf("VTextarea site_tag_aliases rows 应为 3，got %d", rows)
 	}
 
 	dl := byModel["downloaders"].Props
@@ -310,6 +321,7 @@ func TestUIEmbeddedTreeMatchesUpstreamGetFormStructure(t *testing.T) {
 		"interval_unit":           "小时",
 		"tracker_mappings_str":    trackerMappingsDefault,
 		"site_prefix":             "",
+		"site_tag_aliases":        "",
 		"media_prefix":            "",
 	}
 	if !reflect.DeepEqual(defaults, wantDefaults) {

@@ -53,11 +53,13 @@ func newAPIError(kind signinErrorKind, status int, msg string) *apiError {
 	return &apiError{Kind: kind, Msg: msg, Status: status}
 }
 
-// isRetryable 决定失败后是否进入重试队列：仅瞬时/网络类失败重试；
-// 会话失效、环境验证、Cloudflare 拦截等需要用户干预的错误不盲目重试。
+// isRetryable 决定失败后是否进入重试队列：网络抖动、限流、5xx 与 Cloudflare
+// 瞬时质询可有限重试；会话失效、环境验证、权限/策略拒绝等需用户干预的错误不盲目重试。
 func (e *apiError) isRetryable() bool {
 	switch e.Kind {
-	case errKindNetwork, errKindRateLimited:
+	case errKindNetwork, errKindRateLimited, errKindCloudflare:
+		// 上游插件对包括 cf_blocked 在内的签到异常按 retry_count 有限重试；
+		// Cloudflare 质询/出口波动具有瞬时性，且重试队列有次数上限。
 		return true
 	case errKindBadResponse:
 		return e.Status >= 500
@@ -96,8 +98,35 @@ func htmlBlockedError(status int, action string) *apiError {
 func isHTMLBody(body string) bool {
 	low := strings.ToLower(body)
 	return strings.Contains(low, "<!doctype html") || strings.Contains(low, "<html") ||
-		strings.Contains(low, "attention required") || strings.Contains(low, "just a moment") ||
-		strings.Contains(low, "cloudflare")
+		strings.Contains(low, "attention required") || strings.Contains(low, "just a moment")
+}
+
+// isCloudflareChallenge 对齐上游 browser_session.detect_cf_challenge：区分真正的
+// Cloudflare 挑战 HTML 与包含 BROWSER_REQUIRED / cloudflare 字样的业务 JSON。
+func isCloudflareChallenge(status int, contentType, text string) bool {
+	lower := strings.ToLower(text)
+	for _, marker := range []string{"just a moment", "attention required", "checking your browser", "cf-challenge-running", "cf-chl", "cf_chl_"} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	if strings.Contains(lower, "cf-turnstile") || strings.Contains(lower, "challenges.cloudflare.com") {
+		if status == 403 || status == 503 || strings.Contains(firstRunes(lower, 400), "<html") {
+			return true
+		}
+	}
+	if (status == 403 || status == 503) && strings.Contains(strings.ToLower(contentType), "text/html") && strings.Contains(firstRunes(text, 200), "<") {
+		return true
+	}
+	return status == 503 && strings.Contains(lower, "cloudflare")
+}
+
+func firstRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
 }
 
 func looksAlreadyCheckedIn(body string) bool {
@@ -140,15 +169,20 @@ func buildFetchHeaders(server, cookie string) map[string]string {
 
 // netRequest 通过宿主 net/fetch 代发栖影接口请求（可选走宿主全局代理）。
 func (p *Plugin) netRequest(ctx context.Context, cfg Config, method, path, body string) (int, string, *apiError) {
+	status, _, respBody, aerr := p.netRequestMeta(ctx, cfg, method, path, body)
+	return status, respBody, aerr
+}
+
+func (p *Plugin) netRequestMeta(ctx context.Context, cfg Config, method, path, body string) (int, string, string, *apiError) {
 	p.mu.RLock()
 	host := p.host
 	p.mu.RUnlock()
 	if host == nil {
-		return 0, "", newAPIError(errKindNetwork, 0, "宿主能力不可用：无法发起网络请求")
+		return 0, "", "", newAPIError(errKindNetwork, 0, "宿主能力不可用：无法发起网络请求")
 	}
 	server, err := normalizeServer(cfg.Server)
 	if err != nil {
-		return 0, "", newAPIError(errKindNetwork, 0, err.Error())
+		return 0, "", "", newAPIError(errKindNetwork, 0, err.Error())
 	}
 	headers := buildFetchHeaders(server, normalizeCookie(cfg.Cookie))
 	if body != "" {
@@ -161,6 +195,12 @@ func (p *Plugin) netRequest(ctx context.Context, cfg Config, method, path, body 
 		Body:           body,
 		UseProxy:       cfg.UseProxy,
 		TimeoutSeconds: fetchTimeoutSecond,
+	}
+	// 上游 _client 固定 follow_redirects=False；仅向明确声明该能力的宿主下发，
+	// 避免旧宿主因未知字段或行为差异拒绝请求。
+	if p.hasFeature(pluginsdk.HostFeatureNetFetchNoRedirect) {
+		follow := false
+		req.FollowRedirects = &follow
 	}
 	resp, ferr := host.NetFetch(ctx, req)
 	if ferr != nil {
@@ -184,22 +224,47 @@ func (p *Plugin) netRequest(ctx context.Context, cfg Config, method, path, body 
 			} else {
 				msg = "宿主站点限流，请稍后重试"
 			}
+		case errors.Is(ferr, pluginsdk.ErrUnsupportedCapability):
+			// 宿主不支持 NetFetch 端点（旧宿主 404/405/501）：属宿主能力缺失而非网络抖动，不盲目重试也不提示开代理。
+			kind = errKindPolicyBlocked
+			msg = "当前宿主版本不支持 NetFetch 外网代发能力，请升级宿主版本"
+		case strings.Contains(ferr.Error(), "外网代发网关未配置"):
+			// 宿主 /host/v1/net/fetch 在未装配 NetFetch adapter 时返回 HTTP 503「外网代发网关未配置」。
+			kind = errKindPolicyBlocked
+			msg = "宿主外网代发网关未配置（NetFetch 桥不可用），请检查宿主版本与网络能力装配"
 		default:
 			addProxyHint = !cfg.UseProxy
 		}
 		if addProxyHint {
 			msg += "（宿主直连栖影可能超时或被 Cloudflare 拦截，建议开启「使用宿主系统代理」）"
 		}
-		return 0, "", newAPIError(kind, 0, msg)
+		return 0, "", "", newAPIError(kind, 0, msg)
 	}
 	if resp == nil {
-		return 0, "", newAPIError(errKindNetwork, 0, "请求栖影失败: 宿主返回空响应")
+		return 0, "", "", newAPIError(errKindNetwork, 0, "请求栖影失败: 宿主返回空响应")
 	}
-	return resp.StatusCode, resp.Body, nil
+	contentType := strings.TrimSpace(resp.ContentType)
+	if contentType == "" {
+		for k, v := range resp.Headers {
+			if strings.EqualFold(k, "Content-Type") {
+				contentType = strings.TrimSpace(v)
+				break
+			}
+		}
+	}
+	return resp.StatusCode, contentType, resp.Body, nil
 }
 
 // classifyHTTPError 把非预期 HTTP 响应映射为带中文说明的 apiError。
 func classifyHTTPError(status int, body, action, cookie string) *apiError {
+	return classifyHTTPErrorForKind(status, "", body, action, cookie, errKindBadResponse)
+}
+
+func classifyHTTPErrorForKind(status int, contentType, body, action, cookie string, fallbackKind signinErrorKind) *apiError {
+	// 上游先判 Cloudflare 挑战再判 401/403/429，避免 401/429 挑战页被误判为会话失效或业务限流。
+	if isCloudflareChallenge(status, contentType, body) {
+		return newAPIError(errKindCloudflare, status, "栖影返回 Cloudflare 网页校验页（安全验证），请稍后重试或检查宿主全局代理")
+	}
 	trimmed := strings.TrimSpace(body)
 	if status == 401 {
 		return newAPIError(errKindSessionExpired, status, "栖影登录会话已失效，请重新登录站点后复制最新 Cookie 到插件配置")
@@ -217,19 +282,25 @@ func classifyHTTPError(status int, body, action, cookie string) *apiError {
 		case isHTMLBody(body):
 			return newAPIError(errKindCloudflare, status, "请求被 Cloudflare 安全校验拦截：请检查宿主全局代理设置，或在插件配置中开启「使用宿主系统代理」")
 		}
-		return newAPIError(errKindBadResponse, status, "栖影拒绝访问（HTTP 403）："+shortBodyText(redactSensitiveText(body, cookie), 120))
 	}
 	if status >= 500 {
 		return newAPIError(errKindBadResponse, status, fmt.Sprintf("栖影服务异常（HTTP %d），请稍后重试", status))
 	}
+	if status >= 300 && status < 400 {
+		// 宿主 net.fetch.response_headers.v1 白名单不返回 Location，禁跟随后插件只能看到 3xx 状态码。
+		return newAPIError(fallbackKind, status, fmt.Sprintf(
+			"%s遇到重定向（HTTP %d），宿主未返回跳转目标 Location；请检查站点地址是否需补全 https:// 或正确子域名（当前常见为 www / 主站跳转），或稍后重试",
+			action, status))
+	}
+	kind := fallbackKind
 	// 尝试从 JSON 中取 message
 	if msg := redactSensitiveText(jsonMessage(body), cookie); msg != "" {
-		return newAPIError(errKindBadResponse, status, fmt.Sprintf("%s失败：%s", action, msg))
+		return newAPIError(kind, status, fmt.Sprintf("%s失败：%s", action, msg))
 	}
 	if trimmed == "" {
-		return newAPIError(errKindBadResponse, status, fmt.Sprintf("%s失败（HTTP %d）", action, status))
+		return newAPIError(kind, status, fmt.Sprintf("%s失败（HTTP %d）", action, status))
 	}
-	return newAPIError(errKindBadResponse, status, fmt.Sprintf("%s失败（HTTP %d）：%s", action, status, shortBodyText(redactSensitiveText(trimmed, cookie), 120)))
+	return newAPIError(kind, status, fmt.Sprintf("%s失败（HTTP %d）：%s", action, status, shortBodyText(redactSensitiveText(trimmed, cookie), 120)))
 }
 
 var sensitiveAssignmentRE = regexp.MustCompile(`(?i)(authorization|cookie|token|secret|password|api[_-]?key)\s*([:=])\s*[^\s,;&]+`)
@@ -369,16 +440,15 @@ func safeAvatarURL(raw, server string) string {
 
 // getAccount 查询栖影账号信息（GET /api/auth/me）。
 func (p *Plugin) getAccount(ctx context.Context, cfg Config) (AccountInfo, *apiError) {
-	status, body, aerr := p.netRequest(ctx, cfg, "GET", "/api/auth/me", "")
+	status, contentType, body, aerr := p.netRequestMeta(ctx, cfg, "GET", "/api/auth/me", "")
 	if aerr != nil {
 		return AccountInfo{}, aerr
 	}
-	if status != 200 {
-		return AccountInfo{}, classifyHTTPError(status, body, "获取账号信息", cfg.Cookie)
-	}
-	safeBody := redactSensitiveText(body, cfg.Cookie)
-	if isHTMLBody(body) {
+	if isCloudflareChallenge(status, contentType, body) || (status == 200 && isHTMLBody(body)) {
 		return AccountInfo{}, htmlBlockedError(status, "获取账号信息")
+	}
+	if status != 200 {
+		return AccountInfo{}, classifyHTTPErrorForKind(status, contentType, body, "获取账号信息", cfg.Cookie, errKindAccountFailed)
 	}
 	var root map[string]any
 	if err := json.Unmarshal([]byte(body), &root); err != nil {
@@ -388,13 +458,13 @@ func (p *Plugin) getAccount(ctx context.Context, cfg Config) (AccountInfo, *apiE
 		return AccountInfo{}, newAPIError(errKindBadResponse, status, "栖影账号接口返回空 JSON 响应")
 	}
 	if sv, ok := root["success"]; ok && !anyToBool(sv) {
-		msg := firstNonEmpty(jsonMessage(safeBody), "获取账号信息失败")
+		msg := firstNonEmpty(redactSensitiveText(mapMessage(root), cfg.Cookie), "获取账号信息失败")
 		return AccountInfo{}, newAPIError(errKindAccountFailed, status, "获取账号信息失败："+msg)
 	}
 	payload := root
 	if inner, ok := root["data"].(map[string]any); ok {
 		if sv, exists := inner["success"]; exists && !anyToBool(sv) {
-			msg := firstNonEmpty(redactSensitiveText(mapMessage(inner), cfg.Cookie), jsonMessage(safeBody), "获取账号信息失败")
+			msg := firstNonEmpty(redactSensitiveText(mapMessage(inner), cfg.Cookie), redactSensitiveText(mapMessage(root), cfg.Cookie), "获取账号信息失败")
 			return AccountInfo{}, newAPIError(errKindAccountFailed, status, "获取账号信息失败："+msg)
 		}
 		payload = inner
@@ -410,7 +480,7 @@ func (p *Plugin) getAccount(ctx context.Context, cfg Config) (AccountInfo, *apiE
 	acc.Username = anyToString(payload["username"])
 	acc.Email = anyToString(payload["email"])
 	acc.Avatar = safeAvatarURL(anyToString(payload["avatar_url"]), cfg.Server)
-	acc.Points, _ = anyToInt(payload["points"])
+	acc.Points, _ = apiIntValue(payload["points"])
 	acc.IsVIP = anyToBool(payload["is_member"])
 	acc.Level = "普通用户"
 	if lv, ok := payload["level"].(map[string]any); ok {
@@ -449,14 +519,19 @@ func (p *Plugin) checkin(ctx context.Context, cfg Config, mode string) (checkinR
 		path = "/api/account/checkin/gamble"
 	}
 	label := modeLabel(mode)
-	status, body, aerr := p.netRequest(ctx, cfg, "POST", path, "{}")
+	// 上游 client.checkin 以 payload=None 调用 _request("POST", endpoint)：不发送
+	// JSON body，也不附带 Content-Type，避免严格网关拒绝空对象体。
+	status, contentType, body, aerr := p.netRequestMeta(ctx, cfg, "POST", path, "")
 	if aerr != nil {
 		return checkinResult{}, aerr
+	}
+	if isCloudflareChallenge(status, contentType, body) {
+		return checkinResult{}, htmlBlockedError(status, label)
 	}
 
 	// 鉴权/风控/限流错误优先于「已签到」文案判断，避免 401/403/429 被误判为已签到。
 	if status == 401 || status == 403 || status == 429 {
-		return checkinResult{}, classifyHTTPError(status, body, label, cfg.Cookie)
+		return checkinResult{}, classifyHTTPErrorForKind(status, contentType, body, label, cfg.Cookie, errKindCheckinFailed)
 	}
 	// 已签到：409 是明确的幂等响应；部分站点用 400/422 返回业务提示。
 	if status == 409 || ((status == 400 || status == 422) && looksAlreadyCheckedIn(body)) {
@@ -466,7 +541,7 @@ func (p *Plugin) checkin(ctx context.Context, cfg Config, mode string) (checkinR
 		}, nil
 	}
 	if status != 200 && status != 201 {
-		return checkinResult{}, classifyHTTPError(status, body, label, cfg.Cookie)
+		return checkinResult{}, classifyHTTPErrorForKind(status, contentType, body, label, cfg.Cookie, errKindCheckinFailed)
 	}
 
 	if isHTMLBody(body) {
@@ -474,13 +549,10 @@ func (p *Plugin) checkin(ctx context.Context, cfg Config, mode string) (checkinR
 	}
 	var root map[string]any
 	if err := json.Unmarshal([]byte(body), &root); err != nil {
-		// 部分部署可能返回空体或纯文本成功
-		if strings.TrimSpace(body) == "" {
-			return checkinResult{
-				Success: true, Status: label + "成功", Message: label + "成功", Mode: mode,
-			}, nil
-		}
-		return checkinResult{}, newAPIError(errKindCheckinFailed, status, label+"返回非 JSON 响应："+shortBodyText(redactSensitiveText(body, cfg.Cookie), 120))
+		// 上游 client.checkin：非 Cloudflare、非 HTML 的非 JSON 2xx 按成功且收益 0 处理。
+		return checkinResult{
+			Success: true, Status: label + "成功", Message: label + "成功", Mode: mode,
+		}, nil
 	}
 	if root == nil {
 		return checkinResult{}, newAPIError(errKindBadResponse, status, label+"返回空 JSON 响应")
@@ -522,25 +594,25 @@ func (p *Plugin) checkin(ctx context.Context, cfg Config, mode string) (checkinR
 		}
 		return checkinResult{}, newAPIError(errKindCheckinFailed, status, msg)
 	}
-	if inner["earned"] == nil && inner["reward"] == nil && inner["points_change"] == nil &&
-		inner["gain"] == nil && inner["points"] == nil && inner["outcome"] == nil {
+	_, rootHasSuccess := root["success"]
+	if !rootHasSuccess && inner["earned"] == nil && inner["reward"] == nil && inner["points_change"] == nil &&
+		inner["points"] == nil && inner["outcome"] == nil {
 		return checkinResult{}, newAPIError(errKindCheckinFailed, status, label+"失败：返回缺少签到结果字段")
 	}
 
-	gain, hasGain := pickInt(inner, "earned", "reward", "points_change", "gain")
-	if !hasGain {
-		gain = 0
-	}
+	// 上游仅按 earned -> reward -> points_change 取第一个非空原始值，再交给
+	// safe_int_value（无效值默认 0），不会绕过无效 earned 改用后面的 reward。
+	gain := firstAPIInt(inner, "earned", "reward", "points_change")
 	res := checkinResult{
 		Success: true,
 		Reward:  gain,
 		Outcome: anyToString(inner["outcome"]),
 		Mode:    mode,
 	}
-	if pts, ok := anyToInt(inner["points"]); ok {
+	if pts, ok := apiIntValue(inner["points"]); ok {
 		v := pts
 		res.PointsAfter = &v
-	} else if pts, ok := anyToInt(inner["points_after"]); ok {
+	} else if pts, ok := apiIntValue(inner["points_after"]); ok {
 		v := pts
 		res.PointsAfter = &v
 	}
@@ -562,18 +634,63 @@ func (p *Plugin) checkin(ctx context.Context, cfg Config, mode string) (checkinR
 	return res, nil
 }
 
-func pickInt(m map[string]any, keys ...string) (int, bool) {
+func firstAPIInt(m map[string]any, keys ...string) int {
 	if m == nil {
-		return 0, false
+		return 0
 	}
 	for _, k := range keys {
-		v, ok := m[k]
-		if !ok || v == nil {
-			continue
-		}
-		if n, ok := anyToInt(v); ok {
-			return n, true
+		if v, ok := m[k]; ok && v != nil {
+			if n, valid := apiIntValue(v); valid {
+				return n
+			}
+			return 0
 		}
 	}
-	return 0, false
+	return 0
+}
+
+// apiIntValue 对齐上游 safe_int_value：int(float(str(value).strip()))，允许数值
+// 字符串和小数截断，但拒绝 NaN/Inf 与溢出（不同于配置整数的严格 anyToInt）。
+func apiIntValue(v any) (int, bool) {
+	if v == nil {
+		return 0, false
+	}
+	if n, ok := v.(int); ok {
+		return n, true
+	}
+	if n, ok := v.(int64); ok {
+		if int64(int(n)) != n {
+			return 0, false
+		}
+		return int(n), true
+	}
+	var f float64
+	switch x := v.(type) {
+	case float64:
+		f = x
+	case float32:
+		f = float64(x)
+	case json.Number:
+		parsed, err := x.Float64()
+		if err != nil {
+			return 0, false
+		}
+		f = parsed
+	case string:
+		parsed, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
+		if err != nil {
+			return 0, false
+		}
+		f = parsed
+	default:
+		return 0, false
+	}
+	if math.IsNaN(f) || math.IsInf(f, 0) || f < -9223372036854775808.0 || f >= 9223372036854775808.0 {
+		return 0, false
+	}
+	n := int(f)
+	if int64(n) > math.MaxInt32 && strconv.IntSize == 32 {
+		return 0, false
+	}
+	return n, true
 }

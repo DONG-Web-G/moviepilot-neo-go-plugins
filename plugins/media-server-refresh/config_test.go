@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"math"
 	"reflect"
 	"strings"
@@ -14,7 +15,7 @@ func TestParseConfigDefaultsAndAcceptedValues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("nil config: %v", err)
 	}
-	if cfg.Enabled || cfg.Delay != 0 {
+	if cfg.Enabled || cfg.Delay != 0 || cfg.MediaServers == nil || len(cfg.MediaServers) != 0 {
 		t.Fatalf("默认配置错误: %+v", cfg)
 	}
 
@@ -23,11 +24,14 @@ func TestParseConfigDefaultsAndAcceptedValues(t *testing.T) {
 		raw  map[string]any
 		want Config
 	}{
-		{name: "bool+number", raw: map[string]any{"enabled": true, "delay": float64(30)}, want: Config{Enabled: true, Delay: 30}},
-		{name: "string values", raw: map[string]any{"enabled": "true", "delay": "12.5"}, want: Config{Enabled: true, Delay: 12.5}},
-		{name: "zero strings", raw: map[string]any{"enabled": "0", "delay": ""}, want: Config{Enabled: false, Delay: 0}},
-		{name: "one string", raw: map[string]any{"enabled": "1", "delay": "0"}, want: Config{Enabled: true, Delay: 0}},
-		{name: "upper bound", raw: map[string]any{"enabled": true, "delay": float64(maxDelaySeconds)}, want: Config{Enabled: true, Delay: maxDelaySeconds}},
+		{name: "bool+number", raw: map[string]any{"enabled": true, "delay": float64(30)}, want: Config{Enabled: true, Delay: 30, MediaServers: []string{}}},
+		{name: "string values", raw: map[string]any{"enabled": "true", "delay": "12.5"}, want: Config{Enabled: true, Delay: 12.5, MediaServers: []string{}}},
+		{name: "zero strings", raw: map[string]any{"enabled": "0", "delay": ""}, want: Config{Enabled: false, Delay: 0, MediaServers: []string{}}},
+		{name: "one string", raw: map[string]any{"enabled": "1", "delay": "0"}, want: Config{Enabled: true, Delay: 0, MediaServers: []string{}}},
+		{name: "upper bound", raw: map[string]any{"enabled": true, "delay": float64(maxDelaySeconds)}, want: Config{Enabled: true, Delay: maxDelaySeconds, MediaServers: []string{}}},
+		{name: "mediaservers list", raw: map[string]any{"enabled": true, "mediaservers": []any{"Emby-A", "Plex-C", "Emby-A", "  "}}, want: Config{Enabled: true, MediaServers: []string{"Emby-A", "Plex-C"}}},
+		{name: "mediaservers comma string", raw: map[string]any{"mediaservers": " Emby-A , Jellyfin-B "}, want: Config{MediaServers: []string{"Emby-A", "Jellyfin-B"}}},
+		{name: "mediaservers nil", raw: map[string]any{"mediaservers": nil}, want: Config{MediaServers: []string{}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -35,7 +39,7 @@ func TestParseConfigDefaultsAndAcceptedValues(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parseConfig(%v): %v", tc.raw, err)
 			}
-			if got != tc.want {
+			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("parseConfig(%v)=%+v, want %+v", tc.raw, got, tc.want)
 			}
 		})
@@ -68,16 +72,19 @@ func TestParseConfigRejectsInvalidValues(t *testing.T) {
 }
 
 func TestConfigToMapRoundTrip(t *testing.T) {
-	cfg := Config{Enabled: true, Delay: 60}
+	cfg := Config{Enabled: true, Delay: 60, MediaServers: []string{"Emby-A", "Plex-C"}}
 	raw := cfg.ToMap()
 	if raw["enabled"] != true || raw["delay"] != float64(60) {
 		t.Fatalf("ToMap 结果错误: %+v", raw)
+	}
+	if got, ok := raw["mediaservers"].([]string); !ok || !reflect.DeepEqual(got, cfg.MediaServers) {
+		t.Fatalf("ToMap mediaservers 错误: %#v", raw["mediaservers"])
 	}
 	back, err := parseConfig(raw)
 	if err != nil {
 		t.Fatalf("round trip: %v", err)
 	}
-	if back != cfg {
+	if !reflect.DeepEqual(back, cfg) {
 		t.Fatalf("round trip=%+v, want %+v", back, cfg)
 	}
 }
@@ -187,13 +194,34 @@ func TestUISchemaMatchesUpstreamForm(t *testing.T) {
 	if section.Kind != pluginsdk.SectionKindForm || section.DataAction != "/config" || section.SubmitAction != "/config" || section.SubmitMethod != "POST" {
 		t.Fatalf("UISchema 表单动作错误: %+v", section)
 	}
-	if len(section.Fields) != 2 {
-		t.Fatalf("UISchema 字段数量应为 2（enabled/delay）: %+v", section.Fields)
+	if len(section.Fields) != 3 {
+		t.Fatalf("UISchema 字段数量应为 3（enabled/mediaservers/delay）: %+v", section.Fields)
 	}
 	if section.Fields[0].Key != "enabled" || section.Fields[0].Label != "启用插件" || section.Fields[0].Type != "boolean" || section.Fields[0].Default != false {
 		t.Fatalf("enabled 字段错误: %+v", section.Fields[0])
 	}
-	if section.Fields[1].Key != "delay" || section.Fields[1].Label != "延迟时间（秒）" || section.Fields[1].Placeholder != "0" || section.Fields[1].Type != "number" {
-		t.Fatalf("delay 字段错误: %+v", section.Fields[1])
+	if section.Fields[1].Key != "mediaservers" || section.Fields[1].Label != "媒体服务器" || section.Fields[1].Type != "multiselect" {
+		t.Fatalf("mediaservers 字段错误: %+v", section.Fields[1])
+	}
+	if !reflect.DeepEqual(section.Fields[1].Default, []string{}) {
+		t.Fatalf("mediaservers 默认应为空列表: %#v", section.Fields[1].Default)
+	}
+	if section.Fields[2].Key != "delay" || section.Fields[2].Label != "延迟时间（秒）" || section.Fields[2].Placeholder != "0" || section.Fields[2].Type != "number" {
+		t.Fatalf("delay 字段错误: %+v", section.Fields[2])
+	}
+
+	// UISchema 动态填充宿主媒体服务器选项（title/value 均为服务器名）。
+	host := newFakeRefreshHost(
+		pluginsdk.AnnualMediaServerOverview{Name: "Emby-A", Type: "emby", Enabled: true},
+		pluginsdk.AnnualMediaServerOverview{Name: "Plex-C", Type: "plex", Enabled: false},
+	)
+	hp := newTestPlugin(host, defaultConfig())
+	hs, err := hp.UISchema(context.Background())
+	if err != nil {
+		t.Fatalf("UISchema with host: %v", err)
+	}
+	opts := hs.Tabs[0].Sections[0].Fields[1].Options
+	if len(opts) != 2 || opts[0].Value != "Emby-A" || opts[1].Value != "Plex-C" {
+		t.Fatalf("mediaservers Options 应来自宿主配置（含停用项供选择）: %+v", opts)
 	}
 }

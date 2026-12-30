@@ -128,6 +128,11 @@ func subscribeTMDBID(sub *SubscribeRecord) int {
 	if sub.TMDBID > 0 {
 		return sub.TMDBID
 	}
+	if strings.EqualFold(strings.TrimSpace(sub.MediaSource), "themoviedb") {
+		if n, err := strconv.Atoi(strings.TrimSpace(sub.MediaID)); err == nil && n > 0 {
+			return n
+		}
+	}
 	return 0
 }
 
@@ -695,7 +700,7 @@ func firstScopeEpisodeAirDate(sub *SubscribeRecord, episodes []TMDBEpisode) (tim
 		if ep.EpisodeNumber <= 0 {
 			continue
 		}
-		if !sameOptionalSeason(ep.SeasonNumber, true, subSeason, epGroup) {
+		if !sameOptionalSeason(ep.SeasonNumber, ep.SeasonNumber > 0 || (subSeason != nil && *subSeason == 0), subSeason, epGroup) {
 			continue
 		}
 		d, ok := parseDateOnly(ep.AirDate)
@@ -720,7 +725,7 @@ func episodeCandidatesAfter(sub *SubscribeRecord, episodes []TMDBEpisode, after 
 		if ep.EpisodeNumber <= 0 {
 			continue
 		}
-		if !sameOptionalSeason(ep.SeasonNumber, true, subSeason, epGroup) {
+		if !sameOptionalSeason(ep.SeasonNumber, ep.SeasonNumber > 0 || (subSeason != nil && *subSeason == 0), subSeason, epGroup) {
 			continue
 		}
 		if len(targetSet) > 0 && !targetSet[ep.EpisodeNumber] {
@@ -752,7 +757,7 @@ func unknownTailEpisodeCount(sub *SubscribeRecord, episodes []TMDBEpisode) int {
 	epGroup := subscribeEpisodeGroup(sub)
 	maxKnown := 0
 	for _, ep := range episodes {
-		if ep.EpisodeNumber > 0 && sameOptionalSeason(ep.SeasonNumber, true, subSeason, epGroup) {
+		if ep.EpisodeNumber > 0 && sameOptionalSeason(ep.SeasonNumber, ep.SeasonNumber > 0 || (subSeason != nil && *subSeason == 0), subSeason, epGroup) {
 			if ep.EpisodeNumber > maxKnown {
 				maxKnown = ep.EpisodeNumber
 			}

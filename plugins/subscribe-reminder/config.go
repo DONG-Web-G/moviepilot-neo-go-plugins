@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
 )
@@ -298,7 +299,8 @@ func pyStrOrEmpty(v any) string {
 }
 
 // parseHourValue mirrors __parse_hour: bool is rejected, int(str(value).strip())
-// must be within 0..23.
+// must be within 0..23. Python int() 接受 Unicode 十进制数字（如全角数字）与
+// 仅位于两个数字之间的单个下划线，不支持小数点或内嵌空白。
 func parseHourValue(value any) (int, bool) {
 	if value == nil {
 		return 0, false
@@ -307,18 +309,72 @@ func parseHourValue(value any) (int, bool) {
 	if rv.Kind() == reflect.Bool {
 		return 0, false
 	}
-	raw := strings.TrimSpace(pyStr(value))
-	if raw == "" {
+	h, ok := parsePythonDecimalInt(strings.TrimSpace(pyStr(value)))
+	if !ok || h < 0 || h > 23 {
 		return 0, false
 	}
-	hour, err := strconv.Atoi(raw)
+	return int(h), true
+}
+
+func parsePythonDecimalInt(raw string) (int64, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, false
+	}
+	sign := ""
+	if s[0] == '+' || s[0] == '-' {
+		sign = s[:1]
+		s = s[1:]
+	}
+	runes := []rune(s)
+	if len(runes) == 0 {
+		return 0, false
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 1)
+	b.WriteString(sign)
+	for i, r := range runes {
+		if r == '_' {
+			if i == 0 || i == len(runes)-1 || pythonDigitValue(runes[i-1]) < 0 || pythonDigitValue(runes[i+1]) < 0 {
+				return 0, false
+			}
+			continue
+		}
+		d := pythonDigitValue(r)
+		if d < 0 {
+			return 0, false
+		}
+		b.WriteByte(byte('0' + d))
+	}
+	v, err := strconv.ParseInt(b.String(), 10, 64)
 	if err != nil {
 		return 0, false
 	}
-	if hour < 0 || hour > 23 {
-		return 0, false
+	return v, true
+}
+
+// pythonDigitValue 按 Unicode Nd 十进制数字块返回 0..9；非十进制数字返回 -1。
+func pythonDigitValue(r rune) int {
+	if r >= '0' && r <= '9' {
+		return int(r - '0')
 	}
-	return hour, true
+	for _, rr := range unicode.Digit.R16 {
+		if rr.Stride != 1 {
+			continue
+		}
+		if uint32(r) >= uint32(rr.Lo) && uint32(r) <= uint32(rr.Hi) {
+			return int((uint32(r) - uint32(rr.Lo)) % 10)
+		}
+	}
+	for _, rr := range unicode.Digit.R32 {
+		if rr.Stride != 1 {
+			continue
+		}
+		if uint32(r) >= uint32(rr.Lo) && uint32(r) <= uint32(rr.Hi) {
+			return int((uint32(r) - uint32(rr.Lo)) % 10)
+		}
+	}
+	return -1
 }
 
 // selectedTypes mirrors __selected_types: casefold, keep movie/tv only.

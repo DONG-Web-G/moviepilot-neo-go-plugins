@@ -124,7 +124,7 @@ func scopeFutureEpisodes(scope SeasonScope, today time.Time) []TMDBEpisode {
 			out = append(out, ep)
 			continue
 		}
-		if !ok && ep.EpisodeNumber > 0 && lastAired != nil && lastAired.EpisodeNumber > 0 && ep.EpisodeNumber > lastAired.EpisodeNumber {
+		if !ok && ep.EpisodeNumber > 0 && lastAired != nil && ep.EpisodeNumber > lastAired.EpisodeNumber {
 			out = append(out, ep)
 		}
 	}
@@ -182,9 +182,10 @@ func checkMSignal(scope SeasonScope, today time.Time) *CompletionSignal {
 }
 
 func checkESignal(mi *MediaInfo, scope SeasonScope, today time.Time) *CompletionSignal {
-	if mi != nil {
+	// 上游 status 读取自 mediainfo.tmdb_info；tmdb_info 缺失（TMDBFound=false）时不能凭其它来源残留 status 判完结。
+	if mi != nil && mi.TMDBFound {
 		st := strings.TrimSpace(mi.Status)
-		if strings.EqualFold(st, "Ended") || strings.EqualFold(st, "Canceled") {
+		if st == "Ended" || st == "Canceled" {
 			return &CompletionSignal{
 				Completed:     true,
 				Confidence:    ConfidenceHigh,
@@ -741,7 +742,8 @@ func classifySiteCandidates(sub *SubscribeRecord, candidates []DecisionCandidate
 	base := SiteEvidenceSnapshot{
 		Kind:       "no_evidence",
 		Confidence: ConfidenceNone,
-		MatchLevel: "none",
+		MatchLevel: "strict",
+		Reason:     "未发现可用站点证据",
 		ObservedAt: now.UTC().Format(time.RFC3339),
 		ExpiresAt:  now.UTC().Add(siteEvidenceTTLHours * time.Hour).Format(time.RFC3339),
 	}
@@ -754,27 +756,92 @@ func classifySiteCandidates(sub *SubscribeRecord, candidates []DecisionCandidate
 		if text == "" {
 			continue
 		}
+		makeItem := func(kind, conf, matchLevel, reason string) SiteEvidenceSnapshot {
+			return SiteEvidenceSnapshot{
+				Kind: kind, Confidence: conf, MatchLevel: matchLevel, Reason: reason,
+				ObservedAt: base.ObservedAt, ExpiresAt: base.ExpiresAt,
+			}
+		}
+
+		if cand.HasSiteMeta {
+			// 上游 _classify_context 前置身份/季范围校验；不满足时仅作诊断冲突且不计 max_episode/site_total。
+			// 上游 _classify_context 对非 title 兜底候选必须过 _identity_matches（缺身份即 identity_conflict）；
+			// 但 resource.selection 同步钩子的候选已由宿主限定在该订阅搜索内且桥层刻意脱敏身份，此时仅做季范围过滤。
+			if cand.HasIdentityMeta {
+				subSrc, subID := subscribeMediaIdentity(sub)
+				identOK := false
+				if cand.MediaSource != "" && cand.MediaID != "" && subSrc != "" && subID != "" {
+					identOK = strings.TrimSpace(cand.MediaSource) == strings.TrimSpace(subSrc) && strings.TrimSpace(cand.MediaID) == strings.TrimSpace(subID)
+				} else if cand.TMDBID > 0 {
+					identOK = subSrc == "themoviedb" && strconv.Itoa(cand.TMDBID) == strings.TrimSpace(subID)
+				}
+				if !identOK {
+					conflictList = append(conflictList, makeItem("site_conflict", ConfidenceNone, "identity_conflict", "站点候选身份缺失或不匹配"))
+					continue
+				}
+			}
+			seasonNums := append([]int(nil), cand.SeasonList...)
+			lo, hi := 0, 0
+			hasRange := false
+			if len(seasonNums) > 0 {
+				lo, hi = seasonNums[0], seasonNums[0]
+				for _, sn := range seasonNums[1:] {
+					if sn < lo {
+						lo = sn
+					}
+					if sn > hi {
+						hi = sn
+					}
+				}
+				hasRange = true
+			} else if cand.Season != nil {
+				lo, hi, hasRange = *cand.Season, *cand.Season, true
+			}
+			if hasRange && lo != hi {
+				conflictList = append(conflictList, makeItem("site_conflict", ConfidenceNone, "multi_season", "站点候选为多季或跨季资源"))
+				continue
+			}
+			subSeason := subscribeSeason(sub)
+			if subSeason == nil {
+				conflictList = append(conflictList, makeItem("site_conflict", ConfidenceNone, "season_missing", "订阅缺少季信息"))
+				continue
+			}
+			if !hasRange {
+				conflictList = append(conflictList, makeItem("site_conflict", ConfidenceNone, "season_missing", "站点候选缺少季信息"))
+				continue
+			}
+			if lo != *subSeason {
+				conflictList = append(conflictList, makeItem("site_conflict", ConfidenceNone, "season_conflict", "站点候选季信息与订阅不一致"))
+				continue
+			}
+		}
+
 		maxEp := 0
 		for _, e := range cand.Episodes {
 			if e > maxEp {
 				maxEp = e
 			}
 		}
-		if maxEp == 0 {
-			for _, e := range parseTitleEpisodes(text) {
-				if e > maxEp {
-					maxEp = e
+		siteTotal := 0
+		if cand.HasSiteMeta {
+			// 上游 _site_total 取 meta_info.total_episode；_complete_hint 只查标题完结正则，不把普通整季包直接等同完结。
+			siteTotal = max(0, cand.TotalEpisode)
+		} else {
+			if maxEp == 0 {
+				for _, e := range parseTitleEpisodes(text) {
+					if e > maxEp {
+						maxEp = e
+					}
+				}
+			}
+			if m := reTitleFullEp.FindStringSubmatch(text); len(m) == 2 {
+				if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+					siteTotal = n
 				}
 			}
 		}
-		siteTotal := 0
-		if m := reTitleFullEp.FindStringSubmatch(text); len(m) == 2 {
-			if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
-				siteTotal = n
-			}
-		}
 		candTotal := max(maxEp, siteTotal)
-		completeHint := cand.IsSeasonPack || reSiteCompleteHint.MatchString(text)
+		completeHint := reSiteCompleteHint.MatchString(text)
 		sample := cand.Title
 		if rs := []rune(sample); len(rs) > 160 {
 			sample = string(rs[:160])
@@ -819,8 +886,19 @@ func classifySiteCandidates(sub *SubscribeRecord, candidates []DecisionCandidate
 	}
 	if len(evidenceList) == 0 {
 		if len(conflictList) > 0 {
-			best := conflictList[0]
-			for _, c := range conflictList[1:] {
+			// 上游 _select_site_conflict 优先 strict 冲突，再取 site_candidate_total 最大者。
+			var strictConflicts []SiteEvidenceSnapshot
+			for _, c := range conflictList {
+				if c.MatchLevel == "strict" {
+					strictConflicts = append(strictConflicts, c)
+				}
+			}
+			pool := conflictList
+			if len(strictConflicts) > 0 {
+				pool = strictConflicts
+			}
+			best := pool[0]
+			for _, c := range pool[1:] {
 				if c.SiteCandidateTotal > best.SiteCandidateTotal {
 					best = c
 				}
@@ -1447,8 +1525,12 @@ func evaluateCompletionGuard(
 			TargetTotal: resolveTotal(ev.HardVeto),
 		}
 	}
-	// Priority 2: HighCompletion (E)
-	if ev.HighCompletion != nil && equalStringSlice(ev.PrimarySignal.Signals, ev.HighCompletion.Signals) {
+	// Priority 2: HighCompletion (E) — 上游比较 primary_signal == high_completion 完整信号对象。
+	if ev.HighCompletion != nil && ev.PrimarySignal.Completed == ev.HighCompletion.Completed &&
+		ev.PrimarySignal.Confidence == ev.HighCompletion.Confidence &&
+		equalStringSlice(ev.PrimarySignal.Signals, ev.HighCompletion.Signals) &&
+		ev.PrimarySignal.Reason == ev.HighCompletion.Reason &&
+		ev.PrimarySignal.ScopeTotal == ev.HighCompletion.ScopeTotal {
 		return GuardDecision{Allow: true, ClearToken: true}
 	}
 	// Priority 3: Unstable without TargetComplete

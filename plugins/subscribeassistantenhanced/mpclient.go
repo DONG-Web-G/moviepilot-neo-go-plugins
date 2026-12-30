@@ -76,6 +76,13 @@ type HostAPI interface {
 	SendNotify(ctx context.Context, req pluginsdk.NotifyMessageRequest) error
 }
 
+// hostMediaFileDeleter 按存储与文件路径删除旧媒体文件（两阶段订阅清理 Stage 2 使用）。
+// 宿主 DeleteTransferHistory 在 Stage 1 已删除历史记录行，Stage 2 不能再用同一 ID 调历史删除接口，
+// 必须改用 /host/v1/storage/delete-file 按已保存的目标文件路径幂等删除。文件已不存在视为成功。
+type hostMediaFileDeleter interface {
+	DeleteMediaFile(ctx context.Context, storage, path string) (bool, error)
+}
+
 // hostSubscribeMutationAPI 是宿主受控订阅变更能力（新版 Neo 提供；旧宿主不实现时调用方回退 REST/PUT）。
 type hostSubscribeMutationAPI interface {
 	HostBackfillSubscribeEpisodes(ctx context.Context, subID int64, episodes []int, markBestSatisfied bool) (bool, error)
@@ -756,16 +763,21 @@ func subscribeRecordsFromHistoryItems(items []pluginsdk.SubscribeHistoryItem, mt
 			continue
 		}
 		rec := &SubscribeRecord{
-			ID:           it.ID,
-			Name:         it.Name,
-			Year:         it.Year,
-			Type:         mt,
-			TMDBID:       it.TMDBID,
-			Poster:       it.Poster,
-			Backdrop:     it.Backdrop,
-			Date:         it.Date,
-			Username:     it.Username,
-			TotalEpisode: it.TotalEpisode,
+			ID:            it.ID,
+			Name:          it.Name,
+			Year:          it.Year,
+			Type:          mt,
+			TMDBID:        it.TMDBID,
+			Poster:        it.Poster,
+			Backdrop:      it.Backdrop,
+			Date:          it.Date,
+			Username:      it.Username,
+			TotalEpisode:  it.TotalEpisode,
+			ArchiveReason: strings.TrimSpace(it.ArchiveReason),
+		}
+		if it.BestVersionTimeoutDays != nil {
+			d := *it.BestVersionTimeoutDays
+			rec.BestVersionTimeoutDays = &d
 		}
 		if mt == MediaTypeUnknown {
 			rec.Type = strings.TrimSpace(it.Type)
@@ -1732,6 +1744,49 @@ func (c *MPClient) DownloadDirectories(ctx context.Context) ([]DownloadDirectory
 	return nil, nil
 }
 
+// errStorageFileDeleteUnsupported 表示宿主未提供 /host/v1/storage/delete-file 端点（非“文件不存在”）。
+var errStorageFileDeleteUnsupported = errors.New("宿主不支持受控存储文件删除端点")
+
+func isStorageFileNotFoundError(err error) bool {
+	if err == nil || isHostEndpointUnsupportedError(err) {
+		return false
+	}
+	msg := err.Error()
+	// pluginsdk hostStatusError 格式为 "宿主返回错误 (404): ..."；网关或路由未配置时 message 不会进入该格式或已被上方排除。
+	return strings.Contains(msg, "(404)")
+}
+
+func (c *MPClient) DeleteMediaFile(ctx context.Context, storage, path string) (bool, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return true, nil
+	}
+	h := c.hostClient()
+	if h == nil {
+		return false, errors.New("宿主客户端不可用，无法删除旧媒体文件")
+	}
+	res, err := h.DeleteStorageFile(ctx, pluginsdk.DeleteStorageFileRequest{
+		Storage: strings.TrimSpace(storage),
+		Path:    path,
+	})
+	if err != nil {
+		if isStorageFileNotFoundError(err) {
+			return true, nil // 旧目标文件已被新整理覆盖或外部移除，幂等视为成功
+		}
+		if isHostEndpointUnsupportedError(err) || (strings.Contains(err.Error(), "(404)") && strings.Contains(strings.ToLower(err.Error()), "not found")) {
+			return false, fmt.Errorf("%w: %v", errStorageFileDeleteUnsupported, err)
+		}
+		return false, err
+	}
+	if res == nil {
+		return false, errors.New("宿主存储文件删除响应为空")
+	}
+	if !res.Success {
+		return false, fmt.Errorf("宿主存储文件删除失败: %s", nonEmptyOr(res.Message, "未知错误"))
+	}
+	return true, nil
+}
+
 func (c *MPClient) DeleteTransferHistory(ctx context.Context, id int64, deleteSrc, deleteDest, deleteSTRM bool) error {
 	var hostErr error
 	if h := c.hostClient(); h != nil {
@@ -1990,6 +2045,16 @@ func normalizeHostTorrent(dlName, dlType string, raw map[string]any) NormalizedT
 		progress = 1.0
 	}
 	size := int64(webui.AsFloat(raw, "size", 0))
+	targetSize := size
+	if v := webui.AsFloat(raw, "target_size", 0); v > 0 {
+		targetSize = int64(v)
+	} else if v := webui.AsFloat(raw, "size_when_done", 0); v > 0 {
+		targetSize = int64(v)
+	}
+	downloaded := int64(float64(targetSize) * progress)
+	if v := webui.AsFloat(raw, "downloaded", -1); v >= 0 {
+		downloaded = int64(v)
+	}
 	compOn := int64(webui.AsFloat(raw, "completion_on", 0))
 	seedingSec := int64(webui.AsFloat(raw, "seeding_time", 0))
 	if compOn > 0 && seedingSec <= 0 {
@@ -2026,37 +2091,48 @@ func normalizeHostTorrent(dlName, dlType string, raw map[string]any) NormalizedT
 		trackerResponses = append(trackerResponses, errStr)
 	}
 
-	// 3-tier completion detection aligned with download/torrent.py; 同时兼容宿主未来透传的
-	// raw_state / completed 字段（旧宿主只给归一化 state 时由时间戳与进度兜底）。
+	// 宿主快照显式给出 completed（内部已处理明确未完成 raw_state 优先与 99.99% 钳位保护）时直接信任；
+	// 绝不能用旧 completion_on/seeding_time 或 0.9999 阈值反向覆盖 completed=false，否则 99.99% 卡死任务会被误判完成而移出监控。
+	// 仅当旧宿主未透传 completed 字段时才回退 download/torrent.py _completion_status 判定（体积兜底要求达到 100%）。
 	completed := false
-	for _, st := range []string{lowState, lowRawState} {
-		switch st {
-		case "uploading", "stalledup", "checkingup", "pausedup", "stoppedup", "queuedup", "forcedup", "seeding", "seed_pending", "seed pending":
-			completed = true
-		}
-	}
+	hasHostCompleted := false
 	if v, ok := raw["completed"]; ok {
 		switch x := v.(type) {
 		case bool:
-			completed = completed || x
+			completed = x
+			hasHostCompleted = true
 		case float64:
-			completed = completed || x != 0
+			completed = x != 0
+			hasHostCompleted = true
 		case int:
-			completed = completed || x != 0
+			completed = x != 0
+			hasHostCompleted = true
 		}
 	}
-	if !completed && (compOn > 0 || seedingSec > 0) {
-		completed = true
-	}
-	if !completed && size > 0 && progress >= 0.9999 {
-		completed = true
+	if !hasHostCompleted {
+		for _, st := range []string{lowState, lowRawState} {
+			switch st {
+			case "uploading", "stalledup", "checkingup", "pausedup", "stoppedup", "queuedup", "forcedup", "seeding", "seed_pending", "seed pending":
+				completed = true
+			}
+		}
+		if !completed && (compOn > 0 || seedingSec > 0) {
+			completed = true
+		}
+		if !completed && size > 0 && progress >= 1.0 {
+			completed = true
+		}
 	}
 
-	// Exact queue waiting states aligned with TorrentInfo.queue_waiting
+	// 宿主同样显式透传 queue_waiting（已排除做种排队 queuedUP）；缺失时再按状态集合回退。
 	queueWaiting := false
-	for _, st := range []string{lowState, lowRawState} {
-		if st == "queueddl" || st == "download pending" || st == "download_pending" || st == "queued" {
-			queueWaiting = true
+	if qw, ok := raw["queue_waiting"].(bool); ok {
+		queueWaiting = qw
+	} else {
+		for _, st := range []string{lowState, lowRawState} {
+			if st == "queueddl" || st == "download pending" || st == "download_pending" || st == "queued" {
+				queueWaiting = true
+			}
 		}
 	}
 
@@ -2068,8 +2144,8 @@ func normalizeHostTorrent(dlName, dlType string, raw map[string]any) NormalizedT
 		State:            state,
 		Progress:         progress,
 		TotalSize:        size,
-		TargetSize:       size,
-		Downloaded:       int64(float64(size) * progress),
+		TargetSize:       targetSize,
+		Downloaded:       downloaded,
 		Ratio:            webui.AsFloat(raw, "ratio", 0),
 		AddOn:            int64(webui.AsFloat(raw, "added_on", 0)),
 		CompletionOn:     compOn,

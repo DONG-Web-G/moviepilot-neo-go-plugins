@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	pluginVersion     = "1.0.42"
+	pluginVersion     = "1.0.43"
 	kvHistoryKey      = "history"
 	kvPendingRemovals = "pending_removals"
 	kvHashAliases     = "hash_aliases"
@@ -186,8 +186,21 @@ func (p *Plugin) applyConfigMap(m map[string]any) {
 	p.cfg.Enabled = webui.AsBool(m, "enabled", p.cfg.Enabled)
 	p.cfg.Notify = webui.AsBool(m, "notify", p.cfg.Notify)
 	p.cfg.OnlyOnce = webui.AsBool(m, "onlyonce", p.cfg.OnlyOnce)
-	p.cfg.FromDownloader = strings.TrimSpace(webui.AsString(m, "from_downloader", p.cfg.FromDownloader))
-	p.cfg.ToDownloader = strings.TrimSpace(webui.AsString(m, "to_downloader", p.cfg.ToDownloader))
+	// 上游 1.10.5 使用 fromdownloader/todownloader；Neo 保留 from_downloader/to_downloader 并兼容两者。
+	// 同时存在时以规范（Neo）键为准，避免仅提交单键的局部保存被旧别名覆盖。
+	fromDLKey, toDLKey := "from_downloader", "to_downloader"
+	if _, ok := m[fromDLKey]; !ok {
+		if _, aliasOK := m["fromdownloader"]; aliasOK {
+			fromDLKey = "fromdownloader"
+		}
+	}
+	if _, ok := m[toDLKey]; !ok {
+		if _, aliasOK := m["todownloader"]; aliasOK {
+			toDLKey = "todownloader"
+		}
+	}
+	p.cfg.FromDownloader = strings.TrimSpace(webui.AsString(m, fromDLKey, p.cfg.FromDownloader))
+	p.cfg.ToDownloader = strings.TrimSpace(webui.AsString(m, toDLKey, p.cfg.ToDownloader))
 	if _, ok := m["cron"]; ok {
 		// 显式清空执行周期允许暂停定时转移（cronJobsLocked 对该 job 返回空 Expr，宿主跳过解析与调度）。
 		// 非空时必须为 5 段标准 cron，否则宿主解析失败会静默不调度，这里保留原值避免定时任务意外失效。
@@ -235,6 +248,8 @@ func (p *Plugin) configMapLocked() map[string]any {
 		"cron":               p.cfg.Cron,
 		"from_downloader":    p.cfg.FromDownloader,
 		"to_downloader":      p.cfg.ToDownloader,
+		"fromdownloader":     p.cfg.FromDownloader,
+		"todownloader":       p.cfg.ToDownloader,
 		"from_type":          p.cfg.FromType,
 		"from_host":          p.cfg.FromHost,
 		"from_user":          p.cfg.FromUser,
@@ -352,7 +367,7 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 	p.mu.Unlock()
 	if host != nil {
 		if onlyOnce {
-			if err := host.ConfigSave(ctx, cfgMap); err != nil {
+			if err := persistConfigPatch(ctx, host, map[string]any{"onlyonce": false}, cfgMap); err != nil {
 				p.mu.Lock()
 				p.cfg.OnlyOnce = true
 				p.mu.Unlock()
@@ -593,6 +608,7 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	}
 	p.mu.Lock()
 	oldCfg := p.cfg
+	beforeMap := p.configMapLocked()
 	p.applyConfigMap(body)
 	if sameDownloader(p.cfg) {
 		p.cfg = oldCfg
@@ -603,11 +619,12 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	onlyOnce := p.cfg.OnlyOnce
 	p.cfg.OnlyOnce = false
 	cfgMap := p.configMapLocked()
+	patch := diffConfigMaps(beforeMap, cfgMap)
 	host := p.host
 	p.mu.Unlock()
 	if host != nil {
-		// 使用不随客户端断开/请求结束取消的上下文，避免内存配置已变而宿主持久化失败的半生效状态。
-		if err := host.ConfigSave(context.WithoutCancel(ctx), cfgMap); err != nil {
+		// 使用不随客户端断开/请求结束取消的上下文与 CAS 增量合并，避免整表覆盖并发配置修改。
+		if err := persistConfigPatch(ctx, host, patch, cfgMap); err != nil {
 			p.mu.Lock()
 			p.cfg = oldCfg
 			p.mu.Unlock()
@@ -959,9 +976,12 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 	dstHashes := map[string]bool{}
 	dstSeedStates := map[string]torrentState{}
 	for _, t := range dstList {
-		h := strings.ToLower(strings.TrimSpace(t.Hash))
-		dstHashes[h] = true
-		dstSeedStates[h] = torrentState{progress: t.Progress, state: t.State, amountLeft: t.AmountLeft, errored: t.Errored}
+		st := torrentState{progress: t.Progress, state: t.State, amountLeft: t.AmountLeft, errored: t.Errored}
+		// 同时按候选 hash（v1/v2/截断形式）索引目标状态，兼容 BEP-52 Hybrid 跨下载器 hash 体系差异。
+		for _, h := range torrentHashCandidates(t) {
+			dstHashes[h] = true
+			dstSeedStates[h] = st
+		}
 	}
 
 	// V3 check_queue parity: only remove source after the target task is verified complete.
@@ -1008,28 +1028,26 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 		if !st.readyToSeed() {
 			continue
 		}
-		// V3 excluded(): brush/streaming sources are always outside the transfer workflow.
-		if hasAnyTag(t.Tags, map[string]bool{"刷流": true}) {
-			continue
-		}
+		// 上游 1.10.5 transfer() 过滤顺序：nopaths → includecategory → 空标签分支
+		// （transferemptylabel 开启时空标签不再受 nolabels/includelabels 拦截）→ 非空标签先 nolabels 后 includelabels。
+		// 上游不硬编码排除任何业务标签（如“刷流”），仅按用户配置的 nolabels 过滤。
 		if matchesExcludePath(t.SavePath, noPaths) {
-			continue
-		}
-		if hasAnyTag(t.Tags, noSet) {
 			continue
 		}
 		if len(incCats) > 0 && !incCats[strings.ToLower(strings.TrimSpace(t.Category))] {
 			continue
 		}
 		if len(t.Tags) == 0 {
-			// V3 applies include/exclude label matching only to torrents that
-			// already have labels.  When transferemptylabel is enabled, an empty
-			// label set is intentionally transferred even if includelabels is set.
 			if !cfg.TransferEmptyLabel {
 				continue
 			}
-		} else if len(incSet) > 0 && !hasAllTags(t.Tags, incSet) {
-			continue
+		} else {
+			if hasAnyTag(t.Tags, noSet) {
+				continue
+			}
+			if len(incSet) > 0 && !hasAllTags(t.Tags, incSet) {
+				continue
+			}
 		}
 
 		// Already in target downloader
@@ -1051,6 +1069,8 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 		if dstHashes[hashKey] {
 			target := dstSeedStates[hashKey]
 			if target.readyToSeed() && cfg.DeleteDuplicate {
+				// 上游 deleteduplicate 仅删除重复源任务（delete_file=False，保留数据文件）。
+				// Neo 额外要求目标已就绪且带 added_on 代际校验，避免目标仍在下载/校验时误删源任务。
 				if derr := p.deleteSourceOrHost(ctx, host, cfg, fromDL, t.Hash, t.AddedOn); derr == nil {
 					dupRemoved++
 					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "已去重删除源", Detail: "目标下载器已存在且完整"})
@@ -1060,35 +1080,45 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "去重删源失败", Detail: redactErrorText(derr.Error())})
 				}
 			} else if !target.readyToSeed() {
-				// V3 skip_duplicate: incomplete target is skipped as waiting_target/target_error, not a hard failure.
+				// 上游未就绪目标同样跳过转移并计入跳过数；Neo 保留目标状态提示。
+				skippedExists++
 				status := "目标未就绪"
 				if target.errored {
 					status = "目标异常"
 				}
 				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: status, Detail: "目标下载器已存在，等待校验完成后处理"})
+			} else {
+				// 上游已存在且未开启 deleteduplicate：skip++，保留源任务。
+				skippedExists++
+				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "目标已存在", Detail: "目标下载器已存在，跳过转移"})
+				detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "♻️ 已存在", "目标下载器已存在"})
 			}
 			continue
 		}
 
 		hash := hashKey
 
-		// V3 paths: every mapping must match; otherwise fail this item rather than silently reusing an unmapped path.
+		// 上游 __convert_save_path：save_path 为空时以目的根目录为准；单侧根目录为空不转换。
 		savePath := t.SavePath
 		if len(mappings) > 0 {
-			var matched *pathMapping
-			for i := range mappings {
-				if isUnderPath(savePath, mappings[i].From) {
-					matched = &mappings[i]
-					break
+			if strings.TrimSpace(savePath) == "" {
+				savePath = mappings[0].To
+			} else {
+				var matched *pathMapping
+				for i := range mappings {
+					if isUnderPath(savePath, mappings[i].From) {
+						matched = &mappings[i]
+						break
+					}
 				}
+				if matched == nil {
+					failed++
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "失败", Detail: "保存目录未命中路径映射: " + savePath})
+					detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "❌ 失败", "保存目录未命中路径映射"})
+					continue
+				}
+				savePath = applyPathMapping(savePath, *matched)
 			}
-			if matched == nil {
-				failed++
-				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "失败", Detail: "保存目录未命中路径映射: " + savePath})
-				detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "❌ 失败", "保存目录未命中路径映射"})
-				continue
-			}
-			savePath = applyPathMapping(savePath, *matched)
 		}
 
 		// V3 exports via host; direct-client fallback still needs the local .torrent file.
@@ -1145,8 +1175,14 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 			// （如目标驱动不支持 recheck）。此处仅在转移前目标不存在的前提下回查目标快照：
 			// 若该 hash 已出现，说明种子确已加入，继续走校验/自动开始/删源队列跟踪，避免误报失败丢队列。
 			// 仅对疑似“入种后失败/超时”的错误回查，避免批量确定性失败（导出/校验参数/权限等）触发 N 次全量快照。
-			if useHostTransfer && shouldVerifyTransferError(origErrText) && p.targetHasHashAfterTransferError(ctx, host, cfg.ToDownloader, hash) {
+			recoveredTarget := false
+			recoveredHash := ""
+			if useHostTransfer && shouldVerifyTransferError(origErrText) {
+				recoveredHash, recoveredTarget = p.lookupTargetHashAfterTransferError(ctx, host, cfg.ToDownloader, hash)
+			}
+			if recoveredTarget {
 				alreadyExists = false
+				respTargetHash = recoveredHash
 				transferWarning = "触发校验失败: " + redactErrorText(origErrText)
 			} else if useHostTransfer && strings.TrimSpace(cfg.FromTorrentPath) != "" && isHostExportFailure(origErrText) {
 				// 旧版 qBittorrent（<4.5）没有 /torrents/export 或宿主导出失败时，回退读取源种子备份
@@ -1405,11 +1441,10 @@ func buildTargetSnapshots(snaps []pluginsdk.DownloaderSnapshot) map[string]targe
 		}
 		states := make(map[string]torrentState, len(snap.Torrents))
 		for _, t := range torrentsFromSnapshot(snap) {
-			h := strings.ToLower(strings.TrimSpace(t.Hash))
-			if h == "" {
-				continue
+			st := torrentState{progress: t.Progress, state: t.State, amountLeft: t.AmountLeft, errored: t.Errored}
+			for _, h := range torrentHashCandidates(t) {
+				states[h] = st
 			}
-			states[h] = torrentState{progress: t.Progress, state: t.State, amountLeft: t.AmountLeft, errored: t.Errored}
 		}
 		out[name] = targetSnapshot{states: states, ok: true}
 	}
@@ -1482,6 +1517,7 @@ func torrentsFromSnapshot(snap pluginsdk.DownloaderSnapshot) []downloader.Torren
 		errored := boolAny(m["errored"]) || strings.Contains(lowState, "error") || strings.Contains(lowState, "missing")
 		out = append(out, downloader.Torrent{
 			Hash:       strings.ToLower(strings.TrimSpace(toStringAny(m["hash"]))),
+			AltHashes:  snapshotAltHashes(m),
 			AddedOn:    int64(floatAny(m["added_on"])),
 			Name:       toStringAny(m["name"]),
 			SavePath:   firstString(m, "save_path", "savePath", "download_dir"),
@@ -1668,11 +1704,22 @@ func matchesExcludePath(savePath string, excludes []string) bool {
 	return false
 }
 
+func cleanTransferPath(s string) string {
+	s = strings.ReplaceAll(strings.TrimSpace(s), "\\", "/")
+	if s == "" {
+		return ""
+	}
+	return path.Clean(s)
+}
+
 func isUnderPath(p, prefix string) bool {
-	p = path.Clean(strings.TrimSpace(p))
-	prefix = path.Clean(strings.TrimSpace(prefix))
-	if p == "." || prefix == "." || strings.TrimSpace(p) == "" || strings.TrimSpace(prefix) == "" {
+	p = cleanTransferPath(p)
+	prefix = cleanTransferPath(prefix)
+	if p == "." || prefix == "." || p == "" || prefix == "" {
 		return false
+	}
+	if prefix == "/" {
+		return strings.HasPrefix(p, "/")
 	}
 	return p == prefix || strings.HasPrefix(p, prefix+"/")
 }
@@ -1700,18 +1747,23 @@ func compilePathMappings(oldRaw, newRaw string) ([]pathMapping, error) {
 	}
 	out := make([]pathMapping, 0, len(olds))
 	for i := range olds {
-		out = append(out, pathMapping{From: path.Clean(olds[i]), To: path.Clean(news[i])})
+		out = append(out, pathMapping{From: cleanTransferPath(olds[i]), To: cleanTransferPath(news[i])})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return len(out[i].From) > len(out[j].From) })
 	return out, nil
 }
 
 func applyPathMapping(savePath string, m pathMapping) string {
-	clean := path.Clean(strings.TrimSpace(savePath))
+	clean := cleanTransferPath(savePath)
 	if clean == m.From {
 		return m.To
 	}
-	rel := strings.TrimPrefix(clean, m.From+"/")
+	var rel string
+	if m.From == "/" {
+		rel = strings.TrimPrefix(clean, "/")
+	} else {
+		rel = strings.TrimPrefix(clean, m.From+"/")
+	}
 	if m.To == "/" {
 		return "/" + rel
 	}
@@ -2358,32 +2410,48 @@ func shouldVerifyTransferError(errText string) bool {
 // 仅当目标下载器快照读取成功且确实包含该 hash 时返回 true（调用前已确认转移前目标不存在该 hash）。
 // 用于识别“种子已写入目标，但触发 recheck 失败”的半成功场景，避免误报失败并漏掉自动开始/删源跟踪。
 func (p *Plugin) targetHasHashAfterTransferError(ctx context.Context, host *pluginsdk.HostClient, targetName, hash string) bool {
+	_, ok := p.lookupTargetHashAfterTransferError(ctx, host, targetName, hash)
+	return ok
+}
+
+// lookupTargetHashAfterTransferError 回查目标快照并返回命中的目标主索引 hash（按候选 hash 集合匹配，
+// 兼容源 v1 hash 入目标 qB 5.x 后按截断 v2 索引的场景，供后续对账/控制精确追踪）。
+func (p *Plugin) lookupTargetHashAfterTransferError(ctx context.Context, host *pluginsdk.HostClient, targetName, hash string) (string, bool) {
 	if host == nil || strings.TrimSpace(targetName) == "" || strings.TrimSpace(hash) == "" {
-		return false
+		return "", false
 	}
 	// 调用方 ctx 可能因 TransferTorrent 超时/取消而失效；回查必须脱离已取消父 ctx，否则永远失败。
 	callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
 	snaps, err := host.ListDownloaders(callCtx)
 	if err != nil {
-		return false
+		return "", false
 	}
-	want := strings.ToLower(strings.TrimSpace(hash))
+	wantSet := map[string]bool{}
+	for _, h := range expandSingleTorrentHash(hash) {
+		wantSet[h] = true
+	}
 	for _, snap := range snaps {
 		if !strings.EqualFold(strings.TrimSpace(snap.Name), strings.TrimSpace(targetName)) {
 			continue
 		}
 		if strings.TrimSpace(snap.Error) != "" {
-			return false
+			return "", false
 		}
-		for _, t := range torrentsFromSnapshot(snap) {
-			if strings.ToLower(strings.TrimSpace(t.Hash)) == want {
-				return true
+		for _, m := range snap.Torrents {
+			for _, cand := range pluginsdk.TorrentMapHashCandidates(m) {
+				if wantSet[cand] {
+					primary := strings.ToLower(strings.TrimSpace(toStringAny(m["hash"])))
+					if validTorrentHash(primary) {
+						return primary, true
+					}
+					return cand, true
+				}
 			}
 		}
-		return false
+		return "", false
 	}
-	return false
+	return "", false
 }
 
 // isHostExportFailure 判断 TransferTorrent 失败是否源于源种子无法由宿主导出（旧版 qBittorrent 无

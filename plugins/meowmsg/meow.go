@@ -135,10 +135,14 @@ func (p *Plugin) deliverCardAtWithAgent(ctx context.Context, cfg Config, card *C
 	outcome := pushOutcome{Tier: "full"}
 
 	tiers := card.DeliveryTiers()
+	if len(tiers) == 0 {
+		tiers = []string{"compact"}
+	}
 	ok, uncertain := false, false
 	detail := ""
 	code, source := 0, ""
-	tier := tiers[0]
+	tier := "full"
+	recordCard := card
 	agentMode := taskID != "" && cfg.AgentEnabled && strings.TrimSpace(cfg.APIKey) != ""
 
 	reason := p.capabilityBlockReason()
@@ -151,9 +155,17 @@ func (p *Plugin) deliverCardAtWithAgent(ctx context.Context, cfg Config, card *C
 	if reason != "" {
 		detail = reason
 	} else {
-		for idx, t := range tiers {
-			tier = t
-			payload, params := card.Payload(t)
+		// 上游 _post 固定 allow_redirects=False。宿主具备 no_redirect 能力时显式禁用跟随，
+		// 旧宿主不支持该参数时保持兼容（仅对 3xx 返回「请检查服务地址」）。
+		var followRedirects *bool
+		if p.hasFeature(pluginsdk.HostFeatureNetFetchNoRedirect) {
+			v := false
+			followRedirects = &v
+		}
+		attempt := func(targetCard *Card, tierName string) bool {
+			tier = tierName
+			recordCard = targetCard
+			payload, params := targetCard.Payload(tierName)
 			if agentMode {
 				payload.TaskID = taskID
 				payload.Category = cfg.ReplyCategory
@@ -161,7 +173,7 @@ func (p *Plugin) deliverCardAtWithAgent(ctx context.Context, cfg Config, card *C
 			raw, mErr := json.Marshal(payload)
 			if mErr != nil {
 				detail = "请求编码失败"
-				break
+				return false
 			}
 			target := endpoint
 			if len(params) > 0 {
@@ -180,20 +192,21 @@ func (p *Plugin) deliverCardAtWithAgent(ctx context.Context, cfg Config, card *C
 			p.mu.RUnlock()
 			if host == nil {
 				detail = "宿主能力不可用"
-				break
+				return false
 			}
 			res, fErr := host.NetFetch(ctx, pluginsdk.NetFetchRequest{
-				Method:         http.MethodPost,
-				URL:            target,
-				Headers:        headers,
-				Body:           string(raw),
-				TimeoutSeconds: cfg.RequestTimeout,
+				Method:          http.MethodPost,
+				URL:             target,
+				Headers:         headers,
+				Body:            string(raw),
+				TimeoutSeconds:  cfg.RequestTimeout,
+				FollowRedirects: followRedirects,
 			})
 			if fErr != nil {
 				code, source = 0, ""
 				switch {
 				case errors.Is(fErr, pluginsdk.ErrPolicyBlocked):
-					detail = "宿主安全策略拒绝访问（请检查服务器地址是否为公网地址）"
+					detail = "宿主安全策略拒绝访问：NetFetch 禁止访问内网 IP、本机或 .local 地址，请改用公网可达的 MeoW 地址（HTTP/HTTPS 公网地址均可）"
 				case errors.Is(fErr, pluginsdk.ErrForbidden):
 					detail = "宿主拒绝访问：请检查 net:fetch 权限授权"
 				case errors.Is(fErr, pluginsdk.ErrRateLimited):
@@ -209,28 +222,22 @@ func (p *Plugin) deliverCardAtWithAgent(ctx context.Context, cfg Config, card *C
 					uncertain = true
 					detail = "未确认，网络异常，请先查看 MeoW"
 				}
-				break
+				return false
 			}
-			if res == nil {
+			if res == nil || res.StatusCode == 0 {
+				code, source = 0, ""
 				uncertain = true
 				detail = "未确认，宿主无响应，请先查看 MeoW"
-				break
+				return false
 			}
 			httpCode := res.StatusCode
 			code, source = httpCode, "HTTP"
-			if httpCode == 0 {
-				uncertain = true
-				detail = "未确认，宿主无响应，请先查看 MeoW"
-				break
-			}
 
 			switch {
 			case httpCode == http.StatusRequestEntityTooLarge:
 				// 明确的 HTTP 413：换下一档；最后一档仍 413 则终止。
 				detail = "通知内容过长（HTTP 413）"
-				if idx < len(tiers)-1 {
-					continue
-				}
+				return true
 			case httpCode >= 200 && httpCode < 300:
 				var body struct {
 					Status *int   `json:"status"`
@@ -240,17 +247,10 @@ func (p *Plugin) deliverCardAtWithAgent(ctx context.Context, cfg Config, card *C
 				if decErr := json.Unmarshal([]byte(res.Body), &body); decErr != nil || body.Status == nil {
 					uncertain = true
 					detail = "未确认，响应格式异常，请先查看 MeoW"
-					break
+					return false
 				}
 				bizCode := *body.Status
 				code, source = bizCode, "业务码"
-				if bizCode == http.StatusRequestEntityTooLarge {
-					detail = "通知内容过长（业务码 413）"
-					if idx < len(tiers)-1 {
-						continue
-					}
-					break
-				}
 				if bizCode == 200 && body.Data != nil && *body.Data {
 					ok = true
 					if agentMode {
@@ -258,19 +258,26 @@ func (p *Plugin) deliverCardAtWithAgent(ctx context.Context, cfg Config, card *C
 					} else {
 						detail = "OK"
 					}
-					break
+					return false
 				}
-				if body.Data != nil && !*body.Data && bizCode >= 100 && bizCode <= 599 {
-					if bizCode >= 500 || bizCode == http.StatusRequestTimeout {
-						uncertain = true
-						detail = fmt.Sprintf("未确认，请先查看 MeoW（业务码 %d）", bizCode)
-					} else {
-						detail = fmt.Sprintf("%s（业务码 %d）", httpHint(bizCode), bizCode)
-					}
-					break
+				// 上游 _post 要求非成功业务码必须显式 data:false 且 status∈[100,599]；
+				// 否则视为响应格式异常（未确认），不能凭裸 status=413 触发降级。
+				if body.Data == nil || *body.Data || bizCode < 100 || bizCode > 599 {
+					uncertain = true
+					detail = "未确认，响应格式异常，请先查看 MeoW"
+					return false
 				}
-				uncertain = true
-				detail = "未确认，响应格式异常，请先查看 MeoW"
+				if bizCode == http.StatusRequestEntityTooLarge {
+					detail = "通知内容过长（业务码 413）"
+					return true
+				}
+				if bizCode >= 500 || bizCode == http.StatusRequestTimeout {
+					uncertain = true
+					detail = fmt.Sprintf("未确认，请先查看 MeoW（业务码 %d）", bizCode)
+				} else {
+					detail = fmt.Sprintf("%s（业务码 %d）", httpHint(bizCode), bizCode)
+				}
+				return false
 			case httpCode == http.StatusTooManyRequests:
 				detail = fmt.Sprintf("%s（HTTP %d）", httpHint(httpCode), httpCode)
 			case httpCode >= 500 || httpCode == http.StatusRequestTimeout:
@@ -279,11 +286,26 @@ func (p *Plugin) deliverCardAtWithAgent(ctx context.Context, cfg Config, card *C
 			default:
 				detail = fmt.Sprintf("%s（HTTP %d）", httpHint(httpCode), httpCode)
 			}
-			// 非 413 结果（成功、失败、未确认）均不再尝试更小档位。
-			if !(httpCode == http.StatusRequestEntityTooLarge || (source == "业务码" && code == http.StatusRequestEntityTooLarge)) {
+			// 401/403/404/429、其他 4xx、5xx/408 与网络异常均不触发降级。
+			return false
+		}
+
+		for _, t := range tiers {
+			if ctx.Err() != nil {
+				if detail == "" {
+					detail = "未确认，请求已取消或超时"
+				}
 				break
 			}
-			if idx >= len(tiers)-1 {
+			is413 := attempt(card, t)
+			if is413 && t == "full" && card.MiniHTML != "" && card.noImage != nil &&
+				card.noImage.HTML != "" && len(card.noImage.HTML) < len(card.HTML) {
+				// 上游 _deliver：完整卡片仅因带图超限时，先去掉图片按完整模板重发；
+				// 去图版仍 413 才回到原 notice 的 mini_html / 摘要 / compact 档位。
+				pluginsdk.LogInfo("MeoW 完整卡片带图超限，已去掉图片按完整模板重发", nil)
+				is413 = attempt(card.noImage, "full")
+			}
+			if !is413 {
 				break
 			}
 		}
@@ -295,13 +317,16 @@ func (p *Plugin) deliverCardAtWithAgent(ctx context.Context, cfg Config, card *C
 	outcome.Code = code
 	outcome.Source = source
 	outcome.Detail = detail
-	outcome.Mode, outcome.Height = tierModeLabel(card, tier)
+	outcome.Mode, outcome.Height = tierModeLabel(recordCard, tier)
 
-	if record {
-		if rErr := p.store.RecordDelivery(ctx, card, outcome); rErr != nil {
-			// 服务端已给出结果时，统计落盘失败不能把已受理变成失败，否则调用方可能重复推送。
-			pluginsdk.LogWarn("MeoW 推送记录保存失败", map[string]any{"error": rErr.Error()})
-			outcome.Detail += "；推送记录保存失败"
+	// 宿主热更新/Stop 主动取消 worker 上下文不记为一次推送失败；超时（DeadlineExceeded）仍正常记录「未确认」。
+	if record && !errors.Is(ctx.Err(), context.Canceled) {
+		if store := p.getStore(); store != nil {
+			if rErr := store.RecordDelivery(ctx, recordCard, outcome); rErr != nil {
+				// 服务端已给出结果时，统计落盘失败不能把已受理变成失败，否则调用方可能重复推送。
+				pluginsdk.LogWarn("MeoW 推送记录保存失败", map[string]any{"error": rErr.Error()})
+				outcome.Detail += "；推送记录保存失败"
+			}
 		}
 	}
 	return outcome

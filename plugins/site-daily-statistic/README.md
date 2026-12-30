@@ -1,5 +1,7 @@
 # 站点每日数据统计（SiteDailyStatistic）
 
+> 上游目录与版本关系说明（本轮复核）：`xiangt920` 仓库无 `plugins.v3/`。`plugins/sitedailystatistic` 是 **v3.4**（MP v1 接口，10 项配置、插件 KV 历史 `PluginData`、自抓站点页面），`plugins.v2/sitedailystatistic` 是 **`plugins.v2` 演进线后续版本 v4.0**（MP v2 接口，精简为 `enabled/onlyonce/dashboard_type/notify_type` 4 项配置、读 `SiteUserData` 表最近日期与「最近日期减 1 个自然日」基线、按域名匹配、监听 `SiteRefreshed` 事件发通知，`package.v2.json` 历史链为 `3.4 → 3.5 → … → 4.0`）。本插件配置面/魔力值/未读/移除失效等能力对应 v3.4 全量功能集（宿主快照 + 插件 KV 按日快照），饼图增量指标过滤（仅 `>0` 进饼图，避免 v3.4 负值未归零导致负饼块）与 v4.0 一致，并已用 Python 对拍验证。
+
 > MoviePilot Neo Go 插件，版本 `1.0.1`。移植自 `xiangt920/MoviePilot-Plugins` 的 `SiteDailyStatistic` **v3.4**（V3 插件目录 `plugins/sitedailystatistic/__init__.py`，上游作者 **Xiang**，上游 main `9fc46e1de4ac362f85984379e062e6c6d799b24f`）。
 > 本插件不抓取站点页面、不使用 Playwright / SiteFetch / NetFetch，只读取宿主已采集的站点用户快照，并按日保存到插件 KV 后复刻上游的展示、增量与通知逻辑。
 
@@ -86,13 +88,13 @@
 
 ## 限制与降级（重要）
 
-1. **无法主动刷新站点**：宿主每 6 小时执行内置「站点数据刷新」`SiteChain.RefreshAllUserData`；插件 `/refresh`、命令、`onlyonce`、23:59 任务与 `/refresh_by_domain_daily` 只能读取宿主**最近一次**成功快照（最多约 6 小时延迟，受宿主调度与站点熔断影响）。上游在刷新时实时抓取页面，Neo 不复刻 Playwright / `siteuserinfo` 抓取。宿主已有 `SiteChain.RefreshAllUserData` / `RefreshSingleUserData` 与管理员 API `POST /api/v1/site/userdata/refresh`，但未暴露给插件桥；建议宿主新增 `POST /host/v1/sites/user-data/refresh`（及可选历史查询）以达成真正等价。
+1. **不主动触发站点抓取（保持快照语义）**：宿主每 6 小时执行内置「站点数据刷新」`SiteChain.RefreshAllUserData`；插件 `/refresh`、命令、`onlyonce`、23:59 任务与 `/refresh_by_domain_daily` 读取宿主最近一次快照（最多约 6 小时延迟，受宿主调度与站点熔断影响）。上游在刷新时实时抓取页面，Neo 不复刻 Playwright / `siteuserinfo` 抓取。当前宿主 main 已新增 `POST /host/v1/sites/user-data/refresh`（权限 `site:userdata:refresh`，带冷却限流，超频返回 429），但属新增高危权限且与插件 cron/手动刷新叠加易触发 429；本插件为保持权限集合不变、避免重复授权弹窗与上游统计流程漂移，暂不接入该端点。
 2. **只读最新快照，不读历史**：`/host/v1/sites/user-data` 只返回每站最新一条；插件用自己的 KV 按日累积。若插件在 23:59 后/整天未运行，该日历史可能缺失；`siteuserdata` 表实际保留历史行，若宿主提供按日历史查询可完全替代插件自存。宿主快照可能是昨日成功数据，通知中会以 `（日期）` 后缀标注，页面不显示该后缀。
 3. **未读消息正文不可得**：宿主快照只提供 `message_unread` 数量（严禁返回正文）。本插件使用上游回退文案：`站点 {name} 收到 {n} 条新消息，请登陆查看`（仅标题、无正文）。宿主另有每 30 分钟「站点站内信巡检」会发送正文通知，可能与本提醒重复；建议在宿主侧统一去重或提供可选未读摘要。Neo 宿主解析器不产生上游的 `99999` 未读哨兵，因此未做特殊跳过。
-4. **失败站点/错误信息不可得**：`ListSiteUserData` 自动过滤失败行（最新行为失败时该站无快照），且不暴露 `err_msg`。`remove_failed` 为近似：`false` 时缺快照站点保留当日已存值，当日已存为空（新一天首轮）时沿用上一已存日期数据；`true` 时从空开始丢弃；首次即失败且无历史的站点不会显示为 0 值/错误行。上游字面实现中 `_sites_data` 在内存跨刷新保留（即使 `remove_failed=true` 也保留旧值），Neo 按 README 约定采用上近似；上游的线程级失败重试、`_sites_data[site].err_msg` 与逐站错误日志不在 Neo 复刻范围内。
+4. **失败站点/错误信息最小投影**：`ListSiteUserData` 不暴露原始 `err_msg`；#590 之后最近刷新失败的站点可带 `last_refresh_ok=false`、`last_error_code`（脱敏枚举）与 `last_refresh_at`：有历史成功快照时保留原数值与 `updated_day`（插件按陈旧日期正常统计），从未成功时仅返回站点身份+失败状态（`updated_day`/`updated_at` 为空）。插件已识别后者并视为“无可用快照”，不会把全 0 占位值伪造成当日数据；`remove_failed` 为近似：`false` 时缺快照站点保留当日已存值，当日已存为空（新一天首轮）时沿用上一已存日期数据；`true` 时从空开始丢弃。旧宿主不返回 `last_refresh_ok`（`nil`）时维持原行为。
 5. **`queue_cnt` 不产生效果**：Neo 不发起站点请求，仅读宿主快照；配置保留以维持表单一致，并说明其并发语义已由宿主内置刷新任务承担。
 6. **无 `CustomSites` / 站点优先级**：上游站点选项/刷新对象包含 `CustomSites` 配置，并按 `list_order_by_pri()` 排序；Neo 仅统计宿主受管站点（`/host/v1/sites`），站点选项与 `statistic_sites` 归一顺序采用宿主 `ListSites` 返回顺序（无优先级字段）。
-7. **远程命令差异**：上游 `get_command` 经 `PluginAction` 事件广播；Neo 用 `manifest.commands` 精准投递到本插件，`events` 仅 `plugin.action`（无新增权限）。消息回执不指定 `mtype`（归入「插件」默认分类）。完成事件 `PluginAction action=sitedailystatistic_refresh_complete` 仍未广播（最小权限集不含 `event:emit`）。插件 `enabled=false` 时宿主不列出/不投递命令（`mp.enabled` 取自插件运行态），上游禁用时处理器仍可能响应。
+7. **远程命令差异**：上游 `get_command` 经 `PluginAction` 事件广播；Neo 用 `manifest.commands` 精准投递到本插件，`events` 仅 `plugin.action`（无新增权限）。消息回执不指定 `mtype`（归入「插件」默认分类），插件在收到后台协程中发送并检查 `success`/`message` 结果（避免 2s 事件投递超时）。宿主 `DomainNotifyAdapter` 忽略 `chat_id` 且「插件」分类默认仅管理员定向，因此 Telegram 群聊回执实际发到管理员私聊（属宿主桥限制）；`channel="web"`（Web 消息中心）不是通知 Dispatcher 的注册渠道，插件侧降级为 `channel=""` 并清空 `UserID/ChatID` 投递到已启用渠道的管理员目标，但仍无法写回 Web 消息列表（见宿主 Issue 提案）。完成事件 `PluginAction action=sitedailystatistic_refresh_complete` 仍未广播（最小权限集不含 `event:emit`）。插件 `enabled=false` 时宿主不列出/不投递命令（`mp.enabled` 取自插件运行态），上游禁用时处理器仍可能响应。
 8. **按域名 API 差异**：见上节；路径为 `/api/v1/plugin/SiteDailyStatistic/action/refresh_by_domain_daily`，鉴权由宿主 admin/API_TOKEN 完成，不能触发抓取，不落盘，`data` 为脱敏快照。
 9. **无 `SiteDeleted` 事件**：Neo 公共事件不包含站点删除；插件在 Init（非 convergence）与下次刷新时按 `ListSites` 清理选择集合并按站点顺序归一后写回，全部失效时自动禁用并复位 `onlyonce`（上游仅在 SiteDeleted 事件中禁用；若站点在插件停机期间被删，上游重启后会清空选择但仍保持启用并转而统计全部站点，Neo 选择禁用）。若宿主 `ListSites` 返回空或失败，不会误清空选择（保护性跳过）；`ListSites` 仅部分缺失时按站点已删除处理，属无 SiteDeleted 事件的近似；配置页会过滤已不存在的站点选项，保存时一并清理。
 10. **首日无基线**：首日昨日数据为空，饼图直接显示今日累计（与上游 `__sub_dict` 行为一致）；这并非 bug。若上一已存日期也不存在，`remove_failed=false` 无旧值可沿用。
@@ -107,11 +109,11 @@
 
 ## 宿主 Issue 候选（附证据）
 
-1. 新增 `POST /host/v1/sites/user-data/refresh`（支持 `site_id`/`domain`/空=全部），复用 `SiteChain.RefreshAllUserData/RefreshSingleUserData`、限流与审计；让 `/refresh`、命令、`onlyonce`、23:59 任务、`/refresh_by_domain_daily` 与上游“实时刷新后统计”一致。
+1. `POST /host/v1/sites/user-data/refresh` 已在宿主 main 实现（`host_bridge.go`，需 `site:userdata:refresh` 权限与冷却限流）；后续若接入，应使用 `HasHostFeature("site.userdata_refresh.v1")` 门控并对 429/不支持回退到快照读取。
 2. 新增 `GET /host/v1/sites/user-data/history?from=&to=`（每日每站取最后成功快照）；可替代插件自存，消除插件停机导致的历史空洞，并支撑 v2 4.0 风格历史聚合。
 3. 可选提供未读消息摘要（独立权限/长度/数量限制），或明确由宿主站内信巡检统一负责并在快照中标注，避免重复提醒。
-4. 在 `site.userdata.v1` 增加只读 `err_msg`/失败状态投影，用于失败站点展示与 `remove_failed` 精确语义。
-5. 现有管理员 API `POST /api/v1/site/userdata/refresh` 可作为上述桥端点的实现基础（证据：`internal/api/routes_sites_search.go` 的 `handleSiteUserDataRefresh`；`internal/chain/site.go` 的 `RefreshAllUserData`/`RefreshSingleUserData`；`internal/pluginhost/host_bridge.go` 目前仅实现 `GET /host/v1/sites/user-data`）。
+4. 失败状态最小投影已由 `last_refresh_ok`/`last_error_code`/`last_refresh_at` 提供；插件已消费 `last_refresh_ok` 跳过无历史成功快照的失败占位行（原始 `err_msg` 因安全脱敏仍不开放）。
+5. 插件命令回执桥缺口（详见 `.host-issues/g7-remind-stats-01/02`）：Web 消息中心 `channel="web"` 无插件回执通道（`SendMessage` 报 `ErrChannelNotFound` 且不写 `message` 表）；`NotifyMessageRequest.chat_id` 未参与投递目标解析，群聊命令回执无法回到原群。
 
 ## 测试与构建
 

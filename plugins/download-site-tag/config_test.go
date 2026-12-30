@@ -34,6 +34,7 @@ func TestDefaultConfigMatchesUpstreamFormDefaults(t *testing.T) {
 		"tracker_mappings_str":    cfg.TrackerMappingsStr,
 		"site_prefix":             cfg.SitePrefix,
 		"media_prefix":            cfg.MediaPrefix,
+		"site_tag_aliases":        cfg.SiteTagAliases,
 	}
 	if len(checks) != len(defs) {
 		t.Fatalf("默认键数量不一致: cfg=%d formDefaults=%d", len(checks), len(defs))
@@ -75,6 +76,7 @@ func TestApplyConfigMapMatchesUpstreamSemantics(t *testing.T) {
 		"tracker_mappings_str":    "a.example -> b.example",
 		"site_prefix":             "站-",
 		"media_prefix":            "剧-",
+		"site_tag_aliases":        "馒头 -> MT",
 	}
 	cfg, trackerPresent := applyConfigMap(defaultConfig(), raw)
 	if !trackerPresent {
@@ -95,6 +97,9 @@ func TestApplyConfigMapMatchesUpstreamSemantics(t *testing.T) {
 	}
 	if cfg.IntervalTime != 8 || cfg.IntervalTimeRaw != "8" {
 		t.Errorf("interval_time 解析错误: %d/%q", cfg.IntervalTime, cfg.IntervalTimeRaw)
+	}
+	if cfg.SiteTagAliases != "馒头 -> MT" {
+		t.Errorf("site_tag_aliases 原样字符串解析错误: %q", cfg.SiteTagAliases)
 	}
 	if cfg.TrackerMappingsStr != "a.example -> b.example" || cfg.SitePrefix != "站-" || cfg.MediaPrefix != "剧-" {
 		t.Errorf("映射/前缀解析错误: %+v", cfg)
@@ -148,8 +153,8 @@ func TestConfigToMapRoundTrip(t *testing.T) {
 	cfg.IntervalTimeRaw = "abc"
 	cfg.IntervalTime = 6
 	m := configToMap(cfg)
-	// 17 个上游表单键 + downloaders。
-	if len(m) != 18 {
+	// 上游 3.4.0 的 18 个 get_form 默认键 + downloaders。
+	if len(m) != 19 {
 		t.Fatalf("configToMap 键数量异常: %d %#v", len(m), m)
 	}
 	if m["interval_time"] != "abc" {
@@ -174,7 +179,7 @@ func TestConfigToMapRoundTrip(t *testing.T) {
 	}
 	for _, key := range []string{"enabled", "onlyonce", "enabled_tag", "enabled_media_tag", "enabled_media_recognize",
 		"enabled_category", "enabled_del_tags", "category_movie", "category_tv", "category_anime", "downloaders",
-		"interval", "interval_cron", "interval_time", "interval_unit", "tracker_mappings_str", "site_prefix", "media_prefix"} {
+		"interval", "interval_cron", "interval_time", "interval_unit", "tracker_mappings_str", "site_prefix", "media_prefix", "site_tag_aliases"} {
 		if !strings.Contains(string(raw), `"`+key+`"`) {
 			t.Errorf("JSON 缺少配置键 %q", key)
 		}
@@ -442,7 +447,7 @@ func TestSaveConfigPreservesUnknownKeysAndRawValues(t *testing.T) {
 		t.Errorf("内存配置解析错误: %+v", cur)
 	}
 
-	// 表单/GET 配置仍返回 18 键规范化视图（有意差异）：未知键不进入 iframe 表单，但持久化保留。
+	// 表单/GET 配置仍返回 19 键规范化视图（有意差异）：未知键不进入 iframe 表单，但持久化保留。
 	resp := p.HandleAction(context.Background(), &pluginsdk.ActionRequest{Action: "/config", Method: http.MethodGet})
 	var env struct {
 		Data map[string]any `json:"data"`
@@ -453,8 +458,8 @@ func TestSaveConfigPreservesUnknownKeysAndRawValues(t *testing.T) {
 	if _, exists := env.Data["foo"]; exists {
 		t.Errorf("规范化表单视图不应暴露未知键 foo: %#v", env.Data["foo"])
 	}
-	if len(env.Data) != 18 {
-		t.Errorf("表单视图应保持 18 个已知键，got %d", len(env.Data))
+	if len(env.Data) != 19 {
+		t.Errorf("表单视图应保持 19 个已知键，got %d", len(env.Data))
 	}
 }
 

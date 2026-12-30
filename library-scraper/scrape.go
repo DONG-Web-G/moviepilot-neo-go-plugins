@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -117,7 +118,7 @@ func (p *Plugin) buildScrapeBody(ctx context.Context, it ScrapeItem, mode string
 		s := *it.Season
 		body.Season = &s
 	}
-	if it.Episode != nil {
+	if it.Episode != nil && !hasMultiEpisodeRange(it.Path) {
 		e := *it.Episode
 		body.Episode = &e
 	}
@@ -140,11 +141,101 @@ func (p *Plugin) buildLocalScrapeRequest(ctx context.Context, it ScrapeItem, mod
 		s := *it.Season
 		req.Season = &s
 	}
-	if it.Episode != nil {
+	// 多集文件（如 S01E01-E02）不传单一 episode，交由宿主解析完整集号列表生成多集 NFO。
+	if it.Episode != nil && !hasMultiEpisodeRange(it.Path) {
 		e := *it.Episode
 		req.Episode = &e
 	}
 	return req
+}
+
+var (
+	reMultiEpisodeDash = regexp.MustCompile(`(?i)(?:s\d{1,3}[\s._-]*)?e\d{1,4}[\s._-]*-[\s._-]*(?:s\d{1,3}[\s._-]*)?e?\d{1,4}(?:[^0-9]|$)`)
+	reMultiEpisodeJoin = regexp.MustCompile(`(?i)s\d{1,3}[\s._-]*e\d{1,4}[\s._-]*e\d{1,4}`)
+)
+
+func hasMultiEpisodeRange(path string) bool {
+	base := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	return reMultiEpisodeDash.MatchString(base) || reMultiEpisodeJoin.MatchString(base)
+}
+
+// orderBridgeItems 调整桥请求的本地执行顺序（不改变请求总数与目标集合）：
+// 宿主 #582 起电视剧目录请求会递归刮削目录下全部单集，且单条目录请求的 episode_group 对整目录生效：
+//   - missing_only：先执行带剧集组的季目录目标与单集目标，再执行未指定季/剧集组的剧集根目录目标补齐遗漏，
+//     避免根目录递归先用默认编排写入单集 NFO、导致后续季目录按 missing_only 跳过后丢失剧集组；
+//   - force_all：先执行剧集根目录，再执行各季目录与单集目标，使后执行的季级剧集组覆盖回正确编排。
+func orderBridgeItems(items []ScrapeItem, mode string) []ScrapeItem {
+	if len(items) < 2 {
+		return items
+	}
+	type group struct {
+		root    string
+		tv      bool
+		members []ScrapeItem
+	}
+	var groups []*group
+	groupIdx := map[string]*group{}
+	showRootOf := func(it ScrapeItem) string {
+		if it.TargetType == "dir" {
+			if it.Season != nil {
+				return filepath.Dir(it.Path)
+			}
+			return it.Path
+		}
+		parent := filepath.Dir(it.Path)
+		if _, ok := parseSeasonDirName(filepath.Base(parent)); ok {
+			return filepath.Dir(parent)
+		}
+		return parent
+	}
+	for _, it := range items {
+		if it.Type != "电视剧" {
+			g := &group{tv: false, members: []ScrapeItem{it}}
+			groups = append(groups, g)
+			continue
+		}
+		root := showRootOf(it)
+		g := groupIdx[root]
+		if g == nil {
+			g = &group{root: root, tv: true}
+			groupIdx[root] = g
+			groups = append(groups, g)
+		}
+		g.members = append(g.members, it)
+	}
+	out := make([]ScrapeItem, 0, len(items))
+	for _, g := range groups {
+		if !g.tv || len(g.members) < 2 {
+			out = append(out, g.members...)
+			continue
+		}
+		var showRoot, seasonDirs, others []ScrapeItem
+		var files []ScrapeItem
+		for _, it := range g.members {
+			switch {
+			case it.TargetType == "dir" && it.Season == nil:
+				showRoot = append(showRoot, it)
+			case it.TargetType == "dir" && it.Season != nil:
+				seasonDirs = append(seasonDirs, it)
+			case it.TargetType == "file":
+				files = append(files, it)
+			default:
+				others = append(others, it)
+			}
+		}
+		if strings.EqualFold(strings.TrimSpace(mode), "force_all") {
+			out = append(out, showRoot...)
+			out = append(out, others...)
+			out = append(out, seasonDirs...)
+			out = append(out, files...)
+		} else {
+			out = append(out, others...)
+			out = append(out, seasonDirs...)
+			out = append(out, files...)
+			out = append(out, showRoot...)
+		}
+	}
+	return out
 }
 
 // runScrape 是旧宿主/桥不可用时的 REST 回退实现（需要管理员配置 api_url 与 api_token）。
@@ -154,6 +245,10 @@ func (p *Plugin) runScrape(ctx context.Context, items []ScrapeItem, apiURL, toke
 	endpoint := strings.TrimRight(apiURL, "/") + scrapeAPIEndpoint
 	mode := effectiveScrapeMode(p.currentConfig())
 	for _, it := range items {
+		if ctx != nil && ctx.Err() != nil {
+			pluginsdk.LogWarn("LibraryScraper REST 刮削已取消或超时，停止后续目标", map[string]any{"processed": len(out)})
+			break
+		}
 		res := scrapeResult{Path: it.Path}
 		body := p.buildScrapeBody(ctx, it, mode)
 		raw, merr := json.Marshal(body)
@@ -219,7 +314,7 @@ func (p *Plugin) runScrape(ctx context.Context, items []ScrapeItem, apiURL, toke
 		pluginsdk.LogInfo("LibraryScraper REST 刮削目标完成", map[string]any{
 			"path": it.Path, "type": it.Type, "target_type": it.TargetType,
 			"media_source": body.MediaSource, "media_id": body.MediaID, "mode": mode,
-			"season": ptrIntValue(it.Season), "episode": ptrIntValue(it.Episode), "episode_group": it.EpisodeGroup,
+			"season": ptrIntValue(body.Season), "episode": ptrIntValue(body.Episode), "episode_group": it.EpisodeGroup,
 		})
 		out = append(out, res)
 	}
@@ -230,8 +325,14 @@ func (p *Plugin) runScrape(ctx context.Context, items []ScrapeItem, apiURL, toke
 func (p *Plugin) runScrapeBridge(ctx context.Context, items []ScrapeItem) []scrapeResult {
 	out := make([]scrapeResult, 0, len(items))
 	h := p.currentHost()
-	mode := effectiveScrapeMode(p.currentConfig())
+	cfg := p.currentConfig()
+	mode := effectiveScrapeMode(cfg)
+	items = orderBridgeItems(items, cfg.Mode)
 	for _, it := range items {
+		if ctx != nil && ctx.Err() != nil {
+			pluginsdk.LogWarn("LibraryScraper 桥刮削已取消或超时，停止后续目标", map[string]any{"processed": len(out)})
+			break
+		}
 		res := scrapeResult{Path: it.Path}
 		if h == nil {
 			res.Message = "宿主桥未连接"
@@ -276,7 +377,7 @@ func (p *Plugin) runScrapeBridge(ctx context.Context, items []ScrapeItem) []scra
 		pluginsdk.LogInfo("LibraryScraper 桥刮削目标完成", map[string]any{
 			"path": it.Path, "type": it.Type, "target_type": it.TargetType,
 			"media_source": req.MediaSource, "media_id": req.MediaID, "mode": mode,
-			"season": ptrIntValue(it.Season), "episode": ptrIntValue(it.Episode), "episode_group": it.EpisodeGroup,
+			"season": ptrIntValue(req.Season), "episode": ptrIntValue(req.Episode), "episode_group": it.EpisodeGroup,
 			"written": len(resp.WrittenFiles), "skipped": len(resp.SkippedFiles), "warnings": len(resp.Warnings),
 		})
 		out = append(out, res)

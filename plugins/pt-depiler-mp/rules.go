@@ -286,7 +286,8 @@ func parseRuleFile(filename string, data []byte) (*Rule, error) {
 			override := RuleOverride{JoinBefore: strings.TrimSpace(valueString(m["joinBefore"]))}
 			if fields, ok := m["removeFields"].([]any); ok {
 				for _, f := range fields {
-					if s := strings.TrimSpace(valueString(f)); s != "" {
+					// rules.py resolve_rule：str(field) 非空即保留，不去除首尾空白。
+					if s := valueString(f); s != "" {
 						override.RemoveFields = append(override.RemoveFields, s)
 					}
 				}
@@ -398,7 +399,28 @@ type SiteResult struct {
 var durationPattern = regexp.MustCompile(`^P(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)W)?(?:(\d+)D)?$`)
 var sizePattern = regexp.MustCompile(`(?i)^\s*([+-]?[\d.]+)\s*([kmgtp]?i?b)?\s*$`)
 
+// unicodeDecimalZeros 为 Unicode Nd 各数字块的起始码点（与 Python \d / float 数字口径一致）。
+var unicodeDecimalZeros = []rune{0x30, 0x660, 0x6F0, 0x7C0, 0x966, 0x9E6, 0xA66, 0xAE6, 0xB66, 0xBE6, 0xC66, 0xCE6, 0xD66, 0xDE6, 0xE50, 0xED0, 0xF20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0, 0x1A80, 0x1A90, 0x1B50, 0x1BB0, 0x1C40, 0x1C50, 0xA620, 0xA8D0, 0xA900, 0xA9D0, 0xA9F0, 0xAA50, 0xABF0, 0xFF10, 0x104A0, 0x10D30, 0x11066, 0x110F0, 0x11136, 0x111D0, 0x112F0, 0x11450, 0x114D0, 0x11650, 0x116C0, 0x11730, 0x118E0, 0x11950, 0x11C50, 0x11D50, 0x11DA0, 0x11F50, 0x16A60, 0x16AC0, 0x16B50, 0x1D7CE, 0x1D7D8, 0x1D7E2, 0x1D7EC, 0x1D7F6, 0x1E140, 0x1E2F0, 0x1E4F0, 0x1E950, 0x1FBF0}
+
+func normalizeUnicodeDigits(text string) string {
+	return strings.Map(func(r rune) rune {
+		idx := sort.Search(len(unicodeDecimalZeros), func(i int) bool { return unicodeDecimalZeros[i] > r })
+		if idx == 0 {
+			return r
+		}
+		delta := r - unicodeDecimalZeros[idx-1]
+		if delta >= 0 && delta < 10 {
+			return '0' + delta
+		}
+		return r
+	}, text)
+}
+
 func cleanLevelName(value any) string {
+	// rules.py clean_level_name：str(value or "")，数字 0 / False 也折叠为空串。
+	if !truthyAny(value) {
+		return ""
+	}
 	s := valueString(value)
 	var b strings.Builder
 	for _, r := range s {
@@ -423,11 +445,12 @@ func guessGroup(levelName string) string {
 }
 
 func levelGroup(level RuleLevel) string {
-	group := strings.TrimSpace(valueString(level["groupType"]))
-	if group == "" {
+	// 上游 level.get("groupType") or "user"：非空字符串（含空白）保持原值。
+	raw, ok := level["groupType"]
+	if !ok || !truthyAny(raw) {
 		return "user"
 	}
-	return group
+	return valueString(raw)
 }
 
 func levelName(level RuleLevel) string {
@@ -694,7 +717,7 @@ func evaluateRequirement(user *User, requirement RuleLevel, now time.Time) ReqRe
 				}
 				gaps["interval"] = map[string]any{
 					"seconds": secs,
-					"target":  target.Format(time.RFC3339),
+					"target":  formatPythonISO(target),
 				}
 			}
 		}
@@ -910,27 +933,94 @@ func knownRatio(user *User, ratioKey string) (float64, bool) {
 
 func ratioTargets(v any) ([]float64, bool) {
 	if list, ok := toStringAnySlice(v); ok {
-		if len(list) == 2 {
-			a, okA := valueFloat(list[0])
-			b, okB := valueFloat(list[1])
-			if !okA || !okB {
-				return nil, false
-			}
-			if b < a {
-				a, b = b, a
-			}
-			return []float64{a, b}, true
-		}
-		if len(list) != 0 {
-			// Python: 非二元列表走 float(list) → TypeError → unknown。
+		if len(list) != 2 {
+			// Python: 非二元列表走 targets=[list] → float(list) TypeError → unknown。
 			return nil, false
 		}
+		// rules.py: targets = sorted(target_value)，先对原始元素排序再 float()。
+		// 例如 ["2","10"] 按字符串排序为 ["10","2"] → min=10,max=2；
+		// 混合不可比较类型（字符串与数值）在上游抛 TypeError，这里防御性返回 unknown。
+		first, second := list[0], list[1]
+		if !comparableRatioPair(first, second) {
+			return nil, false
+		}
+		if ratioRawLess(second, first) {
+			first, second = second, first
+		}
+		a, okA := pyFloatTarget(first)
+		b, okB := pyFloatTarget(second)
+		if !okA || !okB {
+			return nil, false
+		}
+		return []float64{a, b}, true
 	}
-	single, ok := valueFloat(v)
+	single, ok := pyFloatTarget(v)
 	if !ok {
 		return nil, false
 	}
 	return []float64{single}, true
+}
+
+func isRatioString(v any) bool {
+	_, ok := v.(string)
+	return ok
+}
+
+func comparableRatioPair(a, b any) bool {
+	// Python sorted() 对 bool 与数值可比较（bool 是 int 子类），字符串与数值不可比较。
+	return isRatioString(a) == isRatioString(b)
+}
+
+func ratioRawLess(a, b any) bool {
+	if as, ok := a.(string); ok {
+		bs, _ := b.(string)
+		return as < bs
+	}
+	af, aok := pyFloatTarget(a)
+	bf, bok := pyFloatTarget(b)
+	if !aok || !bok {
+		return false
+	}
+	return af < bf
+}
+
+// pyFloatTarget 对应 rules.py 中目标值的 float(value)：接受 bool 与数值字符串
+// （与 _known_number 拒绝 bool 的用户数值口径区分）。
+func pyFloatTarget(v any) (float64, bool) {
+	switch t := v.(type) {
+	case bool:
+		if t {
+			return 1, true
+		}
+		return 0, true
+	case string:
+		text := normalizeUnicodeDigits(strings.TrimSpace(t))
+		if strings.Contains(text, "_") {
+			text = strings.ReplaceAll(text, "_", "")
+		}
+		f, err := strconv.ParseFloat(text, 64)
+		return f, err == nil
+	default:
+		return valueFloat(v)
+	}
+}
+
+// formatPythonISO 对应 datetime.isoformat()：无时区偏移输出 +00:00 而非 Z，
+// 微秒非零时保留 6 位小数（auto 精度）。
+func formatPythonISO(t time.Time) string {
+	base := t.Format("2006-01-02T15:04:05")
+	if t.Nanosecond() != 0 {
+		micros := t.Nanosecond() / 1000
+		base += fmt.Sprintf(".%06d", micros)
+	}
+	offsetSec := 0
+	_, offsetSec = t.Zone()
+	sign := "+"
+	if offsetSec < 0 {
+		sign = "-"
+		offsetSec = -offsetSec
+	}
+	return fmt.Sprintf("%s%s%02d:%02d", base, sign, offsetSec/3600, (offsetSec%3600)/60)
 }
 
 func parseSizeValue(v any) (float64, bool) {
@@ -938,7 +1028,7 @@ func parseSizeValue(v any) (float64, bool) {
 	// （"[+-]?[\d.]+" + 可选单位），因此 "1e3"/"NaN"/"Inf"/"1,234" 在上游都解析失败。
 	text, ok := v.(string)
 	if ok {
-		m := sizePattern.FindStringSubmatch(text)
+		m := sizePattern.FindStringSubmatch(normalizeUnicodeDigits(text))
 		if m == nil {
 			return 0, false
 		}
@@ -1116,7 +1206,7 @@ func valueFloat(v any) (float64, bool) {
 		f, err := n.Float64()
 		return f, err == nil
 	case string:
-		f, err := strconv.ParseFloat(strings.TrimSpace(n), 64)
+		f, err := strconv.ParseFloat(normalizeUnicodeDigits(strings.TrimSpace(n)), 64)
 		return f, err == nil
 	default:
 		return 0, false
@@ -1130,9 +1220,16 @@ func truthyAny(v any) bool {
 	case bool:
 		return t
 	case string:
-		return strings.TrimSpace(t) != ""
+		// Python 字符串非空即真，纯空白字符串也是 True。
+		return t != ""
 	case float64:
 		return t != 0
+	case int:
+		return t != 0
+	case int64:
+		return t != 0
+	case []string:
+		return len(t) > 0
 	case json.Number:
 		f, err := t.Float64()
 		return err == nil && f != 0

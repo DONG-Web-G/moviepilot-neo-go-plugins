@@ -406,19 +406,41 @@ func (p *Plugin) OnEvent(_ context.Context, ev pluginsdk.PluginEvent) error {
 
 // sendCommandMessage 复刻上游 post_message(channel=..., title=..., userid=...)：
 // 不指定 mtype（宿主将空 mtype 归入“插件”默认分类），仅标题、无正文。
+// 特例：宿主 Web 消息中心（channel="web"）不是通知 Dispatcher 的已注册渠道，
+// 直接以 Channel="web" 调 SendMessage 会报 ErrChannelNotFound；而桥又未提供写入
+// Web 消息表的接口。此时回退到 Channel=""（全部已启用渠道）并清空 UserID/ChatID
+// （Web 用户名非 Telegram 管理员数字 ID，保留它会被宿主 scope=Admin 目标匹配拦截），
+// 让管理员至少能通过已配置的通知渠道收到回执。
 func (p *Plugin) sendCommandMessage(ctx context.Context, channel, userID, chatID, title string) {
 	host := p.hostClient()
 	if host == nil {
 		return
 	}
-	_, err := host.SendMessage(ctx, pluginsdk.NotifyMessageRequest{
-		Channel: channel,
+	targetChannel := strings.TrimSpace(channel)
+	targetUser := userID
+	targetChat := chatID
+	if strings.EqualFold(targetChannel, "web") {
+		pluginsdk.LogInfo(logTag+"Web 消息中心无插件回执渠道，命令回执降级投递到已启用通知渠道的管理员目标", map[string]any{"title": title})
+		targetChannel = ""
+		targetUser = ""
+		targetChat = ""
+	}
+	resp, err := host.SendMessage(ctx, pluginsdk.NotifyMessageRequest{
+		Channel: targetChannel,
 		Title:   title,
-		UserID:  userID,
-		ChatID:  chatID,
+		UserID:  targetUser,
+		ChatID:  targetChat,
 	})
 	if err != nil {
-		pluginsdk.LogWarn(logTag+"发送命令通知失败", map[string]any{"title": title, "error": err.Error()})
+		pluginsdk.LogWarn(logTag+"发送命令通知失败", map[string]any{"title": title, "channel": targetChannel, "error": err.Error()})
+		return
+	}
+	if resp == nil || !resp.Success {
+		msg := "宿主返回空响应"
+		if resp != nil && strings.TrimSpace(resp.Message) != "" {
+			msg = resp.Message
+		}
+		pluginsdk.LogWarn(logTag+"命令通知未送达", map[string]any{"title": title, "channel": targetChannel, "message": msg})
 	}
 }
 

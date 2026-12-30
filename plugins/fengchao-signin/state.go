@@ -192,7 +192,7 @@ func (p *Plugin) persistConfig(ctx context.Context, cfg Config) error {
 	}
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
 	defer cancel()
-	if err := host.ConfigSave(wctx, cfg.ToMap()); err != nil {
+	if err := saveConfigPreserving(wctx, host, cfg.ToMap()); err != nil {
 		pluginsdk.LogWarn("FengchaoSignin 保存配置失败", map[string]any{"error": err.Error()})
 		return err
 	}

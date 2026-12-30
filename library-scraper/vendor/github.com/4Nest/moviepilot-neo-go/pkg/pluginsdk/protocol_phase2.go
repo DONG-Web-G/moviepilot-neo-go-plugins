@@ -96,9 +96,11 @@ type UpdateSubscribeRequest struct {
 	SavePath            *string  `json:"save_path,omitempty"`
 	Downloader          *string  `json:"downloader,omitempty"`
 	TargetStorage       *string  `json:"target_storage,omitempty"`
-	BestVersion         *bool    `json:"best_version,omitempty"`
-	BestVersionFull     *bool    `json:"best_version_full,omitempty"`
-	HoldForBestVersion  *bool    `json:"hold_for_best_version,omitempty"`
+	BestVersion               *bool    `json:"best_version,omitempty"`
+	BestVersionFull           *bool    `json:"best_version_full,omitempty"`
+	BestVersionTimeoutDays    *int     `json:"best_version_timeout_days,omitempty"`
+	BestVersionTimeoutDaysSet bool     `json:"best_version_timeout_days_set,omitempty"`
+	HoldForBestVersion        *bool    `json:"hold_for_best_version,omitempty"`
 	ReplaceOldOnUpgrade *bool    `json:"replace_old_on_upgrade,omitempty"`
 	UpgradeMinDelta     *int     `json:"upgrade_min_delta,omitempty"`
 	Filter              *string  `json:"filter,omitempty"`
@@ -255,6 +257,10 @@ type ListTransferHistoryRequest struct {
 	DownloadHash string `json:"download_hash,omitempty"`
 	Status       *bool  `json:"status,omitempty"`
 	Title        string `json:"title,omitempty"`
+	MediaSource  string `json:"media_source,omitempty"`
+	MediaID      string `json:"media_id,omitempty"`
+	TMDBID       int    `json:"tmdbid,omitempty"`
+	Type         string `json:"type,omitempty"`
 	Page         int    `json:"page,omitempty"`
 	Count        int    `json:"count,omitempty"`
 }

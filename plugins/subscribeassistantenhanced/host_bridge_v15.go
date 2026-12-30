@@ -155,6 +155,10 @@ func subscribeRecordFromHostItem(it pluginsdk.SubscribeItem) *SubscribeRecord {
 	if it.LackEpisode != nil {
 		rec.LackEpisode = *it.LackEpisode
 	}
+	if it.BestVersionTimeoutDays != nil {
+		d := *it.BestVersionTimeoutDays
+		rec.BestVersionTimeoutDays = &d
+	}
 	return rec
 }
 
@@ -166,6 +170,30 @@ func updateSubscribeRequestFromPatch(id int64, patch map[string]any) (pluginsdk.
 	var unsupported []string
 	for rawKey, rawVal := range patch {
 		key := strings.ToLower(strings.TrimSpace(rawKey))
+		// #603 洗版时限三态：nil/省略值 + Set=true 表示清空回继承全局默认；&0 表示不限；&N(>0) 表示天数。
+		// 该字段为宿主受控白名单配置字段，绝不能落入 unsupported 触发必失败的本机 REST 回退。
+		if key == "best_version_timeout_days" {
+			days, ok := bestVersionTimeoutDaysPtr(rawVal)
+			if !ok {
+				unsupported = append(unsupported, key)
+				continue
+			}
+			req.BestVersionTimeoutDays = days
+			req.BestVersionTimeoutDaysSet = true
+			supported++
+			continue
+		}
+		if key == "best_version_timeout_days_set" {
+			if rawVal == nil {
+				unsupported = append(unsupported, key)
+				continue
+			}
+			if boolFromAny(rawVal) {
+				req.BestVersionTimeoutDaysSet = true
+				supported++
+			}
+			continue
+		}
 		if rawVal == nil {
 			unsupported = append(unsupported, key)
 			continue
@@ -328,6 +356,33 @@ func updateSubscribeRequestFromPatch(id int64, patch map[string]any) (pluginsdk.
 	return req, supported, unsupported
 }
 
+// bestVersionTimeoutDaysPtr 解析洗版超期天数；rawVal==nil 返回 (nil,true) 表示清空为继承。
+func bestVersionTimeoutDaysPtr(rawVal any) (*int, bool) {
+	if rawVal == nil {
+		return nil, true
+	}
+	var n int64
+	switch v := rawVal.(type) {
+	case string:
+		s := strings.TrimSpace(v)
+		if s == "" || strings.EqualFold(s, "null") {
+			return nil, true
+		}
+		parsed, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return nil, false
+		}
+		n = parsed
+	default:
+		n = toInt64Any(rawVal)
+	}
+	if n < 0 {
+		return nil, false
+	}
+	d := int(n)
+	return &d, true
+}
+
 // addSubscribeRequestFromPayload 将内部 map payload 映射为宿主受控 AddSubscribeRequest（用于创建/重建订阅）。
 func addSubscribeRequestFromPayload(payload map[string]any) (pluginsdk.AddSubscribeRequest, bool) {
 	req := pluginsdk.AddSubscribeRequest{}
@@ -335,10 +390,17 @@ func addSubscribeRequestFromPayload(payload map[string]any) (pluginsdk.AddSubscr
 		return req, false
 	}
 	for rawKey, rawVal := range payload {
+		key := strings.ToLower(strings.TrimSpace(rawKey))
+		if key == "best_version_timeout_days" {
+			if days, ok := bestVersionTimeoutDaysPtr(rawVal); ok && days != nil {
+				req.BestVersionTimeoutDays = days
+			}
+			continue
+		}
 		if rawVal == nil {
 			continue
 		}
-		switch strings.ToLower(strings.TrimSpace(rawKey)) {
+		switch key {
 		case "name", "title":
 			if req.Title == "" {
 				req.Title = anyToString(rawVal)
@@ -528,6 +590,8 @@ func transferHistoryEntriesFromHost(items []pluginsdk.TransferHistoryEntry) []Tr
 			Episodes:     it.Episode,
 			DownloadHash: it.DownloadHash,
 			Status:       it.Status,
+			DestStorage:  strings.TrimSpace(it.DestStorage),
+			StrmPath:     strings.TrimSpace(it.StrmPath),
 		})
 	}
 	return out
@@ -543,11 +607,17 @@ func decisionCandidatesFromHost(resp *pluginsdk.LastSearchResultsResponse) []Dec
 			continue
 		}
 		out = append(out, DecisionCandidateBrief{
-			Title:        it.Title,
-			Description:  it.Description,
-			SiteName:     it.SiteName,
-			Episodes:     append([]int(nil), it.Episodes...),
-			IsSeasonPack: it.IsSeasonPack,
+			Title:           it.Title,
+			Description:     it.Description,
+			SiteName:        it.SiteName,
+			Episodes:        append([]int(nil), it.Episodes...),
+			IsSeasonPack:    it.IsSeasonPack,
+			TotalEpisode:    it.TotalEpisode,
+			Season:          it.Season,
+			SeasonList:      append([]int(nil), it.SeasonList...),
+			TMDBID:          it.TMDBID,
+			HasSiteMeta:     true,
+			HasIdentityMeta: it.TMDBID > 0,
 		})
 	}
 	return out

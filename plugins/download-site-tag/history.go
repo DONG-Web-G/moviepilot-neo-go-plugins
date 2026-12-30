@@ -2,10 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
 )
@@ -103,6 +107,7 @@ type historyCacheEntry struct {
 type historyScanState struct {
 	cfg          Config
 	sites        *siteCatalog
+	siteAliases  map[string]string
 	indexers     map[string]struct{}
 	mappings     trackerMappingSet
 	dispose      map[torrentKey]*historyView
@@ -116,10 +121,12 @@ type historyScanState struct {
 }
 
 func newHistoryScanState(cfg Config, sites *siteCatalog) *historyScanState {
+	aliases := parseSiteTagAliases(cfg.SiteTagAliases)
 	return &historyScanState{
 		cfg:          cfg,
 		sites:        sites,
-		indexers:     sites.indexerSet(cfg.SitePrefix),
+		siteAliases:  aliases,
+		indexers:     sites.indexerSet(cfg.SitePrefix, aliases),
 		mappings:     resolveTrackerMappings(cfg.TrackerMappingsStr),
 		dispose:      map[torrentKey]*historyView{},
 		historyCache: map[string]*historyCacheEntry{},
@@ -307,7 +314,7 @@ func (p *Plugin) processHistoryTorrent(ctx context.Context, api hostAPI, state *
 	// 生成待写入标签与分类。
 	tagsToWrite := make([]string, 0, 2)
 	if cfg.EnabledTag && history.TorrentSite != "" {
-		tagsToWrite = append(tagsToWrite, generateSiteTag(history.TorrentSite, cfg.SitePrefix))
+		tagsToWrite = append(tagsToWrite, generateSiteTag(history.TorrentSite, cfg.SitePrefix, state.siteAliases))
 	}
 	if cfg.EnabledMediaTag && history.Title != "" {
 		tagsToWrite = append(tagsToWrite, generateMediaTag(history.Title, cfg.MediaPrefix))
@@ -332,15 +339,23 @@ func (p *Plugin) processHistoryTorrent(ctx context.Context, api hostAPI, state *
 		category = genreIDsGetCat(cfg, history.Type, genreIDs)
 	}
 
-	// 清理“裸站点名/裸剧名”旧形式标签（仅在配置前缀时才会成为旧形式；不做 endswith 泛化清理）。
-	tagsToRemove := make([]string, 0, 2)
+	// 上游 3.4.0 标签清理：站点旧标签清理仅在 enabled_tag 开启且站点名非空时执行；
+	// 只清理裸站点名与「当前前缀+原站点名」两种明确旧形式（排除当前别名标签），不做后缀泛化清理。
+	tagsToRemove := make([]string, 0, 3)
 	existingTags := stringSet(tags)
 	if len(tags) > 0 {
-		if history.TorrentSite != "" {
-			currentSiteTag := cfg.SitePrefix + history.TorrentSite
-			if _, exists := existingTags[history.TorrentSite]; exists && history.TorrentSite != currentSiteTag {
-				tagsToRemove = append(tagsToRemove, history.TorrentSite)
+		if cfg.EnabledTag && history.TorrentSite != "" {
+			currentSiteTag := generateSiteTag(history.TorrentSite, cfg.SitePrefix, state.siteAliases)
+			originalTags := stringSet([]string{history.TorrentSite, cfg.SitePrefix + history.TorrentSite})
+			delete(originalTags, currentSiteTag)
+			var siteRemovals []string
+			for tag := range originalTags {
+				if _, exists := existingTags[tag]; exists {
+					siteRemovals = append(siteRemovals, tag)
+				}
 			}
+			sort.Strings(siteRemovals)
+			tagsToRemove = append(tagsToRemove, siteRemovals...)
 		}
 		if history.Title != "" {
 			currentMediaTag := cfg.MediaPrefix + history.Title
@@ -451,8 +466,8 @@ func (p *Plugin) setTorrentInfo(ctx context.Context, api hostAPI, svc *downloade
 	if hash == "" {
 		return nil
 	}
-	tags = uniqueNonEmpty(tags...)
-	tagsToRemove = uniqueNonEmpty(tagsToRemove...)
+	tags = cleanTorrentTagsForBridge(tags)
+	tagsToRemove = cleanTorrentTagsForBridge(tagsToRemove)
 	category = strings.TrimSpace(category)
 
 	if torrent == nil {
@@ -494,11 +509,25 @@ func (p *Plugin) setTorrentInfo(ctx context.Context, api hostAPI, svc *downloade
 		}
 	}
 
+	setTags := func(req pluginsdk.SetTorrentTagsRequest) error {
+		res, err := api.SetTorrentTags(ctx, req)
+		if err != nil {
+			return err
+		}
+		if res != nil && !res.Success {
+			if strings.TrimSpace(res.Message) != "" {
+				return fmt.Errorf("宿主返回 success=false: %s", res.Message)
+			}
+			return errors.New("宿主返回 success=false")
+		}
+		return nil
+	}
+
 	logTags := tags
 	if svc.isQB() {
 		// 1) 先移除需要删除的标签（失败不中止后续步骤）。
 		if len(tagsToRemove) > 0 {
-			if _, err := api.SetTorrentTags(ctx, pluginsdk.SetTorrentTagsRequest{
+			if err := setTags(pluginsdk.SetTorrentTagsRequest{
 				Downloader: svc.Name,
 				Hashes:     []string{hash},
 				Mode:       pluginsdk.TorrentTagModeRemove,
@@ -513,7 +542,7 @@ func (p *Plugin) setTorrentInfo(ctx context.Context, api hostAPI, svc *downloade
 		}
 		// 2) 再添加新标签（addTags 语义；失败仍继续设置分类）。
 		if len(tags) > 0 {
-			if _, err := api.SetTorrentTags(ctx, pluginsdk.SetTorrentTagsRequest{
+			if err := setTags(pluginsdk.SetTorrentTagsRequest{
 				Downloader: svc.Name,
 				Hashes:     []string{hash},
 				Mode:       pluginsdk.TorrentTagModeAppend,
@@ -526,7 +555,7 @@ func (p *Plugin) setTorrentInfo(ctx context.Context, api hostAPI, svc *downloade
 				recordErr(err)
 			}
 		}
-		// 3) 设置分类（仅 qB；失败时记录上游同款告警并重试当前种子）。
+		// 3) 设置分类（仅 qB；失败时记录上游同款告警并重试当前种子；宿主 SetTorrentCategory 内部会在 409 创建分类并重试）。
 		if category != "" {
 			cat := category
 			req := pluginsdk.SetTorrentTagsRequest{
@@ -534,9 +563,9 @@ func (p *Plugin) setTorrentInfo(ctx context.Context, api hostAPI, svc *downloade
 				Hashes:     []string{hash},
 				Category:   &cat,
 			}
-			if _, err := api.SetTorrentTags(ctx, req); err != nil {
+			if err := setTags(req); err != nil {
 				pluginsdk.LogWarn(fmt.Sprintf("下载器 %s 种子id: %s 设置分类 %s 失败：%s, 尝试创建分类再设置 ...", svc.Name, hash, category, err.Error()), nil)
-				if _, retryErr := api.SetTorrentTags(ctx, req); retryErr != nil {
+				if retryErr := setTags(req); retryErr != nil {
 					pluginsdk.LogWarn(logTag+"重试设置分类仍失败: "+retryErr.Error(), map[string]any{
 						"downloader": svc.Name,
 						"hash":       hash,
@@ -555,7 +584,8 @@ func (p *Plugin) setTorrentInfo(ctx context.Context, api hostAPI, svc *downloade
 			if len(tagsToRemove) > 0 {
 				finalTags = tagsMinus(finalTags, stringSet(tagsToRemove))
 			}
-			if _, err := api.SetTorrentTags(ctx, pluginsdk.SetTorrentTagsRequest{
+			finalTags = cleanTorrentTagsForBridge(finalTags)
+			if err := setTags(pluginsdk.SetTorrentTagsRequest{
 				Downloader: svc.Name,
 				Hashes:     []string{hash},
 				Mode:       pluginsdk.TorrentTagModeSet,
@@ -577,6 +607,29 @@ func (p *Plugin) setTorrentInfo(ctx context.Context, api hostAPI, svc *downloade
 	pluginsdk.LogWarn(message, nil)
 	// 上层记录首个错误；后续步骤均已在上面 best-effort 执行。
 	return firstErr
+}
+
+// cleanTorrentTagsForBridge 按宿主 SetTorrentTags 的 sanitizeDownloaderTags 规则预清洗标签：
+// 去除首尾空白、丢弃空白标签与含 NUL/CR/LF 的标签、按小写去重（保留首次出现的原始大小写）。
+// 防止整批标签经宿主清洗后为空导致 mode=append/remove 被 400 拒绝。
+func cleanTorrentTagsForBridge(items []string) []string {
+	out := make([]string, 0, len(items))
+	seen := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		for _, part := range strings.Split(item, ",") {
+			tag := strings.TrimSpace(part)
+			if tag == "" || strings.ContainsAny(tag, "\x00\r\n") {
+				continue
+			}
+			key := strings.ToLower(tag)
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, tag)
+		}
+	}
+	return out
 }
 
 // taskDelUnusedTags 对应上游 _task_del_unused_tags（公共服务，每 5 分钟）：
@@ -611,14 +664,25 @@ func (p *Plugin) taskDelUnusedTags(ctx context.Context) {
 		if p.delCursors == nil {
 			p.delCursors = map[string]int64{}
 		}
+		if p.delFallback == nil {
+			p.delFallback = map[string]bool{}
+		}
 		cursor, initialized := p.delCursors[svc.Name]
+		useFullFallback := p.delFallback[svc.Name]
 		p.delMu.Unlock()
+		if useFullFallback {
+			p.delUnusedTags(ctx, api, svc)
+			continue
+		}
 		if !initialized {
 			resp, err := api.SyncDownloaderChanges(ctx, pluginsdk.SyncDownloaderChangesRequest{
 				Downloader: svc.Name,
 				Cursor:     0,
 			})
 			if err != nil {
+				if p.handleSyncUnsupportedFallback(ctx, api, svc, err) {
+					continue
+				}
 				pluginsdk.LogError(logTag+"删除未使用标签公共服务，下载器："+svc.Name+"   发生了错误: "+err.Error(), nil)
 				continue
 			}
@@ -639,16 +703,21 @@ func (p *Plugin) taskDelUnusedTags(ctx context.Context) {
 			Cursor:     cursor,
 		})
 		if err != nil {
+			if p.handleSyncUnsupportedFallback(ctx, api, svc, err) {
+				continue
+			}
 			pluginsdk.LogError(logTag+"删除未使用标签公共服务，下载器："+svc.Name+"   发生了错误: "+err.Error(), nil)
 			continue
 		}
 		next := cursor
 		fullUpdate := false
+		truncated := false
 		var removedHashes []string
 		if resp != nil {
 			next = resp.NextCursor
 			fullUpdate = resp.FullUpdate
 			removedHashes = resp.RemovedHashes
+			truncated = resp.Truncated
 		}
 		p.delMu.Lock()
 		p.delCursors[svc.Name] = next
@@ -657,16 +726,59 @@ func (p *Plugin) taskDelUnusedTags(ctx context.Context) {
 			pluginsdk.LogInfo(fmt.Sprintf("%s重置删除未使用标签任务 RID for %s  full_update: %v", logTag, svc.Name, fullUpdate), nil)
 			continue
 		}
-		if len(removedHashes) > 0 {
+		if len(removedHashes) > 0 || truncated {
 			pluginsdk.LogInfo(fmt.Sprintf("%s删除未使用标签任务 RID for %s 发现删除种子，即将执行清理未使用标签操作！", logTag, svc.Name), nil)
 			p.delUnusedTags(ctx, api, svc)
 		}
 	}
 }
 
-// unusedTagDeleteBatchSize 对齐宿主单次 DeleteDownloaderTags 上限。
+// handleSyncUnsupportedFallback 在宿主增量变更桥不支持（旧宿主未实现 #533 或返回 501 ErrUnsupportedCapability）时，
+// 将对应下载器切换到全量未使用标签核对，避免每 5 分钟刷错误日志且永不清理。返回 true 表示已处理。
+func (p *Plugin) handleSyncUnsupportedFallback(ctx context.Context, api hostAPI, svc *downloaderService, err error) bool {
+	if !errors.Is(err, pluginsdk.ErrUnsupportedCapability) {
+		return false
+	}
+	p.delMu.Lock()
+	if p.delFallback == nil {
+		p.delFallback = map[string]bool{}
+	}
+	p.delFallback[svc.Name] = true
+	delete(p.delCursors, svc.Name)
+	p.delMu.Unlock()
+	pluginsdk.LogWarn(logTag+"宿主不支持 qB 增量变更桥（ErrUnsupportedCapability），降级为全量核对未使用标签: "+svc.Name, nil)
+	p.delUnusedTags(ctx, api, svc)
+	return true
+}
+
+// unusedTagDeleteBatchSize 对齐宿主单次 DeleteDownloaderTags 上限（MaxDownloaderDeleteTags=500）。
 // 超过上限时插件分块调用并逐块记录，避免整批被宿主拒绝而一个都不删。
 const unusedTagDeleteBatchSize = 500
+
+// maxDownloaderDeleteTagRunes 对齐宿主 DeleteDownloaderTags 单标签最大字符数（MaxDownloaderTagLength=128）。
+const maxDownloaderDeleteTagRunes = 128
+
+// filterHostDeletableTags 预过滤会被宿主 validateDownloaderDeleteTags 以 400 拒绝的标签：
+// 宿主拒绝任一项即整批失败（包括含逗号、含控制字符、空串或超过 128 rune 的标签）。
+// 注意 ListDownloaderTags 投影只过滤控制字符/空白，并不剔除逗号与超长标签，因此必须在此预过滤。
+func filterHostDeletableTags(tags []string) (valid []string, skipped int) {
+	out := make([]string, 0, len(tags))
+	seen := make(map[string]struct{}, len(tags))
+	for _, raw := range tags {
+		tag := strings.TrimSpace(raw)
+		if tag == "" || strings.Contains(tag, ",") || utf8.RuneCountInString(tag) > maxDownloaderDeleteTagRunes ||
+			strings.IndexFunc(tag, unicode.IsControl) >= 0 {
+			skipped++
+			continue
+		}
+		if _, dup := seen[tag]; dup {
+			continue
+		}
+		seen[tag] = struct{}{}
+		out = append(out, tag)
+	}
+	return out, skipped
+}
 
 // delUnusedTags 对应上游 _del_unused_tags：每轮补全结束后按配置调用（仅 qB），
 // 也可由 taskDelUnusedTags 在增量游标发现删种后调用：
@@ -685,12 +797,20 @@ func (p *Plugin) delUnusedTags(ctx context.Context, api hostAPI, svc *downloader
 	}
 	tagResp, err := api.ListDownloaderTags(ctx, svc.Name)
 	if err != nil {
+		if errors.Is(err, pluginsdk.ErrUnsupportedCapability) {
+			pluginsdk.LogWarn(logTag+"宿主不支持 qB 标签清册查询，跳过删除未使用标签操作: "+err.Error(), nil)
+			return
+		}
 		pluginsdk.LogError(logTag+"删除所有未被任何种子使用的标签时发生了错误: "+err.Error(), nil)
 		return
 	}
 	var allTags []string
 	if tagResp != nil {
-		allTags = uniqueNonEmpty(tagResp.Tags...)
+		allTags = tagResp.Tags
+	}
+	allTags, skippedInvalid := filterHostDeletableTags(allTags)
+	if skippedInvalid > 0 {
+		pluginsdk.LogWarn(logTag+"下载器: "+svc.Name+" 有 "+strconv.Itoa(skippedInvalid)+" 个标签不符合宿主删除清册校验（含逗号/控制字符/超长），已跳过以防整批 400 失败", nil)
 	}
 	if len(allTags) == 0 {
 		pluginsdk.LogInfo(logTag+"下载器: "+svc.Name+" 当前没有任何标签，跳过删除未使用标签操作", nil)
@@ -924,8 +1044,8 @@ func cacheEntryTitleAndNames(entry any) (string, []string) {
 	return title, names
 }
 
-// resetTitleCache 清空进程内标题缓存并标记未加载，供 Init 重新读取 KV（F6）。
-// 这样外部清空/修改 MediaTitleCacheV2 或插件重新初始化后可重新加载；KV 读取失败保护仍由
+// resetTitleCache 清空进程内标题缓存并标记未加载（供测试显式重置）。
+// 运行期状态 KV 每进程首载后内存为准，Init 不调用本函数；KV 读取失败保护仍由
 // ensureTitleCacheLocked 负责（读取失败不置 loaded、不用空缓存覆盖持久缓存）。
 func (p *Plugin) resetTitleCache() {
 	p.cacheMu.Lock()

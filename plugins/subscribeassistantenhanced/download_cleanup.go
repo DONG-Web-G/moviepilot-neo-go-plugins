@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
 )
 
 const (
@@ -112,7 +114,11 @@ func matchDeleteFingerprint(ctx context.Context, store *TaskStore, hashes []stri
 	if store == nil {
 		return false, nil
 	}
-	all := store.ReadDeletes(ctx)
+	return matchDeleteFingerprintInRecords(store.ReadDeletes(ctx), hashes, site, siteName, enclosure, pageURL, partial)
+}
+
+// matchDeleteFingerprintInRecords 在调用方预读的删除指纹快照上匹配，供 3s 同步钩子避免逐候选重复 KV 往返。
+func matchDeleteFingerprintInRecords(all map[string]DeleteRecord, hashes []string, site, siteName, enclosure, pageURL string, partial bool) (bool, *DeleteRecord) {
 	if len(all) == 0 {
 		return false, nil
 	}
@@ -376,7 +382,9 @@ func (p *Plugin) registerDownloadAdded(ctx context.Context, cfg Config, sub *Sub
 			}
 			var base DownloadPendingEntry
 			for k, v := range t.DownloadPending {
-				if v.Hash == "" && ((enclosure != "" && v.Enclosure == enclosure) || (pageURL != "" && v.PageURL == pageURL)) {
+				if v.Hash == "" && ((enclosure != "" && v.Enclosure == enclosure) || (pageURL != "" && v.PageURL == pageURL) ||
+					(v.PendingInfoHash != "" && strings.EqualFold(v.PendingInfoHash, hash)) ||
+					(v.PendingInfoHash == "" && v.Title != "" && title != "" && v.Title == title)) {
 					base = v
 					delete(t.DownloadPending, k)
 					break
@@ -491,11 +499,11 @@ func (p *Plugin) cleanLocalTorrentTask(ctx context.Context, cfg Config, subID in
 // evaluateTorrentState implements DownloadMonitor.check_torrent() exact 11-step state machine.
 // Returns: "ok" | "ignored" | "delete_tracker" | "timeout" | "manual_review"
 func (p *Plugin) evaluateTorrentState(ctx context.Context, cfg Config, info NormalizedTorrent, sub *SubscribeRecord) (action string, detail string) {
-	// 1. Excluded tags (exempt from both tracker and timeout deletion)
+	// 1. Excluded tags (exempt from both tracker and timeout deletion) — 上游按精确标签值匹配，不做大小写折叠
 	excludeTags := cfg.ExcludedTagList()
 	for _, t := range info.Tags {
 		for _, ex := range excludeTags {
-			if strings.EqualFold(strings.TrimSpace(t), ex) {
+			if strings.TrimSpace(t) == ex {
 				return "ignored", ""
 			}
 		}
@@ -1306,19 +1314,28 @@ func (p *Plugin) handleDownloadStageHistoryCleanup(ctx context.Context, cfg Conf
 		return true
 	})
 
-	// Stage 1b: Delete old source files & transfer records (keeping dest files until Stage 2 TransferComplete)
+	// Stage 1b: Delete old source files & transfer records (keeping dest files until Stage 2)
+	// 注意宿主 DeleteTransferHistory 会同时删除整理记录行，因此 Stage 2 必须按快照内 Dest 路径受控删文件，不能再次按历史 ID 删除。
 	var srcPaths []string
+	stage1OK, stage1Failed := 0, 0
 	for _, h := range matched {
 		if h.Src != "" {
 			srcPaths = append(srcPaths, h.Src)
 		}
 		if h.ID > 0 {
-			_ = p.api.DeleteTransferHistory(ctx, h.ID, true, false, false)
+			if err := p.api.DeleteTransferHistory(ctx, h.ID, true, false, false); err != nil {
+				stage1Failed++
+				pluginsdk.LogWarn("SubscribeAssistantEnhanced Stage 1 源文件/整理记录删除失败", map[string]any{
+					"history_id": h.ID, "error": err.Error(),
+				})
+				continue
+			}
 		}
+		stage1OK++
 	}
-	p.recordAudit(ctx, "订阅清理", formatSubscribe(sub), fmt.Sprintf("已清理 %d 条旧整理记录及源文件", len(matched)), modeLabel)
+	p.recordAudit(ctx, "订阅清理", formatSubscribe(sub), fmt.Sprintf("已处理 %d 条旧整理记录（成功 %d，失败 %d）", len(matched), stage1OK, stage1Failed), modeLabel)
 	if cfg.Notify {
-		p.notifyCleanupStage(ctx, sub, snap, "source", len(matched), srcPaths)
+		p.notifyCleanupStage(ctx, sub, snap, "source", stage1OK, srcPaths)
 	}
 }
 
@@ -1413,6 +1430,50 @@ func (p *Plugin) handleTransferStageHistoryCleanupWithContext(ctx context.Contex
 	} else if destPath != "" {
 		eventEps = parsePathEpisodeNumbers(destPath)
 	}
+	p.claimAndCleanStage2(ctx, cfg, func(snap CleanupSnapshot) bool {
+		return cleanupSnapshotMatchesTransfer(snap, tmdbID, ev, mt, seasonStr)
+	}, eventEps)
+}
+
+// deleteStage2HistoryFiles 删除 Stage 2 命中的旧目标媒体文件（含显式 STRM 路径）。
+// 生产宿主桥（MPClient）在 Stage 1 已删除历史记录行，故优先按快照保存的 Dest 路径走 /host/v1/storage/delete-file；
+// 不支持按路径删除的旧测试桩回退 DeleteTransferHistory 兼容接口。
+func (p *Plugin) deleteStage2HistoryFiles(ctx context.Context, h TransferHistoryEntry) error {
+	if deleter, ok := p.api.(hostMediaFileDeleter); ok {
+		seenPath := map[string]bool{}
+		var errMsgs []string
+		for _, rawPath := range []string{h.Dest, h.StrmPath} {
+			fp := strings.TrimSpace(rawPath)
+			if fp == "" || seenPath[fp] {
+				continue
+			}
+			seenPath[fp] = true
+			if _, err := deleter.DeleteMediaFile(ctx, h.DestStorage, fp); err != nil {
+				errMsgs = append(errMsgs, err.Error())
+			}
+		}
+		if len(errMsgs) > 0 {
+			return fmt.Errorf("%s", strings.Join(errMsgs, "；"))
+		}
+		return nil
+	}
+	if h.ID > 0 {
+		return p.api.DeleteTransferHistory(ctx, h.ID, false, true, true)
+	}
+	return nil
+}
+
+func cleanupHistoryItemKey(h TransferHistoryEntry) string {
+	if h.ID > 0 {
+		return fmt.Sprintf("id:%d", h.ID)
+	}
+	return h.Src + "|" + h.Dest + "|" + h.Episodes
+}
+
+// claimAndCleanStage2 原子按集部分消费快照、在新整理落盘前删除旧目标文件；失败子集无损恢复以便重试。
+// 对齐 SubscriptionCleanup._consume_clear_history_task / handle_history_clear / clear_transfer_dest_histories。
+func (p *Plugin) claimAndCleanStage2(ctx context.Context, cfg Config, matchFn func(CleanupSnapshot) bool, eventEps []int) {
+	eventEps = normalizePositiveInts(eventEps)
 	nowSec := float64(p.now().Unix())
 
 	var claimedKey string
@@ -1420,12 +1481,19 @@ func (p *Plugin) handleTransferStageHistoryCleanupWithContext(ctx context.Contex
 	found := false
 
 	_ = p.store.UpdateCleanupHistories(ctx, func(m map[string]CleanupSnapshot) bool {
-		for k, snap := range m {
-			if !cleanupSnapshotMatchesTransfer(snap, tmdbID, ev, mt, seasonStr) {
+		// 按 task_key 排序保证多候选快照并存时消费顺序稳定（Python dict 为插入序，KV JSON 无顺序时以键序消除随机性）
+		keys := make([]string, 0, len(m))
+		for k := range m {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			snap := m[k]
+			if !matchFn(snap) {
 				continue
 			}
 			if snap.Type == MediaTypeTV && (snap.Scene == "normal" || snap.Scene == "best_version_episode") && len(eventEps) == 0 {
-				continue // file-level safety guard
+				continue // 文件级显式集数保护（对齐 _match_clear_history_task 要求 meta_episodes）
 			}
 			if len(snap.TargetEpisodes) > 0 && !intsIntersect(snap.TargetEpisodes, eventEps) {
 				continue
@@ -1433,7 +1501,6 @@ func (p *Plugin) handleTransferStageHistoryCleanupWithContext(ctx context.Contex
 			if snap.Time <= 0 || nowSec-snap.Time > cleanupSnapshotTTLSeconds {
 				continue
 			}
-			// Partial episode consumption vs whole snapshot (mirrors _consume_clear_history_task)
 			if (snap.Scene == "normal" || snap.Scene == "best_version_episode") && len(eventEps) > 0 {
 				var consumed, remaining []TransferHistoryEntry
 				for _, h := range snap.Histories {
@@ -1507,37 +1574,63 @@ func (p *Plugin) handleTransferStageHistoryCleanupWithContext(ctx context.Contex
 		if h.Dest != "" {
 			destPaths = append(destPaths, h.Dest)
 		}
-		if h.ID > 0 {
-			// Neo v1.0.16 起 delete_dest 不再隐式删除 .strm，Stage 2 需显式 delete_strm。
-			if err := p.api.DeleteTransferHistory(ctx, h.ID, false, true, true); err != nil {
-				failed = append(failed, h)
-			}
+		if err := p.deleteStage2HistoryFiles(ctx, h); err != nil {
+			failed = append(failed, h)
+			pluginsdk.LogWarn("SubscribeAssistantEnhanced Stage 2 目标文件删除失败", map[string]any{
+				"history_id": h.ID, "dest": h.Dest, "error": err.Error(),
+			})
 		}
 	}
 	if len(failed) > 0 {
-		// Restore failed subset atomically without clobbering any unclaimed remaining snapshot.
+		// 失败子集原子恢复（按上游 _restore_clear_history_task 收窄恢复 target_episodes，不与剩余项目标集简单并集放大）
 		_ = p.store.UpdateCleanupHistories(ctx, func(m map[string]CleanupSnapshot) bool {
+			restoreTarget := func(failedEps map[int]bool, fallback []int) []int {
+				var out []int
+				for ep := range failedEps {
+					out = append(out, ep)
+				}
+				sort.Ints(out)
+				if len(out) == 0 {
+					return append([]int(nil), fallback...)
+				}
+				return out
+			}
+			failedEps := map[int]bool{}
+			for _, h := range failed {
+				for _, ep := range parseHistoryEpisodes(h.Episodes) {
+					failedEps[ep] = true
+				}
+			}
+			if len(claimed.TargetEpisodes) > 0 {
+				for ep := range failedEps {
+					if !intSliceToSet(claimed.TargetEpisodes)[ep] {
+						delete(failedEps, ep)
+					}
+				}
+			}
 			if existing, ok := m[claimedKey]; ok {
 				merged := append([]TransferHistoryEntry(nil), failed...)
-				seen := map[int64]bool{}
+				seen := map[string]bool{}
 				for _, h := range merged {
-					seen[h.ID] = true
+					seen[cleanupHistoryItemKey(h)] = true
 				}
 				for _, h := range existing.Histories {
-					if !seen[h.ID] {
+					if !seen[cleanupHistoryItemKey(h)] {
 						merged = append(merged, h)
 					}
 				}
 				existing.Histories = merged
-				existing.TargetEpisodes = unionIntSlices(existing.TargetEpisodes, claimed.TargetEpisodes)
+				existing.TargetEpisodes = unionIntSlices(existing.TargetEpisodes, restoreTarget(failedEps, claimed.TargetEpisodes))
 				m[claimedKey] = existing
 				return true
 			}
 			restored := claimed
 			restored.Histories = failed
+			restored.TargetEpisodes = restoreTarget(failedEps, claimed.TargetEpisodes)
 			m[claimedKey] = restored
 			return true
 		})
+		p.recordAudit(ctx, "订阅清理", claimed.SubscribeDesc, "旧媒体库文件部分删除失败已保留重试", fmt.Sprintf("失败 %d 条", len(failed)))
 		return
 	}
 	p.recordAudit(ctx, "订阅清理", claimed.SubscribeDesc, fmt.Sprintf("已清理 %d 条旧媒体库文件", len(claimed.Histories)), claimed.ModeLabel)

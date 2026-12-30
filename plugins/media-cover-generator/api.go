@@ -488,19 +488,30 @@ func (p *Plugin) applyHistory(ctx context.Context, id string) error {
 	if !foundLib {
 		return errors.New("媒体库已删除")
 	}
-	if _, err := api.SetMediaServerLibraryPrimaryImage(ctx, row.ServerID, row.LibraryID, data, historyMime(row.Suffix)); err != nil {
+	resp, err := api.SetMediaServerLibraryPrimaryImage(ctx, row.ServerID, row.LibraryID, data, historyMime(row.Suffix))
+	if err != nil {
 		return fmt.Errorf("上传媒体库主封面失败: %w", err)
+	}
+	if resp != nil && !resp.Success {
+		msg := strings.TrimSpace(resp.Message)
+		if msg == "" {
+			msg = "宿主未接受封面"
+		}
+		return fmt.Errorf("上传媒体库主封面失败: %s", msg)
 	}
 	if err := hist.Applied(id); err != nil {
 		pluginsdk.LogWarn(logTag+"更新历史封面状态失败", map[string]any{"error": err.Error()})
 	}
 	if state := p.state; state != nil {
-		if rec, ok := state.Get(row.ServerID, row.LibraryID); ok {
-			rec.Status = "updated"
-			rec.UpdatedAt = p.now().UTC().Format(time.RFC3339)
-			if err := state.Set(row.ServerID, row.LibraryID, rec); err != nil {
-				pluginsdk.LogWarn(logTag+"更新封面状态失败", map[string]any{"error": err.Error()})
-			}
+		// 上游 context.items.record 用历史行的结果覆盖该库最新记录（row 已移除 output_path）。
+		rec := coverRecord{
+			Status: "updated", SHA256: row.SHA256, Bytes: int64(len(data)),
+			SourceImages: row.SourceImages, ItemCount: row.ItemCount,
+			Name: row.Name, Style: row.Style, Format: row.Format, Resolution: row.Resolution,
+			UpdatedAt: p.now().UTC().Format(time.RFC3339),
+		}
+		if err := state.Set(row.ServerID, row.LibraryID, rec); err != nil {
+			pluginsdk.LogWarn(logTag+"更新封面状态失败", map[string]any{"error": err.Error()})
 		}
 	}
 	return nil

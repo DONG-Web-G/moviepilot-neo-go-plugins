@@ -105,9 +105,9 @@ func donorSiteNames(sites []pluginsdk.SiteSummary) []string {
 }
 
 // buildUser 将 SiteUserDataItem 投影为评估输入。
-// 关键约定：join_at 为空、seeding_size 为 0 时保持 unknown（Neo 的 NexusPHP HTML
-// 解析路径不填充这两个字段，不能用 0 伪造）；upload/download/ratio/bonus/seeding/leeching
-// 对成功快照视为已知值（0 也是值）。
+// 关键约定：join_at 为空、seeding_size 未确认已知时保持 unknown（不能用 0 伪造）；
+// 宿主提供 SeedingSizeKnown=true 时即使 0 也是真实已知值；LastRefreshOK=false /
+// LastErrorCode 映射为上游 err_msg，使失败快照立即标记陈旧。
 func buildUser(item *pluginsdk.SiteUserDataItem) *User {
 	user := newUser()
 	if item == nil {
@@ -115,18 +115,79 @@ func buildUser(item *pluginsdk.SiteUserDataItem) *User {
 	}
 	user.UserLevel = strings.TrimSpace(item.UserLevel)
 	user.JoinAt = strings.TrimSpace(item.JoinAt)
-	user.UpdatedDay = strings.TrimSpace(item.UpdatedDay)
-	user.UpdatedTime = strings.TrimSpace(item.UpdatedTime)
-	user.Fields["upload"] = float64(item.Upload)
-	user.Fields["download"] = float64(item.Download)
-	user.Fields["ratio"] = item.Ratio
-	user.Fields["bonus"] = item.Bonus
-	user.Fields["seeding"] = float64(item.Seeding)
-	user.Fields["leeching"] = float64(item.Leeching)
-	if item.SeedingSize > 0 {
+	// 宿主对「从未成功、仅最近失败」的行输出最小失败投影（无 UpdatedDay/UpdatedAt，
+	// 数值字段全是 Go 零值）；不能把这些零值当成已知上传/下载/魔力误判门槛。
+	minimalFailure := item.LastRefreshOK != nil && !*item.LastRefreshOK &&
+		strings.TrimSpace(item.UpdatedDay) == "" && strings.TrimSpace(item.UpdatedAt) == ""
+	user.UpdatedDay, user.UpdatedTime = snapshotDayTime(item)
+	if !minimalFailure {
+		user.Fields["upload"] = float64(item.Upload)
+		user.Fields["download"] = float64(item.Download)
+		user.Fields["ratio"] = item.Ratio
+		user.Fields["bonus"] = item.Bonus
+		user.Fields["seeding"] = float64(item.Seeding)
+		user.Fields["leeching"] = float64(item.Leeching)
+	}
+	if item.SeedingSizeKnown != nil {
+		if *item.SeedingSizeKnown {
+			user.Fields["seeding_size"] = float64(item.SeedingSize)
+		}
+	} else if item.SeedingSize > 0 {
 		user.Fields["seeding_size"] = float64(item.SeedingSize)
 	}
+	// 宿主已提供最后刷新状态与固定脱敏错误码（非原始 err_msg 文本，不含凭据）。
+	if item.LastRefreshOK != nil && !*item.LastRefreshOK {
+		user.ErrMsg = item.LastErrorCode
+		if user.ErrMsg == "" {
+			user.ErrMsg = "refresh_failed"
+		}
+	} else if item.LastErrorCode != "" && item.LastRefreshOK == nil {
+		user.ErrMsg = item.LastErrorCode
+	}
 	return user
+}
+
+// snapshotDayTime 返回快照日期与时间；优先 updated_day/updated_time，
+// 缺失时从 ISO 的 updated_at（或 last_refresh_at）回退提取。
+func snapshotDayTime(item *pluginsdk.SiteUserDataItem) (string, string) {
+	if item == nil {
+		return "", ""
+	}
+	day := strings.TrimSpace(item.UpdatedDay)
+	tm := strings.TrimSpace(item.UpdatedTime)
+	if day == "" || tm == "" {
+		for _, candidate := range []string{item.UpdatedAt, item.LastRefreshAt} {
+			candidate = strings.TrimSpace(candidate)
+			if candidate == "" {
+				continue
+			}
+			ct, err := time.Parse(time.RFC3339Nano, candidate)
+			if err != nil {
+				ct, err = time.Parse("2006-01-02 15:04:05", candidate)
+			}
+			if err == nil {
+				if day == "" {
+					day = ct.Format("2006-01-02")
+				}
+				if tm == "" {
+					tm = ct.Format("15:04:05")
+				}
+				break
+			}
+		}
+	}
+	return day, tm
+}
+
+// siteSummaryURL 优先使用宿主脱敏完整地址 site.URL（含 http/https、端口与子路径），
+// 老宿主未提供 URL 时回退 https://<domain>。
+func siteSummaryURL(site pluginsdk.SiteSummary) string {
+	if strings.TrimSpace(site.URL) != "" {
+		if u := safeSiteURL(site.URL); u != "" {
+			return u
+		}
+	}
+	return safeSiteURL(site.Domain)
 }
 
 // collectRows 是上游 _calculate_rows 的等价实现：只读宿主快照，不访问站点。
@@ -174,9 +235,13 @@ func collectRows(ctx context.Context, api hostAPI, repo *RuleRepository, donorSi
 		if name == "" {
 			name = strings.TrimSpace(site.Domain)
 		}
-		item := byID[site.ID]
+		// 上游 _calculate_rows 统一按站点名称关联快照；仅名称未命中时回退 site_id。
+		item := byName[strings.ToLower(strings.TrimSpace(site.Name))]
 		if item == nil {
 			item = byName[strings.ToLower(name)]
+		}
+		if item == nil {
+			item = byID[site.ID]
 		}
 		user := buildUser(item)
 		user.IsDonor = false
@@ -188,7 +253,7 @@ func collectRows(ctx context.Context, api hostAPI, repo *RuleRepository, donorSi
 		rows = append(rows, SiteRow{
 			SiteID:   site.ID,
 			SiteName: name,
-			SiteURL:  safeSiteURL(site.Domain),
+			SiteURL:  siteSummaryURL(site),
 			User:     user,
 			RuleID:   ruleID,
 			// 上游行数据里的 rule 是匹配到的原始规则（__init__.py:385），evaluate_site 内部
@@ -211,10 +276,12 @@ func userDataNewer(candidate, current *pluginsdk.SiteUserDataItem) bool {
 	if current == nil {
 		return true
 	}
-	if candidate.UpdatedDay != current.UpdatedDay {
-		return candidate.UpdatedDay > current.UpdatedDay
+	cDay, cTime := snapshotDayTime(candidate)
+	pDay, pTime := snapshotDayTime(current)
+	if cDay != pDay {
+		return cDay > pDay
 	}
-	return candidate.UpdatedTime > current.UpdatedTime
+	return cTime > pTime
 }
 
 // ==================== 展示投影 ====================

@@ -353,7 +353,8 @@ func (p *Plugin) cacheCheckinResult(ctx context.Context, result map[string]any) 
 		p.lastStatus = previous
 	}
 	summary, _ := result["checkIn"].(map[string]any)
-	if summary == nil {
+	// 上游 `if not summary:`：nil 与空 dict {} 都触发本地合成签到摘要。
+	if len(summary) == 0 {
 		lastCheckInDate := result["date"]
 		summary = map[string]any{
 			"checkedInToday":  true,

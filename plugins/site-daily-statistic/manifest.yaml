@@ -3,7 +3,7 @@ runtime: binary
 id: SiteDailyStatistic
 storage_namespace: SiteDailyStatistic
 name: 站点每日数据统计
-version: 1.0.1
+version: 1.0.2
 min_core_version: "1.0.17"
 description: 自动统计和展示当天累计站点数据；移植自 xiangt920/MoviePilot-Plugins 的 SiteDailyStatistic v3.4（上游作者 Xiang），基于宿主站点用户快照与插件 KV 历史统计。
 author: DONG-Web-G

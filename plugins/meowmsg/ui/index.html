@@ -339,17 +339,33 @@ button:disabled { opacity: .55; cursor: not-allowed; }
     });
     return out;
   }
-  function load() {
+  function load(quiet) {
     return api('/state', 'GET').then(function (res) { state = res.data || res; render(true); })
-      .catch(function (e) { showToast('加载失败: ' + e.message, true); throw e; });
+      .catch(function (e) { if (!quiet) showToast('加载失败: ' + e.message, true); throw e; });
+  }
+  function loadInitial(attempt) {
+    return load(attempt < 3).catch(function (e) {
+      if (attempt >= 3) throw e;
+      return new Promise(function (res) { setTimeout(res, 800 * (attempt + 1)); }).then(function () { return loadInitial(attempt + 1); });
+    });
   }
   document.addEventListener('click', function () { document.querySelectorAll('.ms.open').forEach(function (o) { o.classList.remove('open'); var b = o.querySelector('.ms-box'); if (b) b.setAttribute('aria-expanded', 'false'); }); });
   document.getElementById('btn-reset').addEventListener('click', function () { load().then(function () { showToast('已还原为已保存配置'); }).catch(function () {}); });
   document.getElementById('btn-save').addEventListener('click', function () {
     var btn = this; if (btn.disabled) return; btn.disabled = true; btn.textContent = '保存中…';
     var body; try { body = collectConfig(); } catch (e) { showToast(e.message, true); btn.disabled = false; btn.textContent = '保存'; return; }
-    // 保存后测试最坏会经历 3 档推送（每档 request_timeout 上限 30s，约 90s），桥接等待放宽到 180s。
-    api('/config', 'POST', body, 180000).then(function (r) { showToast((r && r.message) || '配置已保存'); return load(); }).catch(function (e) { if (e && e.data) { showToast('已保存，测试失败: ' + e.message, true); return load().catch(function () {}); } showToast('保存失败: ' + e.message, true); }).finally(function () { btn.disabled = false; btn.textContent = '保存'; });
+    // 保存后测试最坏含去图 full 共 4 次推送（每档 request_timeout 上限 30s，约 120s），桥接等待放宽到 180s。
+    // 注意：宿主 Fail 返回 HTTP 200 + success:false，桥接 fetch 层仍 ok=true；必须用后端 test_failed 标记区分「已保存但测试失败」与「保存失败」。
+    api('/config', 'POST', body, 180000).then(function (r) {
+      showToast((r && r.message) || '配置已保存');
+      load().catch(function () {});
+    }).catch(function (e) {
+      var payload = e && e.data && e.data.data;
+      var savedTestFail = !!(payload && typeof payload === 'object' && payload.test_failed === true) ||
+        String((e && e.message) || '').indexOf('配置已保存，但测试通知未送达') === 0;
+      if (savedTestFail) { showToast('已保存，测试失败: ' + e.message, true); load().catch(function () {}); }
+      else showToast('保存失败: ' + e.message, true);
+    }).finally(function () { btn.disabled = false; btn.textContent = '保存'; });
   });
   window.addEventListener('resize', function () { setTimeout(notifyResize, 60); });
   window.addEventListener('pageshow', function () { setTimeout(notifyResize, 30); });
@@ -371,7 +387,7 @@ button:disabled { opacity: .55; cursor: not-allowed; }
     var syncSystemTheme = function () { if (!themeApplied && !document.documentElement.hasAttribute('data-host-theme')) applySystemIfNeeded(); };
     if (mq.addEventListener) mq.addEventListener('change', syncSystemTheme); else if (mq.addListener) mq.addListener(syncSystemTheme);
   }
-  handshake(0); load().catch(function () {});
+  handshake(0); loadInitial(0).catch(function () {});
 })();
 </script>
 </body>

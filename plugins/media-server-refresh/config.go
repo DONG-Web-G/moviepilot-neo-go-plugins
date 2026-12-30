@@ -11,7 +11,7 @@ import (
 const (
 	pluginID      = "MediaServerRefresh"
 	pluginName    = "媒体库服务器刷新"
-	pluginVersion = "1.0.1"
+	pluginVersion = "1.0.2"
 	pluginBinary  = "mediaserverrefresh"
 	pluginIcon    = "icon.png"
 	pluginDesc    = "入库后自动刷新 Emby/Jellyfin/Plex 服务器海报墙；移植自 jxxghp/MoviePilot-Plugins 的 MediaServerRefresh v1.2（上游作者 jxxghp），刷新经宿主媒体服网关执行，API Key 留在宿主。"
@@ -20,8 +20,8 @@ const (
 	minCoreVer    = "1.0.17"
 
 	upstreamRepo   = "jxxghp/MoviePilot-Plugins"
-	upstreamCommit = "3c66fdf28df4084cf41bc434884d81d35f5ce880"
-	upstreamVer    = "1.2"
+	upstreamCommit = "f346efeefb24010af03bd1fd25f3a9eafa7203b6"
+	upstreamVer    = "1.3.3"
 	upstreamAuthor = "jxxghp"
 
 	logTag = "[MediaServerRefresh] "
@@ -31,25 +31,69 @@ const (
 	maxDelaySeconds = 86400
 )
 
-// Config 对应上游 get_form() 的两个配置项：enabled 与 delay。
+// Config 对应上游 get_form() 的配置项：enabled、mediaservers 与 delay。
 type Config struct {
-	Enabled bool    `json:"enabled"`
-	Delay   float64 `json:"delay"`
+	Enabled      bool     `json:"enabled"`
+	Delay        float64  `json:"delay"`
+	MediaServers []string `json:"mediaservers"`
 }
 
 func defaultConfig() Config {
-	return Config{Enabled: false, Delay: 0}
+	return Config{Enabled: false, Delay: 0, MediaServers: []string{}}
 }
 
 func (c Config) ToMap() map[string]any {
+	servers := append([]string{}, c.MediaServers...)
+	if servers == nil {
+		servers = []string{}
+	}
 	return map[string]any{
-		"enabled": c.Enabled,
-		"delay":   c.Delay,
+		"enabled":      c.Enabled,
+		"delay":        c.Delay,
+		"mediaservers": servers,
 	}
 }
 
-// parseConfig 严格解析配置；上游 init_plugin 接受 enabled/delay 两个键，
-// delay 为数字或可转数字的字符串，默认 0 秒。
+// parseServerNames 解析多选媒体服务器名称（数组或逗号分隔字符串），去空、去重、保序。
+func parseServerNames(v any) []string {
+	out := []string{}
+	seen := map[string]struct{}{}
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
+		}
+		if _, dup := seen[s]; dup {
+			return
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	switch x := v.(type) {
+	case nil:
+	case []string:
+		for _, item := range x {
+			add(item)
+		}
+	case []any:
+		for _, item := range x {
+			if item == nil {
+				continue
+			}
+			if s, ok := item.(string); ok {
+				add(s)
+			}
+		}
+	case string:
+		for _, part := range strings.Split(x, ",") {
+			add(part)
+		}
+	}
+	return out
+}
+
+// parseConfig 严格解析配置；上游 init_plugin 接受 enabled/delay/mediaservers 三个键，
+// delay 为数字或可转数字的字符串，默认 0 秒；mediaservers 为空表示不刷新任何服务器。
 func parseConfig(raw map[string]any) (Config, error) {
 	cfg := defaultConfig()
 	if raw == nil {
@@ -74,6 +118,9 @@ func parseConfig(raw map[string]any) (Config, error) {
 			return cfg, fmt.Errorf("延迟时间不能超过 %d 秒", maxDelaySeconds)
 		}
 		cfg.Delay = f
+	}
+	if v, ok := raw["mediaservers"]; ok {
+		cfg.MediaServers = parseServerNames(v)
 	}
 	return cfg, nil
 }

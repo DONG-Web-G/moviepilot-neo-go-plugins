@@ -4,6 +4,28 @@ MoviePilot Neo binary 插件，版本 `0.9.32`。
 
 Go 移植自 `InfinityPacer/MoviePilot-Plugins` V3 0.8.2（原作者 InfinityPacer），在 Neo SDK 上实现订阅全生命周期管理。
 
+### 上游核心逻辑对齐与 Neo Phase 3 同步钩子（版本仍为 0.9.32）
+
+本轮以 InfinityPacer V3 **0.8.2**（`plugin_version = "0.8.2"`）为主基准复核全部子模块，并用 CineCircuit `0.9.5`（manifest 描述明确其业务包移植自 InfinityPacer **v0.8.1**，早于 0.8.2 的洗版保存路径与快照迁移增强）交叉验证谱系与补丁：
+
+- **接入宿主 v1.0.15+ 已内置的 Phase 3 同步钩子**（宿主默认单插件 3s 超时、锁外执行；钩子内部共用 2.4s 预算并 fail-open）：
+  - `subscribe.episodes_refresh`：`volatility.record`（F）先采样刷新当前总集数，再执行 `SiteEpisodesRefreshHandler` 的 6h/24h 站点扩集租约状态机，通过 `Override` 交还宿主写回而不直写订阅表；钩子生效后元数据巡检的旧直写兜底自动让位。
+  - `resource.selection`：按上游顺序执行洗版下载串行控制（整部全挡 / 分集按集挡、待定集未知保守全挡）→ 识别增强与空池软拦截恢复 → 近期删除指纹过滤，并持久化站点证据快照；钩子生效后轮询用决策轮次近似采样的路径让位。
+  - `resource.submit`：自动订阅提交前按真实 `info_hash` 二次校验删除指纹并取消提交；手动指定（无 `SubscribeID`）不拦截（对齐 `user_specified` 豁免）。
+  - `resource.download`：正式下载前写入无 hash 下载待定（10 分钟未确认 hash 宽限老化），在 `DownloadAdded` 空窗期即被完成守卫与串行判定感知；在下载器提交前执行 Stage 1 清源事务。
+  - `transfer.intercept`：在新文件落盘**之前**按快照与显式集数消费旧目标清理并删除旧媒体文件，替代原先在 `transfer.complete` 之后才删目标文件的不安全时机。
+- **修复的真实逻辑失真/宿主桥适配缺陷**：
+  - 种子完成态误判：宿主快照已给出 `completed=false`（含 99.99% 钳位保护与明确未完成 `raw_state` 优先）时，插件原先仍用旧 `completion_on`/`seeding_time` 或 `progress >= 0.9999` 反向判为完成并移出监控；现优先信任宿主 `completed`/`queue_waiting` 布尔值，回退路径严格 `downloaded >= target_size`（100%）。排除标签恢复上游精确大小写匹配。
+  - Stage 2 二次按 ID 删除已删历史记录：宿主 `DeleteTransferHistory` 在 Stage 1 已删除历史行，Stage 2 再按同 ID 调用必得 404 并无限恢复重试；现生产桥改走 `/host/v1/storage/delete-file`（`MPClient.DeleteMediaFile`）按快照 `Dest`/`StrmPath` 路径受控删除、文件已不存在（404）幂等成功，失败子集按上游口径收窄目标集后原子恢复。
+  - 完结信号/范围/媒体工具：E 信号 `status` 分支仅在 `tmdb_info` 存在（`TMDBFound`）时读取；`scope_future_episodes` 支持第 0 集已播基线；`unknown_tail_episode_count`/`episode_candidates_after`/`first_scope_episode_air_date` 对缺 `season_number` 的集按上游 `None` 通配季号；`check_observation` 总集数严格取 `evidence.scope_total or signal.scope_total`（不回退 `sub.total_episode` 伪造增集释放）；守卫优先级 2 按完整高置信信号比较；暂停无插件暂停记录时 `resume` 不变更宿主状态。
+  - 无下载策略与洗版顺序：无下载动作先取首个后缀匹配项再校验合法性（首项非法返回 nil）；分集转全集恢复上游「先登记完成快照（失败即中止）→ 归档历史 → 原地更新」顺序；回填统计按 `episode_priority` 缺键口径。暂停补搜定时器回调校验指针身份与代际，旧回调不执行也不清除新调度（吸收 CineCircuit `pause/probe.py` 修复）。
+  - 识别增强：目标 `tmdb_id`/`douban_id` 仅取规范主身份（非 TMDB 订阅残留 `tmdbid` 与辅助 `doubanid` 不再触发跨源硬否决或误放行）；TV 目标季为 nil 时不虚构默认 S1；全集洗版范围置信度依赖 TMDB 主身份与非空分集；`candidate_same_identity` 的 `risk` 默认 `none`；`user_allow` 文案与 `_candidate_text` 不裁剪首尾空格对齐上游；弱别名长度改按 rune 计算；二次识别上下文超时/取消不写负缓存。
+  - 站点证据分类：`classifySiteCandidates` 对带元数据候选补齐季冲突（`multi_season`/`season_missing`/`season_conflict`）、可选身份冲突（`identity_conflict`）、`site_total` 取显式总集数、`complete_hint` 只查上游标题正则、冲突优先选 `strict` 层级（与 `classify_site_contexts` 500 例随机差分一致）。
+- **保留的 Neo 有意演进/宿主适配（不回退）**：
+  - MP-Go 待定采用 R/N 保活 + `total_episode` 锁定 + `[待定]` 备注而非 DB `P`（`MP-Go 核心会跳过 DB state="P" 的订阅`，见 `lifecycle.go` 头部与 README 既有说明）；对应暂停补搜总开关关闭时不自动恢复（既有 `TestAuditDownloadResumeHonorsPauseSwitch` 保护）、`Unindexed` 低集数兜底待定均保留。
+  - `H&R` 默认排除标签不按 `&` 拆分（上游 `_init_modules` 将 `"H&R"` 替换为 `"H,R"` 会拆成单字母标签，Neo 保留完整标签更安全）；9 类通知 `MType` 沿用宿主归一化分类 `订阅`/`资源下载`/`整理入库`（上游统一用 `NotificationType.Subscribe`，宿主通知开关按这些分类过滤，已有 `TestRound6NoticeTypesDeclaredAndForwardedToHost` 覆盖）；数值配置最小值钳位（防止 0 天超时立即触发破坏性动作）与多版本 `version_id` 受控回滚保护保留。
+  - 宿主桥脱敏限制：`resource.selection`/`resource.submit` 钩子载荷按宿主安全契约剥离 `Enclosure`/`PageURL`/`Cookie`，故同步钩子内删除指纹主要按真实 `info_hash` 匹配；无 hash 的链接子串/资源身份匹配仍由本地下载历史与任务记录补全路径承担。
+
 ### 0.9.30 宿主 v1.0.17 / 最新 main 审计修复
 
 - **动作超时**：`manifest.yaml` 新增 `action_routes`（全部 `admin`）：`/run` 600s、`/meta-check` / `/download-check` / `/best-version-check` / `/verify-check` / `/reset-pending` / `/reset-tasks` 180s、`/common-check` / `/backfill` / `/config` 300s，与 `ui/index.html` 客户端超时对齐。修复此前 5 个运维动作（以及待定/任务重置、配置保存）只能走宿主默认 60s、被直接截断的问题；`/run` 与 `/backfill` 原本命中宿主内置 10m 白名单，现同时显式声明。
@@ -35,7 +57,7 @@ Go 移植自 `InfinityPacer/MoviePilot-Plugins` V3 0.8.2（原作者 InfinityPac
 - 识别增强，以及远程切换订阅状态
 - 自定义通知类型：待定、暂停/恢复、无下载、洗版、下载异常、清理、完成前观察/纠错、识别增强、维护巡检
 - 命令 `/subscribe_toggle <订阅ID或名称>` 切换订阅状态
-- 事件与 hooks：订阅事件、下载事件、`message.action`、`plugin.action`、`plugin.data.reset`、`subscribe.completion_check`
+- 事件与 hooks：订阅事件、下载事件、`message.action`、`plugin.action`、`plugin.data.reset`、`subscribe.completion_check`、`subscribe.episodes_refresh`、`resource.selection`、`resource.submit`、`resource.download`、`transfer.intercept`
 - 定时任务：
   - `meta_check`（`0 */3 * * *`）元数据检查
   - `download`（`*/10 * * * *`）下载任务检查

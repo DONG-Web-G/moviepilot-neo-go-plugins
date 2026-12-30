@@ -121,11 +121,12 @@ func eventDedupKey(ev pluginsdk.PluginEvent) string {
 	case pluginsdk.EventSubscribeMatched, pluginsdk.EventSubscribeAdded, pluginsdk.EventSubscribeComplete:
 		parts = []string{
 			ev.Type,
-			toStr(p["subscribe_id"]),
+			toStr(firstAny(p, "subscribe_id", "sub_id")),
 			firstString(p, "title", "name", "title_year"),
 			firstString(p, "torrent_title", "original_name"),
 			firstString(p, "site", "site_name"),
 			firstString(p, "state", "status"),
+			payloadEpisodesKey(p),
 		}
 	case pluginsdk.EventDownloadAdded:
 		hash := firstString(p, "download_hash", "hash", "info_hash")
@@ -152,9 +153,19 @@ func mediaIdentityKey(p map[string]any) string {
 	year := strings.TrimSpace(toStr(p["year"]))
 	if titleYear := strings.TrimSpace(toStr(p["title_year"])); titleYear != "" {
 		clean, parsedYear := splitTitleYear(titleYear)
-		if title == "" {
-			title = clean
+		// #562 title_is_fallback=true 时 title 是回退资源名，分组身份必须取 title_year 的干净片名，
+		// 否则无 TMDB ID 时 download.added 与 subscribe.matched 会被拆成两组。
+		if title == "" || toBoolDefault(p["title_is_fallback"], false) {
+			if clean != "" {
+				title = clean
+			}
 		}
+		if year == "" {
+			year = parsedYear
+		}
+	}
+	if clean, parsedYear := splitTitleYear(title); parsedYear != "" {
+		title = clean
 		if year == "" {
 			year = parsedYear
 		}
@@ -260,14 +271,10 @@ func payloadEpisodeNumbers(p map[string]any) []int {
 // payloadEpisodesKey 返回季集身份的规范串（形如 s1e2 或 s1e2-3）。
 func payloadEpisodesKey(p map[string]any) string {
 	season := ""
-	if s := toIntPtr(p["season"]); s != nil {
+	if s := payloadSeason(p); s != nil {
 		season = "s" + strconv.Itoa(*s)
 	}
-	eps := toIntSlice(p["episodes"])
-	if ep := toIntPtr(p["episode"]); ep != nil {
-		eps = append(eps, *ep)
-	}
-	eps = sortUniqueInts(eps)
+	eps := payloadEpisodeNumbers(p)
 	if len(eps) == 0 {
 		return season
 	}
@@ -371,7 +378,7 @@ func eventAggregateGroupKey(cfg Config, ev pluginsdk.PluginEvent) string {
 }
 
 func payloadSeasonKey(p map[string]any) string {
-	if s := toIntPtr(p["season"]); s != nil {
+	if s := payloadSeason(p); s != nil {
 		return "s" + strconv.Itoa(*s)
 	}
 	return ""
@@ -422,17 +429,14 @@ func joinCappedItems(items []string, max int, label string) string {
 func mergedEpisodes(payloads []map[string]any) []int {
 	eps := make([]int, 0, len(payloads))
 	for _, p := range payloads {
-		eps = append(eps, toIntSlice(p["episodes"])...)
-		if ep := toIntPtr(p["episode"]); ep != nil {
-			eps = append(eps, *ep)
-		}
+		eps = append(eps, payloadEpisodeNumbers(p)...)
 	}
 	return sortUniqueInts(eps)
 }
 
 func firstSeason(payloads []map[string]any) *int {
 	for _, p := range payloads {
-		if s := toIntPtr(p["season"]); s != nil {
+		if s := payloadSeason(p); s != nil {
 			return s
 		}
 	}
@@ -537,6 +541,11 @@ func mergedScrapedNotice(payloads []map[string]any) eventNotice {
 	tmdbID := payloadsTMDBID(payloads)
 	season := firstSeason(payloads)
 	episodes := mergedEpisodes(payloads)
+	mediaSource := firstNonEmptyField(payloads, "media_source")
+	mediaID := firstNonEmptyField(payloads, "media_id")
+	if mediaID == "" {
+		mediaID = firstNonEmptyField(payloads, "mediaid")
+	}
 	targetPaths := make([]string, 0, len(payloads))
 	for _, p := range payloads {
 		targetPaths = append(targetPaths, toStr(p["target_path"]))
@@ -544,8 +553,20 @@ func mergedScrapedNotice(payloads []map[string]any) eventNotice {
 
 	pairs := [][2]string{}
 	addField(&pairs, "媒体", joinTitleYear(title, year))
-	// 复用整理入库的季集格式化：多集合并为 S01E01-E04，缺集号时退化为 S01（与单事件一致）。
-	addField(&pairs, "季集", formatTransferEpisode("tv", season, nil, episodes))
+	// 多集合并为 S01E01-E04，缺集号时退化为 S01；电影不展示零值 S00。
+	seasonEpisode := ""
+	if mediaType != "movie" {
+		seasonEpisode = formatTransferEpisode("tv", season, nil, episodes)
+		if seasonEpisode == "" {
+			seasonEpisode = formatEpisode(season, nil)
+		}
+	}
+	addField(&pairs, "季集", seasonEpisode)
+	if mediaSource != "" && mediaID != "" {
+		if src := strings.ToLower(strings.TrimSpace(mediaSource)); src != "tmdb" && src != "themoviedb" {
+			addField(&pairs, "媒体标识", mediaSource+":"+mediaID)
+		}
+	}
 	addField(&pairs, "目标路径", joinCappedFiles(targetPaths, maxAggregatePaths))
 	if len(pairs) == 0 {
 		return eventNotice{}
@@ -654,7 +675,7 @@ func mergedSubscriptionNotice(events []pluginsdk.PluginEvent) eventNotice {
 		for _, p := range all {
 			if ty := strings.TrimSpace(toStr(p["title_year"])); ty != "" {
 				clean, y := splitTitleYear(ty)
-				if title == "" {
+				if title == "" || (len(matched) == 0 && toBoolDefault(p["title_is_fallback"], false)) {
 					title = clean
 				}
 				if year == "" {
@@ -685,8 +706,9 @@ func mergedSubscriptionNotice(events []pluginsdk.PluginEvent) eventNotice {
 			break
 		}
 	}
-	episodes := make([]int, 0, len(downloads))
-	for _, p := range downloads {
+	// 集号同时汇总命中与下载事件：仅命中或下载侧缺集号时也不丢季集范围。
+	episodes := make([]int, 0, len(all))
+	for _, p := range all {
 		episodes = append(episodes, payloadEpisodeNumbers(p)...)
 	}
 	episodes = sortUniqueInts(episodes)

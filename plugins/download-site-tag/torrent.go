@@ -125,15 +125,19 @@ func isQBType(downloaderType string) bool {
 	return strings.EqualFold(strings.TrimSpace(downloaderType), downloaderTypeQB)
 }
 
-// generateSiteTag 对应上游 _generate_site_tag。
-func generateSiteTag(siteName, sitePrefix string) string {
+// generateSiteTag 对应上游 _generate_site_tag：
+// 站点别名仅影响下载器标签（未命中别名保持原名），前缀在别名替换后拼接。
+func generateSiteTag(siteName, sitePrefix string, aliases ...map[string]string) string {
 	if siteName == "" {
 		return ""
 	}
-	if sitePrefix != "" {
-		return sitePrefix + siteName
+	name := siteName
+	if len(aliases) > 0 && aliases[0] != nil {
+		if alias, ok := aliases[0][siteName]; ok {
+			name = alias
+		}
 	}
-	return siteName
+	return sitePrefix + name
 }
 
 // generateMediaTag 对应上游 _generate_media_tag。

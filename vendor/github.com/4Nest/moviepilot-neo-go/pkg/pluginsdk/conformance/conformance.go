@@ -169,7 +169,10 @@ func Run(ctx context.Context, pluginDir string, opts Options) (*Report, error) {
 		pluginsdk.HostFeatureNetFetchResponseHeaders,
 		pluginsdk.HostFeatureSiteFetch,
 		pluginsdk.HostFeatureSiteFetchAPI,
+		pluginsdk.HostFeatureSiteSummaryURL,
 		pluginsdk.HostFeatureSiteUserData,
+		pluginsdk.HostFeatureSiteUserDataStatus,
+		pluginsdk.HostFeatureSiteUserDataRefresh,
 		pluginsdk.HostFeatureStorageBridge,
 		pluginsdk.HostFeatureSubscribeControl,
 		pluginsdk.HostFeatureSubscribeMutation,
@@ -180,6 +183,7 @@ func Run(ctx context.Context, pluginDir string, opts Options) (*Report, error) {
 		pluginsdk.HostFeatureTransferRenameHook,
 		pluginsdk.HostFeatureTransferSafetyPaging,
 		pluginsdk.HostFeatureUIESMCSS,
+		pluginsdk.HostFeatureUIDirectoryPicker,
 	}
 
 	hostSrv := &http.Server{Handler: newMockHostBridgeHandler(token, opts.CoreVersion, manifest.Permissions, mockFeatures)}

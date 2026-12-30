@@ -29,7 +29,10 @@ type Config struct {
 
 // Torrent represents a normalized torrent entry.
 type Torrent struct {
-	Hash        string   `json:"hash"`
+	Hash string `json:"hash"`
+	// AltHashes 为宿主快照投影的其它 info_hash 身份（infohash_v1 / infohash_v2），
+	// 仅用于跨下载器 Hybrid 查重；向宿主发起 Add/Control/Delete 仍优先传主 Hash。
+	AltHashes   []string `json:"alt_hashes,omitempty"`
 	Name        string   `json:"name"`
 	SavePath    string   `json:"save_path"`
 	ContentPath string   `json:"content_path"`
@@ -42,6 +45,15 @@ type Torrent struct {
 	Trackers    []string `json:"trackers"`
 	AddedOn     int64    `json:"added_on"`
 	SeedingSec  int64    `json:"seeding_sec"`
+	// 上游 2.47 __qb_recheck_complete / 拆包排除所需的完整性字段（宿主快照提供时填充）。
+	AmountLeft       int64 `json:"amount_left,omitempty"`
+	HasAmountLeft    bool  `json:"-"`
+	PiecesNum        int64 `json:"pieces_num,omitempty"`
+	PiecesHave       int64 `json:"pieces_have,omitempty"`
+	HasPieces        bool  `json:"-"`
+	CompletedBool    bool  `json:"-"`
+	HasCompletedBool bool  `json:"-"`
+	TotalSizeBytes   int64 `json:"total_size,omitempty"`
 }
 
 // AddOptions specifies how to add a torrent to a downloader.

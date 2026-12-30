@@ -402,7 +402,9 @@ button,input,select,textarea{font-family:inherit}
   var pending = new Map(), seq = 1;
   var state = null, cfg = {}, activeTab = 'global';
   var editKey = null, confirmCb = null, opsBusy = false;
-  var cfgDirty = false, stateLoading = false;
+  var cfgDirty = false, stateLoading = false, dirtyCfg = {};
+  function markCfgDirty(k, v){ dirtyCfg[k] = v; cfgDirty = true; }
+  function dirtyPayload(){ var out = {}; Object.keys(dirtyCfg).forEach(function(k){ out[k] = dirtyCfg[k]; }); return out; }
 
   function callBridge(method, payload, timeoutMs){
     var limit = typeof timeoutMs === 'number' ? timeoutMs : 60000;
@@ -719,11 +721,12 @@ button,input,select,textarea{font-family:inherit}
     var th = document.createElement('span'); th.className='thumb'; tr.appendChild(th);
     cb.addEventListener('change', function(){
       cfg[r.k] = cb.checked;
-      cfgDirty = true;
+      markCfgDirty(r.k, cfg[r.k]);
       // 一次性命令互斥：立即运行一次与重置数据不能在同一次保存中同时生效
       if (cb.checked && (r.k === 'onlyonce' || r.k === 'reset_task')){
         var other = r.k === 'onlyonce' ? 'reset_task' : 'onlyonce';
         cfg[other] = false;
+        markCfgDirty(other, false);
         var otherCb = document.querySelector('input[data-cfg="' + other + '"]');
         if (otherCb) otherCb.checked = false;
       }
@@ -770,11 +773,11 @@ button,input,select,textarea{font-family:inherit}
             var sel=arrVal(cfg[r.k]).slice();
             if (cb.checked){ if (sel.indexOf(val)<0) sel.push(val); } else { sel = sel.filter(function(v){return v!==val;}); }
             cfg[r.k]=sel;
-            cfgDirty = true;
+            markCfgDirty(r.k, sel);
             refresh();
           } else {
             cfg[r.k]=cb.checked ? val : '';
-            cfgDirty = true;
+            markCfgDirty(r.k, cfg[r.k]);
             refresh();
             ms.classList.remove('open');
           }
@@ -812,7 +815,7 @@ button,input,select,textarea{font-family:inherit}
     }
     function clamp(v){ if (r.min !== undefined && v < r.min) v = r.min; if (r.max !== undefined && v > r.max) v = r.max; return v; }
     function fmt(v){ return dec > 0 ? String(Math.round(v*Math.pow(10,dec))/Math.pow(10,dec)) : String(Math.round(v)); }
-    function set(v, markDirty){ var cur = parse(cfg[r.k]); var n = parseInput(v, cur); v=clamp(n); cfg[r.k]=v; if (markDirty) cfgDirty = true; input.value=fmt(v); }
+    function set(v, markDirty){ var cur = parse(cfg[r.k]); var n = parseInput(v, cur); v=clamp(n); cfg[r.k]=v; if (markDirty) markCfgDirty(r.k, v); input.value=fmt(v); }
     set(cfg[r.k], false);
     minus.addEventListener('click', function(){ set(parse(cfg[r.k]) - (r.step || 1), true); });
     plus.addEventListener('click', function(){ set(parse(cfg[r.k]) + (r.step || 1), true); });
@@ -826,7 +829,7 @@ button,input,select,textarea{font-family:inherit}
     input.value = cfg[r.k] === undefined || cfg[r.k] === null ? '' : String(cfg[r.k]);
     if (r.placeholder) input.placeholder=r.placeholder;
     input.autocomplete = r.secret ? 'new-password' : 'off'; input.spellcheck=false;
-    input.addEventListener('input', function(){ cfg[r.k]=input.value; cfgDirty = true; });
+    input.addEventListener('input', function(){ cfg[r.k]=input.value; markCfgDirty(r.k, input.value); });
     return input;
   }
   function buildCron(r){
@@ -834,7 +837,7 @@ button,input,select,textarea{font-family:inherit}
     input.value = cfg[r.k] === undefined || cfg[r.k] === null ? '' : String(cfg[r.k]);
     if (r.placeholder) input.placeholder=r.placeholder;
     input.autocomplete='off'; input.spellcheck=false;
-    input.addEventListener('input', function(){ cfg[r.k]=input.value; cfgDirty = true; });
+    input.addEventListener('input', function(){ cfg[r.k]=input.value; markCfgDirty(r.k, input.value); });
     return input;
   }
   function renderRow(r0){
@@ -1062,6 +1065,7 @@ button,input,select,textarea{font-family:inherit}
       cfg = (state && state.config) ? state.config : {};
       ensureDefaults();
       renderTabs(); renderMain(); renderSide();
+      dirtyCfg = {};
       cfgDirty = false;
       return true;
     }).catch(function(e){ toast('加载状态失败：' + e.message, true); return false; })
@@ -1069,16 +1073,19 @@ button,input,select,textarea{font-family:inherit}
   }
   document.getElementById('btn-save').addEventListener('click', function(){
     var btn=this; btn.disabled=true; var sp=btn.querySelector('span'); var old=sp.textContent; sp.textContent='保存中…';
-    api('/config','POST', cfg, 300000).then(function(r){
+    // 仅提交本次实际修改的键（局部 patch），由后端基于宿主最新配置合并，避免旧快照覆盖外部刚改的配置。
+    api('/config','POST', dirtyPayload(), 300000).then(function(r){
       toast((r && r.message) || '配置已保存', false);
       return load(true);
     }).catch(function(e){ toast('保存失败：' + e.message, true); }).finally(function(){ btn.disabled=false; sp.textContent=old; });
   });
   document.getElementById('btn-run').addEventListener('click', function(){
     var btn=this; btn.disabled=true; var sp=btn.querySelector('span'); var old=sp.textContent; sp.textContent='运行中…';
-    // 对齐上游 runOnce：先保存当前草稿配置（一次性动作交由本次运行完成，不同时触发重置），再立即执行巡检。
+    // 对齐上游 runOnce：先保存当前草稿增量（一次性动作交由本次运行完成，不同时触发重置），再立即执行巡检。
     cfg.onlyonce=false; cfg.reset_task=false; cfg.backfill_best_version_now=false;
-    api('/config','POST', cfg, 300000).then(function(){
+    var payload = dirtyPayload();
+    payload.onlyonce=false; payload.reset_task=false; payload.backfill_best_version_now=false;
+    api('/config','POST', payload, 300000).then(function(){
       return api('/run','POST', {}, 600000);
     }).then(function(r){
       toast((r && r.message) || (r && r.data && r.data.message) || '执行完成', false);
@@ -1090,7 +1097,7 @@ button,input,select,textarea{font-family:inherit}
   });
   document.getElementById('modal-cancel').addEventListener('click', closeModal);
   document.getElementById('modal-ok').addEventListener('click', function(){
-    if (editKey) { cfg[editKey] = document.getElementById('modal-text').value; cfgDirty = true; }
+    if (editKey) { cfg[editKey] = document.getElementById('modal-text').value; markCfgDirty(editKey, cfg[editKey]); }
     closeModal();
   });
   document.getElementById('overlay').addEventListener('click', function(ev){ if (ev.target === this) closeModal(); });

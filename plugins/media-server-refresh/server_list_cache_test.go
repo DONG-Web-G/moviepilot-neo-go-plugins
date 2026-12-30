@@ -38,7 +38,7 @@ func TestInitServerListGateUsesHostFeatures(t *testing.T) {
 
 func TestRefreshFallsBackWhenServerListFeatureMissing(t *testing.T) {
 	host := newFakeRefreshHost(pluginsdk.AnnualMediaServerOverview{Name: "Emby-A", Type: "emby", Enabled: true})
-	p := newTestPlugin(host, Config{Enabled: true})
+	p := newTestPlugin(host, Config{Enabled: true, MediaServers: []string{"Emby-A"}})
 	p.serverListSupported = false // Init 已确认宿主特征清单不含 stats.annual.v1
 
 	if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
@@ -49,9 +49,9 @@ func TestRefreshFallsBackWhenServerListFeatureMissing(t *testing.T) {
 	}
 	calls := host.callsSnapshot()
 	if len(calls) != 1 {
-		t.Fatalf("应回退为单次全服务器路径刷新，实际 %+v", calls)
+		t.Fatalf("应回退为已选服务器单次路径刷新，实际 %+v", calls)
 	}
-	if req := calls[0].req; req.Server != "" || req.Mode != pluginsdk.RefreshModeByPath || req.Path != "/strm/电影/星际穿越 (2014)/星际穿越.strm" {
+	if req := calls[0].req; req.Server != "Emby-A" || req.Mode != pluginsdk.RefreshModeByPath || req.Path != "/strm/电影/星际穿越 (2014)/星际穿越.strm" {
 		t.Fatalf("回退刷新参数错误: %+v", req)
 	}
 }
@@ -145,7 +145,7 @@ func TestMediaServerListReusesStaleCacheOnError(t *testing.T) {
 func TestMediaServerListNoCacheFailureFallsBackAndRateLimits(t *testing.T) {
 	host := newFakeRefreshHost(pluginsdk.AnnualMediaServerOverview{Name: "Emby-A", Type: "emby", Enabled: true})
 	host.listErr = context.DeadlineExceeded
-	p := newTestPlugin(host, Config{Enabled: true})
+	p := newTestPlugin(host, Config{Enabled: true, MediaServers: []string{"Emby-A"}})
 	now := time.Unix(1700000000, 0)
 	p.now = func() time.Time { return now }
 
@@ -155,7 +155,7 @@ func TestMediaServerListNoCacheFailureFallsBackAndRateLimits(t *testing.T) {
 	if got := host.listCallCount(); got != 1 {
 		t.Fatalf("首次失败应尝试枚举一次，实际 %d", got)
 	}
-	// 无缓存且仍在限频窗口内：不重复请求媒体服，但每次仍回退全服务器路径刷新。
+	// 无缓存且仍在限频窗口内：不重复请求媒体服，但每次仍按已选服务器回退路径刷新。
 	if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
 		t.Fatalf("OnEvent backoff: %v", err)
 	}
@@ -172,10 +172,10 @@ func TestMediaServerListNoCacheFailureFallsBackAndRateLimits(t *testing.T) {
 
 	calls := host.callsSnapshot()
 	if len(calls) != 3 {
-		t.Fatalf("3 次事件均应回退全服务器刷新，实际 %d", len(calls))
+		t.Fatalf("3 次事件均应回退已选服务器刷新，实际 %d", len(calls))
 	}
 	for i, call := range calls {
-		if call.err != nil || call.req.Server != "" || call.req.Mode != pluginsdk.RefreshModeByPath || call.req.Path == "" {
+		if call.err != nil || call.req.Server != "Emby-A" || call.req.Mode != pluginsdk.RefreshModeByPath || call.req.Path == "" {
 			t.Fatalf("第 %d 次回退刷新参数错误: %+v", i, call.req)
 		}
 	}
@@ -260,7 +260,7 @@ func (b *blockingListHost) ListAnnualMediaServers(ctx context.Context) ([]plugin
 func TestMediaServerListTimeoutFallsBack(t *testing.T) {
 	base := newFakeRefreshHost()
 	host := &blockingListHost{fakeRefreshHost: base}
-	p := newTestPlugin(host, Config{Enabled: true})
+	p := newTestPlugin(host, Config{Enabled: true, MediaServers: []string{"Emby-A"}})
 	p.serverCacheTimeout = 25 * time.Millisecond
 
 	start := time.Now()
@@ -271,7 +271,7 @@ func TestMediaServerListTimeoutFallsBack(t *testing.T) {
 		t.Fatalf("媒体服枚举超时后应立即回退，实际耗时 %s", elapsed)
 	}
 	calls := base.callsSnapshot()
-	if len(calls) != 1 || calls[0].req.Server != "" || calls[0].req.Mode != pluginsdk.RefreshModeByPath {
-		t.Fatalf("枚举超时后回退刷新参数错误: %+v", calls)
+	if len(calls) != 1 || calls[0].req.Server != "Emby-A" || calls[0].req.Mode != pluginsdk.RefreshModeByPath {
+		t.Fatalf("枚举超时后按已选服务器回退刷新参数错误: %+v", calls)
 	}
 }

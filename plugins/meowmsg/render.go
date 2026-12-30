@@ -54,6 +54,13 @@ type Card struct {
 	MiniHeight int
 	MiniLayout string
 	Preview    string
+
+	// noImage 是 full 收到 413 时的「先去图、保留完整模板重发」候选（上游 _deliver 的 plain 分支）。
+	// 仅当原卡片有 mini_html 且去图后仍能生成更短的 HTML 正文时才非 nil。
+	noImage *Card
+	// templateHTML 对应上游 build_notice 中去图后 use_html 仍为真的条件：
+	// mode == html，或存在富文本/字段模板、URL 按钮。
+	templateHTML bool
 }
 
 // ModeLabel 返回历史记录中展示的版式名称。
@@ -159,6 +166,17 @@ func renderPlainTextHTML(text string) string {
 // buildCard 根据输入与配置决定排版模式、生成完整 HTML 卡片与极简保图卡片。
 // 纯文本模式不生成 HTML；返回的 Card 始终非 nil。
 func buildCard(cfg Config, in RenderInput) *Card {
+	card := buildCardWithImages(cfg, in, true)
+	if card.HTML != "" && card.MiniHTML != "" {
+		plain := buildCardWithImages(cfg, in, false)
+		if plain != nil && plain.templateHTML && plain.HTML != "" && len(plain.HTML) < len(card.HTML) {
+			card.noImage = plain
+		}
+	}
+	return card
+}
+
+func buildCardWithImages(cfg Config, in RenderInput, withImages bool) *Card {
 	title := cleanText(in.Title)
 	if title == "" {
 		title = "MoviePilot"
@@ -176,7 +194,10 @@ func buildCard(cfg Config, in RenderInput) *Card {
 	}
 	text := cleanText(in.Text)
 	link, _ := safeURL(in.Link, false)
-	picture := normalizePicture(in.Image)
+	picture := ""
+	if withImages {
+		picture = normalizePicture(in.Image)
+	}
 	actions := normalizeActions(in.Actions)
 
 	mode := cfg.RenderMode
@@ -277,15 +298,16 @@ func buildCard(cfg Config, in RenderInput) *Card {
 	}
 
 	card := &Card{
-		Title:      title,
-		Text:       previewSource,
-		HTML:       renderCardDocument(cfg, layout, picture, markup, actions, previewSource, false),
-		HTMLHeight: height,
-		URL:        link,
-		Category:   category,
-		IconURL:    icon,
-		Layout:     layout,
-		Preview:    collapseWhitespace(previewSource),
+		Title:        title,
+		Text:         previewSource,
+		HTML:         renderCardDocument(cfg, layout, picture, markup, actions, previewSource, false),
+		HTMLHeight:   height,
+		URL:          link,
+		Category:     category,
+		IconURL:      icon,
+		Layout:       layout,
+		Preview:      collapseWhitespace(previewSource),
+		templateHTML: mode == "html" || fromTemplate || len(actions) > 0,
 	}
 
 	// ---- 极简保图档位（413 时的第一降级档）：保留同一主图与 90 单元摘要 ----
@@ -666,7 +688,8 @@ func (c *Card) titleFor(tier string) string {
 	if tier == "" || tier == "full" {
 		return t
 	}
-	return clipUnits(t, 72)
+	// 上游 Notice.title_for 使用 _fit_text(title, 72)，按 JSON 转义后的长度裁剪。
+	return fitText(t, 72, jsonUnits)
 }
 
 // Payload 返回指定档位的请求体与查询参数（msgType/htmlHeight 仅用于 HTML 档位）。
@@ -706,9 +729,6 @@ func (c *Card) Payload(tier string) (meowPayload, map[string]string) {
 		limit := compactUnits
 		if tier == "summary" {
 			limit = bodyBudget(title, url, icon, category) - jsonUnits(summarySuffix)
-			if limit < 16 {
-				limit = 16
-			}
 		}
 		src := c.Text
 		if strings.TrimSpace(src) == "" {
@@ -761,7 +781,7 @@ func (c *Card) DeliveryTiers() []string {
 		}
 	}
 	if !attempted {
-		if jsonUnits(clipByRunes(c.PlainText(), compactUnits+1)) > compactUnits {
+		if jsonUnits(clipByRunes(c.Text, compactUnits+1)) > compactUnits {
 			out = append(out, "summary")
 		}
 	}

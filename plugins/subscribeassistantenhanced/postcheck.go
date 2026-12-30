@@ -309,12 +309,11 @@ func checkObservation(ctx context.Context, store *TaskStore, sub *SubscribeRecor
 	}
 
 	sig := signalFromEvidence(ev)
+	// 上游 _snapshot_from_evidence 仅取 evidence.scope_total or signal.scope_total，
+	// 不回退 sub.total_episode（避免 scope 为空时用订阅当前总集数误判“观察期间总集数增长”）。
 	curTotal := ev.ScopeTotal
 	if curTotal <= 0 {
 		curTotal = sig.ScopeTotal
-	}
-	if curTotal <= 0 {
-		curTotal = sub.TotalEpisode
 	}
 
 	kind := ev.ObservationKind
@@ -738,13 +737,13 @@ func extractSubscribeConfigForSnapshot(sub *SubscribeRecord) map[string]any {
 	return m
 }
 
-func saveCompletionSnapshot(ctx context.Context, store *TaskStore, sub *SubscribeRecord, mi *MediaInfo, scopeSource string, now time.Time) {
+func saveCompletionSnapshot(ctx context.Context, store *TaskStore, sub *SubscribeRecord, mi *MediaInfo, scopeSource string, now time.Time) error {
 	if store == nil || sub == nil || !isTVSub(sub) {
-		return
+		return nil
 	}
 	tmdbID := subscribeTMDBID(sub)
 	if tmdbID <= 0 {
-		return
+		return nil
 	}
 	src, id := subscribeMediaIdentity(sub)
 	if scopeSource == "" {
@@ -765,7 +764,7 @@ func saveCompletionSnapshot(ctx context.Context, store *TaskStore, sub *Subscrib
 		SubscribeConfig:   extractSubscribeConfigForSnapshot(sub),
 	}
 	key := snapshotKey(snap)
-	_ = store.UpdateSnapshots(ctx, func(list []CompletionSnapshot) ([]CompletionSnapshot, bool) {
+	return store.UpdateSnapshots(ctx, func(list []CompletionSnapshot) ([]CompletionSnapshot, bool) {
 		kept := make([]CompletionSnapshot, 0, len(list)+1)
 		for _, item := range list {
 			if snapshotKey(item) != key {

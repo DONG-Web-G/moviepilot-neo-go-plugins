@@ -56,7 +56,7 @@ func (p *Plugin) refreshByDomain(ctx context.Context, domain string) (*RefreshBy
 			}
 		}
 	}
-	if snap == nil {
+	if snap == nil || !usableSiteSnapshot(*snap) {
 		return nil, fmt.Sprintf("站点 %s 刷新数据失败，未获取到数据", domain)
 	}
 	nowDate := p.now().Format("2006-01-02")

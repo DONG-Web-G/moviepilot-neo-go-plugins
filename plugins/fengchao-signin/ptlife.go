@@ -17,6 +17,8 @@ const (
 	statsNotReadyMessage = "MoviePilot 站点统计尚未加载，请稍后重试"
 	// siteUserDataForbiddenMessage 表示缺少独立只读权限 site:userdata:read，本地重试不会恢复。
 	siteUserDataForbiddenMessage = "未获得 site:userdata:read 权限授权，无法读取 MoviePilot 站点用户统计；请在插件权限设置中授予后重试"
+	// siteUserDataUnsupportedMessage 表示宿主未实现站点用户统计桥（无 site.userdata.v1 能力位），本地重试不会恢复。
+	siteUserDataUnsupportedMessage = "当前宿主版本不支持站点用户统计桥（site.userdata.v1），无法同步 PT 人生快照；请升级宿主版本后重试"
 )
 
 // siteUserDataForbiddenError 表示宿主以 ErrForbidden 拒绝 ListSiteUserData：
@@ -24,6 +26,11 @@ const (
 type siteUserDataForbiddenError struct{ message string }
 
 func (e *siteUserDataForbiddenError) Error() string { return e.message }
+
+// siteUserDataUnsupportedError 表示宿主未提供站点用户统计桥能力，同样不进入本地未就绪重试。
+type siteUserDataUnsupportedError struct{ message string }
+
+func (e *siteUserDataUnsupportedError) Error() string { return e.message }
 
 // syncPTLife 对应上游 __sync_pt_life：手动/定时/延迟重试上传 PT 人生快照，并执行通知与重试策略。
 func (p *Plugin) syncPTLife(ctx context.Context, opts syncPTOptions) bool {
@@ -357,6 +364,12 @@ func (p *Plugin) getSiteStatistics(ctx context.Context) ([]pluginsdk.SiteUserDat
 	if host == nil {
 		return nil, &statsNotReadyError{message: "宿主能力桥未初始化，无法读取 MoviePilot 站点统计"}
 	}
+	// 宿主仅在 Sites 实现 SiteUserDataProvider 时宣告 site.userdata.v1；缺失时
+	// /host/v1/sites/user-data 固定返回 HTTP 503「站点用户统计网关未配置」而非 ErrUnsupportedCapability。
+	// 此类宿主能力缺失不会通过 30s/90s/180s 本地重试恢复，提前返回明确能力错误。
+	if !p.hasFeature(pluginsdk.HostFeatureSiteUserData) {
+		return nil, &siteUserDataUnsupportedError{message: siteUserDataUnsupportedMessage}
+	}
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	resp, err := host.ListSiteUserData(cctx)
@@ -364,6 +377,10 @@ func (p *Plugin) getSiteStatistics(ctx context.Context) ([]pluginsdk.SiteUserDat
 		if errors.Is(err, pluginsdk.ErrForbidden) {
 			pluginsdk.LogWarn("读取 MoviePilot 站点用户统计被宿主拒绝：" + pyStr(err))
 			return nil, &siteUserDataForbiddenError{message: siteUserDataForbiddenMessage}
+		}
+		if errors.Is(err, pluginsdk.ErrUnsupportedCapability) || strings.Contains(err.Error(), "站点用户统计网关未配置") {
+			pluginsdk.LogWarn("宿主站点用户统计桥不可用：" + pyStr(err))
+			return nil, &siteUserDataUnsupportedError{message: siteUserDataUnsupportedMessage}
 		}
 		pluginsdk.LogError("获取 MoviePilot 本地站点统计数据出错: " + pyStr(err))
 		return nil, &statsNotReadyError{message: statsNotReadyMessage}

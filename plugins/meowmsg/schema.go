@@ -260,7 +260,7 @@ func (p *Plugin) UISchema(_ context.Context) (*pluginsdk.UISchema, error) {
 			{ID: "status", Kind: pluginsdk.SectionKindAlert, Tone: statusTone, Title: statusTitle, Description: statusDesc},
 			{
 				ID: "strategy", Kind: pluginsdk.SectionKindAlert, Tone: "info", Title: "分档降级与统计口径",
-				Description: "完整 HTML 卡片 → 极简保图 HTML（保留主图与 90 单元摘要）→ 纯文本摘要 → 短纯文本；仅当 MeoW 明确返回 413（HTTP 或业务码）才切换到下一档，预计超限的档位跳过。超时/5xx/响应异常记为「未确认」；429 与业务失败不重试。每条通知只计数一次。",
+				Description: "完整 HTML 卡片 →（去图完整卡片，富文本条件满足时）→ 极简保图 HTML（保留主图与 90 单元摘要）→ 纯文本摘要 → 短纯文本；仅当 MeoW 明确返回 413（HTTP 或显式 data:false 业务码）才降级，预计超限的档位跳过。超时/5xx/响应异常记为「未确认」；401/403/429 与业务失败不重试。每条通知只计数一次。",
 			},
 		},
 	}

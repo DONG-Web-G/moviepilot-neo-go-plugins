@@ -23,7 +23,7 @@ import (
 const (
 	pluginID   = "HDHavenSignIn"
 	pluginName = "栖影自动签到"
-	pluginVer  = "1.2.13"
+	pluginVer  = "1.2.14"
 	// cookieMask is returned to the community iframe instead of the real session
 	// cookie.  The backend still accepts an omitted cookie field for partial saves.
 	cookieMask = "••••••••"
@@ -324,7 +324,7 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 		p.mu.Unlock()
 		startOnce := true
 		if api != nil {
-			if err := api.ConfigSave(ctx, saved); err != nil {
+			if err := saveConfigPreserving(ctx, api, saved); err != nil {
 				// 开关仍以持久化的 true 为准；不启动一次性任务，等待下次 Init 重试消费。
 				p.mu.Lock()
 				p.cfg.OnlyOnce = true
@@ -831,7 +831,7 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	host := p.host
 	p.mu.RUnlock()
 	if host != nil {
-		if err := host.ConfigSave(ctx, cfg.ToMap()); err != nil {
+		if err := saveConfigPreserving(ctx, host, cfg.ToMap()); err != nil {
 			return err
 		}
 	}

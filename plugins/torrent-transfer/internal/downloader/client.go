@@ -29,7 +29,10 @@ type Config struct {
 
 // Torrent represents a normalized torrent entry.
 type Torrent struct {
-	Hash       string   `json:"hash"`
+	Hash string `json:"hash"`
+	// AltHashes 记录宿主快照投影的其它 info_hash 身份（infohash_v1 / infohash_v2 及其截断形式），
+	// 仅用于跨下载器 BEP-52 Hybrid 去重与目标状态对账；对宿主发起控制/删除/转种仍优先传主 Hash。
+	AltHashes  []string `json:"alt_hashes,omitempty"`
 	Name       string   `json:"name"`
 	SavePath   string   `json:"save_path"`
 	Category   string   `json:"category"`

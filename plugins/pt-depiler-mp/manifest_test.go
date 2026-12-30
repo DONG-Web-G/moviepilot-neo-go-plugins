@@ -22,7 +22,7 @@ func TestManifestYAMLMatchesBuiltinAndContract(t *testing.T) {
 	if m.ID != "PTDepilerMp" || m.StorageNamespace != "PTDepilerMp" || m.Name != "PT 站点保号状态" {
 		t.Fatalf("ID/命名空间/名称异常: %+v", m)
 	}
-	if m.Version != "1.0.1" || m.MinCoreVersion != "1.0.17" || m.Binary != "ptdepilermp" {
+	if m.Version != pluginVer || m.MinCoreVersion != "1.0.17" || m.Binary != "ptdepilermp" {
 		t.Fatalf("版本/最低核心/二进制异常: %+v", m)
 	}
 	if m.Order != 59 || m.AuthLevel != 2 || m.Author != "DONG-Web-G" {
@@ -39,8 +39,8 @@ func TestManifestYAMLMatchesBuiltinAndContract(t *testing.T) {
 			}
 		}
 	}
-	if len(m.Events) != 0 || len(m.CronJobs) != 0 {
-		t.Fatalf("本插件不应声明 events 或静态 cron_jobs: events=%v cron=%v", m.Events, m.CronJobs)
+	if !reflect.DeepEqual(m.Events, []string{pluginsdk.EventSiteUserDataRefreshed}) || len(m.CronJobs) != 0 {
+		t.Fatalf("本插件仅声明 site.userdata.refreshed 事件、无静态 cron_jobs: events=%v cron=%v", m.Events, m.CronJobs)
 	}
 	if len(m.SidebarNav) != 1 {
 		t.Fatalf("sidebar_nav 数量=%d", len(m.SidebarNav))

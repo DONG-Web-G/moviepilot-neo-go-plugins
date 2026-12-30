@@ -150,7 +150,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14
   'use strict';
 
   /* ================= 上游 get_form() 组件树（唯一 UI 真相） =================
-     逐项对应 plugins.v3/downloadsitetag/__init__.py L887-1334：
+     逐项对应 plugins.v3/downloadsitetag/__init__.py 3.4.0 get_form()：
      - 行/列顺序、cols/md 比例、组件类型、label/placeholder/hint/items/默认值、VAlert 文案与位置完全一致；
      - 不增加详情页/页头/导航/页签；仅保留 V3 配置页外层的“取消/保存”动作栏；
      - downloaders 的 items 为运行时数据（上游 DownloaderHelper().get_configs()），由 GET /state 动态填充。
@@ -447,6 +447,27 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14
               "props": { "cols": 12 },
               "content": [
                 {
+                  "component": "VTextarea",
+                  "props": {
+                    "model": "site_tag_aliases",
+                    "label": "站点标签别名",
+                    "rows": 3,
+                    "placeholder": "馒头 -> MT",
+                    "hint": "每行一条：原站点名 -> 标签别名；未匹配时保持原名，前缀在替换后添加。"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "component": "VRow",
+          "content": [
+            {
+              "component": "VCol",
+              "props": { "cols": 12 },
+              "content": [
+                {
                   "component": "VAlert",
                   "props": {
                     "type": "info",
@@ -501,6 +522,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14
     "interval_unit": "小时",
     "tracker_mappings_str": "chdbits.xyz -> ptchdbits.co\nagsvpt.trackers.work -> agsvpt.com\ntracker.cinefiles.info -> audiences.me\n# 格式说明：tracker域名 -> 映射域名\n# 使用 -> 作为分隔符\n# 每行一个映射规则，空行和以#开头的行会被忽略\n# 站点管理中必须存在对应的域名才能生效",
     "site_prefix": "",
+    "site_tag_aliases": "",
     "media_prefix": ""
   } /* UPSTREAM_FORM_DEFAULTS_END */;
 
@@ -751,6 +773,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14
     ta.setAttribute('data-model', props.model);
     ta.id = 'f_' + props.model;
     ta.rows = props.rows || 8;
+    ta.style.minHeight = ((props.rows || 8) * 22 + 24) + 'px';
     if (props.placeholder !== undefined) ta.placeholder = String(props.placeholder);
     control.appendChild(ta);
     field.appendChild(control);

@@ -38,9 +38,17 @@ func TestUIStaticContractForUpstreamForm(t *testing.T) {
 			t.Errorf("UI 缺少上游布局标记: %q", want)
 		}
 	}
-	// 字段顺序必须与上游一致：enabled 在 delay 之前。
-	if strings.Index(html, `id="f_enabled"`) >= strings.Index(html, `id="f_delay"`) {
-		t.Error("字段顺序应与上游一致：enabled 在 delay 之前")
+	// 字段顺序必须与上游 1.3.3 一致：enabled → mediaservers → delay。
+	iEnabled := strings.Index(html, `id="f_enabled"`)
+	iServers := strings.Index(html, `id="f_mediaservers"`)
+	iDelay := strings.Index(html, `id="f_delay"`)
+	if iEnabled < 0 || iServers < 0 || iDelay < 0 || !(iEnabled < iServers && iServers < iDelay) {
+		t.Error("字段顺序应与上游一致：enabled 在 mediaservers 之前，mediaservers 在 delay 之前")
+	}
+	for _, marker := range []string{`data-model="mediaservers"`, `媒体服务器`, `renderServerList`, `selectedServers`, `'/mediaservers'`} {
+		if !strings.Contains(html, marker) {
+			t.Errorf("mediaservers UI 缺少标记 %q", marker)
+		}
 	}
 	// Vuetify md=6 断点：enabled 开关在 md 及以上占半行，delay 占整行。
 	if !strings.Contains(html, "@media (min-width:960px)") || !strings.Contains(html, ".col-md-6") {

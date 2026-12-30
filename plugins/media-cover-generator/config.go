@@ -14,7 +14,7 @@ const (
 	pluginID      = "MediaCoverGenerator"
 	pluginName    = "媒体库视觉封面"
 	pluginBinary  = "mediacovergenerator"
-	pluginVersion = "1.0.1"
+	pluginVersion = "1.0.2"
 	minCoreVer    = "1.0.18"
 	pluginAuthor  = "DONG-Web-G"
 	authorURL     = "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins"
@@ -170,6 +170,7 @@ type Config struct {
 	ShowCount    bool           `json:"show_count"`
 
 	libraryTargetsPresent bool
+	invalidStyleBase      bool
 	extra                 map[string]any
 }
 
@@ -476,6 +477,9 @@ func parseConfig(raw map[string]any) (Config, []string) {
 	cfg.CoverStyleBase = strings.TrimSpace(configString(raw, "cover_style_base", cfg.CoverStyleBase))
 	if !containsString(validStyleBases, cfg.CoverStyleBase) {
 		warnings = append(warnings, "cover_style_base 无效，已回退为 multi")
+		// 上游 _configure_style 对未知 base 直接回退内部 mosaic（不套用 variant）；
+		// 保留 CoverStyleBase=multi 的存储兼容，同时用标记记录原始 base 非法。
+		cfg.invalidStyleBase = true
 		cfg.CoverStyleBase = styleMulti
 	}
 	cfg.CoverStyleVariant = strings.TrimSpace(configString(raw, "cover_style_variant", cfg.CoverStyleVariant))
@@ -632,6 +636,9 @@ func (c Config) EffectiveImageSources() []string {
 
 // StyleInfo 返回内部渲染 style 与是否动态封面。
 func (c Config) StyleInfo() (internalStyle string, animated bool) {
+	if c.invalidStyleBase {
+		return "mosaic", false
+	}
 	base := c.CoverStyleBase
 	animated = animatedStyleBases[base]
 	switch base {
@@ -742,7 +749,8 @@ func CollectionLabel(collectionType string) string {
 
 // Titles 对应上游 _titles：title_config 优先于旧 title_map，库 ID 优先于库名，未命中回退库名。
 func (c Config) Titles(library pluginsdk.MediaServerLibrary) (title, subtitle string) {
-	name := strings.TrimSpace(library.Name)
+	// 上游 _titles：library.name 原样作为默认标题（不 strip），空值才回退 MEDIA LIBRARY。
+	name := library.Name
 	if name == "" {
 		name = "MEDIA LIBRARY"
 	}
@@ -761,7 +769,7 @@ func (c Config) Titles(library pluginsdk.MediaServerLibrary) (title, subtitle st
 		zh, en, _ := strings.Cut(value, "|")
 		mapping[key] = CoverTitle{Title: strings.TrimSpace(zh), Subtitle: strings.TrimSpace(en)}
 	}
-	libID := strings.TrimSpace(library.ID)
+	libID := library.ID
 	var selected *CoverTitle
 	if v, ok := mapping[libID]; ok {
 		selected = &v
@@ -812,13 +820,15 @@ func (c Config) SelectedTargets() (map[string]map[string]bool, error) {
 		requested[s] = true
 	}
 	for _, raw := range c.LibraryTargets {
-		var pair []string
+		// 上游 _selected_targets：json.loads 后必须恰好两个字符串元素；
+		// 库 ID 保留原字符串（不 trim），允许空字符串库 ID，server 必须在所选服务器内。
+		var pair []any
 		if err := json.Unmarshal([]byte(raw), &pair); err != nil || len(pair) != 2 {
 			return nil, fmt.Errorf("媒体库选择已失效，请重新选择")
 		}
-		server := strings.TrimSpace(pair[0])
-		library := strings.TrimSpace(pair[1])
-		if server == "" || library == "" || !requested[server] {
+		server, okServer := pair[0].(string)
+		library, okLibrary := pair[1].(string)
+		if !okServer || !okLibrary || !requested[server] {
 			return nil, fmt.Errorf("媒体库选择已失效，请重新选择")
 		}
 		if out[server] == nil {

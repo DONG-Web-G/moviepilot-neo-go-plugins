@@ -70,7 +70,15 @@ func pyStr(v any) string {
 		}
 		return "False"
 	case json.Number:
-		return x.String()
+		// 上游 requests.json() 用 Python json.loads：含小数点或指数的数值解析为 float，
+		// str(float) 会规范化尾零与指数（如 5.50→"5.5"、1e3→"1000.0"）；纯整数文本按 int 原样输出。
+		s := x.String()
+		if strings.ContainsAny(s, ".eE") {
+			if f, err := x.Float64(); err == nil {
+				return pyFloatStr(f)
+			}
+		}
+		return s
 	case float64:
 		return pyFloatStr(x)
 	case float32:
@@ -587,7 +595,8 @@ func formatISO(value any, loc *time.Location) string {
 		return "—"
 	}
 	text := pyStr(value)
-	if strings.TrimSpace(text) == "" {
+	// 上游 `if not value: return "—"`（空串 falsy，纯空格字符串 truthy 并走解析失败截断分支）。
+	if !pyTruthy(value) {
 		return "—"
 	}
 	parsed, ok := parseTimeFlexible(text)

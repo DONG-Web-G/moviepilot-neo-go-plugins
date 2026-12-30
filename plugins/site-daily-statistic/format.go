@@ -40,20 +40,34 @@ func formatCompactSize(size int64) string {
 	return formatPyFloat(rounded) + sizeUnits[unit]
 }
 
-// formatPyFloat 按 Python round(x, n) 后 f"{x}" 的显示习惯输出浮点数：
-// 1.0→"1.0"、1.5→"1.5"、1.25→"1.25"、0.0→"0.0"。
+// formatPyFloat 复刻 Python str(float)：
+// 1.0→"1.0"、1.5→"1.5"、0.0→"0.0"；|v| < 1e-4 或 >= 1e16 时用科学计数法（指数至少两位并带符号，
+// 如 1e-05）；NaN/±Inf 为 "nan"/"inf"/"-inf"。
 func formatPyFloat(v float64) string {
-	if math.IsNaN(v) || math.IsInf(v, 0) {
-		return "0.0"
+	if math.IsNaN(v) {
+		return "nan"
+	}
+	if math.IsInf(v, 1) {
+		return "inf"
+	}
+	if math.IsInf(v, -1) {
+		return "-inf"
 	}
 	if v == 0 {
-		v = 0 // 归一化 -0
+		if math.Signbit(v) {
+			return "-0.0"
+		}
+		return "0.0"
 	}
-	s := strconv.FormatFloat(v, 'f', -1, 64)
-	if !strings.ContainsAny(s, ".eE") {
-		s += ".0"
+	abs := math.Abs(v)
+	if abs >= 1e-4 && abs < 1e16 {
+		s := strconv.FormatFloat(v, 'f', -1, 64)
+		if !strings.ContainsAny(s, ".eE") {
+			s += ".0"
+		}
+		return s
 	}
-	return s
+	return strconv.FormatFloat(v, 'e', -1, 64)
 }
 
 // formatGBTotal 返回饼图标题中的 GB 汇总文本。
@@ -159,23 +173,30 @@ func addThousandsSeparators(s string) string {
 	return b.String()
 }
 
+// roundToEven 按 Python round(v, digits) 对 float64 的精确十进制展开做银行家舍入，
+// 避免先乘 10^n 引入二次舍入误差（如 2.675 在二进制下略小于 2.675，应舍为 2.67）。
 func roundToEven(v float64, digits int) float64 {
 	if math.IsNaN(v) || math.IsInf(v, 0) {
 		return v
 	}
-	factor := math.Pow10(digits)
-	return math.RoundToEven(v*factor) / factor
+	s := strconv.FormatFloat(v, 'f', digits, 64)
+	out, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return v
+	}
+	return out
 }
 
 func formatSiteUsername(v string) string {
-	if strings.TrimSpace(v) == "" {
+	// 上游 `data.get("username") or "未知"`：非空字符串（含空格）均为 truthy。
+	if v == "" {
 		return "未知"
 	}
 	return v
 }
 
 func formatSiteLevel(v string) string {
-	if strings.TrimSpace(v) == "" {
+	if v == "" {
 		return "未知"
 	}
 	return v

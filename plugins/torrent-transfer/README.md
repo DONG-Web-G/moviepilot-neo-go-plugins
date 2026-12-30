@@ -4,6 +4,14 @@ MoviePilot Neo binary 插件，版本 `1.0.42`。
 
 将源下载器（qBittorrent）中已完成做种的种子，转移到宿主已配置的其他下载器（支持 Transmission / rTorrent 等），并复用宿主下载器与通知能力。
 
+### 上游 `plugins.v2` 1.10.5 核心对齐说明
+
+- 基准：`jxxghp_MoviePilot-Plugins/plugins.v2/torrenttransfer` **1.10.5**（非 `plugins/` 下陈旧 1.6）。
+- 过滤顺序与上游一致：`nopaths` 目录前缀 → `includecategory` → 空标签分支（`transferemptylabel=true` 时空标签不再被 `nolabels`/`includelabels` 拦截）→ 非空标签先 `nolabels` 后 `includelabels`（包含式全标签匹配）；移除旧版额外硬编码排除 `刷流` 标签的逻辑，仅按用户配置标签过滤。
+- 兼容上游配置键 `fromdownloader`/`todownloader`（与 Neo `from_downloader`/`to_downloader` 同步）；路径映射规范化反斜杠、支持根目录 `/` 与空保存目录回退目标根路径。
+- 已存在目标但未开启 `deleteduplicate` 或未就绪跳过的任务统一计入 `skipped_exists`；保留上游标签合并（`remainoldtag`）与分类保留（`remainoldcat`）语义、qB 专属 `skipverify` 与源种子 `announce` 缺失时的 `.fastresume` tracker 恢复。
+- 保留的 Neo 宿主安全适配（与上游 1.10.5 差异）：目标经宿主 `TransferTorrent` 导出（避免原始种子离开宿主进程），本地 `.torrent` 仅作回退；源删种（含 `deleteduplicate`）延后到目标校验完成且具备 `added_on` 代际保护后执行（上游在入种成功后立即按 hash 删源）；路径匹配使用目录边界而非裸字符串前缀；不硬编码限制目录前缀但保留宿主源 qB 导出约束。
+
 ### 1.0.42 本轮更新（宿主 main 94a9913 / 下一版本预适配）
 
 - **iframe 首屏高度修复**：修复 Bridge v2 握手门禁下初始 `resize` 早于 `ready` 被宿主丢弃、随后被 2 秒同高度节流延迟到约 2–3 秒后才展开的问题（首屏只显示宿主默认高度）。现在高度上报函数在 `readySent` 前直接返回，`sendReadyToHost` 在 v2/窗口两条握手路径成功后均重置 `lastSentHeight`/`lastSentAt` 并立即用 `setTimeout` 补发真实高度；补 `ui_bridge_ready_test.go` 回归测试。

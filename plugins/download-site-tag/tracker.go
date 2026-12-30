@@ -233,27 +233,20 @@ func (c *siteCatalog) lookupSiteByDomain(rawDomain string) (string, bool) {
 	return "", false
 }
 
-// indexerSet 复刻上游：全部站点索引名 + JackettIndexers（均按站点标签前缀配置生成）。
-// 仅用于“种子是否已带任意站点标签”的成员判断，使用站点名精确匹配。
-func (c *siteCatalog) indexerSet(sitePrefix string) map[string]struct{} {
+// indexerSet 复刻上游：全部站点索引名 + JackettIndexers，统一经 _generate_site_tag 生成
+// （应用站点别名后再拼接站点前缀，与上游 3.4.0 一致）。
+// 仅用于“种子是否已带任意站点标签”的成员判断，使用生成后的标签精确匹配。
+func (c *siteCatalog) indexerSet(sitePrefix string, aliases ...map[string]string) map[string]struct{} {
 	out := map[string]struct{}{}
 	if c != nil {
 		for _, name := range c.names {
 			if name == "" {
 				continue
 			}
-			if sitePrefix != "" {
-				out[sitePrefix+name] = struct{}{}
-			} else {
-				out[name] = struct{}{}
-			}
+			out[generateSiteTag(name, sitePrefix, aliases...)] = struct{}{}
 		}
 	}
-	jackett := "JackettIndexers"
-	if sitePrefix != "" {
-		jackett = sitePrefix + jackett
-	}
-	out[jackett] = struct{}{}
+	out[generateSiteTag("JackettIndexers", sitePrefix, aliases...)] = struct{}{}
 	return out
 }
 

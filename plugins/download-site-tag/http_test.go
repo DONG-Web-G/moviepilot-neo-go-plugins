@@ -130,7 +130,7 @@ func TestProxyConfigSaveMergesPartialBodyAndPersists(t *testing.T) {
 	}
 	for _, key := range []string{"enabled", "onlyonce", "enabled_tag", "enabled_media_tag", "enabled_media_recognize",
 		"enabled_category", "enabled_del_tags", "category_movie", "category_tv", "category_anime", "downloaders",
-		"interval", "interval_cron", "interval_time", "interval_unit", "tracker_mappings_str", "site_prefix", "media_prefix"} {
+		"interval", "interval_cron", "interval_time", "interval_unit", "tracker_mappings_str", "site_prefix", "media_prefix", "site_tag_aliases"} {
 		if _, ok := got[key]; !ok {
 			t.Errorf("GET /config 缺少键 %q", key)
 		}

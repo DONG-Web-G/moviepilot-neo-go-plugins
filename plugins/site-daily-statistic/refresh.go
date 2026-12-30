@@ -276,9 +276,10 @@ func (p *Plugin) refreshAllSiteData(ctx context.Context, save bool) error {
 	for _, site := range sortedSites {
 		name := siteDisplayName(site)
 		snap, ok := byID[site.ID]
-		if !ok {
-			// 宿主仅返回成功快照：缺快照的站点在 remove_failed=false 时保留当日旧值，
-			// 在 remove_failed=true 时从当日数据中消失（上游“移除失效站点”的近似）。
+		if !ok || !usableSiteSnapshot(snap) {
+			// 缺可用快照（或 #590 从未成功仅失败的占位投影）的站点在
+			// remove_failed=false 时保留当日/昨日旧值，在 remove_failed=true 时
+			// 从当日数据中消失（上游“移除失效站点”的近似）。
 			continue
 		}
 		data := siteDataFromSnapshot(site, snap, todayDate)
@@ -363,6 +364,20 @@ func (p *Plugin) loadPrevSiteData(ctx context.Context, todayDate, name string, r
 		return SiteData{}, err
 	}
 	return prevDay[name], nil
+}
+
+// usableSiteSnapshot 判断 ListSiteUserData 条目是否携带可用的历史/成功数值快照。
+// 宿主 #590（site.userdata_status.v1）对“从未成功、最近刷新失败”的站点返回最小投影：
+// LastRefreshOK=false 且 UpdatedDay/UpdatedAt 均为空、数值全 0。这类占位行不能当作
+// 当日 0 值成功数据写入统计。若条目保留了历史成功日期（UpdatedDay/UpdatedAt 非空），
+// 其数值就是最后一次成功快照，仍可正常参与统计；旧宿主不返回 LastRefreshOK（nil）时
+// 维持原有行为。
+func usableSiteSnapshot(snap pluginsdk.SiteUserDataItem) bool {
+	if snap.LastRefreshOK != nil && !*snap.LastRefreshOK &&
+		strings.TrimSpace(snap.UpdatedDay) == "" && strings.TrimSpace(snap.UpdatedAt) == "" {
+		return false
+	}
+	return true
 }
 
 // siteDataFromSnapshot 把宿主用户快照投影为上游 _sites_data 字段。

@@ -481,7 +481,7 @@ func isWeakAlias(s string) bool {
 			hasASCII = true
 		}
 	}
-	return hasASCII && len(strings.ReplaceAll(trimmed, " ", "")) <= 12
+	return hasASCII && len([]rune(strings.ReplaceAll(trimmed, " ", ""))) <= 12
 }
 
 func targetShape(mi *MediaInfo) string {
@@ -656,6 +656,9 @@ func shouldRunSecondary(mode, recheckMode string) bool {
 }
 
 func (g *RecognitionGuard) runSecondaryDualRoute(ctx context.Context, cfg Config, sub *SubscribeRecord, cand RecognitionCandidate) secondaryRouteResult {
+	if ctx != nil && ctx.Err() != nil {
+		return secondaryRouteResult{Status: "skipped"}
+	}
 	if g.api == nil || !shouldRunSecondary(cfg.RecognitionGuardMode, cfg.RecognitionGuardTMDBRecheckMode) {
 		return secondaryRouteResult{Status: "skipped"}
 	}
@@ -697,8 +700,8 @@ func (g *RecognitionGuard) runSecondaryDualRoute(ctx context.Context, cfg Config
 			res := secondaryRouteResult{Status: "failed", Failure: RedactAuditText(err.Error())}
 			// 宿主 v1.0.17 (#552) 明确要求元数据瞬时异常（Degraded=true）不得负缓存；
 			// 仅该类降级失败不写入二次识别缓存，下一次评估会重新尝试识别并争取恢复。
-			// 其他识别失败与确认无匹配(empty)继续按上游语义缓存。
-			if !isRecognizeDegradedError(err) {
+			// 其他识别失败与确认无匹配(empty)继续按上游语义缓存；上下文超时/取消不写负缓存。
+			if !isRecognizeDegradedError(err) && (ctx == nil || ctx.Err() == nil) {
 				g.cache.Put(ck, res)
 			}
 			return res
@@ -742,9 +745,14 @@ func (g *RecognitionGuard) runSecondaryDualRoute(ctx context.Context, cfg Config
 		}
 	}
 	if len(recognized) > 0 {
-		// Target match takes priority
+		// Target match takes priority（仅按规范主身份匹配，不用非 TMDB 订阅残留 TMDBID 或辅助豆瓣 ID）
+		targetTMDB := subscribeTMDBID(sub)
+		targetDouban := ""
+		if src, id := subscribeMediaIdentity(sub); src == "douban" {
+			targetDouban = id
+		}
 		for _, r := range recognized {
-			if (sub.TMDBID > 0 && r.TMDBID == sub.TMDBID) || (sub.DoubanID != "" && r.DoubanID == sub.DoubanID) {
+			if (targetTMDB > 0 && r.TMDBID == targetTMDB) || (targetDouban != "" && r.DoubanID == targetDouban) {
 				return r
 			}
 		}
@@ -822,7 +830,7 @@ func (g *RecognitionGuard) FilterBatch(ctx context.Context, cfg Config, sub *Sub
 }
 
 func (g *RecognitionGuard) decideEnabled(ctx context.Context, cfg Config, st RecognitionStrategy, sub *SubscribeRecord, mi *MediaInfo, fullEps []TMDBEpisode, cand RecognitionCandidate) RecognitionDecision {
-	text := strings.TrimSpace(strings.Join([]string{cand.Title, cand.Description, cand.Category}, " "))
+	text := strings.Join([]string{cand.Title, cand.Description, cand.Category}, " ")
 	if len(cand.Episodes) == 0 {
 		cand.Episodes = parseTitleEpisodes(cand.Title + " " + cand.Description)
 	}
@@ -856,11 +864,19 @@ func (g *RecognitionGuard) decideEnabled(ctx context.Context, cfg Config, st Rec
 
 	allowMatch := st.MatchFirst("allow", text)
 	mt := resolveSubscribeMediaType(sub)
-	targetSeason := subscribeSeason(sub)
+	// 上游 RecognitionTarget.season 直接取 subscribe.season（缺失即为 None），不补默认 S1。
+	targetSeason := sub.Season
+	// 上游 RecognitionTarget.tmdb_id 来自 subscribe_tmdb_id（仅 TMDB 主身份），douban_id 仅在主身份为豆瓣时取值；
+	// 非 TMDB 主身份订阅遗留的 tmdbid 字段或辅助 doubanid 不得参与显式错配硬否决或 trusted_same 放行。
+	targetTMDB := subscribeTMDBID(sub)
+	targetDouban := ""
+	if src, id := subscribeMediaIdentity(sub); src == "douban" {
+		targetDouban = id
+	}
 	trustedSame := cand.CandidateRecognized && !cand.MediaInfoIsTarget &&
 		(cand.MatchSource == "tmdbid" || cand.MatchSource == "doubanid") &&
-		((sub.TMDBID > 0 && (cand.ExplicitTMDBID == sub.TMDBID || cand.RecognizedTMDBID == sub.TMDBID)) ||
-			(sub.DoubanID != "" && (cand.ExplicitDoubanID == sub.DoubanID || cand.RecognizedDoubanID == sub.DoubanID)))
+		((targetTMDB > 0 && (cand.ExplicitTMDBID == targetTMDB || cand.RecognizedTMDBID == targetTMDB)) ||
+			(targetDouban != "" && (cand.ExplicitDoubanID == targetDouban || cand.RecognizedDoubanID == targetDouban)))
 
 	hardVeto := func(code, reason string) RecognitionDecision {
 		return RecognitionDecision{Action: "block", FinalAction: "block", Code: code, Reason: reason, Risk: "hard_block"}
@@ -878,11 +894,11 @@ func (g *RecognitionGuard) decideEnabled(ctx context.Context, cfg Config, st Rec
 		}
 		return reason
 	}
-	if sub.TMDBID > 0 && cand.ExplicitTMDBID > 0 && cand.ExplicitTMDBID != sub.TMDBID {
-		return hardVeto("tmdb_id_mismatch", idMismatchReason(fmt.Sprintf("候选显式 TMDB ID %d 与订阅目标 %d 不一致", cand.ExplicitTMDBID, sub.TMDBID)))
+	if targetTMDB > 0 && cand.ExplicitTMDBID > 0 && cand.ExplicitTMDBID != targetTMDB {
+		return hardVeto("tmdb_id_mismatch", idMismatchReason(fmt.Sprintf("候选显式 TMDB ID %d 与订阅目标 %d 不一致", cand.ExplicitTMDBID, targetTMDB)))
 	}
-	if sub.DoubanID != "" && cand.ExplicitDoubanID != "" && cand.ExplicitDoubanID != sub.DoubanID {
-		return hardVeto("douban_id_mismatch", idMismatchReason(fmt.Sprintf("候选显式豆瓣 ID %s 与订阅目标 %s 不一致", cand.ExplicitDoubanID, sub.DoubanID)))
+	if targetDouban != "" && cand.ExplicitDoubanID != "" && cand.ExplicitDoubanID != targetDouban {
+		return hardVeto("douban_id_mismatch", idMismatchReason(fmt.Sprintf("候选显式豆瓣 ID %s 与订阅目标 %s 不一致", cand.ExplicitDoubanID, targetDouban)))
 	}
 
 	// Step 3: Target range check
@@ -891,13 +907,15 @@ func (g *RecognitionGuard) decideEnabled(ctx context.Context, cfg Config, st Rec
 		var targetEps []int
 		rangeConf := "high"
 		if isFullBestVersionSub(sub) {
-			if len(fullEps) > 0 {
+			// 上游 build_target 仅在 subscribe_tmdb_id 非空且查询到分集时赋予 high range_confidence。
+			if subscribeTMDBID(sub) > 0 && len(fullEps) > 0 {
 				for _, e := range fullEps {
 					if e.EpisodeNumber > 0 {
 						targetEps = append(targetEps, e.EpisodeNumber)
 					}
 				}
-			} else {
+			}
+			if len(targetEps) == 0 {
 				rangeConf = "unknown"
 			}
 		} else {
@@ -970,7 +988,8 @@ func (g *RecognitionGuard) decideEnabled(ctx context.Context, cfg Config, st Rec
 
 	// Step 6: Trusted same identity fast allow
 	if trustedSame {
-		return RecognitionDecision{Action: "allow", FinalAction: "allow", Code: "candidate_same_identity", Reason: "候选识别身份与订阅目标一致", Risk: "allow"}
+		// 上游 _decision 默认 risk="none"（仅 allow_match 的 user_allow 使用 risk="allow"）。
+		return RecognitionDecision{Action: "allow", FinalAction: "allow", Code: "candidate_same_identity", Reason: "候选识别身份与订阅目标一致", Risk: "none"}
 	}
 
 	// Step 7: Soft / policy evidence collection
@@ -999,8 +1018,8 @@ func (g *RecognitionGuard) decideEnabled(ctx context.Context, cfg Config, st Rec
 			Reason: "二次识别无结果，按 fail-open 放行", Risk: "fail_open",
 		})
 	case "recognized":
-		conflict := (sub.TMDBID > 0 && sec.TMDBID > 0 && sec.TMDBID != sub.TMDBID) ||
-			(sub.DoubanID != "" && sec.DoubanID != "" && sec.DoubanID != sub.DoubanID)
+		conflict := (targetTMDB > 0 && sec.TMDBID > 0 && sec.TMDBID != targetTMDB) ||
+			(targetDouban != "" && sec.DoubanID != "" && sec.DoubanID != targetDouban)
 		if conflict {
 			aliases := buildTargetAliases(sub, mi)
 			strongCN := false
@@ -1062,7 +1081,7 @@ func (g *RecognitionGuard) decideEnabled(ctx context.Context, cfg Config, st Rec
 		if allowMatch != "" && primary.Action != "block" {
 			return RecognitionDecision{
 				Action: "allow", FinalAction: "allow", Code: "user_allow",
-				Reason: fmt.Sprintf("命中白名单关键字「%s」，抵消风险(%s)", allowMatch, primary.Code), Risk: "allow",
+				Reason: "命中 allow 关键字", Risk: "allow",
 			}
 		}
 		switch primary.Action {

@@ -265,7 +265,7 @@ func (p *Plugin) applyConfigOnInit(ctx context.Context, cfg Config) {
 	p.configBackup.RestoredAt = nowText()
 	p.mu.Unlock()
 	if h := p.getHost(); h != nil {
-		_ = h.ConfigSave(ctx, restored.ToMap())
+		_ = h.ConfigSave(ctx, overlayConfigMap(backup.Config, restored.ToMap()))
 	}
 	p.flush(ctx)
 }
@@ -442,9 +442,18 @@ func (p *Plugin) flush(ctx context.Context) {
 		{kvStateKey, st}, {kvHistoryKey, hist}, {kvLastRunKey, lr},
 		{kvLastScheduledKey, ls}, {kvConfigBackupKey, backup}, {kvHandledHistory, handled},
 	}
+	// 长移动/联动清理可能恰好耗尽宿主 cron/action ctx 的 10 分钟预算；flush 若沿用已取消的
+	// 父 ctx 会导致刚完成的 stageMoved / handledHistory 落盘全部失败，下次运行重复处理。
+	// 脱离父取消信号但保留 60s 独立上限，确保已产生的状态变更可靠持久化。
+	flushCtx := ctx
+	if flushCtx == nil {
+		flushCtx = context.Background()
+	}
+	flushCtx, cancel := context.WithTimeout(context.WithoutCancel(flushCtx), 60*time.Second)
+	defer cancel()
 	var failed []string
 	for _, item := range items {
-		if err := h.KVSet(ctx, item.key, item.val); err != nil {
+		if err := h.KVSet(flushCtx, item.key, item.val); err != nil {
 			failed = append(failed, item.key+": "+err.Error())
 		}
 	}
@@ -550,7 +559,9 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 		dry := c.DryRun
 		if payload != nil {
 			if _, ok := payload["dry_run"]; ok {
-				dry = mapBool(payload, "dry_run", true)
+				// 对齐上游 handle_api("cleanup_history")：全局预演开启时只能保持预演，
+				// 请求体 dry_run=false 不能突破全局安全开关执行真实删除。
+				dry = dry || mapBool(payload, "dry_run", true)
 			}
 		}
 		p.runMu.Lock()
@@ -607,7 +618,7 @@ func (p *Plugin) restoreConfigAction(ctx context.Context) *pluginsdk.ActionRespo
 	p.configBackup.RestoredAt = nowText()
 	p.mu.Unlock()
 	if h := p.getHost(); h != nil {
-		if err := h.ConfigSave(ctx, restored.ToMap()); err != nil {
+		if err := h.ConfigSave(ctx, overlayConfigMap(backup.Config, restored.ToMap())); err != nil {
 			p.mu.Lock()
 			p.cfg = old
 			p.configBackup.RestoredAt = prevRestoredAt
@@ -625,6 +636,20 @@ func (p *Plugin) cfgMap() map[string]any {
 	return p.cfg.ToMap()
 }
 
+// overlayConfigMap 以 base 中的扩展/未知键为基础，再用 overlay 的已知类型化配置覆盖。
+// 宿主 PUT /host/v1/config（saveConfigBridge）是整表替换而非键级合并，直接提交 c.ToMap()
+// 会静默丢弃备份或旧配置中未被当前插件版本识别的键。
+func overlayConfigMap(base, overlay map[string]any) map[string]any {
+	out := make(map[string]any, len(base)+len(overlay))
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, v := range overlay {
+		out[k] = v
+	}
+	return out
+}
+
 func (p *Plugin) saveConfig(ctx context.Context, m map[string]any) error {
 	c, err := parseConfigMap(m)
 	if err != nil {
@@ -640,7 +665,7 @@ func (p *Plugin) saveConfig(ctx context.Context, m map[string]any) error {
 	p.cfg = c
 	p.mu.Unlock()
 	if h := p.getHost(); h != nil {
-		if err := h.ConfigSave(ctx, c.ToMap()); err != nil {
+		if err := h.ConfigSave(ctx, overlayConfigMap(m, c.ToMap())); err != nil {
 			p.mu.Lock()
 			p.cfg = old
 			p.mu.Unlock()
@@ -901,7 +926,9 @@ func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSum
 		if !c.Enabled {
 			return RunSummary{Message: "插件未启用"}, nil
 		}
-		if !lastScheduled.IsZero() && time.Since(lastScheduled) < time.Duration(c.CheckIntervalMin)*time.Minute {
+		// 上游预留 10 秒调度容忍，避免宿主每分钟唤醒略早导致多等一个周期。
+		interval := time.Duration(c.CheckIntervalMin) * time.Minute
+		if !lastScheduled.IsZero() && time.Since(lastScheduled) < interval-10*time.Second {
 			return RunSummary{Message: "检查间隔未到"}, nil
 		}
 	}
@@ -933,12 +960,20 @@ func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSum
 	mediaCache := map[string]string{}
 	mediaTried := map[string]bool{}
 
+downloaderLoop:
 	for _, snap := range snaps {
+		if ctx.Err() != nil {
+			// 外层预算（如 10m cron/action ctx）已耗尽时立即停止，避免用已取消的 ctx
+			// 把尚未尝试移动的任务批量误标为 stageFailed。
+			break
+		}
 		if !selectedDownloader(c, snap.Name) {
 			continue
 		}
-		dlType := strings.ToLower(strings.TrimSpace(snap.Type))
-		if dlType != "qbittorrent" && dlType != "transmission" {
+		dlType := normalizeDownloaderType(snap.Type)
+		// 上游 _filter_downloaders 同时接受 qb/tr 简写与缺省 type；非空且非
+		// qBittorrent/Transmission 的类型才排除。
+		if dlType != "" && dlType != "qbittorrent" && dlType != "transmission" {
 			continue
 		}
 		sum.Downloaders = append(sum.Downloaders, snap.Name)
@@ -949,6 +984,9 @@ func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSum
 		}
 		readable[strings.ToLower(snap.Name)] = true
 		for _, task := range snap.Torrents {
+			if ctx.Err() != nil {
+				break downloaderLoop
+			}
 			hash := strings.ToLower(strings.TrimSpace(anyString(task["hash"])))
 			if hash == "" {
 				continue
@@ -956,6 +994,22 @@ func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSum
 			key := taskKey(snap.Name, hash)
 			live[strings.ToLower(key)] = true
 			sum.Scanned++
+			currentAddedOn := addedOn(task)
+			p.mu.RLock()
+			existing, hasExisting := p.states[key]
+			p.mu.RUnlock()
+			if hasExisting && existing.AddedOn > 0 && currentAddedOn > 0 && existing.AddedOn != currentAddedOn {
+				// 在目录匹配前即处理代际变化：任务被重新添加后即使改存到未映射目录，
+				// 也不能继续把旧 moved/等待记录计入跟踪列表与统计。
+				p.mu.Lock()
+				if cur, ok := p.states[key]; ok && cur.AddedOn == existing.AddedOn {
+					delete(p.states, key)
+				}
+				p.mu.Unlock()
+				existing = TaskState{}
+				hasExisting = false
+				sum.GenerationResets++
+			}
 			save := portableCleanPath(anyString(task["save_path"]))
 			if save == "" {
 				continue
@@ -991,21 +1045,19 @@ func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSum
 				}
 			}
 			tags := anyStrings(task["tags"])
-			p.mu.RLock()
-			existing, hasExisting := p.states[key]
-			p.mu.RUnlock()
-			currentAddedOn := addedOn(task)
-			if hasExisting && existing.AddedOn > 0 && currentAddedOn > 0 && existing.AddedOn != currentAddedOn {
-				// Hash 被复用（删除后重新添加同一任务）：旧 moved/等待状态不能套用到新任务，
-				// 否则会跳过新任务或按旧完成时间误移动/误清理。宁可重置状态并让用户重新确认。
-				p.mu.Lock()
-				if cur, ok := p.states[key]; ok && cur.AddedOn == existing.AddedOn {
-					delete(p.states, key)
+			if hasExisting && existing.Stage == stageMoved && existing.SourceRemaining {
+				// 上游 src_remains 会重试清理源；宿主桥接不允许插件直接删源，改为
+				// 只读核对源是否已由外部清走。确认消失后解除 SourceRemaining，
+				// 使后续整理历史联动清理与空目录回收能够继续，而不是永久悬挂。
+				if present, checked := sourceRemainingPresent(ctx, h, existing.SourcePath); checked && !present {
+					existing.SourceRemaining = false
+					if existing.Cleanup != "done" {
+						existing.Cleanup = ""
+					}
+					existing.Detail = "源残留已由外部清理，目标此前已落位"
+					existing.UpdatedAt = sum.Time
+					p.storeState(existing)
 				}
-				p.mu.Unlock()
-				existing = TaskState{}
-				hasExisting = false
-				sum.GenerationResets++
 			}
 			base := existing
 			base.Key = key
@@ -1201,9 +1253,17 @@ func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSum
 					}
 				}
 			case res.ErrorCount > 0:
-				base.Stage = stageFailed
 				base.Detail = moveFailureDetail(res)
-				sum.Failed++
+				if isMoveSourceMissingText(base.Detail, base.SourcePath) {
+					// 源在预检后、复制前被移走/删除时宿主返回 item Error 而非顶层错误，
+					// 仍按上游“本地源文件不存在”归为 skipped。
+					base.Stage = stageSkipped
+					base.Detail = "本地源文件不存在"
+					sum.Skipped++
+				} else {
+					base.Stage = stageFailed
+					sum.Failed++
+				}
 			default:
 				base.Stage = stageSkipped
 				base.Detail = moveFailureDetail(res)
@@ -1320,11 +1380,47 @@ func isMoveSourceMissing(err error) bool {
 	if pluginsdk.IsHostStatus(err, http.StatusNotFound) {
 		return true
 	}
-	text := strings.ToLower(err.Error())
-	return strings.Contains(text, "本地源文件不存在") ||
-		strings.Contains(text, "源文件不存在") ||
-		strings.Contains(text, "源路径不存在") ||
-		(strings.Contains(text, "源路径") && strings.Contains(text, "not found"))
+	return isMoveSourceMissingText(err.Error(), "")
+}
+
+func isMoveSourceMissingText(raw, sourcePath string) bool {
+	text := strings.ToLower(raw)
+	if strings.Contains(text, "本地源文件不存在") || strings.Contains(text, "源文件不存在") ||
+		strings.Contains(text, "源路径不存在") || (strings.Contains(text, "源路径") && strings.Contains(text, "not found")) {
+		return true
+	}
+	// 宿主 MoveStorage 预检将 Lstat 失败包装为“无法访问源路径: lstat ...: no such file or directory”，
+	// 且经桥接返回 403 而非 404；必须识别底层缺失原因，避免把源缺失记成移动失败。
+	if strings.Contains(text, "no such file") || strings.Contains(text, "not exist") || strings.Contains(text, "cannot find") {
+		if strings.Contains(text, "源路径") || strings.Contains(text, "源文件") ||
+			(sourcePath != "" && strings.Contains(text, strings.ToLower(sourcePath))) {
+			return true
+		}
+	}
+	return false
+}
+
+// sourceRemainingPresent 通过宿主 storage/list 只读核对残留源是否仍在原父目录。
+// 第二个返回值为是否获得了确定结论；权限/网络失败保持原标记，绝不误清除。
+func sourceRemainingPresent(ctx context.Context, h hostAPI, sourcePath string) (present, checked bool) {
+	source := portableCleanPath(sourcePath)
+	if h == nil || source == "" {
+		return false, false
+	}
+	parent, baseName := path.Dir(source), path.Base(source)
+	entries, err := h.ListStorageFiles(ctx, "local", parent)
+	if err != nil {
+		if isStoragePathGone(err) {
+			return false, true
+		}
+		return false, false
+	}
+	for _, entry := range entries {
+		if entry.Name == baseName || pathEqualPortable(portableCleanPath(entry.Path), source) {
+			return true, true
+		}
+	}
+	return false, true
 }
 
 func firstMovedPath(res *pluginsdk.StorageMoveResponse, fallback string) string {
@@ -1353,6 +1449,17 @@ func (p *Plugin) storeState(s TaskState) {
 	}
 	p.states[strings.ToLower(s.Key)] = s
 	p.mu.Unlock()
+}
+
+func normalizeDownloaderType(t string) string {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case "qb", "qbittorrent":
+		return "qbittorrent"
+	case "tr", "transmission":
+		return "transmission"
+	default:
+		return strings.ToLower(strings.TrimSpace(t))
+	}
 }
 
 func selectedDownloader(c Config, n string) bool {
@@ -1447,7 +1554,7 @@ func (p *Plugin) UISchema(ctx context.Context) (*pluginsdk.UISchema, error) {
 		{Key: "cleanup_empty_parents", Label: "移动后清理空源任务目录", Type: "boolean", Default: true, Help: "对齐上游：仅删除严格为空的任务专属父目录，绝不删除保种根/任务保存目录。新移动由宿主 storage.move 清理，历史遗留目录由受控 storage 列表+非递归删除清理"},
 		{Key: "dashboard_widget", Label: "启用主仪表盘组件", Type: "boolean", Default: false, Help: "开启后在宿主主仪表盘显示硬盘守卫组件（等待/已移动/待清理/能力状态与等待列表）；需要宿主支持 ui.dashboard_widgets.v1"},
 		{Key: "downloaders", Label: "监控下载器", Type: "multiselect", Default: []string{}, Options: downloaderUIOptions(p), Help: "留空表示监控全部 qBittorrent / Transmission 下载器；宿主未提供枚举时可手动填写名称"},
-		{Key: "dir_pairs", Label: "目录对应（保种目录 => 115 上传监控目录）", Type: "textarea", ColSpan: 2, Help: "每行：名称 | movie/tv | 保种目录 => 上传目录；旧格式 名称 | 保种目录 => 上传目录 或 保种目录 => 上传目录 也兼容。目标上传根与保种根都必须位于 Neo 已配置的本地下载/整理/监控目录白名单内；移动会保留相对保种根的层级"},
+		{Key: "dir_pairs", Label: "目录对应（保种目录 => 115 上传监控目录）", Type: "textarea", ColSpan: 2, Default: defaultDirPairs, Help: "每行：名称 | movie/tv | 保种目录 => 上传目录；旧格式 名称 | 保种目录 => 上传目录 或 保种目录 => 上传目录 也兼容。目标上传根与保种根都必须位于 Neo 已配置的本地下载/整理/监控目录白名单内；移动会保留相对保种根的层级"},
 		{Key: "min_seed_hours", Label: "最短保种时间（小时）", Type: "number", Default: 72, Min: floatPtr(1)},
 		{Key: "check_interval_minutes", Label: "检查间隔（分钟）", Type: "number", Default: 30, Min: floatPtr(5), Help: "每分钟唤醒一次，内部按该间隔节流"},
 		{Key: "required_tags", Label: "仅处理包含标签（逗号分隔）", Type: "text", Help: "任务必须同时包含全部标签"},
@@ -1559,8 +1666,8 @@ func downloaderUIOptions(p *Plugin) []pluginsdk.UIOption {
 	seen := map[string]bool{}
 	options := make([]pluginsdk.UIOption, 0, len(snaps))
 	for _, snap := range snaps {
-		typ := strings.ToLower(strings.TrimSpace(snap.Type))
-		if typ != "qbittorrent" && typ != "transmission" {
+		typ := normalizeDownloaderType(snap.Type)
+		if typ != "" && typ != "qbittorrent" && typ != "transmission" {
 			continue
 		}
 		name := strings.TrimSpace(snap.Name)
@@ -1595,8 +1702,8 @@ func (p *Plugin) metaSnapshot(ctx context.Context) map[string]any {
 	downloaders := make([]map[string]any, 0, len(snaps))
 	options := make([]map[string]any, 0, len(snaps))
 	for _, snap := range snaps {
-		typ := strings.ToLower(strings.TrimSpace(snap.Type))
-		if typ != "qbittorrent" && typ != "transmission" {
+		typ := normalizeDownloaderType(snap.Type)
+		if typ != "" && typ != "qbittorrent" && typ != "transmission" {
 			continue
 		}
 		name := strings.TrimSpace(snap.Name)

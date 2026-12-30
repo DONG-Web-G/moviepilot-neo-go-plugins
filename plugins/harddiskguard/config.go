@@ -13,8 +13,11 @@ import (
 
 const (
 	pluginID      = "HardDiskGuard"
-	pluginVersion = "0.4.6"
+	pluginVersion = "0.4.7"
 	jobID         = "HardDiskGuardJob"
+
+	// defaultDirPairs 与上游 1.7.3 DEFAULT_DIR_PAIRS 一致；插件仍默认未启用且仅预演。
+	defaultDirPairs = "电视剧 | tv | /media1/downloads/seed => /media1/downloads/115\n电影 | movie | /media2/downloads/seed => /media2/downloads/115"
 
 	kvStateKey         = "state_v1"
 	kvHistoryKey       = "history_v1"
@@ -27,7 +30,8 @@ const (
 	movedStateKeepLimit    = 200
 	handledHistoryLimit    = 1000
 	cleanupHistoryMaxPages = 10
-	cleanupHistoryPageSize = 50
+	// Neo 宿主 transfer history 过滤分页单页上限为 200（上游 CC 接口为 500）。
+	cleanupHistoryPageSize = 200
 )
 
 type Config struct {
@@ -66,7 +70,7 @@ type ConfigBackup struct {
 var cleanupScopes = []string{"history", "history_media", "history_source_media", "history_source_media_strm"}
 
 func defaultConfig() Config {
-	return Config{DryRun: true, MinSeedHours: 72, CheckIntervalMin: 30, CleanupDeleteScope: "history_media", CleanupEmptyParents: true}
+	return Config{DirPairs: defaultDirPairs, DryRun: true, MinSeedHours: 72, CheckIntervalMin: 30, CleanupDeleteScope: "history_media", CleanupEmptyParents: true}
 }
 
 func (c Config) ToMap() map[string]any {
@@ -91,8 +95,9 @@ func (c Config) ToMap() map[string]any {
 // Meaningful 判断配置是否包含用户数据，避免用空配置覆盖已有备份。
 func (c Config) Meaningful() bool {
 	d := defaultConfig()
+	dirPairs := strings.TrimSpace(c.DirPairs)
 	return c.Enabled || c.Downloaders != nil && len(c.Downloaders) > 0 ||
-		strings.TrimSpace(c.DirPairs) != "" || strings.TrimSpace(c.RequiredTags) != "" ||
+		(dirPairs != "" && dirPairs != d.DirPairs) || strings.TrimSpace(c.RequiredTags) != "" ||
 		strings.TrimSpace(c.ExcludeTags) != "" || c.NotificationEnabled || c.CleanupHistoryEnabled ||
 		c.CleanupEmptyParents != d.CleanupEmptyParents || c.DeleteTaskAfterMove || !c.DryRun || c.DashboardWidget ||
 		c.MinSeedHours != d.MinSeedHours || c.CheckIntervalMin != d.CheckIntervalMin ||
@@ -186,6 +191,11 @@ func configDirPairs(m map[string]any) (string, error) {
 		for i, seed := range seeds {
 			lines = append(lines, seed+" => "+uploads[i])
 		}
+	}
+	if len(lines) == 0 {
+		// 上游 _normalize_config 在无 dir_pairs 且无可迁移旧映射时保留默认目录对；
+		// 显式 dir_pairs="" 仍在上文原样返回空，不复活默认值。
+		return defaultDirPairs, nil
 	}
 	pairs, err := parseDirPairs(strings.Join(lines, "\n"))
 	if err != nil {
@@ -304,7 +314,9 @@ func isEnglishMediaKeyword(v string) bool {
 }
 
 func portableCleanPath(p string) string {
-	if !safePathText(p) || hasDotSegment(p, ".") {
+	// 与上游 _norm_path 一样由 path.Clean 收敛无害的 "." 段；调用方安全校验
+	// 仍在 Clean 前拒绝 ".." 穿越段，避免把越界路径洗成看似安全的路径。
+	if !safePathText(p) {
 		return ""
 	}
 	p = strings.TrimSpace(strings.ReplaceAll(p, "\\", "/"))
@@ -491,12 +503,17 @@ func mapInt(m map[string]any, k string, d int) int {
 		}
 		return int(x)
 	case string:
-		n, e := strconv.ParseInt(strings.TrimSpace(x), 10, 64)
+		text := strings.TrimSpace(x)
+		n, e := strconv.ParseInt(text, 10, 64)
 		if e == nil {
 			if int64(int(n)) != n {
 				return d
 			}
 			return int(n)
+		}
+		// 上游 _to_int 使用 int(float(value))，兼容 "48.0" 一类数值文本。
+		if f, ferr := strconv.ParseFloat(text, 64); ferr == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f >= math.MinInt64 && f < math.MaxInt64 {
+			return int(f)
 		}
 	}
 	return d

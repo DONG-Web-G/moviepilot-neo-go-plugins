@@ -2,6 +2,7 @@ package pluginsdk
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"strings"
 )
@@ -81,7 +82,13 @@ const (
 	HostFeatureSiteFetchTorrent     = "site.fetch_torrent.v1"
 	HostFeatureSiteRateLimit        = "site.rate_limit.v1"
 	// HostFeatureSiteUserData 表示宿主支持 GET /host/v1/sites/user-data 脱敏只读每站点最新用户统计接口（需独立只读权限 site:userdata:read）。
-	HostFeatureSiteUserData         = "site.userdata.v1"
+	HostFeatureSiteUserData = "site.userdata.v1"
+	// HostFeatureSiteUserDataStatus 表示 SiteUserDataItem 暴露脱敏刷新状态（last_refresh_ok/last_refresh_at/last_error_code/seeding_size_known）、失败最小投影及 site.userdata.refreshed 事件。
+	HostFeatureSiteUserDataStatus = "site.userdata_status.v1"
+	// HostFeatureSiteUserDataRefresh 表示宿主支持受控 POST /host/v1/sites/user-data/refresh 插件触发刷新接口（需独立高危权限 site:userdata:refresh，含冷却限流与并发合并）。
+	HostFeatureSiteUserDataRefresh = "site.userdata_refresh.v1"
+	// HostFeatureSiteSummaryURL 表示 SiteSummary 包含经严格脱敏（剥离 userinfo/query/fragment，仅 http/https）的 url 字段。
+	HostFeatureSiteSummaryURL = "site.summary_url.v1"
 	HostFeatureSubscribeSkipNotify        = "subscribe.skip_notify.v1"
 	HostFeatureSubscribeControl           = "subscribe.control.v1"
 	HostFeatureSubscribeMutation          = "subscribe.mutation.v1"
@@ -142,6 +149,8 @@ const (
 	// HostFeaturePublicRoutes 表示宿主支持 manifest.http_proxy.public_routes（需 public:route 高危权限授权）的公开 Webhook 回调路由。
 	HostFeaturePublicRoutes         = "plugin.public_routes.v1"
 	HostFeatureUIESMCSS             = "ui.esm_css.v1"
+	// HostFeatureUIDirectoryPicker 表示宿主社区 iframe Bridge v2 支持受限白名单（configured_roots）宿主渲染目录选择器 pickDirectory（需插件声明并获授 storage:read）。
+	HostFeatureUIDirectoryPicker    = "ui.directory_picker.v1"
 	// HostFeatureDashboardWidgets 表示宿主支持插件通过 manifest.ui.dashboard_widget(s) 注册声明式或自定义 ESM 仪表盘组件。
 	HostFeatureDashboardWidgets     = "ui.dashboard_widgets.v1"
 	HostFeatureAnnualStats          = "stats.annual.v1"
@@ -161,12 +170,22 @@ const (
 	HostFeatureHistoryMediaIdentity = "history.media_identity.v1"
 	// HostFeatureTransferHistoryContext 表示整理历史桥（GET /host/v1/transfer/history 游标与过滤模式）在 TransferHistoryEntry 中暴露只读规范媒体身份（media_source / media_id）与剧集组（episode_group）。
 	HostFeatureTransferHistoryContext = "transfer.history_context.v1"
+	// HostFeatureTransferHistoryFilterIdentity 表示整理历史桥（GET /host/v1/transfer/history 过滤模式）支持按规范投影媒体身份（media_source / media_id）、可选 tmdbid 与 type（movie / tv）过滤。
+	HostFeatureTransferHistoryFilterIdentity = "transfer.history_filter_identity.v1"
 	// HostFeatureEventTransferCompleteContext 表示 transfer.complete 事件在 TransferCompleteEventData 中零额外 IO 透传规范媒体身份（media_source / media_id）与剧集组（episode_group）。
 	HostFeatureEventTransferCompleteContext = "event.transfer_complete.context.v1"
 	// HostFeatureDownloaderTagInventory 表示宿主支持受控下载器标签清册查询与标签定义删除（仅 qBittorrent 支持）。
 	HostFeatureDownloaderTagInventory = "downloader.tag_inventory.v1"
 	// HostFeatureDownloaderSyncChanges 表示宿主支持受控下载器删种/增量变更游标查询（仅 qBittorrent 支持，严格脱敏投影）。
 	HostFeatureDownloaderSyncChanges = "downloader.sync_changes.v1"
+	// HostFeatureMediaServerLibraryMedia 表示宿主支持受控 Emby/Jellyfin 媒体服务器列表、媒体库列表、媒体库条目列表及条目图片原始字节只读桥接（需 mediaserver:read）。
+	HostFeatureMediaServerLibraryMedia = "mediaserver.library_media.v1"
+	// HostFeatureMediaServerLibraryArtworkWrite 表示宿主支持受控 Emby/Jellyfin 媒体库主封面上传桥接（复用 mediaserver:write）。
+	HostFeatureMediaServerLibraryArtworkWrite = "mediaserver.library_artwork.write.v1"
+	// HostFeatureEventMediaScrapedDetails 表示 media.scraped 事件向后兼容携带脱敏可选字段（media_source/media_id/generated_files/items，零本地目录路径与凭据）。
+	HostFeatureEventMediaScrapedDetails = "event.media_scraped.details.v1"
+	// HostFeatureMediaExistsLibraries 表示 POST /host/v1/media/exists 支持 media_source/media_id/media_type 兼容入参，并返回 exists 与 Emby/Jellyfin 脱敏媒体库定位字段（server_id/library_ids/locations）。
+	HostFeatureMediaExistsLibraries = "mediaserver.exists.libraries.v1"
 )
 
 // InitRequest.Reason 触发原因枚举：用于区分宿主下发 /_internal/init 的来源，
@@ -783,6 +802,7 @@ type SubscribeItem struct {
 	UpgradeMinDelta              int      `json:"upgrade_min_delta,omitempty"`
 	BestVersion                  bool     `json:"best_version,omitempty"`
 	BestVersionFull              bool     `json:"best_version_full,omitempty"`
+	BestVersionTimeoutDays       *int     `json:"best_version_timeout_days,omitempty"`
 	BestVersionSatisfied         bool     `json:"best_version_satisfied"`
 	BestVersionSatisfiedEpisodes []int    `json:"best_version_satisfied_episodes,omitempty"`
 	// 以下 3 个运行态字段为只读投影（对齐 REST GET /api/v1/subscribe），写入须经宿主受控 mutation 接口。
@@ -805,18 +825,20 @@ type SubscribeItem struct {
 
 // SubscribeHistoryItem 表示已归档完成的订阅历史摘要（含海报/背景图与订阅用户）。
 type SubscribeHistoryItem struct {
-	ID           int64  `json:"id"`
-	Name         string `json:"name"`
-	Year         string `json:"year,omitempty"`
-	Type         string `json:"type"`
-	TMDBID       int    `json:"tmdbid,omitempty"`
-	Season       int    `json:"season,omitempty"`
-	Poster       string `json:"poster,omitempty"`
-	Backdrop     string `json:"backdrop,omitempty"`
-	Date         string `json:"date,omitempty"`
-	Username     string `json:"username,omitempty"`
-	EpisodeGroup string `json:"episode_group,omitempty"`
-	TotalEpisode int    `json:"total_episode,omitempty"`
+	ID                     int64  `json:"id"`
+	Name                   string `json:"name"`
+	Year                   string `json:"year,omitempty"`
+	Type                   string `json:"type"`
+	TMDBID                 int    `json:"tmdbid,omitempty"`
+	Season                 int    `json:"season,omitempty"`
+	Poster                 string `json:"poster,omitempty"`
+	Backdrop               string `json:"backdrop,omitempty"`
+	Date                   string `json:"date,omitempty"`
+	Username               string `json:"username,omitempty"`
+	EpisodeGroup           string `json:"episode_group,omitempty"`
+	TotalEpisode           int    `json:"total_episode,omitempty"`
+	BestVersionTimeoutDays *int   `json:"best_version_timeout_days,omitempty"`
+	ArchiveReason          string `json:"archive_reason,omitempty"`
 }
 
 // SubscribeExistsRequest 校验用户是否已存在同媒体订阅。
@@ -872,9 +894,10 @@ type AddSubscribeRequest struct {
 	Exclude             string   `json:"exclude,omitempty"`
 	CustomWords         string   `json:"custom_words,omitempty"`
 	UpgradeMinDelta     int      `json:"upgrade_min_delta,omitempty"`
-	BestVersion         int      `json:"best_version,omitempty"`
-	BestVersionFull     bool     `json:"best_version_full,omitempty"`
-	HoldForBestVersion  bool     `json:"hold_for_best_version,omitempty"`
+	BestVersion            int      `json:"best_version,omitempty"`
+	BestVersionFull        bool     `json:"best_version_full,omitempty"`
+	BestVersionTimeoutDays *int     `json:"best_version_timeout_days,omitempty"`
+	HoldForBestVersion     bool     `json:"hold_for_best_version,omitempty"`
 	ReplaceOldOnUpgrade bool     `json:"replace_old_on_upgrade,omitempty"`
 	SearchIMDBID        bool     `json:"search_imdbid,omitempty"`
 	SkipLibraryCheck    bool     `json:"skip_library_check,omitempty"`
@@ -1318,6 +1341,14 @@ type LocalMediaScrapeResponse struct {
 }
 
 // TMDBMetadataResponse 返回复用宿主 TMDB 缓存与代理查得的元数据（严禁包含 API Key）。
+//
+// Seasons 中每个元素为非敏感单季摘要字典（保持 []map[string]any 向后兼容，也可反序列化为 TMDBSeasonSummary），
+// 标准白名单字段包含：
+//   - season_number (int): 季号（0 表示特别篇）
+//   - episodes ([]int): 该季已知集号列表（预播/待开播季可能为空数组 []）
+//   - episode_count (int): 该季集数
+//   - air_date (string, 可选): 规范化逐季开播日期（YYYY-MM-DD）；TMDB 未提供或日期无效时省略，
+//     绝不回退填入整剧 release_date/first_air_date。
 type TMDBMetadataResponse struct {
 	MediaType        string           `json:"media_type"` // movie | tv
 	TMDBID           int              `json:"tmdb_id"`
@@ -1338,6 +1369,16 @@ type TMDBMetadataResponse struct {
 	NextEpisodeToAir *TMDBEpisodeItem `json:"next_episode_to_air,omitempty"`
 	LastEpisodeToAir *TMDBEpisodeItem `json:"last_episode_to_air,omitempty"`
 	Raw              map[string]any   `json:"raw,omitempty"`
+}
+
+// TMDBSeasonSummary 描述 TMDBMetadataResponse.Seasons 与 MediaRecognizeResponse.Seasons 中的单季摘要强类型视图。
+// AirDate 为可选规范化逐季开播日期（YYYY-MM-DD，omitempty），TMDB 未提供或日期无效时为空字符串并在 JSON 中省略，
+// 绝不回退整剧首播日期。
+type TMDBSeasonSummary struct {
+	SeasonNumber int    `json:"season_number"`
+	Episodes     []int  `json:"episodes,omitempty"`
+	EpisodeCount int    `json:"episode_count"`
+	AirDate      string `json:"air_date,omitempty"`
 }
 
 // TMDBEpisodeItem 描述 TMDB TV 单集公开元数据（严禁包含 API Key 或代理凭据）。
@@ -1435,24 +1476,37 @@ type DownloadContextResponse struct {
 	Trackers           []string `json:"trackers,omitempty"`
 }
 
-// MediaExistsRequest 查询媒体库（Emby/Jellyfin/本地快照/近期整理）是否已存在影片或缺失集数。
+// MediaExistsLocation 表示单台 Emby/Jellyfin 媒体服务器上的脱敏媒体库定位结果（严禁包含本地路径、地址、内网 IP 或凭据）。
+type MediaExistsLocation struct {
+	ServerID   string   `json:"server_id"`
+	LibraryIDs []string `json:"library_ids"`
+}
+
+// MediaExistsRequest 查询媒体库（Emby/Jellyfin/本地快照/近期整理）是否已存在影片或缺失集数，并可选返回 Emby/Jellyfin 脱敏媒体库定位信息。
 type MediaExistsRequest struct {
-	Type                string `json:"type"` // 电影 | 电视剧 | movie | tv
+	Type                string `json:"type,omitempty"`       // 电影 | 电视剧 | movie | tv
+	MediaType           string `json:"media_type,omitempty"` // 可选别名：type 为空时回退读取
 	Title               string `json:"title,omitempty"`
 	Year                string `json:"year,omitempty"`
 	TMDBID              int    `json:"tmdb_id,omitempty"`
 	IMDBID              string `json:"imdb_id,omitempty"`
+	MediaSource         string `json:"media_source,omitempty"`
+	MediaID             string `json:"media_id,omitempty"`
 	Season              *int   `json:"season,omitempty"`
 	RaiseOnQueryFailure bool   `json:"raise_on_query_failure,omitempty"` // 为 true 且媒体库查询失败时由宿主返回明确 502/503 错误
 }
 
-// MediaExistsResponse 返回媒体库存在性快照（电影存在标识、剧集每季已有集号列表及查询健康状态）。
+// MediaExistsResponse 返回媒体库存在性快照（电影存在标识、剧集每季已有集号列表、Emby/Jellyfin 脱敏库定位及查询健康状态）。
 type MediaExistsResponse struct {
-	MovieExists    bool          `json:"movie_exists"`
-	SeasonEpisodes map[int][]int `json:"season_episodes,omitempty"`
-	QueriedLive    bool          `json:"queried_live,omitempty"`
-	QueryFailed    bool          `json:"query_failed,omitempty"` // 明确区分「媒体库查询失败」与「未找到」
-	QueryError     string        `json:"query_error,omitempty"`
+	Exists         bool                  `json:"exists"`
+	MovieExists    bool                  `json:"movie_exists"`
+	SeasonEpisodes map[int][]int         `json:"season_episodes,omitempty"`
+	ServerID       string                `json:"server_id,omitempty"`
+	LibraryIDs     []string              `json:"library_ids"`
+	Locations      []MediaExistsLocation `json:"locations"`
+	QueriedLive    bool                  `json:"queried_live,omitempty"`
+	QueryFailed    bool                  `json:"query_failed,omitempty"` // 明确区分「媒体库查询失败」与「未找到」
+	QueryError     string                `json:"query_error,omitempty"`
 }
 
 // DoubanMetadataResponse 返回复用宿主 DoubanClient 查得的豆瓣条目详情与限流信号。
@@ -1536,6 +1590,7 @@ type SiteSummary struct {
 	ID            int64  `json:"id"`
 	Name          string `json:"name"`
 	Domain        string `json:"domain"`
+	URL           string `json:"url,omitempty"`            // 严格脱敏后的站点地址（仅 scheme://host[:port][path]，剥离 userinfo/query/fragment，仅 http/https）
 	Enabled       bool   `json:"enabled"`
 	Public        bool   `json:"public,omitempty"`
 	RSS           bool   `json:"rss,omitempty"`
@@ -1549,29 +1604,209 @@ type SiteSummary struct {
 	LimitSeconds  int    `json:"limit_seconds,omitempty"`  // 站点单次请求最小间隔（秒，非敏感整数配置）
 }
 
+// 站点用户数据刷新失败固定脱敏错误码白名单（严禁输出原始 ErrMsg 原文）。
+const (
+	SiteUserDataErrorAuthFailed   = "auth_failed"
+	SiteUserDataErrorTimeout      = "timeout"
+	SiteUserDataErrorNetworkError = "network_error"
+	SiteUserDataErrorRateLimited  = "rate_limited"
+	SiteUserDataErrorParseError   = "parse_error"
+	SiteUserDataErrorSiteDisabled = "site_disabled"
+	SiteUserDataErrorUnsupported  = "unsupported"
+	SiteUserDataErrorUnknown      = "unknown"
+)
+
+// IsKnownSiteUserDataErrorCode 判断错误码是否属于站点用户数据脱敏固定枚举白名单。
+func IsKnownSiteUserDataErrorCode(code string) bool {
+	switch code {
+	case SiteUserDataErrorAuthFailed,
+		SiteUserDataErrorTimeout,
+		SiteUserDataErrorNetworkError,
+		SiteUserDataErrorRateLimited,
+		SiteUserDataErrorParseError,
+		SiteUserDataErrorSiteDisabled,
+		SiteUserDataErrorUnsupported,
+		SiteUserDataErrorUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// ClassifySiteUserDataErrorCode 将任意站点刷新原始错误信息映射为固定脱敏枚举错误码，
+// 绝不透传原始 ErrMsg、站点域名、Cookie、Passkey、Token 或堆栈文本。
+func ClassifySiteUserDataErrorCode(raw string) string {
+	low := strings.ToLower(strings.TrimSpace(raw))
+	if low == "" {
+		return SiteUserDataErrorUnknown
+	}
+	if IsKnownSiteUserDataErrorCode(low) {
+		return low
+	}
+	// 1. 限流 / 熔断 / 人机验证质询优先于通用 403 鉴权判定，防止 Cloudflare 403 质询误判为凭据失效
+	for _, kw := range []string{
+		"429", "too many requests", "rate limit", "rate_limit", "ratelimit",
+		"限流", "频繁", "頻繁", "熔断", "circuit",
+		"cloudflare", "人机验证", "人機驗證", "质询", "質詢", "challenge", "captcha",
+	} {
+		if strings.Contains(low, kw) {
+			return SiteUserDataErrorRateLimited
+		}
+	}
+	// 2. 鉴权/登录失效
+	for _, kw := range []string{
+		"401", "403", "unauthorized", "unauthenticated", "forbidden",
+		"invalid token", "token expired", "invalid_token", "token_expired",
+		"bad credentials", "invalid credentials", "invalid api", "api key",
+		"not logged in", "login required", "please login", "cookie",
+		"鉴权", "鑒權", "认证", "認證", "未授权", "未授權", "登录", "登錄", "令牌", "凭证", "憑證",
+	} {
+		if strings.Contains(low, kw) {
+			return SiteUserDataErrorAuthFailed
+		}
+	}
+	// 3. 超时
+	for _, kw := range []string{
+		"deadline exceeded", "context deadline", "timeout", "timed out", "i/o timeout",
+		"超时", "超時", "逾时", "逾時",
+	} {
+		if strings.Contains(low, kw) {
+			return SiteUserDataErrorTimeout
+		}
+	}
+	// 4. 站点停用 / 未启用
+	for _, kw := range []string{
+		"site_disabled", "disabled", "inactive", "停用", "禁用", "未启用", "未啟用",
+	} {
+		if strings.Contains(low, kw) {
+			return SiteUserDataErrorSiteDisabled
+		}
+	}
+	// 5. 不支持 / 公开站无个人数据
+	for _, kw := range []string{
+		"unsupported", "公开站", "公開站", "不支持", "不支援", "无个人做种", "無個人做種",
+	} {
+		if strings.Contains(low, kw) {
+			return SiteUserDataErrorUnsupported
+		}
+	}
+	// 6. 解析 / 空页面异常
+	for _, kw := range []string{
+		"parse", "unmarshal", "invalid character", "syntax error",
+		"解析", "未提取到有效用户信息", "空壳", "空殼", "非 json", "非json",
+	} {
+		if strings.Contains(low, kw) {
+			return SiteUserDataErrorParseError
+		}
+	}
+	// 7. 网络 / 传输层 / 上游网关错误
+	for _, kw := range []string{
+		"dial ", "connection refused", "connection reset", "broken pipe", "eof",
+		"no such host", "lookup ", "dns", "tls", "x509", "ssl", "network",
+		"502", "503", "504", "bad gateway", "service unavailable", "gateway timeout",
+		"网络", "網絡", "连接", "連接", "连通", "連通", "读取响应失败", "讀取響應失敗",
+	} {
+		if strings.Contains(low, kw) {
+			return SiteUserDataErrorNetworkError
+		}
+	}
+	return SiteUserDataErrorUnknown
+}
+
 // SiteUserDataItem 是脱敏后的单站点最新用户统计快照（强类型白名单投影：
 // 严禁包含 Cookie、Passkey、Token、APIKey、UA、Proxy、URL 凭据、站内信正文或原始错误）。
 // 其中 SiteID 对应当前受管站点主键 site.id，SiteUserID 对应宿主 SiteUserData.UserID（siteuserdata.userid）。
+//
+// 做种体积未知保护语义：
+//   - SeedingSizeKnown == &true：SeedingSize 为真实字节数（含确实 0 做种时的 0）；
+//   - SeedingSizeKnown == &false：做种体积无法获取、发生分页截断或该站尚无成功快照，JSON 序列化省略 seeding_size 键，避免伪造 0；
+//   - SeedingSizeKnown == nil：旧宿主向后兼容态，按原样序列化 seeding_size。
+//
+// 刷新状态与失败最小投影语义：
+//   - LastRefreshOK == &true：最近一次刷新成功；
+//   - LastRefreshOK == &false：最近一次尝试失败，LastRefreshAt 为最近尝试时间，LastErrorCode 为固定脱敏枚举；
+//     若存在历史成功快照则保留其数值字段与 UpdatedAt；若从未成功则仅返回站点身份 + 刷新状态最小投影（UpdatedAt 为空）。
 type SiteUserDataItem struct {
-	SiteID        int64   `json:"site_id"`
-	Name          string  `json:"name"`
-	Domain        string  `json:"domain"`
-	SiteUserID    string  `json:"site_user_id"`
-	Username      string  `json:"username"`
-	UserLevel     string  `json:"user_level"`
-	JoinAt        string  `json:"join_at"`
-	Bonus         float64 `json:"bonus"`
-	Upload        int64   `json:"upload"`
-	Download      int64   `json:"download"`
-	Ratio         float64 `json:"ratio"`
-	Seeding       int     `json:"seeding"`
-	SeedingSize   int64   `json:"seeding_size"`
-	Leeching      int     `json:"leeching"`
-	LeechingSize  int64   `json:"leeching_size"`
-	MessageUnread int     `json:"message_unread"`
-	UpdatedDay    string  `json:"updated_day,omitempty"`
-	UpdatedTime   string  `json:"updated_time,omitempty"`
-	UpdatedAt     string  `json:"updated_at,omitempty"`
+	SiteID           int64   `json:"site_id"`
+	Name             string  `json:"name"`
+	Domain           string  `json:"domain"`
+	SiteUserID       string  `json:"site_user_id"`
+	Username         string  `json:"username"`
+	UserLevel        string  `json:"user_level"`
+	JoinAt           string  `json:"join_at"`
+	Bonus            float64 `json:"bonus"`
+	Upload           int64   `json:"upload"`
+	Download         int64   `json:"download"`
+	Ratio            float64 `json:"ratio"`
+	Seeding          int     `json:"seeding"`
+	SeedingSize      int64   `json:"seeding_size"`
+	SeedingSizeKnown *bool   `json:"seeding_size_known,omitempty"`
+	Leeching         int     `json:"leeching"`
+	LeechingSize     int64   `json:"leeching_size"`
+	MessageUnread    int     `json:"message_unread"`
+	UpdatedDay       string  `json:"updated_day,omitempty"`
+	UpdatedTime      string  `json:"updated_time,omitempty"`
+	UpdatedAt        string  `json:"updated_at,omitempty"`
+	LastRefreshOK    *bool   `json:"last_refresh_ok,omitempty"`
+	LastRefreshAt    string  `json:"last_refresh_at,omitempty"`
+	LastErrorCode    string  `json:"last_error_code,omitempty"`
+}
+
+// MarshalJSON 在明确标记做种体积未知（SeedingSizeKnown != nil && !*SeedingSizeKnown）时省略 seeding_size 键，
+// 避免桥接层向插件伪造 "seeding_size":0，同时在其余场景保持完全向后兼容。
+func (it SiteUserDataItem) MarshalJSON() ([]byte, error) {
+	if it.SeedingSizeKnown != nil && !*it.SeedingSizeKnown {
+		type alias struct {
+			SiteID           int64   `json:"site_id"`
+			Name             string  `json:"name"`
+			Domain           string  `json:"domain"`
+			SiteUserID       string  `json:"site_user_id"`
+			Username         string  `json:"username"`
+			UserLevel        string  `json:"user_level"`
+			JoinAt           string  `json:"join_at"`
+			Bonus            float64 `json:"bonus"`
+			Upload           int64   `json:"upload"`
+			Download         int64   `json:"download"`
+			Ratio            float64 `json:"ratio"`
+			Seeding          int     `json:"seeding"`
+			SeedingSizeKnown *bool   `json:"seeding_size_known,omitempty"`
+			Leeching         int     `json:"leeching"`
+			LeechingSize     int64   `json:"leeching_size"`
+			MessageUnread    int     `json:"message_unread"`
+			UpdatedDay       string  `json:"updated_day,omitempty"`
+			UpdatedTime      string  `json:"updated_time,omitempty"`
+			UpdatedAt        string  `json:"updated_at,omitempty"`
+			LastRefreshOK    *bool   `json:"last_refresh_ok,omitempty"`
+			LastRefreshAt    string  `json:"last_refresh_at,omitempty"`
+			LastErrorCode    string  `json:"last_error_code,omitempty"`
+		}
+		return json.Marshal(alias{
+			SiteID:           it.SiteID,
+			Name:             it.Name,
+			Domain:           it.Domain,
+			SiteUserID:       it.SiteUserID,
+			Username:         it.Username,
+			UserLevel:        it.UserLevel,
+			JoinAt:           it.JoinAt,
+			Bonus:            it.Bonus,
+			Upload:           it.Upload,
+			Download:         it.Download,
+			Ratio:            it.Ratio,
+			Seeding:          it.Seeding,
+			SeedingSizeKnown: it.SeedingSizeKnown,
+			Leeching:         it.Leeching,
+			LeechingSize:     it.LeechingSize,
+			MessageUnread:    it.MessageUnread,
+			UpdatedDay:       it.UpdatedDay,
+			UpdatedTime:      it.UpdatedTime,
+			UpdatedAt:        it.UpdatedAt,
+			LastRefreshOK:    it.LastRefreshOK,
+			LastRefreshAt:    it.LastRefreshAt,
+			LastErrorCode:    it.LastErrorCode,
+		})
+	}
+	type plain SiteUserDataItem
+	return json.Marshal(plain(it))
 }
 
 // SiteUserDataResponse 是 GET /host/v1/sites/user-data 的只读脱敏响应。
@@ -1579,6 +1814,32 @@ type SiteUserDataItem struct {
 type SiteUserDataResponse struct {
 	Ready bool               `json:"ready"`
 	Items []SiteUserDataItem `json:"items"`
+}
+
+// SiteUserDataRefreshRequest 是 POST /host/v1/sites/user-data/refresh 的请求参数。
+// SiteIDs 为空或省略时表示刷新全部已启用的非公开受管站点；非空时按上限校验、去重并逐站刷新。
+type SiteUserDataRefreshRequest struct {
+	SiteIDs []int64 `json:"site_ids,omitempty"`
+}
+
+// SiteUserDataRefreshSiteResult 描述单站点本次刷新尝试的严格脱敏结果摘要。
+type SiteUserDataRefreshSiteResult struct {
+	SiteID    int64  `json:"site_id"`
+	OK        bool   `json:"ok"`
+	ErrorCode string `json:"error_code,omitempty"`
+}
+
+// SiteUserDataRefreshResponse 是 POST /host/v1/sites/user-data/refresh 的严格脱敏响应。
+// 严禁包含 Cookie、Passkey、URL、HTML 片段或原始错误文本。
+type SiteUserDataRefreshResponse struct {
+	Scope          string                          `json:"scope"` // "all" | "site" | "sites"
+	RequestedCount int                             `json:"requested_count"`
+	SucceededCount int                             `json:"succeeded_count"`
+	FailedCount    int                             `json:"failed_count"`
+	SkippedCount   int                             `json:"skipped_count"`
+	Coalesced      bool                            `json:"coalesced,omitempty"`
+	RefreshedAt    string                          `json:"refreshed_at"`
+	Results        []SiteUserDataRefreshSiteResult `json:"results"`
 }
 
 // SiteFetch 目标通道常量。

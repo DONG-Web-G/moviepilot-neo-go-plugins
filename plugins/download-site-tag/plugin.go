@@ -61,6 +61,8 @@ type Plugin struct {
 	// 未使用标签清理的 qB 增量游标（按下载器记录，对应上游 _del_tags_task_rid）。
 	delMu      sync.Mutex
 	delCursors map[string]int64
+	// delFallback 标记不支持增量游标桥（ErrUnsupportedCapability）的下载器，后续直接全量核对未使用标签。
+	delFallback map[string]bool
 
 	// 测试可注入。
 	onlyOnceDelay time.Duration
@@ -91,6 +93,7 @@ func NewPlugin() *Plugin {
 		lifecycleCancel: cancel,
 		titleCache:      map[string]any{},
 		delCursors:      map[string]int64{},
+		delFallback:     map[string]bool{},
 		onlyOnceDelay:   3 * time.Second,
 		loc:             time.Local,
 	}
@@ -218,9 +221,8 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 		ctx = context.Background()
 	}
 	p.ensureLifecycle()
-	// F6：每次 Init 重新加载 MediaTitleCacheV2（KV 可能被外部清空/修改），
-	// 读取失败时 ensureTitleCacheLocked 仍保持未加载，不会用空缓存覆盖持久缓存。
-	p.resetTitleCache()
+	// 状态 KV（MediaTitleCacheV2）每进程首次识别时惰性加载一次，之后内存为准；
+	// 热更新/收敛 Init 不重置内存缓存（读取失败时保持未加载，不用空缓存覆盖持久缓存）。
 
 	// 读取配置：空配置沿用表单默认值；非空配置缺失布尔键按上游 config.get(key) 为假（enabled_tag 关闭）。
 	// config 缺 tracker_mappings_str 时首次植入默认文本（上游兼容迁移）。
@@ -274,7 +276,7 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 
 	if api != nil && dirty && !convergence {
 		// 与上游 update_config(config) 一致：在收到的原始配置字典上修改（保留未知键、原始 interval_* 形态），
-		// 不用仅含 18 个已知键的规范化表单 map 覆盖宿主配置。
+		// 不用仅含已知配置键的规范化表单 map 覆盖宿主配置。
 		rawToSave := cloneConfigMap(rawConfig)
 		if rawToSave == nil {
 			rawToSave = configToMap(cfg)
@@ -437,11 +439,12 @@ func (p *Plugin) cronJobs() []pluginsdk.CronJobSpec {
 func (p *Plugin) resetUnusedTagCursors() {
 	p.delMu.Lock()
 	p.delCursors = map[string]int64{}
+	p.delFallback = map[string]bool{}
 	p.delMu.Unlock()
 }
 
 // onlyOnceComparableConfig 生成用于宿主收敛判断的规范化已知配置。
-// 仅比较 configToMap 的 18 个已知配置键（onlyonce 固定 false），避免原始未知键/数字形态造成误判。
+// 仅比较 configToMap 的已知配置键（onlyonce 固定 false），避免原始未知键/数字形态造成误判。
 func onlyOnceComparableConfig(cfg Config) map[string]any {
 	out := configToMap(cfg)
 	out["onlyonce"] = false
@@ -704,10 +707,18 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	newCfg.OnlyOnce = false
 
 	// 持久化时尽量保留收到的原始配置字典：未知键、原始 interval_time/unit/cron 形态与未出现的键都不丢；
-	// 只覆盖 body 中出现的键，并把 onlyonce 复位为 false。响应/表单仍返回 18 键规范化配置（见 README）。
+	// 只覆盖 body 中出现的键，并把 onlyonce 复位为 false。响应/表单返回已知键规范化配置（见 README）。
+	// 先以内存快照兜底，再合入宿主当前最新配置（宿主 ConfigSave 为整表覆盖，降低旧快照冲掉外部刚写入键的风险）。
 	newRaw := cloneConfigMap(oldRaw)
 	if newRaw == nil {
 		newRaw = configToMap(oldCfg)
+	}
+	if api != nil {
+		if fresh, ferr := api.ConfigGet(ctx); ferr == nil && fresh != nil {
+			for k, v := range fresh {
+				newRaw[k] = v
+			}
+		}
 	}
 	for k, v := range body {
 		newRaw[k] = v

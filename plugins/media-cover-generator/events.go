@@ -29,6 +29,7 @@ type eventMediaTarget struct {
 	MediaSource string `json:"media_source,omitempty"`
 	MediaID     string `json:"media_id,omitempty"`
 	TMDBID      int    `json:"tmdb_id,omitempty"`
+	IMDBID      string `json:"imdb_id,omitempty"`
 	Title       string `json:"title,omitempty"`
 	Year        string `json:"year,omitempty"`
 	MediaType   string `json:"media_type,omitempty"`
@@ -43,6 +44,9 @@ func (t eventMediaTarget) key() string {
 	}
 	if t.TMDBID > 0 {
 		return "tmdb:" + strconv.Itoa(t.TMDBID)
+	}
+	if imdb := strings.TrimSpace(t.IMDBID); imdb != "" {
+		return "imdb:" + strings.ToLower(imdb)
 	}
 	title := eventTitleKey(t.Title)
 	if title == "" {
@@ -60,6 +64,7 @@ func normalizeEventTarget(in eventMediaTarget) eventMediaTarget {
 		MediaSource: strings.TrimSpace(in.MediaSource),
 		MediaID:     strings.TrimSpace(in.MediaID),
 		TMDBID:      in.TMDBID,
+		IMDBID:      strings.TrimSpace(in.IMDBID),
 		Title:       strings.TrimSpace(in.Title),
 		Year:        strings.TrimSpace(in.Year),
 		MediaType:   strings.TrimSpace(in.MediaType),
@@ -327,13 +332,54 @@ func eventTargetFromMap(in map[string]any, fallbackType string) eventMediaTarget
 	if len(in) == 0 {
 		return eventMediaTarget{}
 	}
+	// 兼容上游 CineCircuit items[].identity / external_ids 嵌套结构，同时保留
+	// Neo 宿主扁平 items[] / 顶层事件字段（media_source、media_id、tmdb_id 等）。
+	merged := make(map[string]any, len(in)+8)
+	for k, v := range in {
+		merged[k] = v
+	}
+	if identity, ok := in["identity"].(map[string]any); ok {
+		for k, v := range identity {
+			merged[k] = v
+		}
+	}
+	tmdbID := eventIntField(merged["tmdb_id"])
+	imdbID := stringField(merged["imdb_id"])
+	if ext, ok := merged["external_ids"].(map[string]any); ok {
+		for key, value := range ext {
+			switch strings.ToLower(strings.TrimSpace(key)) {
+			case "tmdb":
+				if tmdbID == 0 {
+					tmdbID = eventIntField(value)
+				}
+			case "imdb":
+				if imdbID == "" {
+					imdbID = stringField(value)
+				}
+			}
+		}
+	}
+	title := stringField(merged["title"])
+	year := stringField(merged["year"])
+	// 上游 _event_targets：identity.title 为空时按 relative_media_path 兜底解析标题与年份。
+	if title == "" {
+		if rel := stringField(in["relative_media_path"]); rel != "" {
+			if pt, py := identityFromEventPath(rel); pt != "" {
+				title = pt
+				if year == "" {
+					year = py
+				}
+			}
+		}
+	}
 	return normalizeEventTarget(eventMediaTarget{
-		MediaSource: stringField(in["media_source"]),
-		MediaID:     stringField(in["media_id"]),
-		TMDBID:      eventIntField(in["tmdb_id"]),
-		Title:       stringField(in["title"]),
-		Year:        stringField(in["year"]),
-		MediaType:   firstEventString(in["media_type"], in["type"], fallbackType),
+		MediaSource: stringField(merged["media_source"]),
+		MediaID:     stringField(merged["media_id"]),
+		TMDBID:      tmdbID,
+		IMDBID:      imdbID,
+		Title:       title,
+		Year:        year,
+		MediaType:   firstEventString(merged["media_type"], merged["type"], fallbackType),
 	})
 }
 
@@ -419,7 +465,9 @@ func eventIntField(raw any) int {
 // identityFromEventPath 复刻上游 event_refresh.py:_identity_from_path 的兜底：
 // 从文件名/目录名解析标题与年份（季目录跳过；上一级目录含年份时优先使用）。
 func identityFromEventPath(raw string) (string, string) {
-	value := strings.TrimSpace(raw)
+	// 上游 _identity_from_path：不预先 strip 整条路径，不合并标题内部连续空格，
+	// 末尾仅 strip(" -_[]【】()（）")，也不截断标题长度。
+	value := raw
 	if value == "" {
 		return "", ""
 	}
@@ -441,10 +489,6 @@ func identityFromEventPath(raw string) (string, string) {
 	year := eventYearRe.FindString(stem)
 	title := eventYearStrip.ReplaceAllString(stem, "")
 	title = eventSepRe.ReplaceAllString(title, " ")
-	title = strings.TrimSpace(strings.Join(strings.Fields(title), " "))
-	title = strings.Trim(title, "-_[]【】()（） ")
-	if utf8.RuneCountInString(title) > 200 {
-		title = string([]rune(title)[:200])
-	}
+	title = strings.Trim(title, " -_[]【】()（）")
 	return title, year
 }

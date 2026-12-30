@@ -13,7 +13,7 @@ MoviePilot Neo Go binary 插件，移植自 MoviePilot V3 插件「下载任务�
 
 > **宿主下一版本状态（2026-12-30）**：宿主 main（`94a9913a`，29 commits after v1.0.17）已合入 #562/#563/#568/#569/#570 等新契约，正式版本预期 v1.0.18（尚未发布/tag）。**v1.0.17 正式版仍是本 README 所描述的旧行为**（事件无 `title_is_fallback`、Init 无 `reason` 等）；插件 1.1.3 已对这些新能力做运行时优雅降级（字段缺失/空值 → 旧行为），旧宿主可继续运行，新宿主上线后自动获得标题回退标记与 Init 原因能力，无需再次改插件；详见「本轮更新（宿主 main 94a9913 / 下一版本）」。
 | 插件作者（移植） | `DONG-Web-G` |
-| 上游 | `jxxghp/MoviePilot-Plugins` main `10b38db994dfffc3ad1dc712515448cc475603f3`，`plugins.v3/downloadsitetag/__init__.py`，`plugin_version=3.3.1`，上游作者「叮叮当」（`https://github.com/cikezhu`） |
+| 上游 | `jxxghp/MoviePilot-Plugins` main `bce555afa531fb39dfa8949e0a31bc8619e69a7d`，`plugins.v3/downloadsitetag/__init__.py`，`plugin_version=3.4.0`，上游作者「叮叮当」（`https://github.com/cikezhu`） |
 
 上游插件描述：自动给下载任务分类与打站点标签、剧集名称标签。
 
@@ -25,7 +25,7 @@ MoviePilot Neo Go binary 插件，移植自 MoviePilot V3 插件「下载任务�
    - 站点标签：下载历史 `torrent_site` → 若种子已带任意站点索引名标签则不再添加 → 否则遍历全部 tracker，套用 tracker 映射并按域名反查站点 → 仍无法识别且无媒体身份/未开启识别兜底时跳过。qB 快照只有单 tracker；有下载历史行时，若快照 tracker 未解析出站点，会用 `GetDownloadContext.Trackers` 合并后重试；无历史辅种无法取得 qB 全量 tracker，仍受宿主限制（记录受限 WARN，见“已知限制”第 3 条）。
    - 剧名标签：下载历史 `title`；无历史且同时开启「自动剧名标签」+「无历史种子识别剧名」时，从资源名识别媒体标题。识别成功由宿主 `Recognized=true` 确认；仅本地解析/确认无匹配写入 `{}` 负缓存且不打标签（下一轮命中负缓存不再重试），降级/宿主错误不缓存并下一轮重试（见功能概览第 3 点）。若宿主把未识别/无标题下载的 `title` 回退为种子资源名（与 `torrent_name` 完全一致），插件在生成媒体标签前用本地解析片名做保守清洗：解析为空或仅得到季/集标记时保留原值；正常媒体标题不改。事件路径已消费宿主 #562 的 `title_is_fallback`（见功能概览第 2 点）；下载历史仍无回退标记，历史路径继续按 `title == torrent_name` 清洗（见“已知限制”第 2 条）。
    - 分类（仅 qBittorrent）：`enabled_category` 且种子当前无分类且历史有 `type` 时设置；电影 → 电影分类；其它非空类型 → TMDB 题材含 16 则动漫分类，否则电视分类。仅 TMDB 主身份（宿主投影的 `media_source` 归一后为 TMDB 且 `media_id` 非空）且类型为电视剧时查询 TMDB 题材；显式非 TMDB 身份即使带辅助 `tmdbid` 也不查询（与上游 `_DownloadHistoryView.from_record` 一致）。注意：宿主 `ListDownloadHistory` 会先按显式 `media_source`/`media_id`，缺失时按 `tmdbid > doubanid > bangumiid > anilistid > imdbid` 投影身份，插件消费投影结果（不再自行用 `tmdbid` 推断）；因此只有 `tmdbid` 的旧记录在宿主侧也会得到 TMDB 身份，并非“按空处理”。历史补全与上游一致：TMDB 查询失败/无数据时题材为空，按“空→电视”写入（这是最终判定路径）；事件路径在题材不可得时不会提前写入，交由历史扫描修正。
-   - 前缀与旧标签迁移：`site_prefix`/`media_prefix` 非空时写入带前缀标签，并清理「裸站点名/裸剧名」这一种明确旧形式（不做 `endswith` 泛化清理，避免误删第三方插件标签，与上游 3.3.1 一致）。
+   - 前缀、站点别名与旧标签迁移：站点标签先按 `site_tag_aliases`（每行 `原站点名 -> 标签别名`）替换别名，再拼接 `site_prefix`；站点索引标签集合（含 `JackettIndexers`）同样按别名+前缀生成。站点旧标签清理仅在 `enabled_tag=true` 且站点名非空时执行，只移除种子已有的「裸站点名」或「当前前缀+原站点名」（排除当前别名标签，排序确定化）；剧名仅清理明确的「裸剧名」旧形式，不做 `endswith` 泛化清理，避免误删第三方插件标签（与上游 3.4.0 一致）。事件即时打标签同样应用站点别名。
    - 只写入真正变化的标签/分类：先从待写标签中去除种子已有标签；分类与现有分类相同则不写；三者均无变化则跳过。
 2. **新下载事件即时打标签**（上游 `download_added`）
    - 订阅 `download.added`；按事件声明的下载器（不是默认下载器）处理，仅处理配置中且已连接的下载器。
@@ -43,7 +43,7 @@ MoviePilot Neo Go binary 插件，移植自 MoviePilot V3 插件「下载任务�
      - 宿主返回 error：记录 ERROR，不写缓存，下一轮扫描重试。
    - **负缓存已恢复**：命中 `{}`（含旧版本遗留的空对象缓存条目）直接按“无匹配”返回，不删除重识别、不打标签；旧版本已写入的非空标题缓存继续兼容使用（`MediaTitleCacheV2` 键与条目格式不变）。
    - **KV 读取失败不污染缓存**：`MediaTitleCacheV2` 仅在 `KVGet` 成功（`err==nil`，found 真/假均算成功）后才标记已加载；读取失败时本轮跳过该种子的识别、也不写缓存（对齐上游 `get_data` 异常冒泡跳过该种子），下次扫描重试并重新加载原缓存，避免用仅含新条目的内存 map 覆盖持久缓存。成功识别时仍整份写回缓存；若 `KVSet` 失败，本轮回滚内存条目、跳过该种子且不写标签（对齐上游 `save_data` 异常），下次扫描重新识别并写回，避免未持久化条目冒充已缓存。
-   - **Init 重新加载缓存**：每次 `Init` 重置进程内 `titleCache`/`titleCacheLoaded`，因此外部清空/修改 KV 或插件重新初始化后会重新读取 `MediaTitleCacheV2`；`KVGet` 失败的 A4 保护不变。
+   - **状态 KV 每进程首载后内存为准**：`MediaTitleCacheV2` 在进程内首次识别时惰性加载一次，之后由进程内内存持有；重 Init / `config_convergence` Init 不重置内存缓存、不重读 KV（仅新进程实例重新加载）；`KVGet` 失败的 A4 保护不变。
    - 命中缓存/新识别后，按 `[title, *names]` 顺序检查种子已有标签（同时检查裸标签与带 `media_prefix` 标签），已有别名则沿用，避免同一媒体重复打多语言标签。
    - **#538 近似**：宿主明确不扩展 `names` 别名列表与自定义 `ANIME_GENREIDS`，插件用 `Title`/`EnTitle`/`OriginalTitle` 近似别名集合，动漫题材固定 `[16]`（见“已知限制”）。
 4. **qB / Transmission / rTorrent 标签与分类行为**
@@ -72,6 +72,7 @@ MoviePilot Neo Go binary 插件，移植自 MoviePilot V3 插件「下载任务�
 | `enabled_del_tags` | bool | `false` | 自动删除未使用标签（仅 qB；宿主 v1.0.17 可用，复用 `downloader:read`/`downloader:write`） |
 | `enabled_media_recognize` | bool | `false` | 无历史种子识别剧名 |
 | `site_prefix` | string | `""` | 站点标签前缀 |
+| `site_tag_aliases` | string | `""` | 站点标签别名（多行文本，每行 `原站点名 -> 标签别名`，支持 `#` 注释；别名不含英文逗号与额外 `->`，前缀在别名后拼接） |
 | `media_prefix` | string | `""` | 剧名标签前缀 |
 | `downloaders` | string[] | `[]` | 下载器（多选；仅已启用下载器会出现在选项） |
 | `interval` | string | `计划任务` | 定时任务：`禁用` / `计划任务` / `固定间隔` |
@@ -102,7 +103,7 @@ tracker.cinefiles.info -> audiences.me
 - **空配置**（首次安装/无保存）：沿用 `get_form` 默认值，`enabled_tag=true`。
 - **非空配置缺键/显式 `null`**：按上游 `config.get(key)` 的 falsy 语义，缺失的布尔键为 `false`；特别地，非空配置缺少 `enabled_tag` 时站点标签**关闭**（不是表单默认的开启）。其余字符串键仍走 `or 默认值`（显式空串回退默认；`" "` 等空白值不 TrimSpace、不回退）。
 - **内部保存**（`onlyonce` 复位、首次植入 `tracker_mappings_str`）：在收到的原始配置字典上修改并写回，保留未知键、未出现的键以及原始 `interval_time`/`interval_unit`/`interval_cron` 形态（如数字 `6` 不被改成 `"6"`），与上游 `update_config(config)` 一致。
-- **表单/API 视图**：`/config`、`GET /state`、保存响应返回 18 个已知键的规范化表单配置，不暴露未知键（这是 iframe 表单约定，属**有意差异**）；持久化仍保留未知键与原始值形态。部分保存（body 只含部分键）会以最近一次原始配置为基底合并，未出现的键与未知键不丢。
+- **表单/API 视图**：`/config`、`GET /state`、保存响应返回 19 个已知键的规范化表单配置，不暴露未知键（这是 iframe 表单约定，属**有意差异**）；持久化仍保留未知键与原始值形态。部分保存（body 只含部分键）会以最近一次原始配置为基底合并，未出现的键与未知键不丢。
 - **定时值空白**：上游仅对 `""` 应用 `or 默认值`；`" "` 视为非默认值。`interval=" "` 不匹配 `计划任务`/`固定间隔`，不注册主任务；`interval_cron=" "` 在计划任务模式下按非法 Cron 告警且不注册；`interval_unit=" "` 走非“小时”分支（按分钟处理）。
 
 ## 与上游源码对应关系
@@ -203,7 +204,7 @@ tracker.cinefiles.info -> audiences.me
 
 ## 界面还原说明
 
-- `ui/index.html` 以 `UPSTREAM_FORM_TREE` / `UPSTREAM_FORM_DEFAULTS` 保留上游 `get_form()` 的组件树与默认数据；测试会解析并逐项校验 12 行布局、每行列比例、字段顺序、label/placeholder/hint/items/rows、VAlert 文案与位置、默认值与 tracker 默认文本。
+- `ui/index.html` 以 `UPSTREAM_FORM_TREE` / `UPSTREAM_FORM_DEFAULTS` 保留上游 `get_form()` 的组件树与默认数据；测试会解析并逐项校验 13 行布局、每行列比例、字段顺序、label/placeholder/hint/items/rows、VAlert 文案与位置、默认值与 tracker 默认文本。
 - 渲染器为最小 Vuetify 语义实现：`VForm/VRow/VCol/VSwitch/VCheckboxBtn/VTextField/VSelect/VTextarea/VAlert`，按 Vuetify 12 列栅格（`cols`/`md`，md 断点 960px）、56px outlined 字段、tonal info alert、chips 多选与下拉菜单。
 - 仅额外保留 V3 配置页外层的「取消/保存」动作栏（上游配置页由宿主提供保存动作；Neo iframe 需自备才能保存配置）；没有详情页/页头/导航/页签。
 - 多选 `downloaders` 对应上游 `multiple + chips + clearable`，选项来自宿主 `GetMetadataOptions`（已启用下载器），与上游 `DownloaderHelper().get_configs()` 等价。
@@ -282,5 +283,5 @@ v1.1.3（本轮审计修复）验证结果：
 8. **固定间隔调度**：由插件进程内定时器实现（非宿主 cron），插件进程重启会重新开始一个完整间隔；与上游 APScheduler 在 V3 进程内的行为等价但宿主侧不可见为 cron 任务。`onlyonce` 待执行任务可被再次保存/真实配置变化/第三次相同 no-op Init/`Stop` 取消，宿主配置收敛补发的第二次 Init（仅 onlyonce true→false 或显式 `reason=config_convergence`）会保留 pending；已开始的扫描由生命周期上下文取消。
 9. **计划任务语义与限制**：插件按 APScheduler 3.x `CronTrigger.from_crontab` 语义校验/匹配并翻译为宿主数字 Vixie 超集，再在 `OnCron` 精确过滤；支持名称、数字星期（0=周一…6=周日）、`last`、DOM/DOW AND。宿主 v1.0.17（#553）保持单一标准 Vixie 语义（0/7=周日、DOM/DOW OR），但已补齐名称/范围（大小写不敏感）、严格校验与非法/空表达式的错误可见性；本插件发送纯数字超集表达式，APScheduler 语义转换继续在插件侧完成。`1st mon`、`?`、`L` 等不在 5 段 `from_crontab` 子集；`last/2`、`janfoo` 等 APScheduler 正则未锚定容忍的写法在本插件按严格语法处理。非法/空白 `interval_cron` 不注册并记录 ERROR。宿主 tick 相位/跨分钟边界可能导致单分钟精确表达式延迟或漏触发（不补跑）；时区为进程本地时区。手动 `HandleAction /run` 不受计划过滤，`TriggerCron`/`OnCron` 仍受过滤。
 10. **qB 写入 best-effort**：remove/append 失败会继续剩余步骤并返回首个错误，可能出现部分成功状态（旧标签未删/新标签未加但分类已设）；后续历史扫描在 qB 可写时通常可收敛。分类失败仍保留告警+重试一次；分类自动创建由宿主 `SetTorrentCategory` 在 409 时处理（插件不再直接调用 `createCategory`）。
-11. **配置回写差异**：内部保存保留未知键与原始 `interval_*` 形态，但 `/config` 与 `GET /state` 返回 18 键规范化表单（iframe 约定）；部分保存以最近原始配置为基底合并，不会补齐原始配置缺失的键。`interval`/`interval_cron`/`interval_unit` 不做 TrimSpace，空白值按上游语义处理。
+11. **配置回写差异**：内部保存保留未知键与原始 `interval_*` 形态，但 `/config` 与 `GET /state` 返回 19 键规范化表单（iframe 约定）；部分保存以最近原始配置为基底合并，不会补齐原始配置缺失的键。`interval`/`interval_cron`/`interval_unit` 不做 TrimSpace，空白值按上游语义处理。
 12. **初始化/保存触发的清理为异步**：`Init`/保存配置后调用一次未使用标签任务改为异步 goroutine（2 分钟超时）以避免阻塞 `Init` 响应；上游在 `init_plugin` 中同步调用。异步执行可能与 3 秒后的 `onlyonce` 或 5 分钟 cron 交错；游标表由互斥锁保护、清理本身受 `UnusedOnly=true` 保护，但并发触发时同一下载器的增量同步可能重复执行。

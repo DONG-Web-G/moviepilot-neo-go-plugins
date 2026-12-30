@@ -49,7 +49,8 @@
    - 保种时长优先 `seed_hours` / `seeding_seconds` / `seed_seconds` / `seedTime` / `seeding_time` / `secondsSeeding`；缺失时按 `completion_on` 或首次发现时间推算。
 2. **目录映射与媒体类型**
    - 每行 `名称 | movie/tv | 保种目录 => 上传目录`，旧格式 `名称 | 保种目录 => 上传目录`、`保种目录 => 上传目录` 以及 `->` / `=` 分隔符兼容。
-   - 最长保种目录前缀优先；任务类型已知时优先同行类型，其次不限类型行。
+   - 默认目录对同上游 1.7.3（`电视剧 | tv | /media1/downloads/seed => /media1/downloads/115` 与 `/media2` 电影行）；默认未启用且仅预演，启用前仍需通过宿主白名单校验。显式保存 `dir_pairs=""` 不会复活默认映射；`.` 路径段与尾斜杠规范化行为对齐上游。
+   - 最长保种目录前缀优先；任务类型已知时优先同行类型，其次不限类型行。任务自带 `media_type`/`type` 仅按上游识别 `movie`/`tv`（大小写不敏感），目录配置与宿主下载上下文的中文类型别名另行规范化。
    - 任务媒体类型优先取任务字段；缺失时通过宿主 `GetDownloadContext`（`download.context.v1`）按 hash 读取脱敏下载上下文的 `type`，再按类型选行；v1.0.17 新增的 `media_source`/`media_id`/`torrent_name`/`trackers` 不参与匹配/跳过/回退；仍未知时按目录能否唯一推断，否则按上游规则保守放行。
    - 不匹配的已完成任务记录为 `skipped`，不会移动；不覆盖已 moved 的状态。
 3. **移动前安全规划**
@@ -60,7 +61,7 @@
 4. **预演与真实移动**
    - 默认 `dry_run=true`。预演时若宿主 `storage.move.v1` 就绪，会调用只读 `MoveStorage(dry_run=true)` 校验源存在与目标冲突；否则明确标注“仅本地路径预演，未校验源存在/目标冲突”。
    - 真实移动调用宿主 `POST /host/v1/storage/move`（`HostClient.MoveStorage`）。目标父目录不存在时由宿主安全创建；同名目标默认 `on_conflict=skip`，绝不覆盖；跨盘由宿主执行受控临时复制 + 校验 + 防覆盖落位。
-   - 宿主返回 `source_remaining`（目标已落位但源文件删除失败）时，按“已送达”记为 moved 并明确标记源残留，不会误报完整成功，也不会因重复冲突永久卡住。
+   - 宿主返回 `source_remaining`（目标已落位但源文件删除失败）时，按“已送达”记为 moved 并明确标记源残留，不会误报完整成功，也不会因重复冲突永久卡住。后续巡检通过宿主 `storage/list` 只读核对残留源是否已被外部清除；确认消失后解除 `SourceRemaining` 并允许继续联动清理，权限/读取失败则保留标记不误清除。
    - 源路径不存在或目标冲突按上游语义记录为 `skipped`，不误报为失败。
    - 移动成功后默认清理空源任务父目录：新移动由宿主 `storage.move.cleanup_empty_parents` + `preserve_dirs` 完成；此前遗留的 moved 状态由受控目录列表 + 非递归删除补齐，绝不删除保种根、任务保存目录或非空目录。宿主未清理、返回清理告警或目录当前非空时不会标记为已检查，后续巡检会在目录变空后重试；`source_remaining` 任务在残留源被清除后同样会继续回收空父目录。历史状态优先使用已保存的 `SourceRoot`，删除当前目录映射行不会阻止历史空目录回收。
    - 宿主能力不足时按任务记录清晰的失败原因，绝不绕过 UDS 在插件进程直接操作宿主文件。
@@ -77,11 +78,11 @@
      - `history_source_media`：记录 + 保种源文件 + 入库目标（`delete_src=true`、`delete_dest=true`；不删 STRM，不隐式删种）；
      - `history_source_media_strm`：记录 + 保种源文件 + 入库目标 + 关联 STRM（`delete_src=true`、`delete_dest=true`、`delete_strm=true`）。
    - 上述源文件/STRM 范围依赖宿主 `transfer.history_delete_guard.v1` 安全契约（Neo v1.0.16+：`delete_src` 不再隐式删种，`delete_strm` 需显式传递）；宿主未宣告该能力位时相关范围 fail-closed，仅 `history` 记录删除仍可执行。
-   - 预演只统计匹配；真实删除失败保留 pending 重试；只有该任务匹配到的全部历史记录均处理成功才标记 `cleanup=done`；已处理 ID 持久化避免重复删除。
+   - 预演只统计匹配；全局 `dry_run=true` 时手动 `/cleanup_history` 即使传 `dry_run=false` 也只做预演（与上游 OR 语义一致）。真实删除失败保留 pending 重试；只有该任务匹配到的全部历史记录均处理成功才标记 `cleanup=done`；已处理 ID 持久化避免重复删除。
 7. **状态生命周期**
    - 只清理本次成功读取的下载器中已消失的任务状态；读取失败/未选中的下载器状态保留。
    - `moved` 且清理未完成的状态始终保留；已完成清理的 moved 状态按最近更新时间保留上限 200 条。
-   - 同一个 hash 被删除后重新添加时，若 `added_on` 发生变化则重置旧 moved/等待状态，避免把旧代际的完成时间或清理结果套到新任务；缺失 `added_on` 的旧状态保持保守处理。
+   - 同一个 hash 被删除后重新添加时，若 `added_on` 发生变化，在目录映射筛选前即重置旧 moved/等待状态（即使新任务改存到未映射目录也不残留旧统计），避免把旧代际的完成时间或清理结果套到新任务；缺失 `added_on` 的旧状态保持保守处理。
    - 运行历史保留 100 条；最近一次运行快照可查。
 8. **配置备份与恢复**
    - 每次有效配置保存时备份到插件 KV `config_backup_v1`。
@@ -239,3 +240,19 @@ tar -czf harddiskguard-linux-amd64.tar.gz manifest.yaml harddiskguard ui/index.h
 | 移动后空任务文件夹清理 | 宿主 `storage.move.cleanup_empty_parents` + `preserve_dirs` |
 | 自定义配置页 / 数据统计页（CC 宿主编排 + 插件 `local-folders` / `page`） | `hybrid iframe` 页签（配置/数据统计）+ 插件 `/meta`、`/browse_dirs`、`/state`、`/run`、`/config`、`/clear_history` |
 | 本地目录选择器 | 宿主 `pickDirectory` 优先（#509 方案），未实现时回退自绘弹窗 + 宿主 `/host/v1/directories` + `/host/v1/storage/list`（仅白名单根） |
+
+## 上游 1.7.3 逐函数复核记录（0.4.6 源码内修正）
+
+基准为 NAS 原样提取的 CineCircuit `seed-upload-after-seed` 1.7.3（`plugin.py` 2251 行、`manifest.json` / `manifest.py`、`frontend.js`、`README.md`、`CHANGELOG.md` 全部核对）。
+
+- **配置与默认值**（上游 `_default_config` / `_normalize_config` 257–304，`manifest.json` 字段）：已把 `dir_pairs` 默认值补回上游两行示例，并在 `UISchema` 同步；显式 `dir_pairs=""` 仍保持空。`enabled=false`、`dry_run=true`、通知/删任务/联动清理关闭、`min_seed_hours=72`、`check_interval_minutes=30`、`history_media` 均与上游一致。Neo 额外有 `cleanup_empty_parents=true`（对应上游固有行为）和 `dashboard_widget=false`。上游数值越界/无效 scope 会夹取或回退，Neo 保存配置显式报错拒绝；上游允许重复 `(seed,type)` 行（同长取先配置行），Neo 为防止歧义/目录环路拒绝重复键及交叉包含映射，保留该安全收紧。`Meaningful` 不把默认 `dir_pairs` 当用户自定义数据。
+- **完成状态**（上游 `_is_completed` 1336–1342 vs `parity.go:isCompleted`）：上游函数体只看 `progress>=100 && amount_left==0`，并不读 `state`。Neo 宿主下载器快照在 `adapters.go` 已生成规范化 `completed` 且不输出 `amount_left`，故保留“宿主 `completed` 优先，`progress/amount_left` 与 `seeding`/`completed`/`stalledup`/`uploading` 回退”的桥接契约，不能按上游裸字段替换导致宿主已完成任务全部漏判。
+- **保种时长与阈值**（上游 `_seeding_seconds` / `_completed_timestamp` / `_scan_and_move` 1300–1333、1805、1889–1927 vs `seedingSeconds` / `completedTimestamp` / `resolvedSeedSeconds`）：字段顺序完全一致；`seed_hours` 乘 3600，其余为秒；缺失时 `now-completed_on`（字段顺序 `completed_on`、`completion_on`、`doneDate`、`completed_at`），再回退 `now-first_seen`。判断为 `< min_seconds` 即 `>=` 最短时长触发。上游与 Neo 均无最小体积、做种人数或分享率过滤项。
+- **标签与下载器**（上游 `_filter_downloaders` 1711–1743、`_tag_sets` / `_task_tags` / `_tag_allowed` 1022–1043 vs `tagsAllowed` / `normalizeDownloaderType`）：必须标签为全部满足（子集），排除标签任一命中即拒，大小写不敏感；配置支持中英文逗号/换行分隔，任务标签取下载器任务 `tags`。Neo 补齐 `qb`/`tr` 简写与空 type 兼容；Neo `DownloaderSnapshot` 无独立 UID，下载器名单按名称匹配（宿主删除接口同样用名称）。上游支持 CC `download_task_metadata`（`cc.db`）媒体类型，Neo 禁止读库，使用任务字段 + `GetDownloadContext` + 目录唯一类型推断。
+- **目录映射与媒体类型**（上游 `_split_pair_meta` / `_pair_meta_for_save_path` / `_infer_media_type_from_save_path` 854–1018 vs `parseDirPairs` / `matchPair` / `inferMediaTypeFromSavePath`）：支持 `=>`、`->`、`=` 与 `名称 | 类型 | src => dst`；路径边界前缀、同类型 > 未限制类型 > 最长保种目录、同长保序一致。本轮修正任务 `media_type`/`type` 不再把 `film`/`电影` 等别名当成上游的任务类型（仅 `movie`/`tv` 大小写不敏感），配置行和宿主上下文中文别名仍正常归一；补齐无害 `.` 段规范化（`..` 仍在 Clean 前拒绝）。未映射任务静默不计 skipped；映射不到上传根由行解析/移动规划拒绝；媒体类型不一致只对已完成且标签放行任务记 `skipped`，不覆盖 moved。
+- **移动规划与执行**（上游 `_source_path` / `_relative_for_source` / `_move_source` / `_move_task_files` 1411–1625 vs `taskSourcePath` / `planMove` / `run`）：`content_path` 优先，缺失时 `save_path + 无分隔符 name`；目标保留相对 SeedRoot 层级，目标为 `uploadRoot + rel`。拒绝保种根/保存目录本身、越界、相同/包含路径、符号链接与目标已存在（上游干跑返回成功+原因/实际跳过，Neo 干跑 stage 均为 `dry_run` 且 summary skipped+1）。实际移动只走 `MoveStorage`（TargetPath=父目录、Name=末级名、`OnConflict=skip`），跨盘复制校验由宿主完成。`source_remaining` 记为 moved 并累计源残留，若开启删任务仍按上游触发；后续 Neo 用只读 `storage/list` 核对残留源是否已被外部清除，消失后解除标记以继续联动/空目录清理。宿主包装成 403/字符串错误的 Lstat 缺失以及 item 级 `no such file` 本轮统一归为源缺失 `skipped`。
+- **空源目录**（上游 `_remove_empty_dir` / `_cleanup_empty_parents_for_moved` 1523–1655 vs `cleanup.go`/`storage.go`）：上游移动后只针对直接源父目录（并清其内部空子目录），排除 SeedRoot 与 save_path。Neo 新移动使用宿主 `cleanup_empty_parents=true` + `preserve_dirs=[SeedRoot, savePath]`，宿主契约会从直接父目录向上回收严格为空的中间祖先，直到 `preserve_dirs`、`SourceRoot` 或白名单根（边界由宿主保护，测试固化）；旧状态/未确认项走插件只读列目录 + 非递归删除，仅处理直接父目录且不删 SeedRoot/savePath。
+- **移动后删任务**（上游 `_delete_downloader_task` 1376–1407 vs `host.go:deleteTaskAfterMoveSafely`）：均要求 `added_on>0`、`delete_files=false`；Neo 另需 `downloader.delete_guard.v1` 与 `downloader:write`，绝不 hash-only 降级。删除失败只记 `task_deleted=false`/`task_delete_error` 与计数，不回滚移动。
+- **整理历史匹配与范围**（上游 475–778 vs `cleanup.go`）：上游精确键为 `content_path != save_path` 时的完整 content_path，否则完整任务名；精确零命中才用不含集数标记的完整任务名/content 末级名做严格前缀兜底，限定 local/provider_key=local、action 空或 hardlink、source 位于 SeedRoot 内。Neo 实际清理对齐“精确源路径在前、精确零命中才名称兜底”与四种 scope 名称，但按 Neo 防误删契约收紧：mode=`link/hardlink`（兼容旧空 mode）、成功状态、本地源/目标、无云盘路径；双方 hash 冲突必拒，名称兜底还要求同 hash 证据与 `save_path` 第一层完整任务目录名；一记录多任务命中、分页不完整、删除警告均保持 pending。以上 hash/文件状态收紧由既有安全测试固化，不放宽。`history_media` 在 Neo 显式传 `DeleteDest=true, DeleteSTRM=true`（宿主 `delete_dest` 不隐式删 STRM），`history_source_media` 不删 STRM，`_strm` 三删，`history` 仅记录。Neo 分批逐 ID 调 `DeleteTransferHistory`（上游 CC 每批 500 ID）。
+- **本轮历史清理修正**：分页从 `50×10` 改为宿主上限 `200×10`（对齐 README 与上游尽可能多读）；手动 `/cleanup_history` 改为上游 `dry_run = cfg.dry_run or payload.dry_run`，全局预演不能被请求体关闭；真实清理现在实际读取并跳过 KV `cleanup_handled_v1` 中已处理 ID（预演不扣），同时把已处理 ID 计入该任务 `all_done` 回推，修复部分批次后续完成后无法标 `done`/重复删除问题。
+- **状态 GC、代际、摘要、备份与通知**（上游 1628–2251 vs `plugin.go`）：GC 仅作用于成功读取的下载器，消失的非 moved 删除，未完成清理的 moved 永留，已 done 且消失的 moved 超 200 条按更新时间裁剪；预演不 GC。`added_on` 变化重置已提前到目录映射前，即使新任务改存未映射目录也清除旧状态；缺失 `added_on` 保守保留。定时检查补上游 10 秒容差，标记仍在成功扫描结束时写入。运行保留 100 次摘要，另提供逐任务 `move_records`；通知仅真实移动成功且开关开启时发送，Neo 为保护隐私只写任务名/数量/统计不写完整目标路径（上游含路径，最多 10 条）。配置备份/恢复使用插件 KV，上游恢复保留备份 `enabled`，Neo 自动/手动恢复均强制 `enabled=false` 防意外运行；Init 不消费 `run_once`、不取 `runMu`，`stateLoaded` 每进程首载一次；iframe Bridge v1/v2、`pickDirectory`/`configured_roots` 回退、首屏高度与页内确认均未改动，版本与权限未变。

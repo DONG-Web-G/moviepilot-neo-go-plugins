@@ -507,13 +507,25 @@ func (p *Plugin) notifyCleanupStage(ctx context.Context, sub *SubscribeRecord, s
 	if len(snap.TargetEpisodes) == 1 && len(paths) > 0 {
 		detailText = strings.Join(paths, "\n")
 	}
+	var seasonPtr *int
+	if n, ok := parseSeasonNumberToken(snap.Season); ok {
+		seasonPtr = &n
+	}
+	var links [][2]string
+	if sub == nil && strings.EqualFold(snap.MediaSource, "themoviedb") {
+		if tid, err := strconv.Atoi(strings.TrimSpace(snap.MediaID)); err == nil && tid > 0 {
+			links = buildMediaLinks(&SubscribeRecord{Type: snap.Type, TMDBID: tid}, nil, snap.Type)
+		}
+	}
 	p.sendStructuredNotify(ctx, notifyPayload{
 		NoticeType:      NoticeCleanup,
 		Title:           title,
 		Sub:             sub,
 		MediaType:       snap.Type,
+		Season:          seasonPtr,
 		User:            snap.Username,
 		Image:           snap.SubscribeImage,
+		Links:           links,
 		Action:          fmt.Sprintf("已处理 %d 条整理记录", count),
 		ExtraFields:     []notifyField{{Label: "清理范围", Value: scopeLabel, FullWidth: true}},
 		DetailText:      detailText,

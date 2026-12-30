@@ -18,26 +18,28 @@ const (
 	EventSubscribeDeleted    = "subscribe.deleted"
 	EventDownloadAdded       = "download.added"
 	EventDownloadFileDeleted = "download.file_deleted"
-	EventMediaScraped        = "media.scraped"
-	EventMessageAction       = "message.action"
-	EventPluginAction        = "plugin.action"
-	EventNoticeMessage       = "notice.message"
+	EventMediaScraped          = "media.scraped"
+	EventMessageAction         = "message.action"
+	EventPluginAction          = "plugin.action"
+	EventNoticeMessage         = "notice.message"
+	EventSiteUserDataRefreshed = "site.userdata.refreshed"
 )
 
 var knownPluginEvents = map[string]struct{}{
-	EventTransferComplete:    {},
-	EventTransferFailed:      {},
-	EventSubscribeAdded:      {},
-	EventSubscribeMatched:    {},
-	EventSubscribeModified:   {},
-	EventSubscribeComplete:   {},
-	EventSubscribeDeleted:    {},
-	EventDownloadAdded:       {},
-	EventDownloadFileDeleted: {},
-	EventMediaScraped:        {},
-	EventMessageAction:       {},
-	EventPluginAction:        {},
-	EventNoticeMessage:       {},
+	EventTransferComplete:      {},
+	EventTransferFailed:        {},
+	EventSubscribeAdded:        {},
+	EventSubscribeMatched:      {},
+	EventSubscribeModified:     {},
+	EventSubscribeComplete:     {},
+	EventSubscribeDeleted:      {},
+	EventDownloadAdded:         {},
+	EventDownloadFileDeleted:   {},
+	EventMediaScraped:          {},
+	EventMessageAction:         {},
+	EventPluginAction:          {},
+	EventNoticeMessage:         {},
+	EventSiteUserDataRefreshed: {},
 }
 
 // IsKnownPluginEvent 判断事件名是否属于 Plugin API v1 标准可订阅事件。
@@ -62,6 +64,7 @@ func KnownPluginEvents() []string {
 		EventMessageAction,
 		EventPluginAction,
 		EventNoticeMessage,
+		EventSiteUserDataRefreshed,
 	}
 }
 
@@ -179,15 +182,29 @@ func (d DownloadAddedEventData) MarshalJSON() ([]byte, error) {
 	return json.Marshal(alias(d))
 }
 
+// MediaScrapedItem 表示 media.scraped 事件中受影响媒体的脱敏身份摘要（零本地路径、零凭据）。
+type MediaScrapedItem struct {
+	MediaSource string `json:"media_source,omitempty"`
+	MediaID     string `json:"media_id,omitempty"`
+	TMDBID      int    `json:"tmdb_id,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Year        string `json:"year,omitempty"`
+	MediaType   string `json:"media_type,omitempty"`
+}
+
 // MediaScrapedEventData 是 media.scraped 事件的标准脱敏载荷 DTO。
 type MediaScrapedEventData struct {
-	TargetPath string `json:"target_path"`
-	Title      string `json:"title,omitempty"`
-	Year       string `json:"year,omitempty"`
-	MediaType  string `json:"media_type,omitempty"`
-	TMDBID     int    `json:"tmdb_id,omitempty"`
-	Season     *int   `json:"season,omitempty"`
-	Episode    *int   `json:"episode,omitempty"`
+	TargetPath     string             `json:"target_path"`
+	Title          string             `json:"title,omitempty"`
+	Year           string             `json:"year,omitempty"`
+	MediaType      string             `json:"media_type,omitempty"`
+	TMDBID         int                `json:"tmdb_id,omitempty"`
+	MediaSource    string             `json:"media_source,omitempty"`
+	MediaID        string             `json:"media_id,omitempty"`
+	Season         *int               `json:"season,omitempty"`
+	Episode        *int               `json:"episode,omitempty"`
+	GeneratedFiles []string           `json:"generated_files,omitempty"`
+	Items          []MediaScrapedItem `json:"items,omitempty"`
 }
 
 // NoticeMessageButton 是 notice.message 事件中透传的安全只读按钮摘要（仅保留展示文案、安全 http(s) 外链与白名单语义样式，绝不包含 callback_data 等内部交互凭据）。
@@ -251,9 +268,11 @@ type SubscribeLifecycleEventData struct {
 	UpgradeMinDelta     int      `json:"upgrade_min_delta,omitempty"`
 	SearchIMDBID        bool     `json:"search_imdbid,omitempty"`
 	SkipLibraryCheck    bool     `json:"skip_library_check,omitempty"`
-	BestVersion         bool     `json:"best_version,omitempty"`
-	BestVersionFull     bool     `json:"best_version_full,omitempty"`
-	HoldForBestVersion  bool     `json:"hold_for_best_version,omitempty"`
+	BestVersion            bool     `json:"best_version,omitempty"`
+	BestVersionFull        bool     `json:"best_version_full,omitempty"`
+	BestVersionTimeoutDays *int     `json:"best_version_timeout_days,omitempty"`
+	ArchiveReason          string   `json:"archive_reason,omitempty"`
+	HoldForBestVersion     bool     `json:"hold_for_best_version,omitempty"`
 	ReplaceOldOnUpgrade bool     `json:"replace_old_on_upgrade,omitempty"`
 	MediaCategory       string   `json:"media_category,omitempty"`
 	IncludeVariants     bool     `json:"include_variants,omitempty"`
@@ -295,4 +314,18 @@ type DownloadFileDeletedEventData struct {
 	DownloadHistoryID int64  `json:"download_history_id,omitempty"`
 	TorrentsDeleted   int    `json:"torrents_deleted,omitempty"`
 	RemovedFiles      int64  `json:"removed_files,omitempty"`
+}
+
+// SiteUserDataRefreshedEventData 是 site.userdata.refreshed 事件的标准脱敏载荷 DTO。
+// 仅包含刷新范围、受管站点数字 ID、脱敏计数、触发源枚举与 RFC3339 时间戳；
+// 严禁包含站点域名、URL、Cookie、Passkey、API Key 或原始错误文本。
+// 订阅该事件需同时在 manifest 中声明并获授 site:userdata:read 权限（Fail-Closed）。
+type SiteUserDataRefreshedEventData struct {
+	Scope          string  `json:"scope"`                 // "all" | "site" | "sites"
+	SiteID         int64   `json:"site_id,omitempty"`     // 单站刷新时的受管站点 ID
+	SiteIDs        []int64 `json:"site_ids,omitempty"`    // 多站或全量刷新涉及的受管站点 ID 列表（升序去重）
+	SucceededCount int     `json:"succeeded_count"`       // 本次刷新成功站点数
+	FailedCount    int     `json:"failed_count"`          // 本次刷新失败站点数
+	Trigger        string  `json:"trigger"`               // "scheduler" | "manual" | "plugin"
+	RefreshedAt    string  `json:"refreshed_at"`          // RFC3339 时间戳
 }

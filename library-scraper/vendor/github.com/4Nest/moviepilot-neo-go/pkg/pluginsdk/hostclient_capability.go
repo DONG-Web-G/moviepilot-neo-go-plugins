@@ -27,10 +27,11 @@ var capabilityExactEndpoints = map[capabilityEndpointKey]capabilityEndpointMeta{
 	// 能力探测
 	{http.MethodGet, "/host/v1/capabilities"}: {feature: HostFeatureCapabilitiesEndpoint, alwaysWrap404: true},
 
-	// 站点代发、安全抓种与脱敏用户统计
-	{http.MethodGet, "/host/v1/sites/user-data"}:      {feature: HostFeatureSiteUserData, alwaysWrap404: true},
-	{http.MethodPost, "/host/v1/sites/fetch"}:         {feature: HostFeatureSiteFetch},
-	{http.MethodPost, "/host/v1/sites/fetch-torrent"}: {feature: HostFeatureSiteFetchTorrent},
+	// 站点代发、安全抓种、脱敏用户统计与受控刷新
+	{http.MethodGet, "/host/v1/sites/user-data"}:         {feature: HostFeatureSiteUserData, alwaysWrap404: true},
+	{http.MethodPost, "/host/v1/sites/user-data/refresh"}: {feature: HostFeatureSiteUserDataRefresh, alwaysWrap404: true},
+	{http.MethodPost, "/host/v1/sites/fetch"}:            {feature: HostFeatureSiteFetch},
+	{http.MethodPost, "/host/v1/sites/fetch-torrent"}:    {feature: HostFeatureSiteFetchTorrent},
 
 	// 订阅受控控制 / 进度重算 / 回填 / 回退 / 洗版 / 缺集 / CRUD / 最近搜索
 	{http.MethodPost, "/host/v1/subscribes/state"}:             {feature: HostFeatureSubscribeControl},
@@ -79,6 +80,7 @@ var capabilityExactEndpoints = map[capabilityEndpointKey]capabilityEndpointMeta{
 	{http.MethodPost, "/host/v1/media/recognize"}:      {feature: HostFeatureMediaRecognize},
 	{http.MethodPost, "/host/v1/media/scrape/local"}:   {feature: HostFeatureMediaScrapeLocal},
 	{http.MethodPost, "/host/v1/mediaserver/refresh"}:  {feature: HostFeatureMediaServerRefresh},
+	{http.MethodGet, "/host/v1/mediaserver/servers"}:   {feature: HostFeatureMediaServerLibraryMedia, alwaysWrap404: true},
 	{http.MethodPost, "/host/v1/mediaserver/exists"}:   {feature: "mediaserver.exists.v1"},
 	{http.MethodPost, "/host/v1/media/exists"}:         {feature: "media.exists.v1"},
 	{http.MethodGet, "/host/v1/metadata/options"}:      {feature: "metadata.options.v1"},
@@ -167,6 +169,24 @@ func matchDynamicCapabilityEndpoint(method, cleanPath string) (capabilityEndpoin
 		}
 	}
 
+	// /host/v1/mediaserver/servers/{server}/...
+	if strings.HasPrefix(cleanPath, "/host/v1/mediaserver/servers/") {
+		rest := strings.Trim(strings.TrimPrefix(cleanPath, "/host/v1/mediaserver/servers/"), "/")
+		parts := strings.Split(rest, "/")
+		if len(parts) == 2 && parts[0] != "" && parts[1] == "libraries" && method == http.MethodGet {
+			return capabilityEndpointMeta{feature: HostFeatureMediaServerLibraryMedia}, true
+		}
+		if len(parts) == 4 && parts[0] != "" && parts[1] == "libraries" && parts[2] != "" && parts[3] == "items" && method == http.MethodGet {
+			return capabilityEndpointMeta{feature: HostFeatureMediaServerLibraryMedia}, true
+		}
+		if len(parts) == 4 && parts[0] != "" && parts[1] == "items" && parts[2] != "" && parts[3] == "image" && method == http.MethodGet {
+			return capabilityEndpointMeta{feature: HostFeatureMediaServerLibraryMedia}, true
+		}
+		if len(parts) == 4 && parts[0] != "" && parts[1] == "libraries" && parts[2] != "" && parts[3] == "primary-image" && method == http.MethodPost {
+			return capabilityEndpointMeta{feature: HostFeatureMediaServerLibraryArtworkWrite}, true
+		}
+	}
+
 	// /host/v1/plugins/{target}/call/{action}
 	if method == http.MethodPost && strings.HasPrefix(cleanPath, "/host/v1/plugins/") {
 		rest := strings.TrimPrefix(cleanPath, "/host/v1/plugins/")
@@ -238,6 +258,10 @@ func isUnregisteredRouteNotFound(cleanPath string, apiErr APIResponse, parsedJSO
 	}
 	if strings.HasPrefix(cleanPath, "/host/v1/library/media/") &&
 		strings.HasPrefix(msg, "路径格式应为 /host/v1/library/media/") {
+		return true
+	}
+	if strings.HasPrefix(cleanPath, "/host/v1/mediaserver/servers/") &&
+		strings.HasPrefix(msg, "路径格式应为 /host/v1/mediaserver/servers/") {
 		return true
 	}
 	if strings.HasPrefix(cleanPath, "/host/v1/plugins/") &&

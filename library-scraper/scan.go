@@ -56,12 +56,12 @@ func (p *Plugin) scanWithConfig(cfg Config) []ScrapeItem {
 		}
 		dirItems = append(dirItems, it)
 	}
-	addFile := func(path string, season, episode *int, src, id string) {
+	addFile := func(path, mtype string, season, episode *int, src, id string) {
 		if seenFile[path] {
 			return
 		}
 		seenFile[path] = true
-		it := ScrapeItem{Path: path, Type: "电视剧", TargetType: "file", MediaSource: src, MediaID: id}
+		it := ScrapeItem{Path: path, Type: mtype, TargetType: "file", MediaSource: src, MediaID: id}
 		if season != nil {
 			s := *season
 			it.Season = &s
@@ -74,21 +74,42 @@ func (p *Plugin) scanWithConfig(cfg Config) []ScrapeItem {
 	}
 
 	for _, line := range splitLines(cfg.ScraperPaths) {
-		path := line
+		// 对齐上游：仅当路径行中恰好有一个 # 时按 #媒体类型 后缀切分，避免路径内多个 # 被误截断。
+		path := strings.TrimSpace(line)
 		forced := ""
-		if i := strings.LastIndex(line, "#"); i > 0 {
-			forced = strings.TrimSpace(line[i+1:])
-			path = strings.TrimSpace(line[:i])
+		if strings.Count(line, "#") == 1 {
+			head, tail, _ := strings.Cut(line, "#")
+			path = strings.TrimSpace(head)
+			forced = parseForcedType(tail)
 		}
 		if path == "" {
 			continue
 		}
-		if _, err := os.Stat(path); err != nil {
-			pluginsdk.LogWarn("LibraryScraper 配置的刮削路径不可访问", map[string]any{"path": path, "error": err.Error()})
+		path = filepath.Clean(path)
+		info, statErr := os.Stat(path)
+		if statErr != nil {
+			pluginsdk.LogWarn("LibraryScraper 配置的刮削路径不可访问", map[string]any{"path": path, "error": statErr.Error()})
+			continue
+		}
+		// 上游支持扫描单个媒体文件路径；文件目标按后缀与类型直接收录。
+		if !info.IsDir() {
+			if isMedia(path) && !isExcluded(path, ex) && !isTrickplay(path) {
+				p.collectScannedFile(path, path, forced, addDir, addFile)
+			}
+			continue
+		}
+		if isExcluded(path, ex) {
 			continue
 		}
 		walkErr := filepath.WalkDir(path, func(full string, d fs.DirEntry, err error) error {
-			if err != nil || d == nil || d.IsDir() {
+			if err != nil || d == nil {
+				return nil
+			}
+			if d.IsDir() {
+				// 对齐上游 trickplay 目录排除并提前剪枝，避免深入 Jellyfin 预览缓存目录。
+				if full != path && (strings.HasSuffix(strings.ToLower(d.Name()), ".trickplay") || isExcluded(full, ex)) {
+					return filepath.SkipDir
+				}
 				return nil
 			}
 			if isExcluded(full, ex) || isTrickplay(full) {
@@ -97,37 +118,7 @@ func (p *Plugin) scanWithConfig(cfg Config) []ScrapeItem {
 			if !isMedia(full) {
 				return nil
 			}
-			m := detectType(full, path, forced)
-			if m == "" {
-				return nil
-			}
-			if m != "电视剧" {
-				addDir(filepath.Dir(full), "电影", nil)
-				return nil
-			}
-			parent := filepath.Dir(full)
-			parentSeason, parentIsSeason := parseSeasonDirName(filepath.Base(parent))
-			showDir := parent
-			if parentIsSeason {
-				showDir = filepath.Dir(parent)
-			}
-			// 剧集根目录用于 tvshow.nfo 与剧集级图片；季目录用于季级资产与季级剧集组。
-			addDir(showDir, "电视剧", nil)
-			if parentIsSeason {
-				s := parentSeason
-				addDir(parent, "电视剧", &s)
-			}
-			fs, fe, ok := parseEpisodeFromFilename(filepath.Base(full))
-			if !ok || fe == nil {
-				pluginsdk.LogWarn("LibraryScraper 单集文件无法识别集号，仅保留目录级刮削", map[string]any{"path": full})
-				return nil
-			}
-			if fs == nil && parentIsSeason {
-				s := parentSeason
-				fs = &s
-			}
-			src, id := nfoIdentityForTarget(showDir, "电视剧")
-			addFile(full, fs, fe, src, id)
+			p.collectScannedFile(full, path, forced, addDir, addFile)
 			return nil
 		})
 		if walkErr != nil {
@@ -157,9 +148,115 @@ func splitLines(s string) []string {
 	return out
 }
 
+// dirTargetAdder / fileTargetAdder 是 scanWithConfig 内部目标收集回调。
+type dirTargetAdder func(path, mtype string, season *int)
+type fileTargetAdder func(path, mtype string, season, episode *int, src, id string)
+
+func (p *Plugin) collectScannedFile(full, root, forced string, addDir dirTargetAdder, addFile fileTargetAdder) {
+	m := detectType(full, root, forced)
+	if m == "" || (forced != "" && !matchForcedTypePath(full, root, forced)) {
+		return
+	}
+	if m != "电视剧" {
+		parent := filepath.Dir(full)
+		// 对齐上游 __get_scrape_item 的扁平目录回退：文件直接平铺在扫描根且根目录无电影 NFO 时，
+		// 以单文件为目标，避免同一目录下多部平铺电影被合并成一个根目录目标。
+		if full == filepath.Clean(root) || (filepath.Clean(parent) == filepath.Clean(root) && !hasMovieDirNFO(root)) {
+			src, id := nfoIdentityForTarget(full, "电影")
+			addFile(full, "电影", nil, nil, src, id)
+			return
+		}
+		addDir(parent, "电影", nil)
+		return
+	}
+
+	parent := filepath.Dir(full)
+	parentSeason, parentIsSeason := parseSeasonDirName(filepath.Base(parent))
+	showDir := parent
+	if parentIsSeason {
+		showDir = filepath.Dir(parent)
+	}
+	// 剧集根目录用于 tvshow.nfo 与剧集级图片；季目录用于季级资产与季级剧集组。
+	addDir(showDir, "电视剧", nil)
+	if parentIsSeason {
+		s := parentSeason
+		addDir(parent, "电视剧", &s)
+	}
+	fs, fe, ok := parseEpisodeFromFilename(filepath.Base(full))
+	if !ok || fe == nil {
+		pluginsdk.LogWarn("LibraryScraper 单集文件无法识别集号，仅保留目录级刮削", map[string]any{"path": full})
+		return
+	}
+	if fs == nil && parentIsSeason {
+		s := parentSeason
+		fs = &s
+	}
+	src, id := nfoIdentityForTarget(showDir, "电视剧")
+	addFile(full, "电视剧", fs, fe, src, id)
+}
+
+func hasMovieDirNFO(dir string) bool {
+	for _, name := range []string{"movie.nfo", filepath.Base(filepath.Clean(dir)) + ".nfo"} {
+		if fileExists(filepath.Join(dir, name)) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseForcedType(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "电影", "movie", "film":
+		return "电影"
+	case "电视剧", "tv", "series":
+		return "电视剧"
+	}
+	return ""
+}
+
+// matchForcedTypePath 对齐上游 __match_forced_type_path：强制类型时，若扫描根下同时存在
+// “电影/电视剧”分类目录，则只处理匹配类型的目录。
+func matchForcedTypePath(filePath, root, forced string) bool {
+	f := parseForcedType(forced)
+	if f == "" {
+		return true
+	}
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(filePath))
+	if err != nil {
+		return true
+	}
+	parts := strings.Split(rel, string(os.PathSeparator))
+	foundMovie, foundTV := false, false
+	for _, part := range parts {
+		switch strings.TrimSpace(part) {
+		case "电影":
+			foundMovie = true
+		case "电视剧":
+			foundTV = true
+		}
+	}
+	if !foundMovie && !foundTV {
+		return true
+	}
+	if f == "电影" {
+		return foundMovie
+	}
+	return foundTV
+}
+
 func isExcluded(full string, ex []string) bool {
+	cleanFull := filepath.Clean(full)
 	for _, e := range ex {
-		if e != "" && (full == e || strings.HasPrefix(full, e+string(os.PathSeparator))) {
+		e = strings.TrimSpace(e)
+		if e == "" {
+			continue
+		}
+		cleanE := filepath.Clean(e)
+		if rel, err := filepath.Rel(cleanE, cleanFull); err == nil {
+			if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))) {
+				return true
+			}
+		} else if cleanFull == cleanE || strings.HasPrefix(cleanFull, cleanE+string(os.PathSeparator)) {
 			return true
 		}
 	}
@@ -177,25 +274,47 @@ func isTrickplay(path string) bool {
 
 func isMedia(path string) bool {
 	switch strings.ToLower(filepath.Ext(path)) {
-	case ".mkv", ".mp4", ".avi", ".mov", ".wmv", ".ts", ".m2ts", ".rmvb", ".flv", ".webm", ".iso":
+	case ".mkv", ".mp4", ".avi", ".mov", ".wmv", ".ts", ".m2ts", ".rmvb", ".flv", ".webm", ".iso",
+		".strm", ".mpg", ".mpeg", ".m4v", ".vob", ".asf":
 		return true
 	}
 	return false
 }
 
+// detectType 对齐上游“先按文件名/路径识别媒体类型，再回退到根目录下分类层推断”的优先级。
+// 修复旧实现仅按路径子串判断导致不含“电视剧/TV”目录名的剧集目录被默认当作电影的问题。
 func detectType(path, root, forced string) string {
-	switch strings.ToLower(strings.TrimSpace(forced)) {
-	case "电影", "movie":
-		return "电影"
-	case "电视剧", "tv":
+	if f := parseForcedType(forced); f != "" {
+		return f
+	}
+	base := filepath.Base(path)
+	// 1. 文件名带明确季集/集号标记：与 MetaInfoPath 的电视剧识别优先一致。
+	if _, _, ok := parseEpisodeFromFilename(base); ok {
 		return "电视剧"
 	}
-	slash := filepath.ToSlash(path)
-	if strings.Contains(slash, "电视剧") || strings.Contains(slash, "/TV/") || strings.HasSuffix(slash, "/TV") {
-		return "电视剧"
+	// 2. 扫描根相对目录中的精确分类层名称（避免子串误伤，兼容大小写英文目录）。
+	dirParts := []string(nil)
+	if rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path)); err == nil {
+		relParts := strings.Split(rel, string(os.PathSeparator))
+		if len(relParts) > 1 {
+			dirParts = relParts[:len(relParts)-1]
+		}
 	}
-	if strings.Contains(slash, "电影") || strings.Contains(slash, "/Movie/") || strings.Contains(slash, "/Movies/") {
-		return "电影"
+	for _, part := range dirParts {
+		switch strings.ToLower(strings.TrimSpace(part)) {
+		case "电视剧", "tv", "series", "shows":
+			return "电视剧"
+		}
+	}
+	for _, part := range dirParts {
+		switch strings.ToLower(strings.TrimSpace(part)) {
+		case "电影", "movie", "movies":
+			return "电影"
+		}
+	}
+	// 3. 位于显式季目录下的媒体文件同样视为电视剧。
+	if _, ok := parseSeasonDirName(filepath.Base(filepath.Dir(path))); ok {
+		return "电视剧"
 	}
 	return "电影"
 }

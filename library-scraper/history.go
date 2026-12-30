@@ -262,6 +262,7 @@ func (p *Plugin) loadTransferHistoryForGroups(ctx context.Context) ([]pluginsdk.
 	}
 	statusTrue := true
 	var all []pluginsdk.TransferHistoryEntry
+	var prevFirstID, prevLastID int64
 	for page := 1; page <= transferHistoryMaxPages; page++ {
 		req := pluginsdk.ListTransferHistoryRequest{
 			Page:   page,
@@ -275,6 +276,12 @@ func (p *Plugin) loadTransferHistoryForGroups(ctx context.Context) ([]pluginsdk.
 		if res == nil || len(res.Items) == 0 {
 			return all, false, nil
 		}
+		// 兼容忽略 page/count 参数的旧宿主：连续两页首尾 ID 完全一致时停止翻页，避免重复拉取同一页 25 次。
+		firstID, lastID := res.Items[0].ID, res.Items[len(res.Items)-1].ID
+		if page > 1 && prevFirstID != 0 && firstID == prevFirstID && lastID == prevLastID {
+			return all, false, nil
+		}
+		prevFirstID, prevLastID = firstID, lastID
 		all = append(all, res.Items...)
 		if !res.HasMore || len(res.Items) < transferHistoryPageSize {
 			return all, false, nil

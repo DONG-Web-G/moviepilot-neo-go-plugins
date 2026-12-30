@@ -69,6 +69,11 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14
 .v-field-label{position:absolute;left:11px;top:50%;transform:translateY(-50%);max-width:calc(100% - 22px);padding:0 4px;font-size:14px;line-height:1.2;color:var(--muted);background:transparent;pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:top .12s ease,font-size .12s ease,color .12s ease,background-color .12s ease,transform .12s ease}
 .v-field.has-value .v-field-label,.v-field:focus-within .v-field-label{top:-8px;transform:none;font-size:12px;background:var(--bg);color:var(--muted)}
 .v-field:focus-within .v-field-label{color:var(--accent)}
+.server-list{display:flex;flex-direction:column;gap:2px;padding:22px 12px 8px;max-height:200px;overflow:auto;width:100%}
+.server-item{display:flex;align-items:center;gap:8px;padding:4px 0;font-size:14px;color:var(--text);cursor:pointer}
+.v-field .server-item input{width:15px;height:15px;padding:0;border:0;background:transparent;margin:0;accent-color:var(--accent);flex:none}
+.server-empty{font-size:13px;color:var(--muted);padding:4px 0}
+.v-hint{font-size:12px;color:var(--muted);margin-top:4px}
 /* VSwitch */
 .v-switch{display:inline-flex;align-items:center;gap:10px;min-height:56px;cursor:pointer;user-select:none;color:var(--text);font-size:14px}
 .v-switch input{position:absolute;opacity:0;width:0;height:0;pointer-events:none}
@@ -99,6 +104,17 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14
           <span class="v-switch-track"><span class="v-switch-thumb"></span></span>
           <span class="v-switch-label">启用插件</span>
         </label>
+      </div>
+    </div>
+    <div class="v-row">
+      <div class="v-col col-12">
+        <div class="v-field has-value" id="field_mediaservers">
+          <div class="v-field-control" style="align-items:flex-start">
+            <div class="server-list" id="f_mediaservers" data-model="mediaservers" role="group" aria-label="媒体服务器"></div>
+          </div>
+          <label class="v-field-label" for="f_mediaservers">媒体服务器</label>
+          <div class="v-hint">仅刷新所选媒体服务器；未选择时不刷新任何服务器（与上游一致）。可在宿主媒体服配置中管理服务器。</div>
+        </div>
       </div>
     </div>
     <div class="v-row">
@@ -294,7 +310,59 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14
   }
 
   /* ================= 配置读写 ================= */
-  var config = { enabled: false, delay: 0 };
+  var config = { enabled: false, delay: 0, mediaservers: [] };
+  var serverOptions = [];
+  var selectedServers = [];
+
+  function normalizeServerList(raw) {
+    var arr = [];
+    if (Array.isArray(raw)) arr = raw;
+    else if (typeof raw === 'string' && raw) arr = raw.split(',');
+    var out = [];
+    arr.forEach(function (item) {
+      var s = String(item === undefined || item === null ? '' : item).replace(/^\s+|\s+$/g, '');
+      if (s && out.indexOf(s) < 0) out.push(s);
+    });
+    return out;
+  }
+
+  function renderServerList() {
+    var box = document.getElementById('f_mediaservers');
+    if (!box) return;
+    box.textContent = '';
+    var names = serverOptions.slice();
+    selectedServers.forEach(function (s) { if (names.indexOf(s) < 0) names.push(s); });
+    if (!names.length) {
+      var empty = document.createElement('div');
+      empty.className = 'server-empty';
+      empty.textContent = '未获取到媒体服务器列表（请先在宿主配置媒体服务器）';
+      box.appendChild(empty);
+      return;
+    }
+    names.forEach(function (name) {
+      var label = document.createElement('label');
+      label.className = 'server-item';
+      var cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.value = name;
+      cb.setAttribute('data-server-name', name);
+      cb.checked = selectedServers.indexOf(name) >= 0;
+      cb.addEventListener('change', function () {
+        var cur = selectedServers.slice();
+        if (cb.checked) {
+          if (cur.indexOf(name) < 0) cur.push(name);
+        } else {
+          cur = cur.filter(function (x) { return x !== name; });
+        }
+        selectedServers = cur;
+      });
+      label.appendChild(cb);
+      var span = document.createElement('span');
+      span.textContent = name;
+      label.appendChild(span);
+      box.appendChild(label);
+    });
+  }
 
   function api(path, method, body, timeoutMs) {
     var payload = { path: path, method: method || 'GET', headers: {} };
@@ -333,11 +401,14 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14
     raw = (raw && typeof raw === 'object') ? raw : {};
     config = {
       enabled: !!raw.enabled,
-      delay: (raw.delay === undefined || raw.delay === null || raw.delay === '') ? 0 : Number(raw.delay)
+      delay: (raw.delay === undefined || raw.delay === null || raw.delay === '') ? 0 : Number(raw.delay),
+      mediaservers: normalizeServerList(raw.mediaservers)
     };
     if (!isFinite(config.delay) || config.delay < 0) config.delay = 0;
+    selectedServers = config.mediaservers.slice();
     document.getElementById('f_enabled').checked = config.enabled;
     document.getElementById('f_delay').value = String(config.delay);
+    renderServerList();
     refreshDelayLabel();
   }
 
@@ -347,13 +418,23 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14
     var delay = rawDelay === '' ? 0 : Number(rawDelay);
     if (!isFinite(delay) || delay < 0) throw new Error('延迟时间必须为非负数字（秒）');
     if (delay > 86400) throw new Error('延迟时间不能超过 86400 秒');
-    return { enabled: enabled, delay: delay };
+    return { enabled: enabled, delay: delay, mediaservers: selectedServers.slice() };
   }
 
   function loadState(silent) {
     var btn = document.getElementById('btn-save');
     if (btn) btn.disabled = true;
-    return api('/state', 'GET').then(function (res) {
+    return Promise.all([
+      api('/state', 'GET'),
+      api('/mediaservers', 'GET').catch(function () { return null; })
+    ]).then(function (results) {
+      var res = results[0];
+      var opts = results[1];
+      if (opts && opts.data && Array.isArray(opts.data.servers)) {
+        serverOptions = opts.data.servers.map(function (o) {
+          return String((o && (o.value || o.label)) || '');
+        }).filter(function (v) { return v !== ''; });
+      }
       applyConfig(res && res.data ? res.data : {});
       if (btn) btn.disabled = false;
       notifyResize();
@@ -401,7 +482,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14
     try { new ResizeObserver(function () { notifyResize(); }).observe(document.getElementById('wrap')); } catch (e) {}
   }
 
-  applyConfig({ enabled: false, delay: 0 });
+  applyConfig({ enabled: false, delay: 0, mediaservers: [] });
   sendReadyToHost();
   loadState(true);
 

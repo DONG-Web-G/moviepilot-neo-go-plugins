@@ -27,6 +27,8 @@ type fakeHost struct {
 	savedConfigs []map[string]any
 	messages     []pluginsdk.NotifyMessageRequest
 	deletedKeys  []string
+	sendResult   *pluginsdk.NotifySendResponse
+	sendErr      error
 }
 
 func newFakeHost() *fakeHost {
@@ -102,7 +104,11 @@ func (f *fakeHost) ListSiteUserData(context.Context) (*pluginsdk.SiteUserDataRes
 func (f *fakeHost) SendMessage(_ context.Context, req pluginsdk.NotifyMessageRequest) (*pluginsdk.NotifySendResponse, error) {
 	f.mu.Lock()
 	f.messages = append(f.messages, req)
+	res, err := f.sendResult, f.sendErr
 	f.mu.Unlock()
+	if res != nil || err != nil {
+		return res, err
+	}
 	return &pluginsdk.NotifySendResponse{Success: true}, nil
 }
 

@@ -105,7 +105,8 @@ func accentColor(img image.Image, configured string) rgbColor {
 
 	candidates := make([]rankedColor, 0, len(ranked))
 	for _, item := range ranked {
-		average := (int(item.color[0]) + int(item.color[1]) + int(item.color[2])) / 3
+		// 上游 sum(color)/3 是浮点均值（非整数除法），阈值边界 35/220 需按浮点比较。
+		average := float64(int(item.color[0])+int(item.color[1])+int(item.color[2])) / 3.0
 		if average > 35 && average < 220 {
 			candidates = append(candidates, item)
 		}

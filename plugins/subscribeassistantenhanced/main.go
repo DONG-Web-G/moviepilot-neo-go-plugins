@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
@@ -59,6 +60,17 @@ type Plugin struct {
 	// plugin.data.reset 时取消；宿主配置追赶触发的重复 Init 绝不取消它（避免 #563 回归）。
 	onlyOnceMu   sync.Mutex
 	onlyOnceRuns map[*onlyOnceRun]struct{}
+	// Phase 3 同步钩子已实际触发标记（保留全局观测位供测试/诊断）；轮询兜底让位按订阅近期时间戳（refreshHookSubs/selectionHookSubs）判断。
+	refreshHookSeen   atomic.Bool
+	selectionHookSeen atomic.Bool
+	refreshHookSubs   sync.Map // map[int64]int64（unix 秒）：最近触发 episodes_refresh 钩子的订阅
+	selectionHookSubs sync.Map // map[int64]int64（unix 秒）：最近触发 resource.selection 钩子的订阅
+
+	// 配置保存串行化与 issue502 CAS 函数接缝（nil 时使用 host 对应方法）。
+	configSaveMu        sync.Mutex
+	configGetWithRevFn  func(context.Context) (map[string]any, string, error)
+	configSaveIfMatchFn func(context.Context, map[string]any, string) (string, error)
+	configSaveFn        func(context.Context, map[string]any) error
 }
 
 // onlyOnceRun 是一次性全量巡检的取消令牌；用指针身份区分不同 Init 登记的巡检。
@@ -75,6 +87,11 @@ var (
 	_ pluginsdk.RuntimeStatusPlugin            = (*Plugin)(nil)
 	_ pluginsdk.PluginDataResetPlugin          = (*Plugin)(nil)
 	_ pluginsdk.SubscribeCompletionCheckPlugin = (*Plugin)(nil)
+	_ pluginsdk.SubscribeEpisodesRefreshPlugin = (*Plugin)(nil)
+	_ pluginsdk.ResourceSelectionPlugin        = (*Plugin)(nil)
+	_ pluginsdk.ResourceSubmitPlugin           = (*Plugin)(nil)
+	_ pluginsdk.ResourceDownloadPlugin         = (*Plugin)(nil)
+	_ pluginsdk.TransferInterceptPlugin        = (*Plugin)(nil)
 )
 
 func NewPlugin() *Plugin {
@@ -353,7 +370,11 @@ func (p *Plugin) OnPluginDataReset(ctx context.Context, req pluginsdk.PluginData
 	// 避免重置窗口内巡检再次改写订阅状态，与下方恢复逻辑相互干扰。
 	p.cancelOnlyOnceRun()
 	p.timers.StopAll()
-	pendingRestored, pauseRestored := p.restoreOwnedStatesBeforeReset(ctx, cfg)
+	// 宿主默认 plugin.data.reset 同步钩子超时为 5s（fail-open 后仍会清空数据并重启进程）：
+	// 内部收紧至 4.2s 并让恢复循环响应 ctx 取消，避免超预算后被宿主强杀在恢复中途。
+	resetCtx, cancel := context.WithTimeout(ctx, configResetBudget)
+	defer cancel()
+	pendingRestored, pauseRestored := p.restoreOwnedStatesBeforeReset(resetCtx, cfg)
 	msg := fmt.Sprintf("已恢复待定保护 %d 个、自动暂停 %d 个", pendingRestored, pauseRestored)
 	if pendingRestored+pauseRestored > 0 {
 		p.recordAudit(ctx, "维护", "宿主清空插件数据前恢复", "已完成", msg)
@@ -370,10 +391,20 @@ func (p *Plugin) OnPluginDataReset(ctx context.Context, req pluginsdk.PluginData
 // （不发起 TMDB/站点联网），在插件自有巡检之外为“连载中/待定保护/下载在途/总集数波动”提供同步兜底否决，
 // 避免宿主在两次巡检间隙提前归档导致完结守卫失效。
 func (p *Plugin) OnSubscribeCompletionCheck(ctx context.Context, req pluginsdk.SubscribeCompletionCheckRequest) (pluginsdk.SubscribeCompletionCheckResponse, error) {
+	// #603 宿主洗版超时/顶档自动归档已完成「全季集齐 + 剧集确认完结 + 无在途下载/租约 + 有效时限」核验：
+	// 插件的连载中/波动守卫不得无限否决宿主超期归档，否则洗版超时机制与宿主归档互相打架。
+	switch strings.TrimSpace(req.Trigger) {
+	case archiveReasonBestVersionTimeout, "best_version_top_tier":
+		return pluginsdk.SubscribeCompletionCheckResponse{}, nil
+	}
 	cfg := p.currentConfig()
 	if !cfg.Enabled || cfg.CompletionGuardMode == "off" {
 		return pluginsdk.SubscribeCompletionCheckResponse{}, nil
 	}
+	// 宿主默认同步完成否决钩子超时 3s（fail-open）；内部收紧至 2.4s，超时自然放行（fail-open）。
+	hctx, cancel := context.WithTimeout(ctx, syncHookBudget)
+	defer cancel()
+	ctx = hctx
 	dto := req.Subscribe
 	sub := &SubscribeRecord{
 		ID: dto.SubscribeID, Name: dto.Name, Year: dto.Year, Type: dto.Type,
@@ -703,8 +734,16 @@ func (p *Plugin) handleDisappearedSubscribes(ctx context.Context, cfg Config, pr
 				oldSub = marker.Sub
 			}
 			completed := false
+			bestVersionTimeoutArchived := false
 			if hasMarker {
-				completed = marker.Event == "complete" && oldSub != nil
+				archiveReason := strings.TrimSpace(marker.ArchiveReason)
+				if archiveReason == "" && marker.Sub != nil {
+					archiveReason = strings.TrimSpace(marker.Sub.ArchiveReason)
+				}
+				if marker.Event == "complete" && archiveReason == archiveReasonBestVersionTimeout {
+					bestVersionTimeoutArchived = true
+				}
+				completed = marker.Event == "complete" && oldSub != nil && !bestVersionTimeoutArchived
 			} else if oldSub != nil {
 				if !historyLoaded {
 					tvHist, _ := p.api.ListSubscribeHistory(ctx, MediaTypeTV, 30)
@@ -714,7 +753,11 @@ func (p *Plugin) handleDisappearedSubscribes(ctx context.Context, cfg Config, pr
 				}
 				for _, h := range allHist {
 					if subscribeCompletedByHistory(oldSub, h) {
-						completed = true
+						if strings.TrimSpace(h.ArchiveReason) == archiveReasonBestVersionTimeout {
+							bestVersionTimeoutArchived = true
+						} else {
+							completed = true
+						}
 						break
 					}
 				}
@@ -725,7 +768,12 @@ func (p *Plugin) handleDisappearedSubscribes(ctx context.Context, cfg Config, pr
 				p.store.ClearTasks(ctx, id)
 				p.startBestVersionOnComplete(ctx, cfg, oldSub, mi)
 			} else {
+				// 洗版超期归档/普通删除：仅清理本地任务（含 BestVersionAnchor 计时锚点）与运行残留，
+				// 不写完结快照、不触发 startBestVersionOnComplete 重建洗版订阅。
 				p.store.ClearTasks(ctx, id)
+				if bestVersionTimeoutArchived {
+					p.recordAudit(ctx, "订阅洗版", formatSubscribe(oldSub), "宿主洗版超时自动归档", "已清理插件洗版计时与任务状态，不重建洗版订阅")
+				}
 			}
 			if hasMarker {
 				removeMarkerAt[key] = marker.At
@@ -1432,8 +1480,18 @@ func (p *Plugin) handleSubscribeLifecycleEvent(ctx context.Context, event string
 		return
 	}
 	marker := SubscribeEventMarker{ID: id, Event: event, At: p.now().Unix()}
+	archiveReason := payloadText(payload, "archive_reason")
+	if archiveReason == "" {
+		if noteMap, ok := payload["note"].(map[string]any); ok {
+			archiveReason = payloadText(noteMap, "archive_reason")
+		}
+	}
+	marker.ArchiveReason = archiveReason
 	if event == "complete" {
 		marker.Sub = subscribeRecordFromEventPayload(payload, id)
+		if marker.Sub != nil && marker.Sub.ArchiveReason == "" {
+			marker.Sub.ArchiveReason = archiveReason
+		}
 	}
 	p.recordSubscribeEventMarker(ctx, marker)
 	p.triggerWatchWake()
@@ -1508,6 +1566,10 @@ func subscribeRecordFromEventPayload(payload map[string]any, id int64) *Subscrib
 		UserNote:            payloadText(payload, "user_note"),
 		Date:                payloadText(payload, "date"),
 		LastUpdate:          payloadText(payload, "last_update"),
+		ArchiveReason:       payloadText(payload, "archive_reason"),
+	}
+	if days, ok := bestVersionTimeoutDaysPtr(payload["best_version_timeout_days"]); ok && days != nil {
+		rec.BestVersionTimeoutDays = days
 	}
 	if sites, ok := anyToInt64Slice(payload["sites"]); ok && len(sites) > 0 {
 		rec.Sites = sites
@@ -2047,10 +2109,14 @@ func (p *Plugin) runCommonCheck(ctx context.Context) (string, error) {
 	// 4. 暂停订阅低频补搜 (run_paused_probe_check)
 	probed := p.runPausedProbeCheck(ctx, cfg)
 
-	// 5. 站点证据采样 (run_site_evidence_scan)
+	// 5. 站点证据采样 (run_site_evidence_scan) — resource.selection 钩子已按订阅实时采样时不再用决策轮次近似覆盖
 	siteScanned := 0
 	if cfg.SiteTotalProbeEnabled || cfg.SiteCompletionEvidenceEnable {
 		for _, s := range subs {
+			// resource.selection 钩子只覆盖进入候选评估的订阅；仅跳过近期已由钩子实时采样的订阅。
+			if p.isSelectionHookSubRecent(s.ID, now) {
+				continue
+			}
 			task, _ := p.store.GetSubscribeTask(ctx, s.ID)
 			if !eligibleSiteEvidenceSubscribe(s, &task) {
 				continue
@@ -2349,22 +2415,19 @@ func (p *Plugin) saveConfigMap(ctx context.Context, body map[string]any) error {
 	host := p.host
 	p.mu.RUnlock()
 
-	nextCfg, _ := ParseConfig(oldCfg, body)
-	resetTask := nextCfg.ResetTask
-	backfillNow := nextCfg.BackfillBestVersionNow
-	runOnce := nextCfg.OnlyOnce
-	// One-shot switches are consumed by this save and must never stay persisted as true.
-	nextCfg.ResetTask = false
-	nextCfg.BackfillBestVersionNow = false
-	nextCfg.OnlyOnce = false
-
-	if host != nil {
-		// 使用不随请求取消的上下文，避免配置已提交但请求断开导致落盘中断。
-		if err := host.ConfigSave(context.WithoutCancel(ctx), nextCfg.ToMap()); err != nil {
-			// Persistence failed: keep memory state consistent with the host snapshot.
-			return err
-		}
+	// 串行化本插件内的配置保存；CAS 循环内每次基于宿主最新 map 合并本次局部 body，
+	// 避免整表覆盖冲掉 UI 未提交字段或外部路径刚修改的配置/未建模键。
+	p.configSaveMu.Lock()
+	plan, err := p.persistConfigMap(ctx, host, body, oldCfg)
+	p.configSaveMu.Unlock()
+	if err != nil {
+		// Persistence failed: keep memory state consistent with the host snapshot.
+		return err
 	}
+	nextCfg := plan.Next
+	resetTask := plan.ResetTask
+	backfillNow := plan.BackfillNow
+	runOnce := plan.OnlyOnce
 
 	p.mu.Lock()
 	p.cfg = nextCfg
@@ -2415,6 +2478,8 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 		return pluginsdk.Fail("插件已禁用，当前动作不可用")
 	}
 	switch req.Action {
+	case "/ping":
+		return pluginsdk.OK(map[string]any{"pong": true, "version": pluginVersion}, "ok")
 	case "/summary":
 		return pluginsdk.OK(p.buildSummaryPayload(ctx))
 	case "/state":

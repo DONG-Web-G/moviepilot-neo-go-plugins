@@ -14,7 +14,7 @@ MoviePilot Neo binary 插件，版本 `1.2.13`。最低宿主：Neo `1.0.16+`（
 - **残余限制**：若在手动/定时 `/run` 正在执行时通过宿主管理 API（非 iframe）热更新配置，Init 仍需等待 `runMu` 释放，最坏约 70s、可能超过宿主 30s 的 Init 预算并返回保存失败；iframe 保存走 `/config` 代理不触发 Init，不受影响。该限制需宿主侧提供 Init 原因/修订或放宽预算（与 #563 一并评估；已提交宿主 Issue [#569](https://github.com/4Nest/moviepilot-neo-go/issues/569)），本轮仅消除 onlyonce 自身造成的收敛竞争。
 - **Cron 校验对齐宿主严格 Vixie**：`isValidCronExpr` 改为直接复用 `pluginsdk.ValidateCronExpr`（宿主 v1.0.17 / PR #554 单一实现），接受 `jan..dec` / `sun..sat` 名称、`sat-sun` 等范围与 `dow 0/7=周日`，拒绝超字段跨度步长（如 `*/60` 分、`*/24` 时、`*/31` 日、`*/12` 月、`*/7` 周、`1-5/9`）、名称/数字混用（如 `mon-5`）、`+1`、`7/2` 等宿主会拒绝的写法，避免“保存成功但宿主 Init 拒收/跳过”或反向误拒合法表达式。错误提示与 UI hint 同步更新。
 - **动作超时**：`/recheck` 到点重试最坏约 55s 网络（签到 20s + 账号刷新 20s + 通知 15s），叠加两次 KV 落盘（每次上限 8s）最坏约 70s，超过宿主默认 60s；manifest 与内置清单新增 `action_routes`（`/recheck`，`timeout_seconds: 120`，`min_role: admin`）。`/run`、`/refresh` 已在宿主内置 10m 长动作白名单，不重复声明。iframe 的 `/run` 120s、`/refresh` 60s、`/config` 60s 桥接等待可覆盖各自最坏耗时（`/run` 最坏约 70s、`/refresh` 单次 20s、`/config` 仅本地保存）。
-- **NetFetch 新能力核对（不改）**：栖影接口仅用 GET/POST，不需要 `PUT`；保持默认跟随重定向（`http://` 站点地址可平滑跳转 HTTPS）；Cloudflare 校验仍按 HTML 特征识别（`isHTMLBody`），未使用 `CF-Ray` 等诊断头；响应体远小于 8MiB 上限，超限时按网络类错误进入重试判定。`follow_redirects=false`、诊断响应头与 8MiB 上限对当前流程无影响。
+- **上游 `client.py` 协议对齐复核**：栖影接口仅用 GET/POST（`/api/auth/me`、`/api/account/checkin`、`/api/account/checkin/gamble`），签到 POST 与上游 `payload=None` 一样不发送请求体和 `Content-Type`；宿主宣告 `net.fetch.no_redirect.v1` 时下发 `follow_redirects=false`（旧宿主安全回退默认策略）。Cloudflare 判定按上游 `detect_cf_challenge` 特征（Just a moment、Checking your browser、cf-turnstile、cf-chl、403/503 HTML 等）且优先于 401/403/429 分类，避免把挑战页误判为会话失效或限流；`cf_blocked` 按有限重试队列重试。Set-Cookie 不在宿主 `net/fetch` 响应头白名单内，跨请求 Cookie 合并受宿主桥接限制，会话仍由配置 Cookie 维持。
 - **通知与 Bridge**：结果通知 `MType="站点"` 与宿主 v1.0.17 分类集一致（默认仅通知管理员，属宿主 Fail-Closed 策略，见文末说明）；Bridge v2/v1 自动协商与宿主 `bridge.js` 一致，无改动。
 - **宿主 main `5184758e83`（PR #564/#565）复核**：`#560`（qB 全量 trackers）与 `#561`（`download.added` `genre_ids` 三态）均不涉及本插件（不消费下载器快照 trackers，也不订阅 `download.added`）；`#562`（下载标题回退）与 `#563`（Init 收敛重发）仍 open，本插件只once 闸门即针对 `#563` 的收敛二次 Init 交互，不依赖宿主修复。
 - **最低宿主**：保持 `1.0.16`；`action_routes` 仅在宿主 v1.0.17+ 生效，旧宿主按默认 60s/内置规则处理。若后续统一提升最低宿主，可同步清理该兼容说明。
@@ -110,9 +110,11 @@ MoviePilot Neo binary 插件，版本 `1.2.13`。最低宿主：Neo `1.0.16+`（
 | `401` | 会话失效，重新复制 Cookie | 否 |
 | `403 BROWSER_REQUIRED` | 网页接口限制程序访问（提示查看站点 OPENAPI 授权） | 否 |
 | `403 SESSION_VERIFY_REQUIRED` | 出口环境变化，需浏览器访问 `/verify-session` 后更新 Cookie | 否 |
-| `403` + Cloudflare HTML | 被 Cloudflare 拦截，检查宿主代理 / `use_proxy` | 是（瞬时） |
+| 任意状态码 + Cloudflare 挑战特征 / HTML | `cf_blocked`，被 Cloudflare 拦截，检查宿主代理 / `use_proxy`（优先于 401/403/429） | 是（瞬时） |
 | `429` | 请求过于频繁 | 是（瞬时） |
-| `409` / 已签到文案 | 今日已签到（视作成功） | — |
+| `409` / 已签到文案 | 今日已签到（视作成功；非 2xx 错误正文仍做防误判限制） | — |
+| `403` 其他业务错误 / 其他非 2xx JSON 错误 | 分别归为 `checkin_failed` / `account_failed`（非 5xx） | 否 |
+| 2xx 非 HTML、非 CF 的非 JSON 响应 | 按上游 `client.py` 契约视为成功、收益 0 | — |
 | `5xx` / 网络错误 | 服务异常/网络错误 | 是（瞬时） |
 
 ## 如何获取会话 Cookie
@@ -185,5 +187,29 @@ tar -czf hdhaven-signin-linux-amd64.tar.gz manifest.yaml hdhavensignin ui/index.
   - 新增 `v1018_audit_test.go`：长签到持锁期间 `Init(config_convergence)` / `Init(user_save)` 均 <1s 返回；账号切换时旧签到结果被丢弃且不落库；新账号签到正常；直接占锁场景验证 Init 不触碰 `runMu`。
 - **移除 `onceConvergeGrace` / `onceGate`**：Init 不再阻塞后，旧闸门（让一次性任务等待收敛 Init 拿锁）已无意义并会延迟一次性签到。一次性任务改为立即在后台获取 `runMu` 执行；`oncePending` 保持到任务结束，避免并发 Init/保存重复调度（重复签到请求）；`Stop` 语义不变。
 - **#563 Init `reason`**：`config_convergence` 只应用最新配置、校正账号指纹/重试状态并返回准确 `Enabled`/`SidebarNav`/`CronJobs`；**跳过** `onlyonce` 消费、`ConfigSave` 与一次性任务重排，也不重读 KV（避免覆盖在途签到已更新的内存状态）。`user_save`/`startup`/`reload` 与旧宿主空 reason 保持原有一次性消费/落盘逻辑。
+
+## 与 CineCircuit `hdhavensignin` 1.4.4 的关系及协议契约复核（1.2.13 源码内）
+
+> 注：实际找回目录名为 `upstream-sources/cinecircuit-installed/hdhavensignin`（目录名拼写为 `hdh...`，`manifest.json` 版本 1.4.4，`common.py` 内部 `PLUGIN_VERSION` 常量仍写 1.4.2）。
+
+- **关系判断**：两者不是互不相关的独立实现。两边作者均声明 `DONG-Web-G`，都使用 `hdhaven.com` 的 `hdh_session` 会话 Cookie（无账号密码登录）、同一组 Chromium `sec-ch-ua`/`sec-fetch-*` 头、同一 Cron `30 8 * * *`、普通/赌狗模式、同一 `/api/auth/me` 与两个 checkin 端点、同一 `earned/reward/points_change` 收益语义、同一已签到提示与 `BROWSER_REQUIRED`/`SESSION_VERIFY_REQUIRED` 文案和重试字段结构。Neo README 将其表述为自有插件是发行侧归属说明；从接口契约、配置默认值（重试 1 次/间隔 2 小时/保留 30 天/默认地址）和账号返回字段看，Neo 是该 CineCircuit 插件契约的 Go 同源移植/平台化分支。Neo 配置键（`server`/`notify`/`mode`/`retry_interval_hours`）和范围（重试 0–5、历史 1–365）以及 `enabled=false`、`use_proxy=true` 默认值是 Neo 自有配置/宿主安全设计，保持不变。
+- **Cookie 与请求头/重定向**（上游 `client.py:HDHavenClient` 102–115、156–352，`browser_session.py`）：
+  - 配置 Cookie 为会话鉴权权威，缺失 `hdh_session` 时不走密码登录；401 提示更新 Cookie。
+  - Neo 头与上游一致（UA/sec-ch-ua 版本同为 Chrome 131 自洽；Referer 为 base+`/`、Origin 为站点源、sec-fetch-* 与 no-cache 齐全），Cookie 掩码与显式查看明文分离保留。
+  - 上游每次响应解析 Set-Cookie（含删除语义）合并 `_session_cookies` 并保存 CF cookie；Neo 宿主 `net/fetch` 明确白名单不放回 `Set-Cookie`/`Location`（宿主安全边界），无法跨请求吸收响应 Cookie，仍携带配置 Cookie 并走宿主 `use_proxy` 全局代理。上游 `follow_redirects=False`；Neo 现在在宿主宣告 `net.fetch.no_redirect.v1` 时传 `FollowRedirects=false`，旧宿主回退原默认。
+- **签到请求参数与端点**（上游 `checkin` 438–530 vs `client.go:checkin`）：普通 `POST /api/account/checkin`，赌狗 `POST /api/account/checkin/gamble`；上游 `_request("POST", endpoint)` 的 `payload=None`（无 body、无 JSON Content-Type），Neo 已从 `"{}"` 改为无请求体。Neo 仍使用宿主 `net/fetch` + `use_proxy`。
+- **响应顺序、`success`/`code`/`data`/`message` 语义**（上游 362–386、443–530）：
+  - 上游顺序为：Cloudflare 挑战 → 429 → 403 `BROWSER_REQUIRED` → 403 `SESSION_VERIFY_REQUIRED`（401 在签到中单独判断）→ 409/已签到提示 → JSON 解析 → `HTTP 200/201 && data.success` 为真才成功 → `data.data`（dict 时）或顶层取收益。`HDHavenError.code` 是客户端本地生成的错误类别；业务 JSON 的 `code` 字段并不作为收益或错误消息读取，`message`/`error` 才是失败文案。
+  - 本轮已把 CF 检测改为上游 `detect_cf_challenge` 完整特征（Just a moment/Attention Required/Checking your browser/cf-turnstile 按状态或 HTML/cf-chl/403、503 text/html 阻断页/503 cloudflare）并置于 401/403/429 与账号状态判断之前；业务 JSON 中出现 `cloudflare` 字样不再被 `isHTMLBody` 误判。401 归会话失效、429 `rate_limited`、403 两类风控分别归类、其他非 5xx 403/业务 HTTP 错误在签到归 `checkin_failed`、账号归 `account_failed`。`cf_blocked` 纳入有限重试队列（与上游有限 retry_count 及 README 既有表格一致），权限/策略拒绝仍不重试。
+  - Neo 保留既有防误报安全边界（有专门单测固化）：409 之外的“已签到”文案只在 400/422 或 `success:false` 业务消息中接受，5xx 含提示仍失败；非 JSON 2xx 仅接受非 HTML/非 CF 内容；`success` 缺失但有原始结果字段兼容接受、`success:false` 和嵌套 `data.success:false` 明确失败、空 `{}`/`null` 失败。以上防止把代理/风控/嵌套失败误判成功。
+- **收益与账号字段路径**（上游 408–435、502–529 vs `getAccount`/`checkin`）：收益严格按 `earned` → `reward` → `points_change` 第一个非空原始值取，修正原先无效 `earned` 穿透到 `reward` 的偏差；按上游 `safe_int_value` 的 `int(float(str))` 截断小数/数值字符串，无效默认 0。扣分为负时状态为“完成”而非“成功”。`points`（并兼容 `points_after`）为签到后积分，赌狗负积分文案不写成“获得”。账号刷新为 `GET /api/auth/me`，`data` dict 优先：`nickname||username||email`→昵称、`avatar_url`、`points`、`is_member`→VIP 覆盖 `level.name||level.key`（VIP 显示 VIP，普通默认普通用户）、`checkin_today`、`last_checkin`、`user_number`、`retention.state`/`retention.deadline` 均已核对一致（积分解析也同步 safe_int 截断）。
+- **Neo 平台机制保留**：重试队列（含跨午夜计划时间后 24h 宽限）、Cookie+站点 SHA-256 指纹账号隔离与在途代际丢弃、禁用态不安排重试、当日成功不重复请求、Cookie 指纹不落明文之外的凭据、Bridge v1/v2 与首屏高度修复均未改；版本与权限不变。上游 CC 自动浏览器过盾（Playwright/curl_cffi）不在 Neo 宿主能力内，CF 通过宿主代理和有限重试处理。
+- **验证**：Python mock 上游 `client.py` 与临时 Go HostClient 假宿主对拍：签到 50 向量中 46 个完全一致，另 4 个为上述既有防误报单测明确规定的差异（500 错误码命名 `bad_response` 保持 5xx 可重试、缺 `success` 原始结果兼容）；账号解析/错误 6 向量 6/6 一致。
 - **#562/#568/#570 核对结论**：本插件不订阅 `download.added`、不消费整理历史/媒体身份上下文、不调用宿主 TMDB 元数据接口，三组新字段与本插件无关，无代码改动。
 - **测试**：重写/更新 `host_v1017_test.go` 中 onlyonce 用例（不再依赖已移除的闸门；空 reason 仍消费并写回 `onlyonce=false`），`audit_fix_test.go` 同步移除 `onceGate` 断言；既有 v1.0.17 回归保持通过。
+
+## 宿主桥契约联动审查补充（g6-signin）
+
+- **配置保存乐观锁与未知键保留**：`/config` 保存与 Init 中 `onlyonce` 复位改走 `saveConfigPreserving`：优先通过可选接口断言调用宿主 `ConfigGetWithRevision` + `ConfigSaveIfMatch`（issue502，`/host/v1/config` 的 `ETag`/`If-Match` CAS，412 冲突最多重试 3 次），在宿主持久化表最新内容之上叠加本插件已知键，避免整表 `ConfigSave` 丢失扩展键或覆盖并发修改；旧宿主或未实现 CAS 的调用方自动回退原有 `ConfigSave`（已读取到的未知键仍会保留）。
+- **NetFetch 错误分类补全**：宿主未装配 `NetFetch` adapter 时 `/host/v1/net/fetch` 返回 HTTP 503「外网代发网关未配置」，以及旧宿主返回 404/405/501 包装出的 `ErrUnsupportedCapability`，现归入非重试 `policy_blocked` 并给出准确升级/装配提示（不再误判为 `network_error` 重试或建议开启代理）。
+- **3xx 重定向提示**：禁跟随后收到 301/302/307/308 时，因宿主 `NetFetch` 白名单不返回 `Location`，明确提示检查 `https://`/`www` 等站点地址，且不进入盲目重试。`Set-Cookie`/`Location` 白名单缺失与 `UseProxy` 下本地 DNS 预解析拦截已提交宿主问题提案（`.host-issues/g6-signin-01`、`g6-signin-02`）。

@@ -317,7 +317,7 @@ func (p *Plugin) handleDownloadAdded(ctx context.Context, payload map[string]any
 	// 生成标签与分类（事件路径不检查已有标签/分类，与上游 download_added 一致）。
 	tags := make([]string, 0, 2)
 	if cfg.EnabledTag && site != "" {
-		tags = append(tags, generateSiteTag(site, cfg.SitePrefix))
+		tags = append(tags, generateSiteTag(site, cfg.SitePrefix, parseSiteTagAliases(cfg.SiteTagAliases)))
 	}
 	if cfg.EnabledMediaTag && mediaTitle != "" {
 		tags = append(tags, generateMediaTag(mediaTitle, cfg.MediaPrefix))

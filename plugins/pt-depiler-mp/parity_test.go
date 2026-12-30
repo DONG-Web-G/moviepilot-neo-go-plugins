@@ -210,7 +210,7 @@ func TestTruthyAnyFollowsPythonFalsy(t *testing.T) {
 		{0.0, false},
 		{1.0, true},
 		{"", false},
-		{"  ", false},
+		{"  ", true}, // Python 非空字符串（含纯空白）恒为真
 		{"0", true},
 		{"false", true},
 		{json.Number("0"), false},
@@ -607,7 +607,7 @@ func TestUISchemaDonorHelpDoesNotClaimPublicFiltered(t *testing.T) {
 }
 
 func TestEmbeddedRuleCorpusMetrics(t *testing.T) {
-	// 锁定 README 声明的规则语料规模（258 文件 / 602,429 字节 / 2,457 等级 / 44 失效 / 142 含 isKept）。
+	// 锁定与上游逐字节一致的规则语料规模（258 文件 / 624,799 字节 / 2,457 等级 / 44 失效 / 142 含 isKept）。
 	entries, err := embeddedRules.ReadDir("site_rules")
 	if err != nil {
 		t.Fatalf("read embedded site_rules: %v", err)
@@ -624,7 +624,7 @@ func TestEmbeddedRuleCorpusMetrics(t *testing.T) {
 		files++
 		totalBytes += int(info.Size())
 	}
-	if files != 258 || totalBytes != 602429 {
+	if files != 258 || totalBytes != 624799 {
 		t.Fatalf("嵌入规则文件数/字节数 = %d/%d want 258/602429", files, totalBytes)
 	}
 	repo := NewRuleRepository("")

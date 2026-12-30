@@ -4,6 +4,16 @@ MoviePilot Neo binary 插件，版本 `1.0.45`。
 
 对接 `2025.iyuu.cn` API，自动查询下载器中已完成种子的可辅站点并执行跨站辅种。
 
+### 上游 `plugins.v2` 2.47 核心对齐说明
+
+- 基准：`jxxghp_MoviePilot-Plugins/plugins.v2/iyuuautoseed` **2.47**（含 `iyuu_helper.py`、`site_limit.py`；非 `plugins/` 下旧 1.9.15）。
+- **配置与表单**：`UISchema`、`ui/index.html` 表单项与 `configMap` 同步使用上游键 `downloaders`、`auto_downloader`（单选主辅分离）、`sites`、`site_request_limits`、`dead_seed_clean`、`dead_seed_protect_hours`、`auto_category`；后端同时兼容旧 Neo 键（`host_downloaders`/`separate_downloader`/`host_sites`/`site_rate_limit`/`delete_missing_seeds`/`missing_protect_hours`/`category_reuse`）并双向同步。默认 `notify=false`、`addhosttotag=false`、`reuse_save_path=true`、`labelsafterseed=已整理,辅种`（`cron` 保留 Neo 默认 `23 4 * * *`）。
+- **IYUU API 与站点映射**：50 条/批（批次内排序紧凑 JSON + SHA-1 + `sid_sha1` + `timestamp` + `version=8.2.0`），token 头与 60s 超时、时间戳过期刷新重试、无响应 2s 补打、频控 10/20/30s 退避、抖动容忍 2 次、鉴权失败立即中止。`reportExisting` 只上报本机匹配站点子集（空子集改全量），400/429 按 20/40s 退避、失败 300s 冷却，`sid_sha1` 失效重报，首批子集 404 且未出过数据时回退全量清单一次。站点映射依次按域名直配 → 注册域主体 → slug 主体 → nickname → 去分隔符 slug 唯一命中。站点清单拉取失败沿用上次成功缓存。
+- **模板驱动下载链接**：替代按固定域名硬编码分支，按 `download-link`、无占位符 API、`rsskey`、`hash/downHash`（downhash API 换凭证）、签名占位符、`passkey`、详情页多候选（xpath 顺序、凭证链接优先、上限 8 条、同站过滤）解析；详情页地址优先 `details_page`。2.47 运行路径不再统一追加 `https=1`，不再无脑给无 passkey 模板追加 `passkey=`。
+- **候选与失败策略**：优先精确 `info_hash` 匹配，找不到时保留首个有效重打包种子作为回退（先查目标是否已有该实际 hash）；HTTP 429 立即停止备用链路并设置站点冷却（默认 30s 或按响应解析秒数）。失败判定按状态码与站点可达性缓存：404/410 与确认站点存活后的内容异常按最多 3 次、最短间隔 6 小时退避复验，满 3 次判永久失效（仅 `clearcache` 重置）；429/5xx/401/403/网络传输失败只跳过本轮或触发站点级停手；临时失败缓存 `errSet` 每轮重置，跨轮退避与成功缓存持久化到 KV。支持跨轮熔断（连续 3 轮整站失败后跳过 1/2/4/8 轮）与查重任务按辅种标签补登校验队列。
+- **单站取种限频**：严格按上游格式 `站点ID或* 间隔秒(0-86400) 每轮上限(≥1) 24h上限(≥1)`，其中站点 ID 为宿主（本机）站点 ID；间隔未到期也跳过而不原地长等；无规则站点沿用每轮 100 候选上限；配置任一行非法即暂停取种。限频计数独立于 `clearcache`。
+- **添加与校验**：始终 `paused=true` 入种；`skip_checking` 仅 qB 传递；复用保存路径时显式关闭 ATM 并在入种后经宿主补设分类；分类复用（`auto_category`）优先原分类否则 `categoryafterseed`。qB `skipverify=true` 且 `auto_start=true` 时保持暂停并入待校验队列，由 `checkRecheck` 对 `progress=0` 任务补发一次 recheck、完成且 `amount_left`/分片核对通过后自动开始；已在运行做种的任务出队。死辅种清理由独立定时任务 `IYUUAutoSeedDeadCleanJob`（复用用户 cron）执行，始终保留数据文件并校验 `added_on` 代际。
+
 ### 1.0.45 本轮更新（宿主 main 94a9913 / 下一版本预适配）
 
 - **iframe 首屏高度修复**：修复 Bridge v2 握手门禁下初始 `resize` 早于 `ready` 被宿主丢弃、随后被 2 秒同高度节流延迟到约 2–3 秒后才展开的问题（首屏只显示宿主默认高度）。现在高度上报函数在 `readySent` 前直接返回，`sendReadyToHost` 在 v2/窗口两条握手路径成功后均重置 `lastSentHeight`/`lastSentAt` 并立即用 `setTimeout` 补发真实高度；补 `ui_bridge_ready_test.go` 回归测试。
@@ -42,8 +52,8 @@ MoviePilot Neo binary 插件，版本 `1.0.45`。
 - 支持跳过校验（`skipverify`）、辅种后自动开始、复用保存路径、站点域名标签
 - 支持不辅种标签、不辅种目录（`nopaths`）、最小体积（`size`）
 - 支持 CookieCloud 与站点 Passkey（精确 / 子域匹配）
-- 支持 `https=1` 特殊站点参数与 M-Team / Monika / GPW / 详情页抓取等专用下载链接
-- 对齐 V3 的校验完成检查（`check_recheck`，每 3 分钟一次）、成功 / 临时失败 / 永久失败缓存
+- 2.47 运行路径按 IYUU 下载模板与详情页候选取种（保留 M-Team API 换票、RSS key、downhash 等模板分支与宿主 `FetchSiteTorrent` 代取）
+- 对齐上游 2.47 的校验完成检查（`check_recheck`，每 3 分钟一次）、成功缓存 / 每轮临时失败缓存 / 6 小时间隔 3 次退避与永久失效缓存
 - 宿主站点限流：读取宿主 v1.0.16+ `SiteSummary` 的 `limit_interval/limit_count/limit_seconds`，在每次站点请求（宿主代发与直连回退）前按窗口/最小间隔等待；宿主 `SiteFetch`/`FetchSiteTorrent` 自身也执行共享限流；与插件「单站取种限频」叠加，较严格者生效
 - 分页查询支持；`sid_sha1` 过期自动重试；源种子失败缓存跳过
 - IYUU 接口容错：未响应（读超时/连接重置）等待 2 秒补打一次，频控按 10/20/30 秒退避；同一轮抖动累计超过 2 次即中止剩余批次，中止时跳过本轮校验检查

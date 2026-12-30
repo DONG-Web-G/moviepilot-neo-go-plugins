@@ -10,7 +10,7 @@ import (
 const (
 	pluginID      = "DownloadSiteTag"
 	pluginName    = "下载任务分类与标签"
-	pluginVersion = "1.1.3"
+	pluginVersion = "1.1.4"
 	pluginBinary  = "downloadsitetag"
 	pluginDesc    = "自动给下载任务分类与打站点标签、剧集名称标签；移植自 jxxghp/MoviePilot-Plugins 的 DownloadSiteTag v3.3.1（上游作者 叮叮当），保留全部配置项、历史补全、事件即时打标签与 qB/Transmission/rTorrent 标签分类行为。"
 	pluginAuthor  = "DONG-Web-G"
@@ -18,8 +18,8 @@ const (
 	minCoreVer    = "1.0.17"
 
 	upstreamRepo   = "jxxghp/MoviePilot-Plugins"
-	upstreamCommit = "10b38db994dfffc3ad1dc712515448cc475603f3"
-	upstreamVer    = "3.3.1"
+	upstreamCommit = "bce555afa531fb39dfa8949e0a31bc8619e69a7d"
+	upstreamVer    = "3.4.0"
 	upstreamAuthor = "叮叮当"
 
 	// logTag 与上游 LOG_TAG 保持一致。
@@ -89,6 +89,7 @@ func formDefaults() map[string]any {
 		"interval_unit":           defaultIntervalUnit,
 		"tracker_mappings_str":    trackerMappingsDefault,
 		"site_prefix":             "",
+		"site_tag_aliases":        "",
 		"media_prefix":            "",
 	}
 }
@@ -114,6 +115,7 @@ type Config struct {
 	TrackerMappingsStr    string
 	SitePrefix            string
 	MediaPrefix           string
+	SiteTagAliases        string
 }
 
 // defaultConfig 返回与上游“首次安装/未保存配置”等价的默认配置。
@@ -138,6 +140,7 @@ func defaultConfig() Config {
 		TrackerMappingsStr:    trackerMappingsDefault,
 		SitePrefix:            "",
 		MediaPrefix:           "",
+		SiteTagAliases:        "",
 	}
 }
 
@@ -228,6 +231,10 @@ func applyConfigMap(base Config, raw map[string]any) (Config, bool) {
 	if v, ok := raw["media_prefix"]; ok {
 		cfg.MediaPrefix = asString(v, "")
 	}
+	if v, ok := raw["site_tag_aliases"]; ok {
+		// 上游 config.get("site_tag_aliases") 为 None/空串时等价空配置；字符串原样保留用于回写表单。
+		cfg.SiteTagAliases = asString(v, "")
+	}
 	return cfg, trackerPresent
 }
 
@@ -307,7 +314,32 @@ func configToMap(cfg Config) map[string]any {
 		"tracker_mappings_str":    cfg.TrackerMappingsStr,
 		"site_prefix":             cfg.SitePrefix,
 		"media_prefix":            cfg.MediaPrefix,
+		"site_tag_aliases":        cfg.SiteTagAliases,
 	}
+}
+
+// parseSiteTagAliases 复刻上游 _parse_site_tag_aliases：
+// 每行「原站点名 -> 标签别名」，忽略空行与 # 注释行；仅使用 -> 分隔；
+// 原站点名或别名去首尾空白后非空、别名不含逗号与额外 -> 才生效，重复原名后一条覆盖前一条。
+func parseSiteTagAliases(raw string) map[string]string {
+	aliases := map[string]string{}
+	for _, line := range strings.FieldsFunc(raw, func(r rune) bool { return r == '\n' || r == '\r' }) {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		idx := strings.Index(line, "->")
+		if idx < 0 {
+			continue
+		}
+		name := strings.TrimSpace(line[:idx])
+		alias := strings.TrimSpace(line[idx+2:])
+		if name == "" || alias == "" || strings.Contains(alias, ",") || strings.Contains(alias, "->") {
+			continue
+		}
+		aliases[name] = alias
+	}
+	return aliases
 }
 
 // parseDownloaders 兼容 V3 的多选数组与历史逗号分隔字符串；去空、去重、保序。

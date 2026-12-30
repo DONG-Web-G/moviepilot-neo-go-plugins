@@ -617,12 +617,12 @@ func (p *Plugin) resumeSubscribe(ctx context.Context, cfg Config, sub *Subscribe
 		return false, nil
 	}
 	current := p.getPauseRecord(ctx, sub.ID)
-	reason := ""
-	detail := ""
-	if current != nil {
-		reason = current.Reason
-		detail = current.Detail
+	if current == nil {
+		// 对齐 PauseManager.resume：无插件暂停记录时不改订阅状态、不合成恢复结果。
+		return false, nil
 	}
+	reason := current.Reason
+	detail := current.Detail
 	if strings.EqualFold(sub.State, "S") {
 		if err := p.api.UpdateSubscribe(ctx, sub.ID, map[string]any{"state": "R"}); err != nil {
 			// 恢复失败时保留暂停记录，避免丢失原始暂停原因导致重试/通知失真。
@@ -1135,17 +1135,21 @@ func evaluateNoDownloadPolicy(sub *SubscribeRecord, mi *MediaInfo, lastDLDate *t
 	if days <= 0 {
 		return nil
 	}
+	// 上游先取第一个以 _suffix 结尾的配置项，再校验动作前缀；首项非法时返回 nil，不跳过错项。
 	action := ""
 	for _, item := range cfg.NoDownloadActions {
 		if strings.HasSuffix(item, "_"+suffix) {
 			parts := strings.SplitN(item, "_", 2)
-			if len(parts) == 2 && (parts[0] == "pause" || parts[0] == "complete" || parts[0] == "delete") {
+			if len(parts) == 2 {
 				action = parts[0]
-				break
 			}
+			break
 		}
 	}
-	if action == "" || mi == nil {
+	if action != "pause" && action != "complete" && action != "delete" {
+		return nil
+	}
+	if mi == nil {
 		return nil
 	}
 	var airStr string
@@ -1345,7 +1349,10 @@ func (p *Plugin) handleMetaCheckSubscription(ctx context.Context, cfg Config, su
 	}
 
 	// Record volatility sample & evaluate site_total_probe lease
-	if isTVSub(sub) && !isFullBestVersionSub(sub) && len(eps) > 0 {
+	// 宿主 episodes_refresh 仅在部分刷新路径触发；按订阅近期触发时间让位（TTL 过期或未覆盖的订阅仍走轮询兜底），
+	// 避免一次钩子触发永久关闭所有订阅的波动采样与站点扩集租约。
+	if isTVSub(sub) && !isFullBestVersionSub(sub) && len(eps) > 0 && !p.isRefreshHookSubRecent(sub.ID, now) {
+		// subscribe.episodes_refresh 同步钩子接管 F 采样与 S 扩集租约后，本轮询直写路径不再执行，避免双写冲突。
 		if cfg.VolatilityEnabled {
 			recordVolatility(ctx, p.store, len(eps), sub, cfg.VolatilityWindowSeconds(), float64(now.Unix()))
 		}
@@ -1558,6 +1565,9 @@ func (p *Plugin) restoreOwnedStatesBeforeReset(ctx context.Context, cfg Config) 
 		return 0, 0
 	}
 	for _, sub := range subs {
+		if ctx.Err() != nil {
+			return pendingRestored, pauseRestored
+		}
 		if resolveSubscribeMediaType(sub) == MediaTypeUnknown {
 			continue
 		}
@@ -1720,20 +1730,26 @@ func (p *Plugin) runPausedProbeCheck(ctx context.Context, cfg Config) int {
 		if old, ok := p.timers.probeTimers[sid]; ok {
 			old.Stop()
 		}
-		p.timers.probeTimers[sid] = time.AfterFunc(time.Duration(delaySec*float64(time.Second)), func() {
-			p.executePausedProbe(subID, sid, gen)
+		var timerRef *time.Timer
+		timerRef = time.AfterFunc(time.Duration(delaySec*float64(time.Second)), func() {
+			// 外层在持有 p.timers.mu 时完成 timerRef 赋值后才 Unlock，此处先取锁保证无数据竞争。
+			p.timers.mu.Lock()
+			tr := timerRef
+			p.timers.mu.Unlock()
+			p.executePausedProbe(subID, sid, gen, tr)
 		})
+		p.timers.probeTimers[sid] = timerRef
 		p.timers.mu.Unlock()
 		scheduled++
 	}
 	return scheduled
 }
 
-func (p *Plugin) executePausedProbe(subID int64, sid string, gen int64) {
+func (p *Plugin) executePausedProbe(subID int64, sid string, gen int64, timer *time.Timer) {
 	p.timers.mu.Lock()
-	if gen != p.timers.generation {
+	if gen != p.timers.generation || (timer != nil && p.timers.probeTimers[sid] != timer) {
 		p.timers.mu.Unlock()
-		return // stale generation: do not touch KV
+		return // 已失效代际或已被同订阅新定时器替换：不得执行或清除新调度
 	}
 	delete(p.timers.probeTimers, sid)
 	p.timers.mu.Unlock()

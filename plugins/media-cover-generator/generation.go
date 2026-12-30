@@ -7,6 +7,7 @@ import (
 	"image"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -97,8 +98,14 @@ func (p *Plugin) runGeneration(ctx context.Context, trigger string, targetLibrar
 	}
 	defer p.genMu.Unlock()
 
-	_ = trigger
 	cfg := p.currentConfig()
+	if trigger == "scheduled" && !cfg.Enabled {
+		return &generationSummary{
+			Status: "skipped", Reason: "scheduled_generation_disabled",
+			ServerIDs: append([]string{}, cfg.SelectedServers...),
+			Items:     []coverResult{}, Errors: []generationError{},
+		}, nil
+	}
 	api := p.hostAPI()
 	if api == nil {
 		return nil, errors.New("宿主尚未就绪")
@@ -188,7 +195,12 @@ func (r *generationRun) run() (*generationSummary, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(libraries) == 0 {
+	// 上游 library_count 是扁平化后的媒体库总数，而不是服务器计划数。
+	totalLibCount := 0
+	for _, plan := range libraries {
+		totalLibCount += len(plan.libraries)
+	}
+	if totalLibCount == 0 {
 		return r.skipped("no_libraries", requested), nil
 	}
 	for _, plan := range libraries {
@@ -197,7 +209,7 @@ func (r *generationRun) run() (*generationSummary, error) {
 			r.processLibrary(lib)
 		}
 	}
-	summary := r.summary(len(libraries), requested)
+	summary := r.summary(totalLibCount, requested)
 	generated := summary.GeneratedCount
 	if len(r.errors) > 0 && generated == 0 && summary.UnchangedCount == 0 {
 		msg := r.errors[0].Error
@@ -244,9 +256,7 @@ func (r *generationRun) planLibraries(requested []string, selectedTargets map[st
 		if len(chosen) > remaining {
 			chosen = chosen[:remaining]
 		}
-		if len(chosen) == 0 {
-			continue
-		}
+		// 上游保留空 chosen 的计划项（不进入媒体库生成，但参与 server_id 顺序）。
 		plans = append(plans, libraryPlan{serverID: serverID, libraries: chosen})
 		remaining -= len(chosen)
 	}
@@ -293,21 +303,30 @@ func (r *generationRun) chooseLibraries(serverID string, libs []pluginsdk.MediaS
 	if r.cfg.libraryTargetsPresent {
 		return append([]pluginsdk.MediaServerLibrary(nil), libs...), nil
 	}
-	// 旧版 include_libraries / library_ids 兼容（仅当原始配置完全缺少 library_targets）。
+	// 旧版 _selected_libraries：include_libraries 非空时覆盖 library_ids（而非并集），
+	// 另支持旧配置 library_names，并按 max_libraries 做单服务器截断。
+	maxLibraries := clampInt(r.cfg.MaxLibraries, 1, 50)
+	idList := r.cfg.LibraryIDs
+	if len(r.cfg.IncludeLibraries) > 0 {
+		idList = r.cfg.IncludeLibraries
+	}
 	ids := map[string]bool{}
-	for _, v := range r.cfg.LibraryIDs {
+	for _, v := range idList {
 		ids[v] = true
 	}
-	for _, v := range r.cfg.IncludeLibraries {
-		ids[v] = true
+	names := map[string]bool{}
+	for _, v := range configStringsFromAny(r.cfg.extra["library_names"]) {
+		if s := strings.TrimSpace(v); s != "" {
+			names[s] = true
+		}
 	}
-	if len(ids) == 0 {
-		return append([]pluginsdk.MediaServerLibrary(nil), libs...), nil
-	}
-	out := make([]pluginsdk.MediaServerLibrary, 0, len(ids))
+	out := make([]pluginsdk.MediaServerLibrary, 0, len(libs))
 	for _, lib := range libs {
-		if ids[lib.ID] {
+		if (len(ids) == 0 && len(names) == 0) || ids[lib.ID] || names[lib.Name] {
 			out = append(out, lib)
+			if len(out) >= maxLibraries {
+				break
+			}
 		}
 	}
 	return out, nil
@@ -527,11 +546,45 @@ func (r *generationRun) sourceSignature(library pluginsdk.MediaServerLibrary, ti
 	if !anyImage {
 		return ""
 	}
+	// 上游 inputs 中的 self.config 是 ArtworkGenerationRun 构造时改写后的配置：
+	// style 为内部渲染样式、show_count 取 show_item_count、use_primary 覆盖 image_sources，
+	// include_libraries 非空时覆盖并排序 library_ids。
+	sigCfg := r.cfg.ToMap()
+	if len(r.cfg.IncludeLibraries) > 0 {
+		ids := append([]string(nil), r.cfg.IncludeLibraries...)
+		sort.Strings(ids)
+		sigCfg["library_ids"] = ids
+	}
+	sigCfg["style"] = r.style
+	sigCfg["show_count"] = r.cfg.ShowItemCount
+	if r.cfg.UsePrimary {
+		sigCfg["image_sources"] = []string{"Primary", "Backdrop"}
+	}
 	inputs := []any{
 		r.serverID, library.ID, []string{title, subtitle}, listing.Total,
-		r.rawConfig, tags, pluginVersion,
+		sigCfg, tags, pluginVersion,
 	}
 	return sha256Hex([]byte(stableJSON(inputs)))
+}
+
+func configStringsFromAny(raw any) []string {
+	switch v := raw.(type) {
+	case []string:
+		return append([]string(nil), v...)
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	case string:
+		if strings.TrimSpace(v) != "" {
+			return []string{v}
+		}
+	}
+	return nil
 }
 
 type fetchOutcome struct {
@@ -640,6 +693,23 @@ func (r *generationRun) fetchImage(itemID, imageType, tag string) ([]byte, error
 	resp, err := r.host.GetMediaServerItemImage(r.ctx, r.serverID, itemID, pluginsdk.MediaServerItemImageQuery{
 		Type: imageType, Tag: tag,
 	})
+	if err != nil && pluginsdk.IsResponseTooLarge(err) {
+		// 原图超过宿主单图 8 MiB 上限时，让宿主/媒体服务器按目标宽度等比缩小后重试一次。
+		// max_width 仅降低传输体积，不改变上游素材选取、顺序与构图比例；失败仍返回错误且不写负缓存。
+		maxWidth := r.width() * 2
+		if maxWidth < 1920 {
+			maxWidth = 1920
+		}
+		if maxWidth > 4096 {
+			maxWidth = 4096
+		}
+		pluginsdk.LogDebug(logTag+"原图超过 8 MiB 上限，按 max_width 重试", map[string]any{
+			"server": r.serverID, "item": itemID, "type": imageType, "max_width": maxWidth,
+		})
+		resp, err = r.host.GetMediaServerItemImage(r.ctx, r.serverID, itemID, pluginsdk.MediaServerItemImageQuery{
+			Type: imageType, Tag: tag, MaxWidth: maxWidth,
+		})
+	}
 	if err != nil {
 		return nil, err
 	}

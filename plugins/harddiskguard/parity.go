@@ -126,14 +126,18 @@ func addedOn(task map[string]any) int64 {
 // taskMediaType 优先读取任务自带媒体类型，其次下载元数据；Neo 快照暂无媒体类型
 // 时返回空，后续按目录配置推断或保守放行（不会仅凭片名猜测而误跳过）。
 func taskMediaType(task map[string]any) string {
+	// 上游 _task_media_type 对任务/媒体对象字段只认 movie/tv（大小写不敏感）；
+	// 配置行与宿主 GetDownloadContext 的中文别名仍由 normalizeMediaType 单独转换。
 	for _, key := range []string{"media_type", "type"} {
-		if v := normalizeMediaType(anyString(task[key])); v != "" {
+		switch v := strings.ToLower(strings.TrimSpace(anyString(task[key]))); v {
+		case "movie", "tv":
 			return v
 		}
 	}
 	if media, ok := task["media"].(map[string]any); ok {
 		for _, key := range []string{"media_type", "type"} {
-			if v := normalizeMediaType(anyString(media[key])); v != "" {
+			switch v := strings.ToLower(strings.TrimSpace(anyString(media[key]))); v {
+			case "movie", "tv":
 				return v
 			}
 		}

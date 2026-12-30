@@ -89,7 +89,7 @@ type apiTransportResponse struct {
 
 // apiRequestIsRetryable 对应上游 _api_request_is_retryable：仅重放服务端明确幂等的请求。
 func apiRequestIsRetryable(method, path string) bool {
-	m := strings.ToUpper(strings.TrimSpace(method))
+	m := strings.ToUpper(method)
 	if m == http.MethodGet || m == http.MethodPut {
 		return true
 	}
@@ -264,7 +264,9 @@ func (p *Plugin) forumRequest(ctx context.Context, method, path string, payload 
 			codeOK = isZeroOrNilNumber(code)
 		}
 		if resp.StatusCode >= 400 || !codeOK {
-			message := strings.TrimSpace(pyStrOrEmpty(result["message"]))
+			// 上游 `result.get("message") or f"..."`：字符串仅空串为 falsy，不做 TrimSpace，
+			// 保留服务端原始消息中的空白字符。
+			message := pyStrOrEmpty(result["message"])
 			if message == "" {
 				message = fmt.Sprintf("论坛 API 请求失败（HTTP %d）", resp.StatusCode)
 			}
@@ -388,15 +390,19 @@ func (p *Plugin) doNetFetch(ctx context.Context, host hostAPI, req apiTransportR
 	started := time.Now()
 	callCtx, cancel := context.WithTimeout(ctx, time.Duration(netFetchTimeoutSeconds+10)*time.Second)
 	defer cancel()
-	followRedirects := false
 	netReq := pluginsdk.NetFetchRequest{
-		Method:          req.Method,
-		URL:             req.URL,
-		Headers:         req.Headers,
-		Body:            string(req.Body),
-		UseProxy:        req.UseProxy,
-		TimeoutSeconds:  netFetchTimeoutSeconds,
-		FollowRedirects: &followRedirects,
+		Method:         req.Method,
+		URL:            req.URL,
+		Headers:        req.Headers,
+		Body:           string(req.Body),
+		UseProxy:       req.UseProxy,
+		TimeoutSeconds: netFetchTimeoutSeconds,
+	}
+	// 上游 allow_redirects=False 对应请求级 FollowRedirects=false；仅向明确宣告
+	// net.fetch.no_redirect.v1 的宿主下发，旧宿主省略字段回退到默认跟随行为。
+	if p.hasFeature(pluginsdk.HostFeatureNetFetchNoRedirect) {
+		followRedirects := false
+		netReq.FollowRedirects = &followRedirects
 	}
 	resp, err := host.NetFetch(callCtx, netReq)
 	if err != nil {
@@ -404,7 +410,24 @@ func (p *Plugin) doNetFetch(ctx context.Context, host hostAPI, req apiTransportR
 		msg := err.Error()
 		switch {
 		case errors.Is(err, pluginsdk.ErrForbidden) || errors.Is(err, pluginsdk.ErrPolicyBlocked):
-			return nil, &apiError{Kind: apiKindHost, Message: "蜂巢 API 请求被宿主能力网关拒绝：" + msg, Raw: msg}
+			hint := ""
+			if req.UseProxy && (strings.Contains(msg, "解析外网目标域名失败") || strings.Contains(msg, "禁止访问") || strings.Contains(msg, "SSRF")) {
+				hint = "（宿主 NetFetch 在连接代理前会对目标域名做本地 DNS 预解析，DNS 污染或本地解析失败时即使启用代理也会被策略拒绝）"
+			}
+			return nil, &apiError{Kind: apiKindHost, Message: "蜂巢 API 请求被宿主能力网关拒绝：" + msg + hint, Raw: msg}
+		case errors.Is(err, pluginsdk.ErrUnsupportedCapability):
+			return nil, &apiError{Kind: apiKindHost, Message: "当前宿主不支持所需的 NetFetch 请求能力，请升级宿主版本：" + msg, Raw: msg}
+		case errors.Is(err, pluginsdk.ErrRateLimited):
+			// 宿主桥预检限流（HTTP 429 + Retry-After）：按可重试传输错误走有限重试，并明确提示限流来源。
+			waitHint := ""
+			if wait := pluginsdk.RateLimitRetryAfter(err); wait > 0 {
+				waitHint = fmt.Sprintf("（建议等待 %d 秒后重试）", int(math.Ceil(wait.Seconds())))
+			}
+			return nil, &apiError{
+				Kind:    apiKindReadTimeout,
+				Message: fmt.Sprintf("宿主站点访问频率限流已触发%s，稍后自动重试", waitHint),
+				Raw:     msg,
+			}
 		case errors.Is(err, context.DeadlineExceeded) || strings.Contains(strings.ToLower(msg), "timeout") || strings.Contains(msg, "deadline exceeded"):
 			return nil, &apiError{
 				Kind:    apiKindReadTimeout,

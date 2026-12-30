@@ -17,12 +17,14 @@ MoviePilot Neo binary 插件，版本 `3.3.0`。最低宿主：Neo `1.0.17+`（`
 ## 功能
 
 - **定时刮削 + 立即运行一次**：启用后向宿主注册动态 Cron 任务（标准 5 段 Vixie Cron；留空使用默认 `0 0 */7 * *`）；`onlyonce=true` 时在 3 秒后运行一次并持久化复位
-- **多目录扫描**：`scraper_paths` 每行一个目录，支持 `#电影` / `#电视剧` 强制指定媒体类型；`exclude_paths` 按目录前缀排除；自动跳过 `.trickplay` 预览缓存
+- **多目录扫描**：`scraper_paths` 每行一个目录，支持 `#电影` / `#电视剧` 强制指定媒体类型（对齐上游：恰好一个 `#` 才切分后缀；根下同时存在 `电影`/`电视剧` 分类目录时只处理匹配分类）；`exclude_paths` 按目录路径分量排除（兼容末尾斜杠并剪枝目录）；自动跳过并剪枝 `.trickplay` 预览缓存目录
+- **类型识别优先级（对齐上游）**：强制类型 > 文件名季集/集号识别（如 `S01E01`/`1x01`/`第1集`）> 扫描根相对目录中的精确分类层（`电视剧`/`tv`/`series` 与 `电影`/`movie`/`movies`，不区分英文大小写）> 显式季目录父级 > 默认电影；修复无分类目录名下剧集被误判为电影的问题
+- **媒体后缀**：`.mkv/.mp4/.avi/.mov/.wmv/.ts/.m2ts/.rmvb/.flv/.webm/.iso` 之外补齐宿主支持的 `.strm` 及常见 `.mpg/.mpeg/.m4v/.vob/.asf`
 - **目标粒度（电视剧）**：
   - 剧集根目录（`tvshow.nfo`、剧集海报/背景/Logo）
   - 各季目录（季海报、`season.nfo`，并携带该季剧集组）
-  - 各单集媒体文件（`<文件名>.nfo`、`-thumb.jpg`）——宿主本地刮削的目录请求只写剧集/季级资产，单集 NFO 与缩略图必须以单集文件为目标
-  - 电影：提交电影所在目录（`movie.nfo`、海报等）
+  - 各单集媒体文件（`<文件名>.nfo`、`-thumb.jpg`）——兼容旧宿主非递归目录刮削；多集文件（`S01E01-E02`/`S01E01E02`）请求不强制单一 `episode`，交由宿主解析完整集号列表写多集 NFO
+  - 电影：电影在扫描根子目录中（或扫描根自身含电影 NFO）时提交所在目录（`movie.nfo`、海报等）；文件直接平铺在扫描根且根无电影 NFO 时按上游 `__get_scrape_item` 回退为单文件目标，避免多部平铺电影合并为一个根目录目标
 - **NFO 媒体身份**：读取 `movie.nfo` / `<目录名>.nfo` / `tvshow.nfo` 的 `uniqueid`（及旧式 `tmdbid`/`imdbid`/`tvdbid`/`doubanid`/`bangumiid`/`anilistid` 标签），按 `tmdb > imdb > tvdb > douban > bangumi > anilist` 优先级取第一个合法身份；电视剧季目录/单集会自动向上继承剧集根 `tvshow.nfo` 的身份
 - **身份提交与转换**：
   - `tmdb`：直接以 `tmdbid`/`media_source=themoviedb` + `media_id` 提交
@@ -34,8 +36,10 @@ MoviePilot Neo binary 插件，版本 `3.3.0`。最低宿主：Neo `1.0.17+`（`
 - **请求级覆盖模式**：`mode` 配置映射为宿主请求级模式——默认 `""` → `missing_only`（仅补齐缺失 NFO/图片，保留已有文件）；`force_all` → `force_all`（覆盖已有 NFO/图片，仍尊重管理员显式关闭的 skip 项）。不修改宿主全局设置
 - **季级剧集组沿用**：电视剧通过 `GET /host/v1/transfer/history`（分页按 `status=true` 拉取后客户端按媒体身份匹配）读取整理历史；按 `(date, id)` 倒序取每季最近一次带 `episode_group` 的记录，展开 `S01`/`S01-S03` 季范围，按媒体身份（`media_source:media_id` 与转换后的 `tmdb:<id>` 双键）匹配；为季目录与单集请求写入 `episode_group`。旧宿主无该能力位时不查询、不报错
 - **单集请求优化**：非 `force_all` 模式下，若单集的 `.nfo` 与 `-thumb.jpg` 均已存在则跳过该单集文件请求；剧集/季目录目标仍保留（宿主快速跳过已存在资产）
+- **宿主 #582 递归目录刮削适配（桥执行顺序）**：宿主支持电视剧目录递归刮削单集时，目录请求的 `episode_group` 对整目录生效。插件在不改变目标集合与请求数的前提下调整桥执行顺序：`missing_only` 先执行各季目录与单集目标、最后执行剧集根目录补齐遗漏，避免无剧集组的根目录递归先用默认编排写入单集 NFO 导致剧集组丢失；`force_all` 先执行剧集根目录、再执行各季目录与单集目标，由后执行者覆写正确剧集组
+- **媒体服务器刷新与 `media.scraped`**：上游本插件不订阅事件、不直接刷新 Emby/Jellyfin/Plex；宿主本地刮削（REST 与桥均走 `executeLocalMediaScrape`）在写入资产后自动广播 `media.scraped`（含 #592 details/items）并对写入路径做媒体服务器防抖局部刷新，插件不重复刷新以免循环或重复请求
 - **动作**：`/config`（GET 读取 / POST 保存与校验）、`/scan`（仅本地扫描，不访问宿主）、`/run`（扫描并刮削）、`/status`（状态与配置摘要，不输出 API Token；含 `bridge_supported`、`mode_effective`）
-- **并发保护**：同一时刻只允许一个扫描/刮削任务；定时任务、`onlyonce`、手动 `/run` 交错时后续请求被拒绝并提示
+- **并发与停止保护**：同一时刻只允许一个扫描/刮削任务；定时任务、`onlyonce`、手动 `/run` 交错时后续请求被拒绝并提示。`Stop`（对齐上游 `stop_service`/`_event`）取消尚未触发的 `onlyonce` 定时器并取消在途刮削上下文，刮削循环逐项检查 `ctx` 取消/超时即停止后续请求；重复 `scheduleOnce` 替换旧定时器。整理历史分页在宿主忽略 `page` 参数重复返回同一页时提前终止
 
 ## 配置项
 
@@ -86,7 +90,7 @@ MoviePilot Neo binary 插件，版本 `3.3.0`。最低宿主：Neo `1.0.17+`（`
 - 上游「季级剧集组沿用」依赖整理历史的 `episode_group` 与季范围文本；本插件从 `GET /host/v1/transfer/history` 读取新暴露的 `episode_group`/`season`/`media_source`/`media_id`，按上游同样的 `(date,id)` 倒序与 `S01`/`S01-S03` 展开规则实现。与上游差异：
   - 宿主整理历史过滤接口目前不支持按 `media_source`/`media_id` 过滤，只能分页拉取后客户端匹配；单轮最多扫描 25 页 × 200 条 = 5000 条，超出时记录 WARN 并可能遗漏较早记录的剧集组。
   - 旧宿主不返回上述字段/能力位时无法沿用剧集组，只按默认分季刮削。
-- 上游对单集文件（扁平目录或无重命名目录层级时）会直接以文件为目标；本插件对电视剧同时提交剧集根、季目录与单集文件目标，对电影仍以目录为目标。
+- 上游对单集文件（扁平目录或无重命名目录层级时）会直接以文件为目标；本插件对电视剧提交剧集根、季目录与单集文件目标（兼容桥早期非递归目录刮削），并通过桥内执行顺序保证宿主 #582 递归刮削下季级剧集组不被剧集根目录请求抢占/覆盖；电影在文件直接平铺于无 NFO 的扫描根时回退为单文件目标（其余情况按电影目录目标）。上游 `TV_RENAME_FORMAT`/`MOVIE_RENAME_FORMAT` 自定义层级和 `SCRAP_FOLLOW_TMDB=false` 时从整理记录回填标题未在插件桥暴露，分别由宿主识别/刮削链按系统设置处理。
 - 上游 NFO 身份识别覆盖 TMDB/IMDb/TVDB 等；本插件直接提交 TMDB/Douban/Bangumi/AniList 身份，IMDb/TVDB 通过 `ConvertMediaIdentity` 转 TMDB 后提交（转换失败时回退路径识别）。
 
 ## 本轮更新（宿主 main `94a9913` / 下一版本）
@@ -103,10 +107,10 @@ MoviePilot Neo binary 插件，版本 `3.3.0`。最低宿主：Neo `1.0.17+`（`
 ## 已知限制
 
 1. **旧宿主回退需 API Token**：v1.0.17 及以前没有 `media.scrape.local.v1`，仍需在插件配置中保存宿主 `API_TOKEN` 与地址；新宿主无需。
-2. **`force_all` 的请求量与重复剧集资产**：宿主对每次单集文件请求也会检查/重写剧集根与季级资产（`mode=force_all` 时会重写）；大库执行 `force_all` 可能较慢并产生较多图片下载，建议分批或优先使用默认补齐模式。后续宿主若支持“目录递归单集/跳过剧集级资产”可显著优化。
-3. **整理历史无服务端媒体身份过滤**：目前分页上限 5000 条；整理历史非常长时较早的季级剧集组可能未沿用。后续宿主如为 `GET /host/v1/transfer/history` 增加 `media_source`/`media_id` 过滤可彻底解决。
-4. **多集文件按单集处理**：宿主请求 DTO 的 `episode` 为单值；带 `S01E01-E02` 的多集文件当前按首集请求，无法一次写入完整多集 NFO。
-5. **电影目标为目录**：电影按所在目录提交；若电影文件直接平铺在扫描根/分类目录下，目录会被当作电影目录提交。建议电影使用“一片一目录”结构。
+2. **`force_all` 的请求量与重复剧集资产**：宿主对每次单集文件请求也会检查/重写剧集根与季级资产（`mode=force_all` 时会重写）；大库执行 `force_all` 可能较慢并产生较多图片下载，建议分批或优先使用默认补齐模式。
+3. **整理历史无服务端媒体身份过滤**：插件 SDK（vendored `ListTransferHistoryRequest`）尚未暴露 `media_source`/`media_id` 过滤字段，当前客户端分页匹配上限 5000 条（含重复页保护）；整理历史非常长时较早的季级剧集组可能未沿用。无本地 NFO 身份且未传显式身份的电视剧目录也不预取剧集组（`media:recognize` 未声明权限），由宿主按路径识别。
+4. **多集文件解析依赖宿主**：多集文件已改为不传单一 `episode` 交由宿主解析完整集号列表与剧集组；若个别文件名命名极不规范导致宿主解析器未识别多集范围，则退化为宿主可解析到的集号。
+5. **自定义重命名目录层级**：默认电影重命名目录层级（1 层）按父目录归属；用户自定义复杂 `MOVIE_RENAME_FORMAT` 多层分类目录时桥未暴露该设置，极端层级下可能退化为目录目标。
 6. **NFO IMDb/TVDB 依赖宿主转换**：`ConvertMediaIdentity` 未命中/失败会回退路径识别并记录 WARN，可能识别失败或与 NFO 不一致。
 7. **串行刮削**：逐目标串行调用；单轮耗时受宿主 10 分钟预算限制。`/run` 与定时任务并发时由插件拒绝后到者。
 8. **本地路径与宿主权限**：刮削目标必须在宿主允许的本地媒体库/STRM 受控根目录内且不属于敏感路径；宿主会拒绝非法/敏感路径并返回 `success:false`，插件逐项记录失败。
@@ -122,9 +126,9 @@ go vet -mod=mod ./...
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=mod -trimpath -ldflags "-s -w" -o libraryscraper .
 ```
 
-本版本结果：23 个顶层测试函数（含 5 个子用例共 28 项）全部通过、`go vet` 通过；`main.go` / `main_test.go` / `scan.go` / `history.go` / `scrape.go` 的 `gofmt -l` 无输出（`vendor/` 为宿主 SDK 原样同步，不格式化）；Linux amd64 二进制为 ELF64 x86-64。
+本版本结果：29 个顶层测试函数全部通过、`go vet` 通过；`main.go` / `main_test.go` / `scan.go` / `history.go` / `scrape.go` / `upstream_align_test.go` 的 `gofmt -l` 无输出（`vendor/` 为宿主 SDK 原样同步，不格式化）；Linux amd64 二进制为 ELF64 x86-64。`manifest.yaml` 版本保持 `3.3.0`。
 
-测试覆盖：配置解析与归一化、旧宿主 Token/URL 回退、动态 Cron、NFO 身份解析、季号/季范围/季集文件名解析、电视剧目录/季目录/单集目标扫描与排除、NFO 身份继承、REST 身份映射/鉴权/失败分类、受控桥优先与请求字段、桥失败分类、请求级 `mode`、整理历史剧集组沿用（含 IMDb→TMDB 身份转换与最新记录优先）、非 force_all 单集跳过、旧宿主无历史能力跳过、Init reason 幂等、onlyonce 收敛与持久化失败、`/config`、`/status`、`OnCron`、UISchema/Manifest 权限一致。
+测试覆盖：配置解析与归一化、旧宿主 Token/URL 回退、动态 Cron、NFO 身份解析、季号/季范围/季集文件名解析、电视剧目录/季目录/单集目标扫描与排除、NFO 身份继承、REST 身份映射/鉴权/失败分类、受控桥优先与请求字段、桥失败分类、请求级 `mode`、整理历史剧集组沿用（含 IMDb→TMDB 身份转换与最新记录优先）、非 force_all 单集跳过、旧宿主无历史能力跳过、Init reason 幂等、onlyonce 收敛与持久化失败、`/config`、`/status`、`OnCron`、UISchema/Manifest 权限一致；新增 `upstream_align_test.go` 覆盖强制类型分类过滤与尾部斜杠排除、无分类名目录的电视剧识别与 `.strm`、平铺电影单文件回退、多集请求省略单集 episode 与 #582 桥执行顺序、`Stop` 取消 once/在途请求、历史重复页终止保护。
 
 ## 迁移说明（3.2.0 → 3.3.0）
 

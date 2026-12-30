@@ -18,7 +18,7 @@ import (
 const (
 	pluginID    = "PTDepilerMp"
 	pluginName  = "PT 站点保号状态"
-	pluginVer   = "1.0.1"
+	pluginVer   = "1.0.2"
 	pluginOrder = 59
 
 	jobRecalcID      = "PTDepilerMpRecalc"
@@ -64,6 +64,7 @@ var (
 	_ pluginsdk.RuntimeStatusPlugin = (*Plugin)(nil)
 	_ pluginsdk.CronPlugin          = (*Plugin)(nil)
 	_ pluginsdk.HTTPProxyPlugin     = (*Plugin)(nil)
+	_ pluginsdk.EventPlugin         = (*Plugin)(nil)
 )
 
 // NewPlugin 创建 PT 站点保号状态插件实例。
@@ -108,6 +109,7 @@ func builtinManifest() pluginsdk.Manifest {
 			pluginsdk.PermSiteUserDataRead,
 			pluginsdk.PermUIESM,
 		},
+		Events:    []string{pluginsdk.EventSiteUserDataRefreshed},
 		HTTPProxy: pluginsdk.HTTPProxySpec{Enabled: true, MaxBodyMB: 4, MaxConcurrency: 4},
 		Resources: pluginsdk.ResourcesSpec{MaxMemoryMB: 128},
 		SidebarNav: []pluginsdk.SidebarNavItem{
@@ -218,7 +220,7 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 		// 上游回写会触发插件重载；Neo 中宿主会补发 config_convergence Init，上面的分支已跳过重复消费。
 		p.mu.Lock()
 		p.cfg.OnlyOnce = false
-		saved := p.cfg.ToMap()
+		saved := mergeExtraConfigKeys(req.Config, p.cfg.ToMap())
 		p.mu.Unlock()
 		if api != nil {
 			if err := api.ConfigSave(ctx, saved); err != nil {
@@ -239,6 +241,34 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 
 func (p *Plugin) Stop(context.Context) error {
 	pluginsdk.LogInfo("PTDepilerMp 插件已停止", nil)
+	return nil
+}
+
+// OnEvent 对应上游 on_all_sites_refreshed：宿主站点用户数据刷新事件载荷经宿主
+// sanitizeSiteUserDataRefreshedPayload 白名单投影（pluginsdk.SiteUserDataRefreshedEventData）：
+// scope ∈ {"all","site","sites"}，另有 site_id、site_ids、succeeded_count、failed_count、trigger、refreshed_at。
+// scope=="all"（全量刷新汇总事件，对应上游 SiteRefreshed 的 site_id=="*"）及多站批量刷新 scope=="sites"
+// 时用最新快照重算保号缓存；scope=="site"（单站刷新）按上游口径跳过一次性的全量缓存重算（页面/仪表盘读取仍会重算）。
+// 重算只读宿主本地 ListSites / ListSiteUserData 快照，绝不连接 PT 站点；宿主对每批刷新仅投递一条汇总事件，
+// refreshMu 串行防重入，不存在事件风暴打爆站点接口的风险。
+func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
+	if ev.Type != pluginsdk.EventSiteUserDataRefreshed {
+		return nil
+	}
+	scope := strings.TrimSpace(mapString(ev.Payload, "scope", ""))
+	if scope != "" && scope != "all" && scope != "sites" {
+		return nil
+	}
+	if scope == "" && ev.Payload != nil {
+		if sid, ok := ev.Payload["site_id"]; ok {
+			if f, okFloat := sid.(float64); okFloat && f > 0 {
+				return nil
+			}
+		}
+	}
+	if _, err := p.refresh(ctx); err != nil {
+		pluginsdk.LogWarn("PTDepilerMp 站点刷新事件后重算失败", map[string]any{"error": err.Error()})
+	}
 	return nil
 }
 
@@ -510,6 +540,18 @@ func (p *Plugin) setPageSortState(ctx context.Context, sortKey, status string) e
 
 // saveConfig 合并保存配置：只覆盖请求体出现的字段，避免 iframe 部分提交清空隐藏字段。
 // 只有 onlyonce 真正被消费时才回写 onlyonce=false（调用方已 ConfigSave），不产生收敛回路。
+// mergeExtraConfigKeys 用 overlay 覆盖 base，同时保留 base 中未被 overlay 列出的扩展键。
+func mergeExtraConfigKeys(base, overlay map[string]any) map[string]any {
+	out := make(map[string]any, len(base)+len(overlay))
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, v := range overlay {
+		out[k] = v
+	}
+	return out
+}
+
 func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	p.configMu.Lock()
 	old := p.currentConfig()
@@ -536,7 +578,8 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	onlyOnce := mapBool(body, "onlyonce", false)
 	host := p.currentHost()
 	if host != nil {
-		if err := host.ConfigSave(ctx, cfg.ToMap()); err != nil {
+		// 宿主 PUT /host/v1/config 为整表替换：保留请求体中携带的未知/扩展键，避免被 ToMap 丢弃。
+		if err := host.ConfigSave(ctx, mergeExtraConfigKeys(body, cfg.ToMap())); err != nil {
 			p.configMu.Unlock()
 			return err
 		}

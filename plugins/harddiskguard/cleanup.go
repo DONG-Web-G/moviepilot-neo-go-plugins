@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"path"
 	"sort"
 	"strings"
@@ -28,6 +29,12 @@ func (p *Plugin) cleanupMovedHistories(ctx context.Context, dry bool) (CleanupRe
 	p.mu.RLock()
 	c := p.cfg
 	h := p.host
+	priorHandled := make(map[int64]bool)
+	for id, ok := range p.handledHistory {
+		if ok {
+			priorHandled[id] = true
+		}
+	}
 	pending := make([]TaskState, 0)
 	for key, st := range p.states {
 		st.Key = key
@@ -36,6 +43,11 @@ func (p *Plugin) cleanupMovedHistories(ctx context.Context, dry bool) (CleanupRe
 		}
 	}
 	p.mu.RUnlock()
+	// 上游 _delete_history_records 在真实删除时排除 cleanup_handled_v1 中的 ID；
+	// 预演仍展示完整匹配，不扣除已处理集合。
+	if dry {
+		priorHandled = map[int64]bool{}
+	}
 
 	scope := strings.TrimSpace(c.CleanupDeleteScope)
 	if scope == "" {
@@ -174,6 +186,18 @@ func (p *Plugin) cleanupMovedHistories(ctx context.Context, dry bool) (CleanupRe
 		}
 	}
 
+	// 已从历史批次中成功处理过的 ID 不再参与重复删除或歧义竞争，但仍计入所属
+	// 任务的完成判定（部分失败后的下一轮必须把先前成功项算入 all_done）。
+	priorByState := make(map[string][]int64)
+	for key, entries := range stateMatches {
+		for id := range entries {
+			if priorHandled[id] {
+				priorByState[key] = append(priorByState[key], id)
+				delete(stateMatches[key], id)
+			}
+		}
+	}
+
 	// 一个历史记录同时匹配多个 moved 状态时无法判断归属，宁可全部留 pending，
 	// 也不把一个任务的记录误删后把另一个任务标成 done。
 	idOwners := make(map[int64][]string)
@@ -211,12 +235,58 @@ func (p *Plugin) cleanupMovedHistories(ctx context.Context, dry bool) (CleanupRe
 		}
 		return res, errors.New(res.Error)
 	}
-	if res.Matched == 0 {
-		res.Message = "未找到匹配的本地硬链接整理记录，已移动任务保持待清理"
-		return res, nil
-	}
 	if dry {
 		res.Message = fmt.Sprintf("预演：匹配到 %d 条本地硬链接整理记录，未执行删除", res.Matched)
+		return res, nil
+	}
+
+	handledSet := make(map[int64]bool, len(priorHandled)+len(matched))
+	for id := range priorHandled {
+		handledSet[id] = true
+	}
+	requiredByState := make(map[string][]int64, len(idsByState))
+	for key, stateIDs := range idsByState {
+		requiredByState[key] = append([]int64(nil), stateIDs...)
+	}
+	for key, stateIDs := range priorByState {
+		requiredByState[key] = append(requiredByState[key], stateIDs...)
+	}
+	markCompleted := func() {
+		marked := 0
+		for key, stateIDs := range requiredByState {
+			if !stateReady[key] || len(stateIDs) == 0 {
+				continue
+			}
+			allDone := true
+			for _, id := range stateIDs {
+				if !handledSet[id] {
+					allDone = false
+					break
+				}
+			}
+			if !allDone {
+				continue
+			}
+			p.mu.Lock()
+			if st, ok := p.states[key]; ok && st.Stage == stageMoved && cleanupStateEligible(st) {
+				st.Cleanup = "done"
+				st.CleanupError = ""
+				st.UpdatedAt = nowText()
+				p.states[key] = st
+				marked++
+			}
+			p.mu.Unlock()
+		}
+		res.MarkedDone += marked
+	}
+
+	if res.Matched == 0 {
+		markCompleted()
+		if res.MarkedDone > 0 {
+			res.Message = fmt.Sprintf("此前已处理的整理记录已确认完成，标记完成 %d 个任务", res.MarkedDone)
+		} else {
+			res.Message = "未找到匹配的本地硬链接整理记录，已移动任务保持待清理"
+		}
 		return res, nil
 	}
 
@@ -227,13 +297,21 @@ func (p *Plugin) cleanupMovedHistories(ctx context.Context, dry bool) (CleanupRe
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	deleteSrc, deleteDest, deleteSTRM := deleteScopeFlags(scope)
 	handledNow := make([]int64, 0, len(ids))
-	handledSet := make(map[int64]bool, len(ids))
 	var deleteErrs []string
 	for _, id := range ids {
 		delRes, derr := h.DeleteTransferHistory(ctx, pluginsdk.DeleteTransferHistoryRequest{
 			ID: id, DeleteSrc: deleteSrc, DeleteDest: deleteDest, DeleteSTRM: deleteSTRM,
 		})
 		if derr != nil {
+			// 幂等删除兜底：宿主仅在整理历史记录不存在时返回 404 ErrTransferNotFound
+			// （adapters_phase2.go -> ErrTransferNotFound -> HTTP 404）。记录已被并发清理或
+			// 先前批次删除时视为已达成删除目标，避免任务永久卡在 pending 反复重试。
+			if pluginsdk.IsHostStatus(derr, http.StatusNotFound) || isTransferNotFound(derr) {
+				handledSet[id] = true
+				handledNow = append(handledNow, id)
+				res.Deleted++
+				continue
+			}
 			msg := fmt.Sprintf("删除整理记录 #%d 失败: %v", id, derr)
 			res.Failed++
 			deleteErrs = append(deleteErrs, msg)
@@ -258,31 +336,7 @@ func (p *Plugin) cleanupMovedHistories(ctx context.Context, dry bool) (CleanupRe
 		p.rememberHandled(handledNow)
 	}
 
-	marked := 0
-	for key, stateIDs := range idsByState {
-		if !stateReady[key] || len(stateIDs) == 0 {
-			continue
-		}
-		allDone := true
-		for _, id := range stateIDs {
-			if !handledSet[id] {
-				allDone = false
-				break
-			}
-		}
-		if !allDone {
-			continue
-		}
-		p.mu.Lock()
-		if st, ok := p.states[key]; ok && st.Stage == stageMoved && cleanupStateEligible(st) {
-			st.Cleanup = "done"
-			st.CleanupError = ""
-			st.UpdatedAt = nowText()
-			p.states[key] = st
-			marked++
-		}
-		p.mu.Unlock()
-	}
+	markCompleted()
 	for key, msg := range stateErrors {
 		p.setCleanupError(key, msg)
 	}
@@ -301,7 +355,6 @@ func (p *Plugin) cleanupMovedHistories(ctx context.Context, dry bool) (CleanupRe
 			p.setCleanupError(key, strings.Join(deleteErrs, "；"))
 		}
 	}
-	res.MarkedDone = marked
 	if len(deleteErrs) > 0 {
 		res.Error = strings.Join(uniqueStrings(deleteErrs), "；")
 	}
@@ -538,8 +591,13 @@ func (p *Plugin) listAllLocalHistory(ctx context.Context, h hostAPI, seedRoots [
 	var out []pluginsdk.TransferHistoryEntry
 	seen := map[int64]bool{}
 	expectedTotal := 0
+	// cleanupHistoryEntryUsable 强制要求 e.Status==true（失败整理记录永不参与清理），
+	// 服务端 status=true 过滤与匹配口径完全等价，可显著减少全量分页扫描量并降低触及
+	// 上游页数安全上限的概率。宿主页码查询（page/count）走 ListTransferHistoryFiltered，
+	// Total 与 HasMore 均基于同一 status 过滤条件精确计算。
+	statusOK := true
 	for page := 1; page <= cleanupHistoryMaxPages; page++ {
-		pg, err := h.ListTransferHistory(ctx, pluginsdk.ListTransferHistoryRequest{Page: page, Count: cleanupHistoryPageSize})
+		pg, err := h.ListTransferHistory(ctx, pluginsdk.ListTransferHistoryRequest{Status: &statusOK, Page: page, Count: cleanupHistoryPageSize})
 		if err != nil {
 			return nil, err
 		}
@@ -602,9 +660,10 @@ func (p *Plugin) listHistoryForState(ctx context.Context, h hostAPI, hash string
 	var out []pluginsdk.TransferHistoryEntry
 	seen := map[int64]bool{}
 	expectedTotal := 0
+	statusOK := true
 	for page := 1; page <= cleanupHistoryMaxPages; page++ {
 		pg, err := h.ListTransferHistory(ctx, pluginsdk.ListTransferHistoryRequest{
-			DownloadHash: hash, Page: page, Count: cleanupHistoryPageSize,
+			DownloadHash: hash, Status: &statusOK, Page: page, Count: cleanupHistoryPageSize,
 		})
 		if err != nil {
 			return nil, err

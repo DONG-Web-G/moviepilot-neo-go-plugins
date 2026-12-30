@@ -116,6 +116,7 @@ func mediaExistsRequestForTarget(target eventMediaTarget) pluginsdk.MediaExistsR
 		Title:       strings.TrimSpace(target.Title),
 		Year:        strings.TrimSpace(target.Year),
 		TMDBID:      target.TMDBID,
+		IMDBID:      strings.TrimSpace(target.IMDBID),
 		MediaSource: strings.TrimSpace(target.MediaSource),
 		MediaID:     strings.TrimSpace(target.MediaID),
 	}

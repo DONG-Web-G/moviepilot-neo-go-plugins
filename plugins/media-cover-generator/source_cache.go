@@ -50,7 +50,7 @@ func (c *sourceCache) read(key string) ([]byte, bool) {
 		return nil, false
 	}
 	data, err := os.ReadFile(path)
-	if err != nil {
+	if err != nil || len(data) == 0 || len(data) > sourceCacheMaxFile {
 		return nil, false
 	}
 	return data, true
@@ -99,7 +99,7 @@ func (c *sourceCache) pruneLocked() {
 	items := make([]item, 0, len(entries))
 	var total int64
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".img") {
+		if !isSourceCacheFileName(e.Name()) {
 			continue
 		}
 		info, err := e.Info()
@@ -136,12 +136,30 @@ func (c *sourceCache) clear() error {
 	}
 	var firstErr error
 	for _, e := range entries {
-		if e.IsDir() {
+		if !isSourceCacheFileName(e.Name()) {
 			continue
 		}
-		if err := os.Remove(filepath.Join(c.root, e.Name())); err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
+		path := filepath.Join(c.root, e.Name())
+		info, lerr := os.Lstat(path)
+		if lerr != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			continue
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
 			firstErr = err
 		}
 	}
 	return firstErr
+}
+
+// isSourceCacheFileName 对应上游 _CACHE_NAME：严格 64 位小写十六进制 + .img。
+func isSourceCacheFileName(name string) bool {
+	if !strings.HasSuffix(name, ".img") || len(name) != 68 {
+		return false
+	}
+	for _, r := range name[:64] {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
 }

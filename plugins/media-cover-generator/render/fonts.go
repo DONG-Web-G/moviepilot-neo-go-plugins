@@ -196,6 +196,34 @@ func (r *fontResolver) resolve(preset string, bold bool) (fontRef, error) {
 		return embeddedRef(name), nil
 	}
 
+	if preset == "modern" {
+		// 上游 fonts.py:_load_font：preset=="modern" 优先直接使用 font_path
+		// （font_path 来自 system_cjk_font() 或缓存的 NotoSansCJKsc-Regular.otf），
+		// 且不随 bold 参数切换成 Bold 家族。
+		for _, candidate := range []struct{ dir, name string }{
+			{dirAt(r.systemDirs, 0), "NotoSansCJK-Regular.ttc"},
+			{dirAt(r.systemDirs, 0), "NotoSansCJKsc-Regular.otf"},
+			{dirAt(r.systemDirs, 2), "msyh.ttc"},
+		} {
+			if candidate.dir != "" {
+				path := filepath.Join(candidate.dir, candidate.name)
+				if isRegularFile(path) {
+					return fileRef(path), nil
+				}
+			}
+		}
+		if r.fontDir != "" {
+			path := filepath.Join(r.fontDir, "NotoSansCJKsc-Regular.otf")
+			if isRegularFile(path) {
+				return fileRef(path), nil
+			}
+		}
+		if _, err := readEmbeddedFont(systemCJKFallback); err == nil {
+			return embeddedRef(systemCJKFallback), nil
+		}
+		return fontRef{}, fmt.Errorf("字体文件缺失：%s，请重新安装完整插件包", systemCJKFallback)
+	}
+
 	names := presetSystemFontNames(preset, bold)
 	names = append(names, fallbackSystemFontNames(bold)...)
 	for _, name := range names {
@@ -210,6 +238,13 @@ func (r *fontResolver) resolve(preset string, bold bool) (fontRef, error) {
 		return embeddedRef(systemCJKFallback), nil
 	}
 	return fontRef{}, fmt.Errorf("字体文件缺失：%s，请重新安装完整插件包", systemCJKFallback)
+}
+
+func dirAt(dirs []string, idx int) string {
+	if idx >= 0 && idx < len(dirs) {
+		return dirs[idx]
+	}
+	return ""
 }
 
 func presetSystemFontNames(preset string, bold bool) []string {

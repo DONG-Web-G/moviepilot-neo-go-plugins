@@ -1815,7 +1815,7 @@ func titleCacheInitConfig() map[string]any {
 	}
 }
 
-func TestInitReloadsTitleCacheAfterKVChange(t *testing.T) {
+func TestInitKeepsLoadedTitleCacheInMemory(t *testing.T) {
 	host := newFakeHost()
 	host.recognizeHook = func(pluginsdk.MediaRecognizeRequest) (*pluginsdk.MediaRecognizeResponse, error) {
 		return &pluginsdk.MediaRecognizeResponse{Recognized: true, Title: "新剧名", TMDBID: 123}, nil
@@ -1840,7 +1840,7 @@ func TestInitReloadsTitleCacheAfterKVChange(t *testing.T) {
 		t.Fatalf("缓存命中时不应调用识别接口，calls=%d", len(host.recognizeCalls))
 	}
 
-	// 清空 KV 后同一实例重新 Init：必须重置内存缓存并重新读取 KV，随后重新调用识别。
+	// 状态 KV 每进程首载后内存为准：外部清空 KV 后同一实例重新 Init 不重置内存缓存、不重读 KV。
 	host.mu.Lock()
 	delete(host.kv, mediaTitleCacheKVKey)
 	host.mu.Unlock()
@@ -1848,11 +1848,24 @@ func TestInitReloadsTitleCacheAfterKVChange(t *testing.T) {
 		t.Fatalf("第二次 Init 失败: %v", err)
 	}
 	title, err = p.recognizeMediaTitle(context.Background(), p.currentConfig(), "Show.2026.1080p", nil)
+	if err != nil || title != "旧缓存" {
+		t.Fatalf("同进程重 Init 后应沿用内存缓存，title=%q err=%v", title, err)
+	}
+	if len(host.recognizeCalls) != 0 {
+		t.Fatalf("内存缓存命中时不应重新识别，calls=%d", len(host.recognizeCalls))
+	}
+
+	// 新进程实例首次识别时从 KV 加载：KV 已清空则重新识别一次。
+	p2 := NewPlugin()
+	if _, err := p2.initWithHost(context.Background(), host, pluginsdk.InitRequest{Config: titleCacheInitConfig()}); err != nil {
+		t.Fatalf("新实例 Init 失败: %v", err)
+	}
+	title, err = p2.recognizeMediaTitle(context.Background(), p2.currentConfig(), "Show.2026.1080p", nil)
 	if err != nil || title != "新剧名" {
-		t.Fatalf("Init 后应重新加载 KV 并重新识别，title=%q err=%v", title, err)
+		t.Fatalf("新进程首载应按当前 KV 识别，title=%q err=%v", title, err)
 	}
 	if len(host.recognizeCalls) != 1 {
-		t.Fatalf("KV 清空后应重新识别一次，calls=%d", len(host.recognizeCalls))
+		t.Fatalf("新进程 KV 未命中应识别一次，calls=%d", len(host.recognizeCalls))
 	}
 }
 

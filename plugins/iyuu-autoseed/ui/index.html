@@ -197,6 +197,7 @@ html.history-fit #hist thead th { position: sticky; top: 0; z-index: 1; backgrou
     <div class="acts" id="acts-config">
       <button id="btn-refresh" type="button">刷新</button>
       <button id="btn-recheck" type="button">检查待校验</button>
+      <button id="btn-dead-clean" type="button">死辅种清理</button>
       <button id="btn-run" type="button" class="primary">立即执行</button>
     </div>
     <div class="acts" id="acts-history" hidden>
@@ -686,7 +687,7 @@ html.history-fit #hist thead th { position: sticky; top: 0; z-index: 1; backgrou
     var el;
     if (f.type === 'textarea') {
       el = document.createElement('textarea');
-      el.rows = f.key === 'site_rate_limit' ? 3 : 4;
+      el.rows = (f.key === 'site_request_limits' || f.key === 'site_rate_limit') ? 3 : 4;
       el.id = 'f_' + f.key;
       var raw = cfgVal(f);
       el.value = Array.isArray(raw) ? raw.join('\n') : String(raw);
@@ -866,6 +867,22 @@ html.history-fit #hist thead th { position: sticky; top: 0; z-index: 1; backgrou
     }).catch(function (e) {
       showToast('检查失败: ' + e.message, true);
     }).finally(function () { btn.disabled = false; });
+  });
+
+  var btnDeadClean = document.getElementById('btn-dead-clean');
+  if (btnDeadClean) btnDeadClean.addEventListener('click', function () {
+    var btn = this;
+    if (btn.disabled) return;
+    askConfirm('死辅种清理', '将按当前配置的保护期、辅种标记与保存目录本地可见性规则检查并删除死辅种任务（保留数据文件）。\n注意：需已开启「清理本地文件缺失的死辅种」开关并保存生效。确定执行？', function () {
+      btn.disabled = true;
+      btn.textContent = '清理中…';
+      api('/dead-clean', 'POST', {}, 600000).then(function (r) {
+        showToast((r && (r.message || (r.data && r.data.message))) || '死辅种清理检查完成');
+        return load(true);
+      }).catch(function (e) {
+        showToast('死辅种清理失败: ' + e.message, true);
+      }).finally(function () { btn.disabled = false; btn.textContent = '死辅种清理'; });
+    });
   });
 
   document.getElementById('btn-reset').addEventListener('click', function () {

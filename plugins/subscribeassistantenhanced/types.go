@@ -32,10 +32,11 @@ var allDomainKVBuckets = []string{
 
 // SubscribeEventMarker 是宿主订阅生命周期事件的短期标记。
 type SubscribeEventMarker struct {
-	ID    int64            `json:"id"`
-	Event string           `json:"event"` // complete | deleted
-	Sub   *SubscribeRecord `json:"sub,omitempty"`
-	At    int64            `json:"at"`
+	ID            int64            `json:"id"`
+	Event         string           `json:"event"` // complete | deleted
+	Sub           *SubscribeRecord `json:"sub,omitempty"`
+	At            int64            `json:"at"`
+	ArchiveReason string           `json:"archive_reason,omitempty"`
 }
 
 // Pending source constants in priority order.
@@ -165,6 +166,8 @@ type SubscribeRecord struct {
 	Effect                       string                    `json:"effect,omitempty"`
 	BestVersion                  bool                      `json:"best_version"`
 	BestVersionFull              bool                      `json:"best_version_full"`
+	BestVersionTimeoutDays       *int                      `json:"best_version_timeout_days,omitempty"`
+	ArchiveReason                string                    `json:"archive_reason,omitempty"`
 	BestVersionSatisfied         bool                      `json:"best_version_satisfied,omitempty"`
 	BestVersionSatisfiedEpisodes []int                     `json:"best_version_satisfied_episodes,omitempty"`
 	HoldForBestVersion           bool                      `json:"hold_for_best_version,omitempty"`
@@ -215,6 +218,15 @@ type DecisionCandidateBrief struct {
 	IsSeasonPack    bool   `json:"is_season_pack,omitempty"`
 	Outcome         string `json:"outcome,omitempty"`
 	EncodedPriority int    `json:"encoded_priority,omitempty"`
+	// 站点证据严格分类所需的元信息字段（resource.selection 钩子或宿主最近搜索 DTO 提供）。
+	TotalEpisode    int    `json:"total_episode,omitempty"`
+	Season          *int   `json:"season,omitempty"`
+	SeasonList      []int  `json:"season_list,omitempty"`
+	TMDBID          int    `json:"tmdb_id,omitempty"`
+	MediaSource     string `json:"media_source,omitempty"`
+	MediaID         string `json:"media_id,omitempty"`
+	HasSiteMeta     bool   `json:"has_site_meta,omitempty"`
+	HasIdentityMeta bool   `json:"has_identity_meta,omitempty"` // 候选源是否携带身份字段；selection 钩子候选按订阅关联但桥层脱敏掉身份
 }
 
 // MediaInfo holds normalized TMDB / Douban metadata for a subscription.
@@ -275,14 +287,15 @@ type PendingSourceEntry struct {
 }
 
 type DownloadPendingEntry struct {
-	Hash        string  `json:"hash,omitempty"`
-	StartedAt   float64 `json:"started_at"`
-	Episodes    []int   `json:"episodes,omitempty"`
-	Downloader  string  `json:"downloader,omitempty"`
-	Enclosure   string  `json:"enclosure,omitempty"`
-	PageURL     string  `json:"page_url,omitempty"`
-	Title       string  `json:"title,omitempty"`
-	Description string  `json:"description,omitempty"`
+	Hash            string  `json:"hash,omitempty"`
+	PendingInfoHash string  `json:"pending_info_hash,omitempty"` // resource.download 预下载阶段已知 hash 但尚未转正式任务时的关联键
+	StartedAt       float64 `json:"started_at"`
+	Episodes        []int   `json:"episodes,omitempty"`
+	Downloader      string  `json:"downloader,omitempty"`
+	Enclosure       string  `json:"enclosure,omitempty"`
+	PageURL         string  `json:"page_url,omitempty"`
+	Title           string  `json:"title,omitempty"`
+	Description     string  `json:"description,omitempty"`
 }
 
 type TimeoutScopeState struct {
@@ -493,6 +506,8 @@ type TransferHistoryEntry struct {
 	Episodes     string `json:"episodes,omitempty"`
 	DownloadHash string `json:"download_hash,omitempty"`
 	Status       bool   `json:"status,omitempty"`
+	DestStorage  string `json:"dest_storage,omitempty"`
+	StrmPath     string `json:"strm_path,omitempty"`
 }
 
 type CleanupSnapshot struct {

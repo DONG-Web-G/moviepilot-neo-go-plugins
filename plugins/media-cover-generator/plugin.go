@@ -191,6 +191,19 @@ func (p *Plugin) initWithAPI(ctx context.Context, api hostAPI, req pluginsdk.Ini
 	p.mu.Unlock()
 
 	preview.setDirs(dataDir, tempDir)
+	// 热更新/重载 Init 时取消旧事件延迟计时器并清空旧触发条件累积的媒体集合，
+	// 防止旧窗口以新 trigger_event 配置触发非预期生成（config_convergence 同样安全幂等）。
+	p.eventMu.Lock()
+	if p.eventTimer != nil {
+		p.eventTimer.Stop()
+		p.eventTimer = nil
+	}
+	p.eventKeys = map[string]struct{}{}
+	p.eventItems = nil
+	p.eventItemKeys = map[string]struct{}{}
+	p.eventFullRefresh = false
+	p.eventOverflow = false
+	p.eventMu.Unlock()
 	pluginsdk.LogInfo(logTag+"初始化完成", map[string]any{
 		"reason": req.Reason, "enabled": cfg.Enabled, "cron": cfg.Cron,
 		"trigger_event": cfg.TriggerEvent, "selected_servers": len(cfg.SelectedServers),
@@ -284,7 +297,22 @@ func (p *Plugin) supportsLocateLibraries() bool {
 }
 
 func (p *Plugin) saveConfig(ctx context.Context, raw map[string]any) error {
-	cfg, warnings := parseConfig(raw)
+	// 部分提交（如声明式 UISchema 表单只包含 configFormFields 字段）只覆盖显式给出的非 nil 键，
+	// 保留当前配置中的 image_sources/include_types/title_map/style/extra(library_names) 等字段，
+	// 避免宿主 ConfigSave 整表覆盖时把未出现在表单里的配置重置为默认值。
+	merged := p.configMap()
+	for k, v := range raw {
+		if v == nil {
+			continue
+		}
+		merged[k] = v
+	}
+	cfg, warnings := parseConfig(merged)
+	if v, ok := raw["library_targets"]; !ok || v == nil {
+		p.mu.RLock()
+		cfg.libraryTargetsPresent = p.cfg.libraryTargetsPresent
+		p.mu.RUnlock()
+	}
 	for _, w := range warnings {
 		pluginsdk.LogWarn(logTag+"配置解析告警", map[string]any{"warning": w})
 	}

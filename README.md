@@ -12,24 +12,24 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 `registry.json` 中每个插件都包含 `id`、`version`、`permissions`、平台安装包 URL、文件大小和 `sha256`；Neo 安装时会按索引校验安装包完整性。
 
-## 当前插件（v2026-12-30）
+## 当前插件（v2026-12-31）
 
 | 插件 | ID | 版本 | 说明 | 安装包 |
 | --- | --- | --- | --- | --- |
-| 媒体库刮削 | `LibraryScraper` | `3.3.0` | 定时刮削媒体库，补齐元数据与图片（受控本地刮削桥、季级剧集组、单集 NFO、请求级 mode；旧宿主回退 REST；需 Neo 1.0.17+） | `library-scraper/LibraryScraper-3.3.0-linux-amd64.tar.gz` |
-| 自动转移做种 | `TorrentTransfer` | `1.0.42` | qBittorrent 做种转移到其他下载器 | `plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz` |
-| MeoW消息通知 | `MeowMsg` | `1.0.37` | MeoW 推送、富文本卡片、事件通知（事件去重与同批合并：整理 5 分钟/命中下载 60 秒窗口，抑制宿主重复入库通知；需 Neo 1.0.16+） | `plugins/meowmsg/meowmsg-linux-amd64.tar.gz` |
-| IYUU自动辅种 | `IYUUAutoSeed` | `1.0.45` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
-| 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.32` | 订阅全生命周期自动化管理（需 Neo 1.0.16+） | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
-| 栖影自动签到 | `HDHavenSignIn` | `1.2.13` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计；需 Neo 1.0.16+） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
-| 硬盘守卫 | `HardDiskGuard` | `0.4.6` | 保种到期后将本地源文件受控移动到 115 上传监控目录（自定义配置/数据统计界面与宿主目录选择；需 Neo 1.0.16+，默认预演） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
-| 蜂巢论坛签到 | `FengchaoSignin` | `1.1.3` | 蜂巢论坛每日签到、PT 人生快照同步、论坛通知与身份/勋章/签到统计（配置/数据双页签；需 Neo 1.0.17+） | `plugins/fengchao-signin/fengchao-signin-linux-amd64.tar.gz` |
-| 下载任务分类与标签 | `DownloadSiteTag` | `1.1.3` | 自动给下载任务分类与打站点/剧名标签（历史补全、事件即时打标、qB 未使用标签清理；需 Neo 1.0.17+） | `plugins/download-site-tag/download-site-tag-linux-amd64.tar.gz` |
-| 订阅提醒 | `SubscribeReminder` | `1.1.4` | 推送当天订阅电视剧/电影更新（8 项分批、9 类消息类型；默认消息类型为「订阅」；无内置通知渠道时不误报未送达；需 Neo 1.0.17+） | `plugins/subscribe-reminder/subscribe-reminder-linux-amd64.tar.gz` |
-| 媒体库服务器刷新 | `MediaServerRefresh` | `1.0.1` | 入库后自动刷新 Emby/Jellyfin/Plex 服务器海报墙（上游 `jxxghp/MoviePilot-Plugins` MediaServerRefresh 1.2；事件 `transfer.complete`、延迟刷新、Jellyfin 根库、媒体服清单短缓存；需 Neo 1.0.17+） | `plugins/media-server-refresh/media-server-refresh-linux-amd64.tar.gz` |
-| 站点每日数据统计 | `SiteDailyStatistic` | `1.0.1` | 基于宿主站点用户快照统计每日数据（上游 `xiangt920/MoviePilot-Plugins` SiteDailyStatistic 3.4；总览/今日饼图/明细表/仪表盘/通知/远程命令/按域 API；需 Neo 1.0.17+） | `plugins/site-daily-statistic/site-daily-statistic-linux-amd64.tar.gz` |
-| PT 站点保号状态 | `PTDepilerMp` | `1.0.1` | 离线规则计算 PT 站点当前等级、保号状态与缺口（上游 `zyt0339/MoviePilot-Plugins` PTDepilerMp 1.38.18；内置 258 站规则；8 列详情页 + 仪表盘；需 Neo 1.0.17+） | `plugins/pt-depiler-mp/pt-depiler-mp-linux-amd64.tar.gz` |
-| 媒体库视觉封面 | `MediaCoverGenerator` | `1.0.1` | 为媒体库生成并上传静态/动态封面（CineCircuit `media_cover_generator` 1.0.10；17 种构图、15 种中/英文字体预设、文字质感、动态 WebP/APNG/GIF、预览与历史；事件按受影响媒体定位媒体库（需宿主含 #592/PR #601，旧宿主回退）；需 Neo 1.0.18+ 与 ffmpeg） | `plugins/media-cover-generator/media-cover-generator-linux-amd64.tar.gz` |
+| 媒体库刮削 | `LibraryScraper` | `3.3.1` | 定时刮削媒体库，补齐元数据与图片（受控本地刮削桥、季级剧集组、单集 NFO、请求级 mode；旧宿主回退 REST；需 Neo 1.0.17+） | `library-scraper/LibraryScraper-3.3.1-linux-amd64.tar.gz` |
+| 自动转移做种 | `TorrentTransfer` | `1.0.43` | qBittorrent 做种转移到其他下载器 | `plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz` |
+| MeoW消息通知 | `MeowMsg` | `1.0.38` | MeoW 推送、富文本卡片、事件通知（事件去重与同批合并：整理 5 分钟/命中下载 60 秒窗口，抑制宿主重复入库通知；需 Neo 1.0.16+） | `plugins/meowmsg/meowmsg-linux-amd64.tar.gz` |
+| IYUU自动辅种 | `IYUUAutoSeed` | `1.0.46` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
+| 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.33` | 订阅全生命周期自动化管理（需 Neo 1.0.16+） | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
+| 栖影自动签到 | `HDHavenSignIn` | `1.2.14` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计；需 Neo 1.0.16+） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
+| 硬盘守卫 | `HardDiskGuard` | `0.4.7` | 保种到期后将本地源文件受控移动到 115 上传监控目录（自定义配置/数据统计界面与宿主目录选择；需 Neo 1.0.16+，默认预演） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
+| 蜂巢论坛签到 | `FengchaoSignin` | `1.1.4` | 蜂巢论坛每日签到、PT 人生快照同步、论坛通知与身份/勋章/签到统计（配置/数据双页签；需 Neo 1.0.17+） | `plugins/fengchao-signin/fengchao-signin-linux-amd64.tar.gz` |
+| 下载任务分类与标签 | `DownloadSiteTag` | `1.1.4` | 自动给下载任务分类与打站点/剧名标签（历史补全、事件即时打标、qB 未使用标签清理；需 Neo 1.0.17+） | `plugins/download-site-tag/download-site-tag-linux-amd64.tar.gz` |
+| 订阅提醒 | `SubscribeReminder` | `1.1.5` | 推送当天订阅电视剧/电影更新（8 项分批、9 类消息类型；默认消息类型为「订阅」；无内置通知渠道时不误报未送达；需 Neo 1.0.17+） | `plugins/subscribe-reminder/subscribe-reminder-linux-amd64.tar.gz` |
+| 媒体库服务器刷新 | `MediaServerRefresh` | `1.0.2` | 入库后自动刷新 Emby/Jellyfin/Plex 服务器海报墙（上游 `jxxghp/MoviePilot-Plugins` MediaServerRefresh 1.3.3；事件 `transfer.complete`、延迟刷新、Jellyfin 根库、媒体服清单短缓存；需 Neo 1.0.17+） | `plugins/media-server-refresh/media-server-refresh-linux-amd64.tar.gz` |
+| 站点每日数据统计 | `SiteDailyStatistic` | `1.0.2` | 基于宿主站点用户快照统计每日数据（上游 `xiangt920/MoviePilot-Plugins` SiteDailyStatistic 3.4；总览/今日饼图/明细表/仪表盘/通知/远程命令/按域 API；需 Neo 1.0.17+） | `plugins/site-daily-statistic/site-daily-statistic-linux-amd64.tar.gz` |
+| PT 站点保号状态 | `PTDepilerMp` | `1.0.2` | 离线规则计算 PT 站点当前等级、保号状态与缺口（上游 `zyt0339/MoviePilot-Plugins` PTDepilerMp 1.38.18；内置 258 站规则；8 列详情页 + 仪表盘；需 Neo 1.0.17+） | `plugins/pt-depiler-mp/pt-depiler-mp-linux-amd64.tar.gz` |
+| 媒体库视觉封面 | `MediaCoverGenerator` | `1.0.2` | 为媒体库生成并上传静态/动态封面（CineCircuit `media_cover_generator` 1.0.10；17 种构图、15 种中/英文字体预设、文字质感、动态 WebP/APNG/GIF、预览与历史；事件按受影响媒体定位媒体库（需宿主含 #592/PR #601，旧宿主回退）；需 Neo 1.0.18+ 与 ffmpeg） | `plugins/media-cover-generator/media-cover-generator-linux-amd64.tar.gz` |
 
 > 旧版 `subscribe-assistant-enhanced`（0.1.0）已废弃并从仓库与索引中移除；请使用 `SubscribeAssistantEnhanced`。
 >
@@ -42,6 +42,8 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 > **第 7 轮补充（2026-12-30）**：宿主 `v1.0.18` 正式版已发布（tag/main `85a680f3`；#590/PR #597、#591/PR #595 已合入并关闭；**#592 仍 open**：无同步/整理/刮削完成事件与按媒体定位库）。本轮新增第 14 款插件 **媒体库视觉封面（MediaCoverGenerator 1.0.0）**，按用户确认“按上游原样打包”字体与样例素材（上游 GPL-3.0，来源与许可见插件 README 及包内 `SOURCES.md`/OFL 文本）。因 #592 未实现，事件触发降级为延迟后按所选媒体库/所选服务器全部库刷新。详见文末第 7 轮记录。
 >
 > **第 8 轮补充（2026-12-30）**：宿主 `#592` 已由 PR #601 合入 `main`（实现 `5338a97a`，合并 `21d2cde0`；`main` 现 `bea2535f`；正式版仍为 `v1.0.18`）。维护者方案：不新增 `sync.completed`/批级事件；`media.scraped` 向后兼容扩展 `items`/`media_source`/`media_id`/`generated_files`，`media/exists` 扩展 `locations` 库定位（能力位 `event.media_scraped.details.v1`、`mediaserver.exists.libraries.v1`）。本轮将 **媒体库视觉封面升至 1.0.1**：事件延迟窗口聚合受影响媒体→定位受影响媒体库→仅刷新这些库；`sync.completed` 仍不触发；旧宿主 v1.0.18 自动回退旧的全量刷新。详见文末第 8 轮记录。
+>
+> **第 9 轮补充（2026-12-31）**：全部 14 款插件完成上游核心逻辑深度对齐（以 MP-V3 `plugins.v3` 或上游最新维护分支 `plugins.v2` 为逻辑基准，特殊三款经 CineCircuit 实装上游 1.7.3/1.4.4/2.2.4 核对），并与宿主最新 `main`（`54b6feb`，含 v1.0.18 后 #509/#592/#603/#606 等未发布内容）做前后端联动审查与新能力提前接入；同步向 `4Nest/moviepilot-neo-go` 提交 11 个经源码核实的宿主桥接 Issue（#607–#617）。本轮全部插件 patch 版本升级，索引与安装包同步重建。
 
 ### 媒体库刮削（LibraryScraper）
 
@@ -394,21 +396,21 @@ go test -mod=mod -count=1 ./...
 .
 ├── registry.json                       插件源索引
 ├── README.md
-├── library-scraper/                    LibraryScraper 3.3.0
+├── library-scraper/                    LibraryScraper 3.3.1
 ├── plugins/
-│   ├── torrent-transfer/               TorrentTransfer 1.0.42
-│   ├── meowmsg/                        MeowMsg 1.0.37
-│   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.45
-│   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.32
-│   ├── hdhaven-signin/                 HDHavenSignIn 1.2.13
-│   ├── harddiskguard/                  HardDiskGuard 0.4.6
-│   ├── fengchao-signin/                FengchaoSignin 1.1.3
-│   ├── download-site-tag/              DownloadSiteTag 1.1.3
-│   ├── subscribe-reminder/             SubscribeReminder 1.1.4
-│   ├── media-server-refresh/           MediaServerRefresh 1.0.1
-│   ├── site-daily-statistic/           SiteDailyStatistic 1.0.1
-│   ├── pt-depiler-mp/                  PTDepilerMp 1.0.1
-│   └── media-cover-generator/          MediaCoverGenerator 1.0.1
+│   ├── torrent-transfer/               TorrentTransfer 1.0.43
+│   ├── meowmsg/                        MeowMsg 1.0.38
+│   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.46
+│   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.33
+│   ├── hdhaven-signin/                 HDHavenSignIn 1.2.14
+│   ├── harddiskguard/                  HardDiskGuard 0.4.7
+│   ├── fengchao-signin/                FengchaoSignin 1.1.4
+│   ├── download-site-tag/              DownloadSiteTag 1.1.4
+│   ├── subscribe-reminder/             SubscribeReminder 1.1.5
+│   ├── media-server-refresh/           MediaServerRefresh 1.0.2
+│   ├── site-daily-statistic/           SiteDailyStatistic 1.0.2
+│   ├── pt-depiler-mp/                  PTDepilerMp 1.0.2
+│   └── media-cover-generator/          MediaCoverGenerator 1.0.2
 ├── main.go / manifest.yaml             早期 MeowNotify 1.0.0 示例（非当前发布插件）
 └── vendor/                             Plugin SDK 依赖
 ```
@@ -421,6 +423,15 @@ go test -mod=mod -count=1 ./...
 - 提交信息建议使用 `fix:` / `feat:` / `chore:` 前缀，并注明涉及插件与版本
 
 ## 版本更新记录
+
+### 2026-12-31（第 9 轮：14 款插件上游核心逻辑对齐 + 宿主下一版本（main `54b6feb`）前后端联动审查）
+
+- **上游核心逻辑对齐**：以各插件 MP-V3 `plugins.v3`（LibraryScraper 3.1.3、DownloadSiteTag 3.4.0、SubscribeAssistantEnhanced 0.8.2、FengchaoSignin v3.1.10、SubscribeReminder v2.0.0）或上游最新维护分支 `plugins.v2`（TorrentTransfer 1.10.5、IYUUAutoSeed 2.47、MediaServerRefresh 1.3.3、PTDepilerMp 1.38.18）为基准；无 MP-V3 目录的特殊插件核对精确上游（HardDiskGuard 对齐 CineCircuit `seed-upload-after-seed` 1.7.3、HDHavenSignIn 协议对齐同源 `hdhavensignin` 1.4.4、MediaCoverGenerator 对齐 CineCircuit `media_cover_generator` v1.0.10、MeowMsg 对照 MeoW 协议与 1.0.1 参考校准 413 降级链）。修正了别名映射、标签过滤顺序、洗版/完结误判、站点限频与失败重试永久排除、字体字重/缓存、保号三态、日期与数值舍入等一批核心偏差，并经数万例 Python↔Go 差分对拍验证。
+- **宿主前后端联动审查与修复（保持上游核心逻辑不变）**：逐一核对 SDK `HostClient` DTO 字段 tag、能力位装配清单、事件脱敏 `sanitize*` 载荷与同步 Hook 输入输出/超时预算、权限点映射；修正前端 Bridge v1/v2（nonce + MessagePort）握手、`callAction`/`fetch` 代理路径与 envelope 解包、`pickDirectory`（#509，`cancelled`/`storage` 判断与回退）、沙箱内 `window.confirm`/`localStorage` 限制、手动长任务 `action_routes` `timeout_seconds` 与并发互斥。全面接入 #502 配置 CAS/合并保存（避免宿主整表覆盖冲掉未知键或并发写）、IYUU 2.47 配置键与 `net.fetch` 能力位门控代发（含回退）、下载器 Hybrid 候选 hash（`infohash_v1`/`v2`）查重、媒体服轻量 `ListMediaServers` 优先清单、`site.userdata.refreshed` `scope="sites"` 聚合处理与失败占位行过滤、#591 图片超限 `IsResponseTooLarge` 自动带 `MaxWidth` 重试等。
+- **提前接入宿主下一版本（v1.0.18 后 main）能力**：#603 洗版时限三态字段 `best_version_timeout_days`（`nil`/`0`/`>0`）与 `BestVersionTimeoutDaysSet` 桥接映射、规避宿主新保护的 `archive_reason` 与 `note.best_version_*` 禁写字段（改用受控回滚与插件自有状态），识别 `archive_reason == "best_version_timeout"` 自动归档且不误重建洗版；同步钩子快照超时兜底；#592 `media.scraped` 详情与 `media/exists` `Locations` 按媒体定位媒体库（旧宿主按能力位自动回退）。SDK vendor（含 `library-scraper` 独立内层 vendor）已同步至宿主 `54b6feb`。
+- **向宿主开发者提交 Issue**：经逐条源码核实并向 `4Nest/moviepilot-neo-go` 提交 **#607–#617**（涵盖 `archive_if_complete` 旁路完成钩子与事件、Hook 快照漏拷 `BestVersionTimeoutDays`、`TransferTorrent` recheck 失败丢目标 hash、存储删除白名单不一致、`mode=library` 忽略 `library_id`、非 qB 标签逗号强拆、`CheckMediaExists` 非 TMDB/IMDB 身份退化、`NetFetch` 响应头/`UseProxy` 本地 DNS 预检、Web 命令回执通道缺失、`chat_id` 群聊回执改写）。
+- **验证与发布**：14/14 模块 `go vet -mod=mod`、`go test -mod=mod -count=1`、`GOOS=linux GOARCH=amd64 go build -mod=mod` 全部通过，`LoadManifestFile` manifest 校验全部通过，UI 内联脚本 `node --check` 通过；重建全部 14 个 Linux amd64 二进制与 `*-linux-amd64.tar.gz`（成员与权限按原发布包保持，二进制包内 0755），同步更新 `manifest.yaml` 版本、`registry.json`（版本/权限/`size`/`sha256`/URL/`updated_at`）与根 README。权限新增：TorrentTransfer 增加 `storage:read`（用于 `pickDirectory` 目录选择器），IYUUAutoSeed 增加 `net:fetch`（用于经宿主代理安全代发 IYUU API，未授权时自动回退直连）；`min_core_version` 全部保持不变。
+- **版本**：LibraryScraper 3.3.0 → **3.3.1**, TorrentTransfer 1.0.42 → **1.0.43**, MeowMsg 1.0.37 → **1.0.38**, IYUUAutoSeed 1.0.45 → **1.0.46**, SubscribeAssistantEnhanced 0.9.32 → **0.9.33**, HDHavenSignIn 1.2.13 → **1.2.14**, HardDiskGuard 0.4.6 → **0.4.7**, FengchaoSignin 1.1.3 → **1.1.4**, DownloadSiteTag 1.1.3 → **1.1.4**, SubscribeReminder 1.1.4 → **1.1.5**, MediaServerRefresh 1.0.1 → **1.0.2**, SiteDailyStatistic 1.0.1 → **1.0.2**, PTDepilerMp 1.0.1 → **1.0.2**, MediaCoverGenerator 1.0.1 → **1.0.2**。
 
 ### 2026-12-30（第 7 轮：新增媒体库视觉封面 MediaCoverGenerator 1.0.0，基于宿主 v1.0.18 媒体库桥）
 

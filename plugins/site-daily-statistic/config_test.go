@@ -151,7 +151,7 @@ func TestBuiltinManifestMatchesYAML(t *testing.T) {
 	if !reflect.DeepEqual(m.Permissions, wantPerms) {
 		t.Fatalf("permissions=%v, want %v", m.Permissions, wantPerms)
 	}
-	if m.ID != "SiteDailyStatistic" || m.Name != "站点每日数据统计" || m.Version != "1.0.1" ||
+	if m.ID != "SiteDailyStatistic" || m.Name != "站点每日数据统计" || m.Version != pluginVersion ||
 		m.MinCoreVersion != "1.0.17" || m.Binary != "sitedailystatistic" ||
 		m.Order != 58 || m.AuthLevel != 2 || m.StorageNamespace != "SiteDailyStatistic" ||
 		m.Icon != "icon.png" {

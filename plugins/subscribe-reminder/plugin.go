@@ -19,7 +19,7 @@ import (
 const (
 	pluginID        = "SubscribeReminder"
 	pluginName      = "订阅提醒"
-	pluginVersion   = "1.1.4"
+	pluginVersion   = "1.1.5"
 	pluginBinary    = "subscribereminder"
 	pluginOrder     = 33
 	pluginAuthLevel = 1
@@ -42,6 +42,7 @@ const (
 type hostAPI interface {
 	ConfigSave(ctx context.Context, cfg map[string]any) error
 	ListAllSubscribes(ctx context.Context, username string) ([]pluginsdk.SubscribeItem, error)
+	ListSubscribes(ctx context.Context, username string) ([]pluginsdk.SubscribeItem, error)
 	ConvertMediaIdentity(ctx context.Context, req pluginsdk.MediaIdentityConvertRequest) (*pluginsdk.MediaCandidate, error)
 	GetTMDBTVEpisodesWithOptions(ctx context.Context, tmdbID int, opts pluginsdk.TMDBTVEpisodesOptions) (*pluginsdk.TMDBTVEpisodesResponse, error)
 	GetTMDBMetadata(ctx context.Context, mediaType string, tmdbID int, language string) (*pluginsdk.TMDBMetadataResponse, error)
@@ -147,6 +148,13 @@ func builtinManifest() pluginsdk.Manifest {
 			Enabled:        true,
 			MaxBodyMB:      4,
 			MaxConcurrency: 4,
+		},
+		ActionRoutes: []pluginsdk.ActionRouteSpec{
+			{
+				Prefix:         jobDailyAction,
+				MinRole:        "admin",
+				TimeoutSeconds: 300,
+			},
 		},
 		Resources: pluginsdk.ResourcesSpec{MaxMemoryMB: 128},
 		CronJobs: []pluginsdk.CronJobSpec{

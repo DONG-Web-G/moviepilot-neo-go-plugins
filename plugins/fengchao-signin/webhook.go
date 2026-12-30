@@ -522,7 +522,8 @@ func (p *Plugin) handleForumWebhook(ctx context.Context, req webhookRequest) (in
 	// FastAPI 对 Query/Header 的 min_length/max_length 校验先于依赖与处理器执行。
 	// 依赖自身的 instance/token 长度先于启用态与鉴权校验；Idempotency-Key 属于处理器
 	// 参数，按 FastAPI 顺序在依赖（503/401）之后、请求体校验之前验证。
-	if len(req.Instance) != 36 || len(req.Token) != 64 {
+	// FastAPI/Pydantic 的 min_length/max_length 按 Unicode 字符数（而非字节数）校验。
+	if utf8.RuneCountInString(req.Instance) != 36 || utf8.RuneCountInString(req.Token) != 64 {
 		return webhookError(422, "Webhook 参数校验失败")
 	}
 	cfg := p.currentConfig()

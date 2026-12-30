@@ -105,7 +105,7 @@ func formatNumberValue(value any) string {
 	if value == nil {
 		return "数据不足"
 	}
-	v, ok := valueFloat(value)
+	v, ok := pyFloatTarget(value)
 	if !ok {
 		return "数据不足"
 	}
@@ -144,10 +144,11 @@ func formatNumberValue(value any) string {
 
 // formatDurationRequirement 对应上游 _duration：去掉 P，Y/M/W/D 转中文。
 func formatDurationRequirement(value any) string {
-	text := strings.TrimSpace(valueString(value))
-	if text == "" {
+	// 上游 _duration：if not value → "无"，str(value).removeprefix("P") 不去除首尾空白。
+	if !truthyAny(value) {
 		return "无"
 	}
+	text := valueString(value)
 	text = strings.TrimPrefix(text, "P")
 	text = strings.ReplaceAll(text, "Y", "年")
 	text = strings.ReplaceAll(text, "M", "月")
@@ -163,6 +164,10 @@ func membershipWeeks(joinAt string, now time.Time) string {
 	}
 	if now.IsZero() {
 		now = time.Now()
+	}
+	// 上游使用 datetime.fromisoformat，不接受斜杠分隔的日期。
+	if strings.Contains(joinAt, "/") {
+		return "数据不足"
 	}
 	joined, ok := parseDateTime(joinAt, now.Location())
 	if !ok {
@@ -180,22 +185,50 @@ func membershipWeeks(joinAt string, now time.Time) string {
 // 或快照日期距今超过 7 个自然日。Neo 的 ListSiteUserData 不暴露 err_msg，无法表达
 // “最近一次刷新失败”；该差异见 README。
 func snapshotStale(user *User, now time.Time) bool {
-	if user == nil || len(user.Fields) == 0 && strings.TrimSpace(user.UserLevel) == "" && strings.TrimSpace(user.JoinAt) == "" && strings.TrimSpace(user.UpdatedDay) == "" {
+	// 上游 _snapshot_is_stale：err_msg 非空立即陈旧，只按 %Y-%m-%d 解析 updated_day，
+	// 超过 7 个自然日陈旧（不放宽为斜杠日期）。
+	if user == nil || user.ErrMsg != "" {
 		return true
 	}
 	if now.IsZero() {
 		now = time.Now()
 	}
-	dayText := strings.TrimSpace(user.UpdatedDay)
-	if dayText == "" {
-		return true
-	}
-	snapshotDay, ok := parseDateOnly(dayText, now.Location())
+	snapshotDay, ok := parseStrictSnapshotDay(user.UpdatedDay, now.Location())
 	if !ok {
 		return true
 	}
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	return snapshotDay.AddDate(0, 0, 7).Before(today)
+}
+
+func parseStrictSnapshotDay(text string, loc *time.Location) (time.Time, bool) {
+	if loc == nil {
+		loc = time.Local
+	}
+	parts := strings.Split(text, "-")
+	if len(parts) != 3 || len(parts[0]) != 4 || len(parts[1]) < 1 || len(parts[1]) > 2 || len(parts[2]) < 1 || len(parts[2]) > 2 {
+		return time.Time{}, false
+	}
+	atoi := func(s string) (int, bool) {
+		for _, r := range s {
+			if r < '0' || r > '9' {
+				return 0, false
+			}
+		}
+		n, err := strconv.Atoi(s)
+		return n, err == nil
+	}
+	y, okY := atoi(parts[0])
+	m, okM := atoi(parts[1])
+	d, okD := atoi(parts[2])
+	if !okY || !okM || !okD {
+		return time.Time{}, false
+	}
+	t := time.Date(y, time.Month(m), d, 0, 0, 0, 0, loc)
+	if t.Year() != y || int(t.Month()) != m || t.Day() != d {
+		return time.Time{}, false
+	}
+	return t, true
 }
 
 func parseDateOnly(text string, loc *time.Location) (time.Time, bool) {
@@ -226,9 +259,10 @@ func safeSiteURL(domain string) string {
 		if err != nil || u == nil || u.Host == "" || u.User != nil {
 			return ""
 		}
-		if u.Scheme != "http" && u.Scheme != "https" {
+		if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
 			return ""
 		}
+		u.Scheme = strings.ToLower(u.Scheme)
 		u.RawQuery = ""
 		u.Fragment = ""
 		return u.String()

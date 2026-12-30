@@ -2062,6 +2062,11 @@ svg{display:block}
       }, 300000).then(function (res) {
         HOST_PICKER.busy = false;
         if (res && res.cancelled) return;
+        if (res && res.storage && String(res.storage).toLowerCase() !== 'local') {
+          showToast('硬盘守卫仅支持本地存储目录（storage=local），请重新选择本地目录', 'err', 4600);
+          openLocalPicker(index, key, title, trigger);
+          return;
+        }
         var picked = trimStr(res && (res.path || res.dir || ''));
         if (picked) {
           applyPickedPath(index, key, normDirPath(picked));

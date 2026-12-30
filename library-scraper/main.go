@@ -18,7 +18,7 @@ import (
 const (
 	pluginID          = "LibraryScraper"
 	pluginName        = "媒体库刮削"
-	pluginVersion     = "3.3.0"
+	pluginVersion     = "3.3.1"
 	defaultCron       = "0 0 */7 * *"
 	defaultAPIURL     = "http://127.0.0.1:3001"
 	scrapeAPIEndpoint = "/api/v1/media/scrape/local"
@@ -64,6 +64,12 @@ type Plugin struct {
 	host    hostAPI
 	cfg     Config
 	running atomic.Bool
+
+	// lifeMu/onceTimer/runCancel/stopped 对应上游 stop_service 的任务停止语义：Stop 取消待执行 once 与在途刮削。
+	lifeMu    sync.Mutex
+	onceTimer *time.Timer
+	runCancel context.CancelFunc
+	stopped   bool
 
 	// convMu/convCache 缓存 NFO/历史非 TMDB 身份到 TMDB 的转换结果（0 表示失败，同样缓存）。
 	convMu    sync.Mutex
@@ -150,6 +156,9 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 	// 不重复消费 onlyonce、不重复 ConfigSave、不误取消/重排同轮已安排的一次性任务。
 	// 旧宿主 reason 为空时保留原有行为。
 	convergence := req.Reason == pluginsdk.InitReasonConfigConvergence
+	p.lifeMu.Lock()
+	p.stopped = false
+	p.lifeMu.Unlock()
 	onlyOnce := cfg.OnlyOnce
 	if convergence {
 		onlyOnce = false
@@ -192,7 +201,20 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 	return &pluginsdk.InitResponse{OK: true, Enabled: cur.Enabled, CronJobs: p.cronJobsFor(cur)}, nil
 }
 
-func (p *Plugin) Stop(context.Context) error { return nil }
+// Stop 对齐上游 stop_service：取消待触发的一次性任务与正在执行的扫描/刮削循环。
+func (p *Plugin) Stop(context.Context) error {
+	p.lifeMu.Lock()
+	p.stopped = true
+	if p.onceTimer != nil {
+		p.onceTimer.Stop()
+		p.onceTimer = nil
+	}
+	if p.runCancel != nil {
+		p.runCancel()
+	}
+	p.lifeMu.Unlock()
+	return nil
+}
 
 // RuntimeStatus 向宿主心跳汇报启用态与动态 Cron。
 func (p *Plugin) RuntimeStatus(context.Context) (bool, []pluginsdk.SidebarNavItem, []pluginsdk.CronJobSpec) {
@@ -268,7 +290,7 @@ func (p *Plugin) UISchema(context.Context) (*pluginsdk.UISchema, error) {
 							{Key: "api_url", Label: "宿主 API 地址（旧宿主回退）", Type: "text", ColSpan: 2, Default: cfg.APIURL, Placeholder: defaultAPIURL,
 								Help: "仅当宿主未提供受控本地刮削桥（media.scrape.local.v1）时回退使用；Neo 默认 PORT=3001。新宿主无需配置"},
 							{Key: "api_token", Label: "宿主 API Token（旧宿主回退）", Type: "password", ColSpan: 2, Default: "",
-								Help: "仅旧宿主回退使用；宿主全局 API_TOKEN，用于 X-API-KEY 鉴权。新宿主通过 storage:write 授权桥执行，无需保存该凭据；Token 会保存在插件配置中，请仅在受信管理员环境使用"},
+								Help: "仅旧宿主回退使用；宿主全局 API Token，用于 X-API-KEY 鉴权，留空保持已保存 Token 不变。宿主子进程不继承宿主 API_TOKEN 环境变量，旧宿主请在下方填写。新宿主通过 storage:write 授权桥执行，无需保存该凭据"},
 						},
 					},
 					{ID: "results", Kind: pluginsdk.SectionKindAlert, Tone: "info", Title: "运行说明", Description: "支持宿主下一版本的受控本地刮削桥（media.scrape.local.v1，需授予 storage:write 权限）：按剧集根/季目录沿用整理历史中的季级剧集组，并为单集写入 NFO 与缩略图；读取整理历史剧集组需 transfer:read 权限。旧宿主自动回退 REST，需填写宿主 API 地址与 API Token。"},
@@ -293,6 +315,10 @@ func (p *Plugin) HandleAction(ctx context.Context, r *pluginsdk.ActionRequest) *
 		next, warnings, err := parseConfig(base, body, true)
 		if err != nil {
 			return pluginsdk.Fail(err.Error())
+		}
+		// password 字段留空或省略时保留已保存 Token，避免声明式表单未回显密码而误清空旧宿主回退凭据。
+		if strings.TrimSpace(cfgString(body, "api_token", "")) == "" {
+			next.APIToken = base.APIToken
 		}
 		for _, w := range warnings {
 			pluginsdk.LogWarn("LibraryScraper 配置规范化提示", map[string]any{"warning": w})
@@ -351,7 +377,7 @@ func (p *Plugin) HandleAction(ctx context.Context, r *pluginsdk.ActionRequest) *
 			"paths":                cfg.ScraperPaths,
 			"bridge_supported":     bridge,
 			"api_url":              cfg.APIURL,
-			"api_token_configured": strings.TrimSpace(cfg.APIToken) != "" || strings.TrimSpace(os.Getenv("API_TOKEN")) != "",
+			"api_token_configured": strings.TrimSpace(cfg.APIToken) != "",
 			"running":              p.running.Load(),
 			"targets_configured":   len(splitLines(cfg.ScraperPaths)),
 		})
@@ -360,10 +386,30 @@ func (p *Plugin) HandleAction(ctx context.Context, r *pluginsdk.ActionRequest) *
 }
 
 // scheduleOnce 延迟执行一次性刮削；Init 的配置收敛轮（config_convergence）不会取消或重排它。
+// 同一插件重复调度会替换尚未触发的旧 once 定时器（对应上游 init_plugin 先 stop_service 再重建调度）。
 func (p *Plugin) scheduleOnce() {
-	go func() {
-		if onceDelay > 0 {
-			time.Sleep(onceDelay)
+	delay := onceDelay
+	if delay < 0 {
+		delay = 0
+	}
+	p.lifeMu.Lock()
+	defer p.lifeMu.Unlock()
+	if p.stopped {
+		return
+	}
+	if p.onceTimer != nil {
+		p.onceTimer.Stop()
+	}
+	var t *time.Timer
+	t = time.AfterFunc(delay, func() {
+		p.lifeMu.Lock()
+		if p.onceTimer == t {
+			p.onceTimer = nil
+		}
+		stopped := p.stopped
+		p.lifeMu.Unlock()
+		if stopped {
+			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), defaultRunTimeout)
 		defer cancel()
@@ -374,7 +420,8 @@ func (p *Plugin) scheduleOnce() {
 		}
 		okCount, failCount := resultCounts(data)
 		pluginsdk.LogInfo("LibraryScraper 立即运行完成", map[string]any{"ok": okCount, "failed": failCount})
-	}()
+	})
+	p.onceTimer = t
 }
 
 // runLibraryScraper 串行执行一轮扫描与刮削（同一时刻只允许一个运行实例）。
@@ -384,6 +431,21 @@ func (p *Plugin) runLibraryScraper(ctx context.Context) (map[string]any, error) 
 		return nil, errors.New("已有刮削任务正在运行，请稍后再试")
 	}
 	defer p.running.Store(false)
+
+	baseCtx := ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	runCancelCtx, cancelRun := context.WithCancel(baseCtx)
+	p.lifeMu.Lock()
+	p.runCancel = cancelRun
+	stopped := p.stopped
+	p.lifeMu.Unlock()
+	defer cancelRun()
+	if stopped {
+		return nil, errors.New("插件已停止，刮削任务未启动")
+	}
+	ctx = runCancelCtx
 
 	cfg := p.currentConfig()
 	allItems := p.scanWithConfig(cfg)
@@ -414,7 +476,7 @@ func (p *Plugin) runLibraryScraper(ctx context.Context) (map[string]any, error) 
 		}
 		token := resolveAPIToken(cfg)
 		if token == "" {
-			return nil, errors.New("当前宿主未提供受控本地刮削桥（media.scrape.local.v1，需下一版本宿主）且未配置宿主 API Token：请在插件配置填写宿主 API Token（X-API-KEY），或设置 API_TOKEN 环境变量后再运行刮削")
+			return nil, errors.New("当前宿主未提供受控本地刮削桥（media.scrape.local.v1）且插件配置中未填写宿主 API Token：请在插件配置「宿主 API Token（旧宿主回退）」中填写全局 API Token（X-API-KEY）后重试；宿主拉起的插件子进程不继承宿主 API_TOKEN 环境变量")
 		}
 		results = p.runScrape(runCtx, items, apiURL, token)
 	}
@@ -445,7 +507,8 @@ func resultCounts(data map[string]any) (okCount, failCount int) {
 	return okCount, failCount
 }
 
-// resolveAPIURL 归一化宿主 HTTP 基地址；空值回退 MP_PUBLIC_URL 环境变量与 Neo 默认端口。
+// resolveAPIURL 归一化宿主 HTTP 基地址；空值回退 MP_PUBLIC_URL 环境变量（仅手动独立运行时可能注入）与 Neo 默认端口。
+// 宿主通过 process.go 环境白名单拉起插件时不会传入 MP_PUBLIC_URL，回退地址默认 http://127.0.0.1:3001。
 func resolveAPIURL(raw string) (string, error) {
 	v := strings.TrimSpace(raw)
 	if v == "" {
@@ -461,6 +524,7 @@ func resolveAPIURL(raw string) (string, error) {
 	return strings.TrimRight(strings.TrimSpace(v), "/"), nil
 }
 
+// resolveAPIToken 优先返回插件配置中的 api_token；环境变量 API_TOKEN 仅在插件脱离宿主手动运行时有效（宿主白名单不会下发）。
 func resolveAPIToken(cfg Config) string {
 	if v := strings.TrimSpace(cfg.APIToken); v != "" {
 		return v

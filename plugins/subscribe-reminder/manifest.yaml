@@ -3,7 +3,7 @@ runtime: binary
 id: SubscribeReminder
 storage_namespace: SubscribeReminder
 name: 订阅提醒
-version: 1.1.4
+version: 1.1.5
 min_core_version: "1.0.17"
 description: 推送当天订阅更新内容：按订阅类型与消息类型推送当天播出的电视剧集与上映电影；移植自 thsrite/MoviePilot-Plugins 的 SubscribeReminder v2.0.0（上游作者 thsrite）。
 author: DONG-Web-G
@@ -26,6 +26,10 @@ http_proxy:
   enabled: true
   max_body_mb: 4
   max_concurrency: 4
+action_routes:
+  - prefix: /run
+    min_role: admin
+    timeout_seconds: 300
 cron_jobs:
   - id: SubscribeReminder
     name: 订阅提醒定时服务
