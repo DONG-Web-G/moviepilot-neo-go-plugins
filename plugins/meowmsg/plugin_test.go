@@ -1065,8 +1065,14 @@ func TestBusinessEvents(t *testing.T) {
 				t.Errorf("卡片缺少 %q\nmsg=%s", want, msg)
 			}
 		}
-		// 第二次同 TMDB ID 命中缓存
-		_ = p.OnEvent(ctx, pluginsdk.PluginEvent{Type: pluginsdk.EventTransferComplete, Payload: payload})
+		// 第二次同 TMDB ID（不同集，避免被 1.0.35 的重复事件去重抑制）命中缓存
+		payload2 := make(map[string]any, len(payload))
+		for k, v := range payload {
+			payload2[k] = v
+		}
+		payload2["episode"] = 3
+		payload2["dest_path"] = "/media/tv/剧名/S01E03.mkv"
+		_ = p.OnEvent(ctx, pluginsdk.PluginEvent{Type: pluginsdk.EventTransferComplete, Payload: payload2})
 		if calls != 1 || host.fetchCount() != 2 {
 			t.Fatalf("TMDB 元数据缓存未生效: calls=%d fetch=%d", calls, host.fetchCount())
 		}

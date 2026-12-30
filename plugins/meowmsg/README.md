@@ -1,12 +1,12 @@
 # MeoW消息通知（MeowMsg）— Neo binary 插件
 
-版本 `1.0.34`。参考 **XIGUA 的 MeoW 消息通知 2.13.0**（MoviePilot V3 插件）的功能清单，在 **MoviePilot Neo Plugin API v1（Go binary 插件）** 上重新设计的 MeoW 推送插件。最低宿主：Neo `1.0.16+`（`net:fetch` 权限）。
+版本 `1.0.35`。参考 **XIGUA 的 MeoW 消息通知 2.13.0**（MoviePilot V3 插件）的功能清单，在 **MoviePilot Neo Plugin API v1（Go binary 插件）** 上重新设计的 MeoW 推送插件。最低宿主：Neo `1.0.16+`（`net:fetch` 权限）。
 
 > 这不是 1:1 移植：原插件是 V3 的 Python 插件 + Vue 联邦前端，本插件是 Neo 的 Go binary 插件 + 声明式 JSON UI Schema，并受 Neo 宿主能力（`HostClient`）边界约束。相同点与降级项见下文「与 MeoW 2.13.0 的差异与降级项」。功能设计参考自 MeoW消息通知（作者 XIGUA，`wangtao6616-gif/MoviePilot-Plugins-XIGUA`），未复用其代码或资源文件。
 >
 > 通知分类与消息类型过滤以 **Neo 宿主 v1.0.17** 的 `NormalizeNotificationCategory` / `MessageType` 语义为准；XIGUA MeoW 2.13.0 源码未随本仓库分发，本轮未能逐项复核其分类选项，故不做“与 2.13.0 分类完全一致”的承诺。
 >
-> 范围说明：上游 2.13.0 没有的每日统计报告/定时任务、宿主渠道回退、工作流/MCP/跨插件导出入口、通知去重、默认分类配置、TMDB 图片镜像均已移除，仅保留上游核心能力与 Neo 适配必需项。
+> 范围说明：上游 2.13.0 没有的每日统计报告/定时任务、宿主渠道回退、工作流/MCP/跨插件导出入口、默认分类配置、TMDB 图片镜像均已移除，仅保留上游核心能力与 Neo 适配必需项。**自 1.0.35 起新增「业务事件去重 + 同批合并」**（`dedup_enabled` / `aggregate_enabled`，默认开启）：宿主按单文件广播 `transfer.complete` / `media.scraped`，4 集入库原会产生 4+4+1=9 条卡片，去重合并后为 1 张「整理入库完成（4 个文件）」+ 1 张「媒体刮削完成」+ 1 条宿主批次通知。
 
 ## 能力一览
 
@@ -51,7 +51,7 @@
 | `schema.go` | 声明式 JSON UI Schema：KPI、顶部动作、5 个标签页、配置/发送表单字段 |
 | `*_test.go` | 单元测试、假宿主测试、真实 `HostClient` + 模拟宿主 UDS 集成测试、官方一致性套件 |
 
-## 配置项（27 项，`/config` GET/POST）
+## 配置项（31 项，`/config` GET/POST）
 
 | 键 | 类型 | 默认 | 说明 |
 | --- | --- | --- | --- |
@@ -66,6 +66,10 @@
 | `event_subscribe` | boolean | `true` | `subscribe.matched` → 订阅卡片 |
 | `event_download` | boolean | `true` | `download.added` → 资源下载卡片 |
 | `event_scraped` | boolean | `true` | `media.scraped` → 媒体服务器卡片 |
+| `dedup_enabled` | boolean | `true` | 事件去重：时间窗口内相同业务事件只推送一次（仅作用业务事件，不影响手动/测试发送） |
+| `dedup_window` | number | `60` | 5–600 秒；去重身份按「事件类型 + 目标路径/媒体身份 + 季集 + 成败」判定，推送失败会撤销登记允许重投 |
+| `aggregate_enabled` | boolean | `true` | 同批合并：把短时间内的多条 `transfer.complete` / `media.scraped` 按媒体合并为一张卡片 |
+| `aggregate_window` | number | `3` | 1–10 秒的静默收集窗口（滑动计时；上限 64 条或 3 倍窗口立即冲刷）；组内仅 1 条时保持原单事件卡片格式 |
 | `enrich_metadata` | boolean | `true` | 事件补查 TMDB 海报/评分/类型/简介 |
 | `render_mode` | select | `auto` | `auto` 智能适配 / `rich` 富文本优先（普通多行「字段：值」转表格）/ `html` 强制 HTML 卡片 / `text` 始终纯文本 |
 | `layout_mode` | select | `auto` | `auto`（有主图即左图右文）/ `portrait` 左图右文 / `landscape` 上图下文 |
@@ -137,7 +141,8 @@
 11. **依赖宿主实现细节**：`net.fetch.v1` 缺失或未授予 `net:fetch` 时，`Init` 后会被能力门禁拦截并明确告知（不发起请求）；命中 `net:fetch` 门禁或打开 `/state`、概览、测试与发送时会重查宿主授权，运行期补授立即生效（无需重载插件）；能力探测失败（老宿主无 `/host/v1/capabilities`）时乐观尝试并在失败时给出原因。**最低宿主：Neo `1.0.16+`**（`net:fetch` 权限自 v1.0.16 起可用）。
 12. **go.mod 的 `replace` 为仓库内 vendor 路径**：与同仓库其他 Go 插件一致，`replace github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk => ../../vendor/github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk`；在仓库内构建可直接复用 `vendor/` 下的 SDK。独立构建时需将该 `replace` 改为对应 SDK 模块版本。
 13. **宿主热更新会重发 Init**：宿主 `PUT /api/v1/plugin/{id}` 会在不调用 `Stop` 的情况下再次执行 `Init`；插件会先停止并取消旧事件 worker/在途事件，避免每次热更新泄漏 goroutine。
-14. **宿主通知与业务事件默认同时开启**：`notice_enabled=true` 且四个 `event_*` 默认 `true`；宿主对整理入库、下载、订阅等动作既发送通知（`notice.message`）也广播业务事件，默认配置下同一动作可能收到两条卡片。如需只保留一条，可通过 `/config` 关闭 `notice_enabled` 或对应 `event_*`；iframe 配置页聚焦 MeoW 截图的 20 个字段，未展示这些开关与 `request_timeout`/`enrich_metadata`。
+14. **宿主通知与业务事件默认同时开启**：`notice_enabled=true` 且四个 `event_*` 默认 `true`；宿主对整理入库、下载、订阅等动作既发送通知（`notice.message`）也广播业务事件，默认配置下同一动作可能收到两条卡片。如需只保留一条，可通过 `/config` 关闭 `notice_enabled` 或对应 `event_*`；
+15. **事件去重与同批合并（1.0.35）**：宿主按单文件广播 `transfer.complete`/`media.scraped`，且同一批可能因重复整理被多次上报。插件在 worker 内按 `aggregate_window` 静默窗口收集这两类事件，按「媒体身份（TMDB > 来源:ID > 标题+年份）+ 类型 + 季 + 成败」分组：同组 >1 条时合并为一张卡片（「季集」合并为 `S01E01-E04`、「状态」标注 `入库成功（N 个文件）`、路径去重且最多展示 4 条后标注「… 等 N 个文件」）；同组仅 1 条时沿用原单事件卡片。去重在进入 worker/处理前按窗口（默认 60 秒）抑制相同事件（重复整理的同路径事件、宿主重投），推送失败会撤销登记。非合并事件（如 `notice.message`）到达前会先冲刷已缓冲的整理/刮削事件以保持顺序；`Stop` 时未冲刷的批次会记录丢弃数量。
 
 ## 构建与测试
 
@@ -166,7 +171,16 @@ tar -czf meowmsg-linux-amd64.tar.gz manifest.yaml meowmsg ui/index.html
 
 ## 发布状态
 
-- 当前版本 `1.0.34` 已打包为 `meowmsg-linux-amd64.tar.gz` 并登记在 `registry.json`（id `MeowMsg`，含 size / sha256）。
+- 当前版本 `1.0.35` 已打包为 `meowmsg-linux-amd64.tar.gz` 并登记在 `registry.json`（id `MeowMsg`，含 size / sha256）。
+
+### 1.0.35 事件去重与同批合并（修复一次入库刷屏）
+
+- **背景**：宿主（v1.0.17 与 main）对每个整理完成的文件各发一条 `transfer.complete`、每个刮削文件各发一条 `media.scraped`，批次完成后再发一条 `notice.message`；MeoW 此前逐条直推且无去重，4 集入库会产生 9 条通知（重复整理时更多）。
+- **新增配置**：`dedup_enabled`（默认 `true`）、`dedup_window`（默认 `60` 秒，5–600）、`aggregate_enabled`（默认 `true`）、`aggregate_window`（默认 `3` 秒，1–10）；UISchema「通知来源」分组同步展示，`Config.ToMap` / `configFromMap` / `normalize` 全部接入。
+- **去重**：`eventDedupKey` 按业务自然键生成身份（整理：`dest_path` + 成败，无路径时退回媒体身份+季集；刮削：`target_path` 或标题+年份+季集；通知：分类+标题+正文+图片+链接+定向用户；订阅：订阅 ID+标题+种子+站点+状态；下载：哈希+标题+保存路径），窗口内重复事件只推首次并记 `MeoW 重复事件已抑制` 日志；推送失败时 `forget` 撤销登记，允许重投重试。
+- **同批合并**：worker 用滑动静默窗口收集 `transfer.complete`/`media.scraped`，按「媒体身份 + 类型 + 季 + 成败」分组；同组多条合并为一张卡片（季集合并 `S01E01-E04`、`入库成功（N 个文件）`、路径去重上限 4 条并标注「… 等 N 个文件」）；单条组保持旧卡片不变；批内重复事件先去重再计数；`notice.message` 等非合并事件到达前先冲刷缓冲保持顺序；批上限 64 条 / 最长等待 3 倍窗口。
+- **测试**：新增 `dedup_test.go`（去重键身份、窗口抑制/过期/关闭、失败撤销、同批合并卡片字段与计数、路径截断、单条回退、多分组、刮削合并、异步 worker 合并、通知前冲刷顺序），全量 `go test ./...` 通过；既有 `genre_ids` 三态测试显式关闭去重以逐条比对卡片，TMDB 缓存测试改为第二集不同路径。
+- **兼容性**：不新增权限、不改 `min_core_version`（仍 `1.0.16`）；旧配置缺少新键时取默认值（开启）。
 
 ### 1.0.32 宿主 v1.0.17 / 最新 main 审计修订
 

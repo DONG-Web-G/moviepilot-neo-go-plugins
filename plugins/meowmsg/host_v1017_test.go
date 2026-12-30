@@ -431,7 +431,8 @@ func TestDownloadAddedEventAdaptsNewFields(t *testing.T) {
 	})
 
 	t.Run("genre_ids tri-state is ignored", func(t *testing.T) {
-		p, host := newReadyPlugin(t, map[string]any{"enrich_metadata": false}, now)
+		// 三个变体除 genre_ids 外完全相同：关闭事件去重，确保每条事件都会推送以便逐条比对卡片。
+		p, host := newReadyPlugin(t, map[string]any{"enrich_metadata": false, "dedup_enabled": false}, now)
 		base := map[string]any{
 			"download_hash": "h1", "downloader": "qB",
 			"title": "星尘物语", "title_year": "星尘物语 (2026)", "media_type": "电视剧",

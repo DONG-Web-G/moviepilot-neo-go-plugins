@@ -48,6 +48,12 @@ type Config struct {
 	EventDownload  bool
 	EventScraped   bool
 
+	// 事件去重与同批合并（解决单文件事件导致一次入库产生大量重复卡片）
+	DedupEnabled     bool
+	DedupWindow      int
+	AggregateEnabled bool
+	AggregateWindow  int
+
 	EnrichMetadata bool
 
 	RenderMode     string
@@ -72,27 +78,31 @@ type Config struct {
 
 func defaultConfig() Config {
 	return Config{
-		Enabled:         false,
-		Server:          DefaultServer,
-		Nickname:        "",
-		IconURL:         "",
-		NoticeEnabled:   true,
-		MsgTypes:        []string{},
-		IncludeDirected: false,
-		EventTransfer:   true,
-		EventSubscribe:  true,
-		EventDownload:   true,
-		EventScraped:    true,
-		EnrichMetadata:  true,
-		RenderMode:      "auto",
-		LayoutMode:      "auto",
-		ImagePriority:   "poster",
-		CardWidth:       260,
-		RichWidth:       89,
-		BodyFontSize:    11,
-		HTMLHeight:      0,
-		RequestTimeout:  10,
-		TestOnSave:      false,
+		Enabled:          false,
+		Server:           DefaultServer,
+		Nickname:         "",
+		IconURL:          "",
+		NoticeEnabled:    true,
+		MsgTypes:         []string{},
+		IncludeDirected:  false,
+		EventTransfer:    true,
+		EventSubscribe:   true,
+		EventDownload:    true,
+		EventScraped:     true,
+		DedupEnabled:     true,
+		DedupWindow:      60,
+		AggregateEnabled: true,
+		AggregateWindow:  3,
+		EnrichMetadata:   true,
+		RenderMode:       "auto",
+		LayoutMode:       "auto",
+		ImagePriority:    "poster",
+		CardWidth:        260,
+		RichWidth:        89,
+		BodyFontSize:     11,
+		HTMLHeight:       0,
+		RequestTimeout:   10,
+		TestOnSave:       false,
 		// Agent reply requires a separate management endpoint contract which
 		// the current Neo bridge does not expose. Keep it opt-in and harmless.
 		AgentEnabled:  false,
@@ -111,33 +121,37 @@ func (c Config) ToMap() map[string]any {
 		msgtypes = []string{}
 	}
 	return map[string]any{
-		"enabled":          c.Enabled,
-		"server":           c.Server,
-		"nickname":         c.Nickname,
-		"icon_url":         c.IconURL,
-		"notice_enabled":   c.NoticeEnabled,
-		"msgtypes":         msgtypes,
-		"include_directed": c.IncludeDirected,
-		"event_transfer":   c.EventTransfer,
-		"event_subscribe":  c.EventSubscribe,
-		"event_download":   c.EventDownload,
-		"event_scraped":    c.EventScraped,
-		"enrich_metadata":  c.EnrichMetadata,
-		"render_mode":      c.RenderMode,
-		"layout_mode":      c.LayoutMode,
-		"image_priority":   c.ImagePriority,
-		"card_width":       c.CardWidth,
-		"rich_width":       c.RichWidth,
-		"body_font_size":   c.BodyFontSize,
-		"html_height":      c.HTMLHeight,
-		"request_timeout":  c.RequestTimeout,
-		"test_on_save":     c.TestOnSave,
-		"agent_enabled":    c.AgentEnabled,
-		"auto_notify":      c.AutoNotify,
-		"reply_category":   c.ReplyCategory,
-		"session_id":       c.SessionID,
-		"api_key":          c.APIKey,
-		"manage_server":    c.ManageServer,
+		"enabled":           c.Enabled,
+		"server":            c.Server,
+		"nickname":          c.Nickname,
+		"icon_url":          c.IconURL,
+		"notice_enabled":    c.NoticeEnabled,
+		"msgtypes":          msgtypes,
+		"include_directed":  c.IncludeDirected,
+		"event_transfer":    c.EventTransfer,
+		"event_subscribe":   c.EventSubscribe,
+		"event_download":    c.EventDownload,
+		"event_scraped":     c.EventScraped,
+		"dedup_enabled":     c.DedupEnabled,
+		"dedup_window":      c.DedupWindow,
+		"aggregate_enabled": c.AggregateEnabled,
+		"aggregate_window":  c.AggregateWindow,
+		"enrich_metadata":   c.EnrichMetadata,
+		"render_mode":       c.RenderMode,
+		"layout_mode":       c.LayoutMode,
+		"image_priority":    c.ImagePriority,
+		"card_width":        c.CardWidth,
+		"rich_width":        c.RichWidth,
+		"body_font_size":    c.BodyFontSize,
+		"html_height":       c.HTMLHeight,
+		"request_timeout":   c.RequestTimeout,
+		"test_on_save":      c.TestOnSave,
+		"agent_enabled":     c.AgentEnabled,
+		"auto_notify":       c.AutoNotify,
+		"reply_category":    c.ReplyCategory,
+		"session_id":        c.SessionID,
+		"api_key":           c.APIKey,
+		"manage_server":     c.ManageServer,
 	}
 }
 
@@ -159,6 +173,10 @@ func configFromMap(m map[string]any) (Config, error) {
 	cfg.EventSubscribe = pickBool(m, "event_subscribe", cfg.EventSubscribe)
 	cfg.EventDownload = pickBool(m, "event_download", cfg.EventDownload)
 	cfg.EventScraped = pickBool(m, "event_scraped", cfg.EventScraped)
+	cfg.DedupEnabled = pickBool(m, "dedup_enabled", cfg.DedupEnabled)
+	cfg.DedupWindow = pickInt(m, "dedup_window", cfg.DedupWindow)
+	cfg.AggregateEnabled = pickBool(m, "aggregate_enabled", cfg.AggregateEnabled)
+	cfg.AggregateWindow = pickInt(m, "aggregate_window", cfg.AggregateWindow)
 	cfg.EnrichMetadata = pickBool(m, "enrich_metadata", cfg.EnrichMetadata)
 	cfg.RenderMode = strings.ToLower(pickString(m, "render_mode", cfg.RenderMode))
 	cfg.LayoutMode = strings.ToLower(pickString(m, "layout_mode", cfg.LayoutMode))
@@ -265,6 +283,8 @@ func (c Config) normalize() (Config, error) {
 	c.BodyFontSize = clampInt(c.BodyFontSize, 9, 20, 11)
 	c.HTMLHeight = clampInt(c.HTMLHeight, 0, 2000, 0)
 	c.RequestTimeout = clampInt(c.RequestTimeout, 3, 30, 10)
+	c.DedupWindow = clampInt(c.DedupWindow, 5, 600, 60)
+	c.AggregateWindow = clampInt(c.AggregateWindow, 1, 10, 3)
 	return c, nil
 }
 

@@ -22,7 +22,7 @@ import (
 const (
 	manifestID  = "MeowMsg"
 	pluginTitle = "MeoW消息通知"
-	pluginVer   = "1.0.34"
+	pluginVer   = "1.0.35"
 )
 
 // hostAPI 是本插件实际使用的 HostClient 能力子集；*pluginsdk.HostClient 天然实现该接口。
@@ -78,6 +78,9 @@ type Plugin struct {
 	// TMDB 元数据短期缓存
 	metaMu    sync.Mutex
 	metaCache map[string]tmdbCacheEntry
+
+	// 事件去重登记（内存窗口，窗口大小来自配置 DedupWindow）
+	seen *eventSeen
 }
 
 var (
@@ -89,7 +92,7 @@ var (
 
 func newPlugin() *Plugin {
 	now := time.Now
-	p := &Plugin{cfg: defaultConfig(), now: now, metaCache: map[string]tmdbCacheEntry{}}
+	p := &Plugin{cfg: defaultConfig(), now: now, metaCache: map[string]tmdbCacheEntry{}, seen: newEventSeen()}
 	// 未调用 Init 前（如测试直接读取 UISchema）也保持空存储可用。
 	p.store = newStore(nil, now)
 	return p
@@ -992,14 +995,75 @@ func (p *Plugin) startWorker() {
 	p.mu.Unlock()
 	go func() {
 		defer close(done)
+		// 同批合并缓冲：整理入库 / 媒体刮削事件先暂存，静默 aggregate_window 或达到上限后统一处理。
+		var pending []pluginsdk.PluginEvent
+		var batchStart time.Time
+		var flushTimer *time.Timer
+		var flushC <-chan time.Time
+		stopFlushTimer := func() {
+			if flushTimer != nil {
+				flushTimer.Stop()
+				flushTimer = nil
+			}
+			flushC = nil
+		}
+		flushBatch := func() {
+			stopFlushTimer()
+			if len(pending) == 0 {
+				return
+			}
+			batch := pending
+			pending = nil
+			ctx, cancel := context.WithTimeout(workerCtx, 90*time.Second)
+			p.processBatch(ctx, batch)
+			cancel()
+		}
 		for {
 			select {
 			case <-stopCh:
+				if len(pending) > 0 {
+					pluginsdk.LogWarn("MeoW 停止时仍有未合并事件被丢弃", map[string]any{"dropped": len(pending)})
+				}
 				if n := len(queue); n > 0 {
 					pluginsdk.LogWarn("MeoW 停止时仍有未处理事件被丢弃", map[string]any{"dropped": n})
 				}
+				stopFlushTimer()
 				return
+			case <-flushC:
+				flushBatch()
 			case ev := <-queue:
+				cfg := p.config()
+				if aggregatableEvent(cfg, ev) {
+					if len(pending) == 0 {
+						batchStart = time.Now()
+					}
+					pending = append(pending, ev)
+					window := time.Duration(cfg.AggregateWindow) * time.Second
+					if window <= 0 {
+						window = 3 * time.Second
+					}
+					// 上限保护：批量过大或等待超过 3 倍窗口立即合并推送，避免无限延迟。
+					if len(pending) >= maxAggregateEvents || time.Since(batchStart) >= 3*window {
+						flushBatch()
+						continue
+					}
+					// 滑动收集：每来一条事件重新计时，静默满窗口后统一推送。
+					if flushTimer == nil {
+						flushTimer = time.NewTimer(window)
+					} else {
+						if !flushTimer.Stop() {
+							select {
+							case <-flushTimer.C:
+							default:
+							}
+						}
+						flushTimer.Reset(window)
+					}
+					flushC = flushTimer.C
+					continue
+				}
+				// 非合并事件（如宿主批次通知）先落盘已缓冲事件，保持事件先后顺序。
+				flushBatch()
 				ctx, eventCancel := context.WithTimeout(workerCtx, 45*time.Second)
 				if err := p.processEvent(ctx, ev); err != nil {
 					pluginsdk.LogWarn("MeoW 事件处理失败", map[string]any{"type": ev.Type, "error": err.Error()})
@@ -1144,9 +1208,121 @@ func (p *Plugin) shouldHandleEvent(cfg Config, ev pluginsdk.PluginEvent) bool {
 	return false
 }
 
-// processEvent 是事件的实际处理逻辑（由 worker 或测试同步调用）。
+// processEvent 是事件的实际处理逻辑（由 worker 或测试同步调用）：
+// 先按配置做窗口内去重，再分派到具体事件处理函数。
 func (p *Plugin) processEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 	cfg := p.config()
+	if !cfg.Enabled {
+		return nil
+	}
+	if !p.shouldHandleEvent(cfg, ev) {
+		return nil
+	}
+	if cfg.DedupEnabled {
+		key := eventDedupKey(ev)
+		if !p.seen.claim(key, p.now(), time.Duration(cfg.DedupWindow)*time.Second) {
+			pluginsdk.LogInfo("MeoW 重复事件已抑制", map[string]any{"type": ev.Type})
+			return nil
+		}
+		if err := p.dispatchEvent(ctx, cfg, ev); err != nil {
+			// 推送失败时撤销去重登记，允许同一事件的后续重投继续尝试。
+			p.seen.forget(key)
+			return err
+		}
+		return nil
+	}
+	return p.dispatchEvent(ctx, cfg, ev)
+}
+
+// processBatch 处理同批合并缓冲中的事件：先去重，再按媒体分组；
+// 组内只有 1 条时沿用单事件卡片（字段与旧版一致），多条时合并为一张汇总卡片。
+func (p *Plugin) processBatch(ctx context.Context, events []pluginsdk.PluginEvent) {
+	if len(events) == 0 {
+		return
+	}
+	cfg := p.config()
+	if !cfg.Enabled {
+		return
+	}
+	type batchGroup struct {
+		aggregate bool
+		evs       []pluginsdk.PluginEvent
+		keys      []string
+	}
+	kept := make([]pluginsdk.PluginEvent, 0, len(events))
+	keptKeys := make([]string, 0, len(events))
+	for _, ev := range events {
+		if !p.shouldHandleEvent(cfg, ev) {
+			continue
+		}
+		key := ""
+		if cfg.DedupEnabled {
+			key = eventDedupKey(ev)
+			if !p.seen.claim(key, p.now(), time.Duration(cfg.DedupWindow)*time.Second) {
+				pluginsdk.LogInfo("MeoW 重复事件已抑制", map[string]any{"type": ev.Type})
+				continue
+			}
+		}
+		kept = append(kept, ev)
+		keptKeys = append(keptKeys, key)
+	}
+	if len(kept) == 0 {
+		return
+	}
+	groups := map[string]*batchGroup{}
+	order := make([]string, 0, len(kept))
+	for i, ev := range kept {
+		gk := eventAggregateGroupKey(cfg, ev)
+		aggregate := gk != ""
+		if !aggregate {
+			gk = fmt.Sprintf("single:%d", i)
+		} else {
+			gk = "agg:" + gk
+		}
+		g, ok := groups[gk]
+		if !ok {
+			g = &batchGroup{aggregate: aggregate}
+			groups[gk] = g
+			order = append(order, gk)
+		}
+		g.evs = append(g.evs, ev)
+		g.keys = append(g.keys, keptKeys[i])
+	}
+	for _, gk := range order {
+		g := groups[gk]
+		var err error
+		if g.aggregate && len(g.evs) > 1 {
+			payloads := make([]map[string]any, 0, len(g.evs))
+			for _, ev := range g.evs {
+				payloads = append(payloads, ev.Payload)
+			}
+			var notice eventNotice
+			switch g.evs[0].Type {
+			case pluginsdk.EventTransferComplete:
+				notice = mergedTransferNotice(payloads)
+			case pluginsdk.EventMediaScraped:
+				notice = mergedScrapedNotice(payloads)
+			}
+			if notice.Title == "" && len(notice.Pairs) == 0 {
+				err = p.dispatchEvent(ctx, cfg, g.evs[0])
+			} else {
+				pluginsdk.LogInfo("MeoW 同批事件已合并推送", map[string]any{"type": g.evs[0].Type, "events": len(g.evs)})
+				err = p.sendEventWith(ctx, cfg, notice)
+			}
+		} else {
+			err = p.dispatchEvent(ctx, cfg, g.evs[0])
+		}
+		if err != nil {
+			for _, k := range g.keys {
+				p.seen.forget(k)
+			}
+			pluginsdk.LogWarn("MeoW 事件处理失败", map[string]any{"type": g.evs[0].Type, "count": len(g.evs), "error": err.Error()})
+		}
+	}
+}
+
+// dispatchEvent 按事件类型生成卡片并推送（不含去重与合并）。
+func (p *Plugin) dispatchEvent(ctx context.Context, cfg Config, ev pluginsdk.PluginEvent) error {
 	if !cfg.Enabled {
 		return nil
 	}

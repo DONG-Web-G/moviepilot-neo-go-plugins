@@ -18,7 +18,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | --- | --- | --- | --- | --- |
 | 媒体库刮削 | `LibraryScraper` | `3.3.0` | 定时刮削媒体库，补齐元数据与图片（受控本地刮削桥、季级剧集组、单集 NFO、请求级 mode；旧宿主回退 REST；需 Neo 1.0.17+） | `library-scraper/LibraryScraper-3.3.0-linux-amd64.tar.gz` |
 | 自动转移做种 | `TorrentTransfer` | `1.0.42` | qBittorrent 做种转移到其他下载器 | `plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz` |
-| MeoW消息通知 | `MeowMsg` | `1.0.34` | MeoW 推送、富文本卡片、事件通知（需 Neo 1.0.16+） | `plugins/meowmsg/meowmsg-linux-amd64.tar.gz` |
+| MeoW消息通知 | `MeowMsg` | `1.0.35` | MeoW 推送、富文本卡片、事件通知（事件去重与同批合并；需 Neo 1.0.16+） | `plugins/meowmsg/meowmsg-linux-amd64.tar.gz` |
 | IYUU自动辅种 | `IYUUAutoSeed` | `1.0.45` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
 | 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.32` | 订阅全生命周期自动化管理（需 Neo 1.0.16+） | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
 | 栖影自动签到 | `HDHavenSignIn` | `1.2.13` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计；需 Neo 1.0.16+） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
@@ -79,7 +79,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### MeoW消息通知（MeowMsg）
 
-- 版本：`1.0.34`
+- 版本：`1.0.35`
 - 来源：参考 MeoW 消息通知 2.13.0 的 Neo 重新设计实现
 - 作者：`DONG-Web-G`
 
@@ -92,6 +92,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 - 自定义 iframe 配置页（20 个配置字段 + 底部保存/取消），适配宿主主题令牌
 - 已移除「系统代理 / 宿主全局代理」配置项，请求固定直连
 - 整理入库事件按媒体类型展示季集（电影不显示 `S00`），多集包按宿主 `episodes` 展示区间
+- 事件去重与同批合并（1.0.35，默认开启）：窗口内重复事件只推一次；同批多集整理/刮削事件按媒体合并为一张卡片（`S01E01-E04`、`入库成功（N 个文件）`），单条事件保持原卡片格式
 - 宿主热更新重发 Init 时停止旧事件 worker 并取消在途事件；命中授权门禁时重查宿主权限，运行期补授立即生效
 - 宿主 v1.0.17/最新 main 适配（1.0.32）：通知分类补齐宿主 10 类（含「智能体」）及全部别名，`msgtypes` 过滤按宿主「系统/插件」回退矩阵；新增 `action_routes`（`/send`、`/config` 180s）；`download.added` 卡片读取 `site_name`/`title_year`/`media_type`/`season_episode`/`download_episodes`/`torrent_title`/`tmdbid` 等新字段；`genre_ids` 三态不消费（卡片类型来自 TMDB 补全）；Bridge v2 核对
 - 宿主 main 94a9913 预适配（1.0.33）：#562 `title_is_fallback`（回退资源名只展示一次为「种子」，干净标题取 `title_year`）；#568 `transfer.complete` 消费 `media_source`/`media_id`/`episode_group`（非 TMDB 展示媒体标识、剧集组）；#570 剧集卡片新增「连载状态/下集/最新集」；Init 审计不写配置、无长动作锁（上界约 8.5s）；通知分类/Fail-Closed 行为不变并补文档
@@ -357,7 +358,7 @@ go test -mod=mod -count=1 ./...
 ├── library-scraper/                    LibraryScraper 3.3.0
 ├── plugins/
 │   ├── torrent-transfer/               TorrentTransfer 1.0.42
-│   ├── meowmsg/                        MeowMsg 1.0.34
+│   ├── meowmsg/                        MeowMsg 1.0.35
 │   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.45
 │   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.32
 │   ├── hdhaven-signin/                 HDHavenSignIn 1.2.13
@@ -380,6 +381,12 @@ go test -mod=mod -count=1 ./...
 - 提交信息建议使用 `fix:` / `feat:` / `chore:` 前缀，并注明涉及插件与版本
 
 ## 版本更新记录
+
+### 2026-12-30（MeowMsg 1.0.35：业务事件去重与同批合并，修复一次入库刷屏）
+
+- **问题**：宿主按单文件广播 `transfer.complete` / `media.scraped`，批次再发一条 `notice.message`；MeoW 逐条直推且无去重，4 集入库 → 4+4+1=9 条通知，重复整理时进一步放大（宿主 main 侧未修复该粒度）。
+- **修复（插件侧）**：新增 `dedup_enabled`/`dedup_window`（默认 60 秒）与 `aggregate_enabled`/`aggregate_window`（默认 3 秒）；窗口内相同业务事件只推首次（失败撤销登记可重投），短窗口内同媒体的多条整理/刮削事件按「媒体身份+类型+季+成败」合并为一张卡片（`S01E01-E04`、`入库成功（N 个文件）`、路径去重截断标注）；单条组保持旧卡片格式；`notice.message` 到达前先冲刷批次保持顺序。
+- **版本**：仅 MeowMsg 1.0.34 → **1.0.35**；不新增权限，`min_core_version` 保持 `1.0.16`；`registry.json` 已同步 size/sha256；新增 `dedup_test.go` 回归测试，全量 `go test ./...` 通过。
 
 ### 2026-12-30（第 5 轮：新增 MediaServerRefresh / SiteDailyStatistic / PTDepilerMp 三款移植插件；媒体库封面待宿主接口）
 

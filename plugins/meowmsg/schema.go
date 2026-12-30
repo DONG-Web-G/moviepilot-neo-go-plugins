@@ -52,6 +52,14 @@ func configFieldSpecs() []pluginsdk.UIFormField {
 			Help: "生成「已添加下载任务」卡片（下载器、大小），分类为「资源下载」"},
 		{Key: "event_scraped", Label: "媒体刮削事件（media.scraped）", Type: "boolean", Default: d.EventScraped,
 			Help: "生成「媒体刮削完成」卡片，分类为「媒体服务器」"},
+		{Key: "dedup_enabled", Label: "事件去重（窗口内相同事件只推一次）", Type: "boolean", Default: d.DedupEnabled,
+			Help: "宿主重投、重复整理产生的同一事件在时间窗口内只推送第一张卡片；仅作用于业务事件，不影响手动发送与测试"},
+		{Key: "dedup_window", Label: "去重时间窗口（秒）", Type: "number", Default: d.DedupWindow, Min: numPtr(5), Max: numPtr(600), Step: numPtr(5),
+			Help: "range 5–600 秒；同一事件（同类型 + 同路径或同媒体身份）在窗口内重复到达时被抑制"},
+		{Key: "aggregate_enabled", Label: "同批事件合并推送", Type: "boolean", Default: d.AggregateEnabled,
+			Help: "把短时间内的多条整理入库 / 媒体刮削事件按媒体合并为一张卡片（同一部剧多集合并为「S01E01-E04」「入库成功（N 个文件）」）"},
+		{Key: "aggregate_window", Label: "合并收集窗口（秒）", Type: "number", Default: d.AggregateWindow, Min: numPtr(1), Max: numPtr(10), Step: numPtr(1),
+			Help: "range 1–10 秒；首条事件到达后静默该时长即汇总推送（最长等待 3 倍窗口或 64 条事件）"},
 		{Key: "enrich_metadata", Label: "补查 TMDB 海报与简介", Type: "boolean", Default: d.EnrichMetadata,
 			Help: "事件带 TMDB ID 时调用宿主 metadata:read 能力补全海报、评分、类型与简介（10 分钟内存缓存）"},
 
@@ -117,8 +125,8 @@ var configSectionPlan = []struct {
 	},
 	{
 		ID: "sources", Title: "通知来源",
-		Description: "宿主通知（notice.message）与四类业务直连事件的开关、类型过滤与元数据补全",
-		Keys:        []string{"notice_enabled", "msgtypes", "include_directed", "event_transfer", "event_subscribe", "event_download", "event_scraped", "enrich_metadata"},
+		Description: "宿主通知（notice.message）与四类业务直连事件的开关、类型过滤、去重合并与元数据补全",
+		Keys:        []string{"notice_enabled", "msgtypes", "include_directed", "event_transfer", "event_subscribe", "event_download", "event_scraped", "dedup_enabled", "dedup_window", "aggregate_enabled", "aggregate_window", "enrich_metadata"},
 	},
 	{
 		ID: "layout", Title: "排版与卡片",
