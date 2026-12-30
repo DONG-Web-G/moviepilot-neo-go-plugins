@@ -38,7 +38,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 >
 > **第 6 轮补充（2026-12-30）**：三款移植插件再次与上游逐项对比查漏并升至 1.0.1（媒体服清单缓存/图标、站点格式化/命令/按域 API/图标、PT 舍入/规则解析/API 默认参数/仪表盘取数）；发布时保留远端并行提交 MeowMsg 1.0.36、SubscribeReminder 1.1.4（并修复 1.0.36 提交对根 README/registry 中 SubscribeReminder 1.1.4 记录的回退）。详见文末第 6 轮记录。
 >
-> **媒体库视觉封面（CineCircuit `media_cover_generator` 1.0.10）暂未上架**：宿主当前缺少媒体库目录/条目/图片字节桥与设置媒体服务器库主封面的接口（Issue #591/#592），待接口就绪后再完整移植；本轮先交付其余三款。
+> **媒体库视觉封面（CineCircuit `media_cover_generator` 1.0.10）暂未上架**：宿主已由 PR #595 在 main 实现媒体库目录/条目/图片字节与库主封面上传（#591 已关闭；能力位 `mediaserver.library_media.v1` / `mediaserver.library_artwork.write.v1`，主封面上传复用 `mediaserver:write`，正式版待发布）；#592（同步/整理/刮削完成事件与按媒体定位库）仍 open。按用户此前确认，本轮先交付三款移植插件，待宿主正式版可用后再按 `research-media-cover.md` 启动完整移植。
 
 ### 媒体库刮削（LibraryScraper）
 
@@ -393,7 +393,7 @@ go test -mod=mod -count=1 ./...
 - **MediaServerRefresh 1.0.1**：补上游图标 `refresh2.png`（`icon.png` + manifest `icon`）；宿主 `ListAnnualMediaServers` 每次枚举会请求各媒体服 `/Users`、`/accounts`，新增 30 秒成功缓存、并发合并、失败沿用旧缓存 + 10 秒限频重试、单次 10 秒超时；按 `InitRequest.HostFeatures` 对 `stats.annual.v1` 保守门控（特征列表明确缺失才跳过枚举回退全服务器 `by_path`）；README 校正 success、`settings.MEDIASERVER`、StrmOnly 与回退口径。验证：30 顶层 / 46 项 PASS。
 - **SiteDailyStatistic 1.0.1**：修复字节容量格式化（V3 `StringUtils.str_filesize` <1K 为 `0.0B`/`1023.0B`、负值 `-1B`，此前误为 `0B`/`1023B`）与页面分享率（JS 数字显示 `2.0→2`）；空 cron 随机定时补齐 `00:01–01:00`；`all+remove_failed` 不读取/不推进 `last_update_time`；Init 按现存站点清理/归一 `statistic_sites`（不消费 `onlyonce`、convergence 跳过）并取消遗留 onlyonce；`remove_failed=false` 新一天首轮缺快照沿用上一已存数据、未读 prev 跨日不重复提醒；补齐 `/site_daily_statistic` 远程命令与 `GET /refresh_by_domain_daily`（宿主 admin/API_TOKEN 鉴权）；指标卡改用上游 `plugin_icon` 四张 PNG；UI 占位/回退改 `0.0B`。验证：47 顶层 / 49 项 PASS。
 - **PTDepilerMp 1.0.1**：`/page_filter`、`/page_sort` 缺省/空参数按上游默认（`all`/`retention`）；容量/数值格式化改为 Python `round` 银行家舍入与 `str(float)` 入口行为（`1152B→1.12K` 等）；字符串容量/时长只按 `rules.py` 正则/ISO 周期解析；展示改用匹配到的原始规则（`levelRequirementOverrides` 仅影响判定）；补齐 `gapText` `trueDownloaded/trueUploaded` 顺序、规则文件名 `strip`、`joinBefore` 时区对齐、Python falsy 语义与同名/同 id 快照取最新；仪表盘新增不消费页面状态的 `/dashboard` 取数并在沙箱内对站点链接降级；README 修正 Public 站点/UISchema/内部动作说明。验证：44 顶层 / 44 项 PASS。
-- **范围与宿主**：本轮未新增宿主 Issue；#590（站点用户数据字段/刷新事件/触发刷新）、#591/#592（媒体库封面）保持 open；MSR 轻量媒体服实例清单（不触发 `/Users`、`/accounts`）与 PT 宿主时区（`settings.TZ`）作为后续候选记录。媒体库视觉封面继续按用户确认暂缓。
+- **范围与宿主**：本轮未新增宿主 Issue；#590（站点用户数据字段/刷新事件/触发刷新）与 #592（媒体库事件/按媒体定位库）保持 open；#591 已由宿主 PR #595 合入 main 并关闭（P0 接口在 main，正式版待发布）；MSR 轻量媒体服实例清单（不触发 `/Users`、`/accounts`）与 PT 宿主时区（`settings.TZ`）作为后续候选记录。媒体库视觉封面继续按用户确认暂缓，待正式版接口就绪后可启动完整移植。
 - **验证与发布**：全量 13 款插件 `go test` 合计 **1847 项 PASS（含子用例）/ 1 SKIP（MeowMsg 既有 Windows 平台用例）/ 0 FAIL**（顶层 1068）；`go vet`、`gofmt` 全部通过；三款 UI 内联脚本通过 Node `--check`；重建 3 款 Linux amd64 二进制与安装包（MSR 含 `icon.png`；Site 含 `ui/dashboard.html` + `ui/plugin_icon/*.png`；PT 含 `ui/dashboard.html`）；更新 `registry.json` `updated_at` 与三款 size/sha256；发布保留远端并行提交 MeowMsg 1.0.36、SubscribeReminder 1.1.4，并修复 1.0.36 提交对根 README/registry 中 SubscribeReminder 1.1.4 记录的回退。
 - **版本**：MediaServerRefresh 1.0.0 → **1.0.1**、SiteDailyStatistic 1.0.0 → **1.0.1**、PTDepilerMp 1.0.0 → **1.0.1**；`min_core_version` 与权限不变（Site 新增 `events: [plugin.action]`、`commands` 与 `/refresh_by_domain_daily` 路由，不新增权限）。其余 10 款版本不变（LibraryScraper 3.3.0、TorrentTransfer 1.0.42、MeowMsg 1.0.36、IYUUAutoSeed 1.0.45、SubscribeAssistantEnhanced 0.9.32、HDHavenSignIn 1.2.13、HardDiskGuard 0.4.6、FengchaoSignin 1.1.3、DownloadSiteTag 1.1.3、SubscribeReminder 1.1.4）。
 
