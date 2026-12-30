@@ -1,6 +1,6 @@
 # 栖影自动签到（HDHavenSignIn）
 
-MoviePilot Neo binary 插件，版本 `1.2.12`。最低宿主：Neo `1.0.16+`（`net:fetch` 权限自 v1.0.16 起可用）。
+MoviePilot Neo binary 插件，版本 `1.2.13`。最低宿主：Neo `1.0.16+`（`net:fetch` 权限自 v1.0.16 起可用）。
 
 栖影 HDHaven（<https://hdhaven.com>）每日自动签到插件：使用浏览器会话 Cookie 鉴权，支持普通签到 / 赌狗签到、失败自动重试、结果通知、账号信息与签到记录展示。
 
@@ -176,7 +176,8 @@ tar -czf hdhaven-signin-linux-amd64.tar.gz manifest.yaml hdhavensignin ui/index.
 
 ### 下一版本（宿主 main `94a9913`，v1.0.18 预期）审计与适配
 
-> 本轮保持 `min_core_version` 与权限不变，发布版本升至 `1.2.12`；`/host/v1/init` 的 `reason` 为可选字段，旧宿主缺失时保持原逻辑。
+- **iframe 首屏高度修复**：修复 Bridge v2 握手门禁下初始 `resize` 早于 `ready` 被宿主丢弃、随后被 2 秒同高度节流延迟到约 2–3 秒后才展开的问题（首屏只显示宿主默认高度）。现在高度上报函数在 `readySent` 前直接返回，`sendReadyToHost` 在 v2/窗口两条握手路径成功后均重置 `lastSentHeight`/`lastSentAt` 并立即用 `setTimeout` 补发真实高度；补 `ui_bridge_ready_test.go` 回归测试。
+> 本轮保持 `min_core_version` 与权限不变，发布版本升至 `1.2.13`；`/host/v1/init` 的 `reason` 为可选字段，旧宿主缺失时保持原逻辑。
 
 - **#569 移除 Init 对 `runMu` 的获取（修复规范 §3.3 违规）**：
   - `Init` 不再获取/等待在途签到/刷新共享的 `runMu`，改为 `configMu`（配置状态锁）+ 短 `p.mu`；在途签到/刷新继续以「配置快照 + 账号代际」运行，完成后由代际校验丢弃旧账号结果。

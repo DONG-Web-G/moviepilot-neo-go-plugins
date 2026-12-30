@@ -408,6 +408,9 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
         window.parent.postMessage(ready, '*', [transfer]);
         portHandshakeSent = true;
         readySent = true;
+        lastSentHeight = 0;
+        lastSentAt = 0;
+        setTimeout(notifyResize, 0);
         return;
       } catch (e) {
         pendingTransferPort = transfer;
@@ -416,6 +419,9 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
     }
     window.parent.postMessage(ready, '*');
     readySent = true;
+    lastSentHeight = 0;
+    lastSentAt = 0;
+    setTimeout(notifyResize, 0);
   }
   function handleHostMessage(d) {
     if (!d || d.channel !== 'mp-plugin-bridge') return;
@@ -540,6 +546,8 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
   }
 
   function notifyResize() {
+
+    if (!readySent) return;
     var wrap = document.getElementById('wrap');
     if (!wrap) return;
     var avail = hostAvailableHeight();

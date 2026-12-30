@@ -738,6 +738,7 @@ svg{display:block}
   var bridgePort = null;
   var pendingTransferPort = null;
   var portHandshakeSent = false;
+  var readySent = false;
 
   function withBridgeNonce(msg) {
     if (bridgeNonce) msg.nonce = bridgeNonce;
@@ -784,6 +785,7 @@ svg{display:block}
   }
 
   function sendReadyToHost() {
+    if (readySent) return;
     var ready = withBridgeNonce({ channel: 'mp-plugin-bridge', version: bridgeProtocolVersion, type: 'ready' });
     if (isV2Bridge && bridgePort && pendingTransferPort) {
       var transfer = pendingTransferPort;
@@ -793,6 +795,10 @@ svg{display:block}
         if (typeof bridgePort.start === 'function') bridgePort.start();
         window.parent.postMessage(ready, '*', [transfer]);
         portHandshakeSent = true;
+        readySent = true;
+        lastSentHeight = 0;
+        lastSentAt = 0;
+        setTimeout(notifyResize, 0);
         return;
       } catch (e) {
         // 不支持 MessagePort 转移时清理并回退 v2 window 通道（宿主仍按 nonce/version 校验）。
@@ -801,6 +807,10 @@ svg{display:block}
       }
     }
     window.parent.postMessage(ready, '*');
+    readySent = true;
+    lastSentHeight = 0;
+    lastSentAt = 0;
+    setTimeout(notifyResize, 0);
   }
 
   function handleHostMessage(d) {
@@ -958,6 +968,7 @@ svg{display:block}
   }
 
   function notifyResize() {
+    if (!readySent) return;
     var wrap = document.getElementById('wrap');
     if (!wrap) return;
     var avail = hostAvailableHeight();

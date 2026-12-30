@@ -1,6 +1,6 @@
 # 订阅助手（增强版）（SubscribeAssistantEnhanced）
 
-MoviePilot Neo binary 插件，版本 `0.9.31`。
+MoviePilot Neo binary 插件，版本 `0.9.32`。
 
 Go 移植自 `InfinityPacer/MoviePilot-Plugins` V3 0.8.2（原作者 InfinityPacer），在 Neo SDK 上实现订阅全生命周期管理。
 
@@ -93,7 +93,8 @@ plugins/subscribeassistantenhanced/
 
 ### 下一版本（宿主 main `94a9913`，v1.0.18 预期）审计与适配
 
-> 本轮保持 `min_core_version`、权限与依赖不变，发布版本升至 `0.9.31`；旧宿主（v1.0.17）下新字段缺失时保持原有行为。
+- **iframe 首屏高度修复**：修复 Bridge v2 握手门禁下初始 `resize` 早于 `ready` 被宿主丢弃、随后被 2 秒同高度节流延迟到约 2–3 秒后才展开的问题（首屏只显示宿主默认高度）。现在高度上报函数在 `readySent` 前直接返回，`sendReadyToHost` 在 v2/窗口两条握手路径成功后均重置 `lastSentHeight`/`lastSentAt` 并立即用 `setTimeout` 补发真实高度；补 `ui_bridge_ready_test.go` 回归测试。
+> 本轮保持 `min_core_version`、权限与依赖不变，发布版本升至 `0.9.32`；旧宿主（v1.0.17）下新字段缺失时保持原有行为。
 
 - **#570 宿主 TMDB 元数据（E/I 完结信号无需插件 TMDB Key）**：`mediaInfoFromHostTMDB` 优先读取结构化 `Status` / `NextEpisodeToAir` / `LastEpisodeToAir`（并映射 `EpisodeType` 到插件 `TMDBEpisode`）；旧宿主结构化字段为空时回退 `Raw["status"]` 与 `Raw` 中的 `next_episode_to_air`/`last_episode_to_air`；`fetchTMDBEpisodesFromHost` 同步映射逐集 `episode_type`，使 `E:ended`、`E:finale`、`I:last_ep_beyond` 等信号在 host-only 路径（未配置插件 TMDB Key 或直连失败）同样可得。直连 TMDB 仍优先，宿主为回退来源。
 - **#562 `download.added` 标题回退**：解析 `title_is_fallback`。为 `true` 时 `title` 仅作为回退资源名，不再当作干净媒体标题：种子任务标题/清理沿用 `torrent_title` 语义；下载历史匹配按候选优先级 `torrent_title` → 干净媒体标题（`title_year` 去括号年份/`original_name`）→ 回退资源名进行，其中回退资源名只匹配历史 `TorrentName` 并标注来源（日志 `matched_by=title_fallback`），不会按历史 `Title` 误配；旧宿主无该字段时完全保持旧逻辑。

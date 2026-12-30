@@ -1,11 +1,12 @@
 # IYUU自动辅种（IYUUAutoSeed）
 
-MoviePilot Neo binary 插件，版本 `1.0.44`。
+MoviePilot Neo binary 插件，版本 `1.0.45`。
 
 对接 `2025.iyuu.cn` API，自动查询下载器中已完成种子的可辅站点并执行跨站辅种。
 
-### 1.0.44 本轮更新（宿主 main 94a9913 / 下一版本预适配）
+### 1.0.45 本轮更新（宿主 main 94a9913 / 下一版本预适配）
 
+- **iframe 首屏高度修复**：修复 Bridge v2 握手门禁下初始 `resize` 早于 `ready` 被宿主丢弃、随后被 2 秒同高度节流延迟到约 2–3 秒后才展开的问题（首屏只显示宿主默认高度）。现在高度上报函数在 `readySent` 前直接返回，`sendReadyToHost` 在 v2/窗口两条握手路径成功后均重置 `lastSentHeight`/`lastSentAt` 并立即用 `setTimeout` 补发真实高度；补 `ui_bridge_ready_test.go` 回归测试。
 - **Init 触发原因（#563）**：`Init` 读取 `InitRequest.Reason`。`config_convergence` 轮只应用最新配置并计算 `Enabled`/`SidebarNav`/`CronJobs`，跳过一次性开关消费（不清缓存、不 `ConfigSave`、不启动异步一次性运行），避免宿主补发收敛 Init 时重复运行或重复回写；`startup`/`user_save`/`reload` 仍按原语义消费并复位 `onlyonce`/`clearcache`；旧宿主 `reason == ""` 保留原有逻辑（按配置值消费并回写）。`runReseed` 入口的 `consumeOneShot` 仍保证 iframe/手动 `/run` 路径可消费未处理开关，Init 已消费时为幂等 no-op。
 - **Init 锁与 30s 预算（#569）**：`Init` 不获取 `runMu`（辅种长动作锁）与 `recheckMu`（校验检查锁），不等待在途辅种/校验任务；一次性运行由 `runOnceAsync` 在后台排队获取 `runMu`。`Init` 仅执行有界操作（能力探测 3s 超时、启动态 KV 6 次读取、可选 1 次 `ConfigSave` + 4 个缓存 KV 写），`cfgMu`/`persistMu` 只保护配置消费与 KV 落盘临界区：在途辅种主循环不持有它们（`flushCaches` 仅在运行结束时获取 `persistMu`），因此 Init 不等待长任务。启动态 KV（历史/缓存/最近统计/待校验队列）每进程只在全部读取成功后加载一次：热更新/收敛 Init 与在途任务同进程到达时不再用旧 KV 快照覆盖内存中已推进但尚未 `flushCaches` 的状态，也不因 KV 瞬时读取失败而中断热更新；首次读取部分失败时保持未加载标记，下一次 Init 重试（回退旧行为）。新增测试：持 `runMu`/`recheckMu` 时 `Init` 快速返回、一次性运行在锁释放后仅执行一次；在途历史/缓存/统计不被旧 KV 覆盖；KV 瞬时失败后下次 Init 重试加载。
 - **#562/#568/#570/#560 核对**：本插件不订阅 `download.added`/`transfer.complete`，不读取整理历史与 TMDB 元数据，故 #562（`title_is_fallback`）、#568（`media_source`/`media_id`/`episode_group`）、#570（TMDB `Status`/`NextEpisodeToAir`/`LastEpisodeToAir`）无引用、无需消费；#560 涉及的快照 `trackers` 不参与站点匹配（目标站点由 IYUU API 返回的站点域名与宿主站点列表匹配），快照 `tracker`/`trackers` 均未读取，无需接入。

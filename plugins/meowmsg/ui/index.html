@@ -162,6 +162,9 @@ button:disabled { opacity: .55; cursor: not-allowed; }
         window.parent.postMessage(ready, '*', [transfer]);
         portHandshakeSent = true;
         readySent = true;
+        lastSentHeight = 0;
+        lastSentAt = 0;
+        setTimeout(notifyResize, 0);
         return;
       } catch (e) {
         pendingTransferPort = transfer;
@@ -170,6 +173,9 @@ button:disabled { opacity: .55; cursor: not-allowed; }
     }
     window.parent.postMessage(ready, '*');
     readySent = true;
+    lastSentHeight = 0;
+    lastSentAt = 0;
+    setTimeout(notifyResize, 0);
   }
   function handleHostMessage(d) {
     if (!d || d.channel !== 'mp-plugin-bridge') return;
@@ -214,6 +220,7 @@ button:disabled { opacity: .55; cursor: not-allowed; }
   }
   var lastSentHeight = 0, lastSentAt = 0;
   function notifyResize() {
+    if (!readySent) return;
     var wrapEl = document.querySelector('.wrap'); if (!wrapEl) return;
     var rect = wrapEl.getBoundingClientRect();
     var h = Math.ceil(rect.height + rect.top + (window.pageYOffset || 0) + 2);

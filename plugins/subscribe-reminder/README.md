@@ -1,6 +1,6 @@
 # 订阅提醒（SubscribeReminder）
 
-MoviePilot Neo binary 插件，版本 `1.1.2`。最低宿主：Neo `1.0.17+`（`min_core_version: "1.0.17"`）。
+MoviePilot Neo binary 插件，版本 `1.1.3`。最低宿主：Neo `1.0.17+`（`min_core_version: "1.0.17"`）。
 
 - 上游：`thsrite/MoviePilot-Plugins` 的 `plugins.v3/subscribereminder/__init__.py`（`SubscribeReminder` v2.0.0，上游作者 `thsrite`，commit `50e27d53134f9f2879fd1c53ffcf67b4284934cd`）
 - 插件 ID：`SubscribeReminder`
@@ -101,10 +101,11 @@ go vet -mod=mod ./...
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=mod -trimpath -ldflags "-s -w" -o subscribereminder .
 ```
 
-本轮测试结果：59 个顶层测试函数（含子用例共 243 项）全部通过、`go vet` 通过、`gofmt -l .` 无输出；Linux amd64 二进制/安装包与 `registry.json` 由 Lead 统一重建/更新。其中包含基于真实 `pluginsdk.HostClient` 的 Unix domain socket 宿主桥测试，覆盖转换错误 400/404/不支持能力与 503/500 的分类、分组季集请求与电影 `ReleaseDate` 读取路径。
+本轮测试结果：60 个顶层测试函数（含子用例共 244 项）全部通过、`go vet` 通过、`gofmt -l .` 无输出；Linux amd64 二进制/安装包与 `registry.json` 由 Lead 统一重建/更新。其中包含基于真实 `pluginsdk.HostClient` 的 Unix domain socket 宿主桥测试，覆盖转换错误 400/404/不支持能力与 503/500 的分类、分组季集请求与电影 `ReleaseDate` 读取路径。
 
 ## 本轮更新（宿主 main 94a9913 / 下一版本）
 
+- **iframe 首屏高度修复**：修复 Bridge v2 握手门禁下初始 `resize` 早于 `ready` 被宿主丢弃、随后被 2 秒同高度节流延迟到约 2–3 秒后才展开的问题（首屏只显示宿主默认高度）。现在高度上报函数在 `readySent` 前直接返回，`sendReadyToHost` 在 v2/窗口两条握手路径成功后均重置 `lastSentHeight`/`lastSentAt` 并立即用 `setTimeout` 补发真实高度；补 `ui_bridge_ready_test.go` 回归测试。
 - **默认消息类型改为「订阅」+ 旧配置一次性迁移（#535 Fail-Closed 处理）**：
   - `config.go`：`defaultMsgTypeName` 改为 `Subscribe`；新增内部标记键 `msgtype_migrated_v2`；`planMsgTypeMigration` 仅当配置显式给出 `msgtype` 且解析为 `Plugin`（名称或显示值「插件」）时迁移；已有标记则不再迁移并尊重显式 `Plugin`；`buildInitConfigForSave` 保留原始未知键、规范化五键并写标记。
   - `plugin.go:initWithHost`：迁移与 `onlyonce` 复位共用一次 `ConfigSave`；仅迁移写回失败时本次运行仍按 `Subscribe` 处理并 WARN，下次 Init 重试；`saveConfig` 始终写标记并尊重用户选择（含 `Plugin`）；`sendReminder`/Init/`saveConfig` 在有效类型为 `Plugin` 时记录 WARN（说明宿主 admin Fail-Closed 与 MeowMsg 不转发）；`/config`、`/state` 仍只暴露五键。

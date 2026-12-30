@@ -1,14 +1,15 @@
 # 硬盘守卫（HardDiskGuard）
 
 - 插件 ID：`HardDiskGuard`
-- 版本：`0.4.5`
+- 版本：`0.4.6`
 - 类型：Neo binary 插件，`ui.mode: hybrid`（自定义 iframe 配置页与数据统计页，需 `ui:esm` 权限与插件 `http_proxy`；`ui:esm` 未授权时宿主回退原生声明式 UI）
 - 来源：迁移自 CineCircuit `seed-upload-after-seed` 1.7.3（保种到期移到 115 上传目录）
 - 最低宿主：Neo `1.0.16+`（需包含 `storage.move.v1`、`transfer.history_delete_guard.v1` 等能力；`v1.0.15` 及更早不支持本版本）
 - 作者：`DONG-Web-G`
 
-### 0.4.5 本轮更新（宿主 main 94a9913 / 下一版本预适配）
+### 0.4.6 本轮更新（宿主 main 94a9913 / 下一版本预适配）
 
+- **iframe 首屏高度修复**：修复 Bridge v2 握手门禁下初始 `resize` 早于 `ready` 被宿主丢弃、随后被 2 秒同高度节流延迟到约 2–3 秒后才展开的问题（首屏只显示宿主默认高度）。现在高度上报函数在 `readySent` 前直接返回，`sendReadyToHost` 在 v2/窗口两条握手路径成功后均重置 `lastSentHeight`/`lastSentAt` 并立即用 `setTimeout` 补发真实高度；补 `ui_bridge_ready_test.go` 回归测试。
 - **Init 与一次性开关/收敛（#563 审计，无需行为改动）**：`run_once` 只在插件保存路径（`/config` 动作或 iframe 保存经 `saveConfig`）消费：保存前复位并 `ConfigSave`，随后异步预演一次；`Init` 不消费 `run_once`（不写回、不启动扫描），因此不存在宿主补发 `config_convergence` Init 时误消费/取消一次性任务或重复写回的问题；通过宿主配置 API 直接写 `run_once=true` 仍不生效（既有约定）。`Init` 唯一配置回写是“宿主配置被清空且插件 KV 有备份”的恢复分支：复位 `enabled=false`/`run_once=false` 后 `ConfigSave` 一次；收敛轮携带恢复后的配置时只更新备份并 flush 私有 KV，不再写回，不会循环。其余 `Init` 写入仅为插件私有 KV（`config_backup_v1` 与 6 个状态键），幂等。
 - **Init 锁与 30s 预算（#569）**：`Init` 不获取 `runMu`（扫描/移动/联动清理长动作锁），不等待在途清理或扫描；`persistMu` 仅保护 `flush` 的短快照+KV 写（扫描/移动主循环不持有，仅在结束时 `flush`）；`Init` 无重试循环，宿主 RPC 串行且各自有默认超时。状态 KV 每进程只在首次 Init 成功加载一次：热更新/收敛 Init 与在途长任务同进程到达时，不再用 KV 旧快照覆盖内存中已推进但尚未 flush 的状态，也不依赖 KV 读取（KV 瞬时失败不会拖慢或中断热更新）；Init 与长任务结束时的 flush 由 `persistMu` 串行化并以当时内存快照落盘。新增测试：持有 `runMu` 时 `Init` 快速返回且不释放该锁；在途状态不会被旧 KV 覆盖。
 - **整理历史/下载上下文新字段（#568/#562 审计，保持原匹配）**：清理匹配继续使用“源路径精确匹配 + hash 代际校验 + 严格首层任务目录名兜底”，不引入 `media_source`/`media_id`/`episode_group`/`title`：`TaskState` 未保存媒体身份、清理路径也不读取 `GetDownloadContext` 的媒体身份，且按路径+hash 匹配比按媒体身份更严格；引入媒体身份需新增状态字段/迁移并可能扩大删除范围，故保持原匹配。`#562` 的 `title_is_fallback` 只影响 `download.added`，本插件不订阅事件、任务名来自下载器快照，不适用。新增测试固化“新字段不改变匹配结论”。

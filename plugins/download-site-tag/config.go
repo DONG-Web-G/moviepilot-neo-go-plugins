@@ -10,7 +10,7 @@ import (
 const (
 	pluginID      = "DownloadSiteTag"
 	pluginName    = "下载任务分类与标签"
-	pluginVersion = "1.1.2"
+	pluginVersion = "1.1.3"
 	pluginBinary  = "downloadsitetag"
 	pluginDesc    = "自动给下载任务分类与打站点标签、剧集名称标签；移植自 jxxghp/MoviePilot-Plugins 的 DownloadSiteTag v3.3.1（上游作者 叮叮当），保留全部配置项、历史补全、事件即时打标签与 qB/Transmission/rTorrent 标签分类行为。"
 	pluginAuthor  = "DONG-Web-G"

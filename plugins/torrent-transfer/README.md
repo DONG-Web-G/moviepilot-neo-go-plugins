@@ -1,11 +1,12 @@
 # 自动转移做种（TorrentTransfer）
 
-MoviePilot Neo binary 插件，版本 `1.0.41`。
+MoviePilot Neo binary 插件，版本 `1.0.42`。
 
 将源下载器（qBittorrent）中已完成做种的种子，转移到宿主已配置的其他下载器（支持 Transmission / rTorrent 等），并复用宿主下载器与通知能力。
 
-### 1.0.41 本轮更新（宿主 main 94a9913 / 下一版本预适配）
+### 1.0.42 本轮更新（宿主 main 94a9913 / 下一版本预适配）
 
+- **iframe 首屏高度修复**：修复 Bridge v2 握手门禁下初始 `resize` 早于 `ready` 被宿主丢弃、随后被 2 秒同高度节流延迟到约 2–3 秒后才展开的问题（首屏只显示宿主默认高度）。现在高度上报函数在 `readySent` 前直接返回，`sendReadyToHost` 在 v2/窗口两条握手路径成功后均重置 `lastSentHeight`/`lastSentAt` 并立即用 `setTimeout` 补发真实高度；补 `ui_bridge_ready_test.go` 回归测试。
 - **Init 触发原因（#563）**：`Init` 读取 `InitRequest.Reason`。`config_convergence` 轮只应用最新配置并计算 `Enabled`/`SidebarNav`/`CronJobs`，跳过 `onlyonce` 消费、`ConfigSave` 与异步启动，避免宿主补发收敛 Init 时重复运行或重复回写；`startup`/`user_save`/`reload` 仍按原语义消费并复位 `onlyonce`；旧宿主 `reason == ""` 保留原有逻辑。`saveConfig`（`/config` 动作或 iframe 保存）路径不变。
 - **Init 锁与 30s 预算（#569）**：`Init` 不获取 `runMu`；`runOnceAsync` 只启动 goroutine 调用 `runTransfer`，由后者排队获取 `runMu`，`checkPendingQueue` 使用 `TryLock`（转移执行中直接跳过）；故 `Init` 不等待在途转移或队列校验。`Init` 的 `kvGetWithRetry` 最多 3 次且受 ctx 约束，只读取 3 个 KV 键；`ConfigSave` 仅在消费 `onlyonce` 时发生；`ioMu` 仅覆盖状态迁移/落盘的 KV 写临界区（在途转移主体不持有，`runTransfer` 仅在结束 flush 时获取），不构成长任务锁等待；极端情况下主任务结束时的 flush 可能短暂排在 Init 的迁移写回之后。在途状态隔离已核对：历史仅在内存为空且 `!historyDirty` 时回填，待跟踪队列尊重 `pendingDirty`/`pendingVersion` 且只合并缺失项，别名按 `UpdatedAt` 取新，均不会用 KV 旧值覆盖在途转移进度。无 30s 超时风险。
 - **#562/#568/#570/#560 核对**：本插件不订阅 `download.added`/`transfer.complete`，不读取整理历史与 TMDB 元数据，故 #562（`title_is_fallback`）、#568（`media_source`/`media_id`/`episode_group`）、#570（TMDB `Status`/`NextEpisodeToAir`/`LastEpisodeToAir`）无引用、无需消费；#560 涉及的快照 `trackers` 为脱敏 `scheme://host[:port]`，不含 announce 路径/passkey，无法重建 `.torrent`，转移以宿主 `TransferTorrent` 导出优先、本地 `.torrent`+`.fastresume` 兜底，不读取快照 `trackers`，无需接入。

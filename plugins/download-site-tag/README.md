@@ -7,11 +7,11 @@ MoviePilot Neo Go binary 插件，移植自 MoviePilot V3 插件「下载任务�
 | 插件 ID | `DownloadSiteTag` |
 | 显示名 | 下载任务分类与标签 |
 | 存储命名空间 | `DownloadSiteTag` |
-| 插件版本 | `1.1.2` |
+| 插件版本 | `1.1.3` |
 | 二进制 | `downloadsitetag`（Linux amd64，静态） |
 | 最低宿主版本 | `1.0.17` |
 
-> **宿主下一版本状态（2026-12-30）**：宿主 main（`94a9913a`，29 commits after v1.0.17）已合入 #562/#563/#568/#569/#570 等新契约，正式版本预期 v1.0.18（尚未发布/tag）。**v1.0.17 正式版仍是本 README 所描述的旧行为**（事件无 `title_is_fallback`、Init 无 `reason` 等）；插件 1.1.2 已对这些新能力做运行时优雅降级（字段缺失/空值 → 旧行为），旧宿主可继续运行，新宿主上线后自动获得标题回退标记与 Init 原因能力，无需再次改插件；详见「本轮更新（宿主 main 94a9913 / 下一版本）」。
+> **宿主下一版本状态（2026-12-30）**：宿主 main（`94a9913a`，29 commits after v1.0.17）已合入 #562/#563/#568/#569/#570 等新契约，正式版本预期 v1.0.18（尚未发布/tag）。**v1.0.17 正式版仍是本 README 所描述的旧行为**（事件无 `title_is_fallback`、Init 无 `reason` 等）；插件 1.1.3 已对这些新能力做运行时优雅降级（字段缺失/空值 → 旧行为），旧宿主可继续运行，新宿主上线后自动获得标题回退标记与 Init 原因能力，无需再次改插件；详见「本轮更新（宿主 main 94a9913 / 下一版本）」。
 | 插件作者（移植） | `DONG-Web-G` |
 | 上游 | `jxxghp/MoviePilot-Plugins` main `10b38db994dfffc3ad1dc712515448cc475603f3`，`plugins.v3/downloadsitetag/__init__.py`，`plugin_version=3.3.1`，上游作者「叮叮当」（`https://github.com/cikezhu`） |
 
@@ -249,24 +249,25 @@ $env:GOOS='linux'; $env:GOARCH='amd64'
 Pop-Location
 ```
 
-v1.1.2（本轮审计修复）验证结果：
+v1.1.3（本轮审计修复）验证结果：
 
-- `go test -mod=mod -count=1 -timeout=300s -v ./...`：**162 个顶层测试函数（含子用例合计 375 项）PASS / 0 FAIL / 0 SKIP**
+- `go test -mod=mod -count=1 -timeout=300s -v ./...`：**163 个顶层测试函数（含子用例合计 376 项）PASS / 0 FAIL / 0 SKIP**
 - `go vet -mod=mod ./...`：通过；`gofmt -l .`：为空
-- Linux amd64 `downloadsitetag`、`download-site-tag-linux-amd64.tar.gz` 与 `registry.json` 由 Lead 统一重建/更新；插件版本 `1.1.2`、`min_core_version` `1.0.17`
+- Linux amd64 `downloadsitetag`、`download-site-tag-linux-amd64.tar.gz` 与 `registry.json` 由 Lead 统一重建/更新；插件版本 `1.1.3`、`min_core_version` `1.0.17`
 - UI：既有组件树 JSON/JS 语法/Bridge 测试随 `go test` 套件通过（本次未改 UI）
 
 测试覆盖：配置默认值与解析/回写（含缺失/`null` `enabled_tag`、原始未知键与 `interval_*` 形态保留、空白值）、tracker 映射解析/合并/顺序、域名与站点目录、`trackers` 数组优先与单 `tracker` 回退、qB 单 tracker 未命中时经 `GetDownloadContext` 补全重试/context 失败/无历史不调用、排序/去重/辅种、站点标签/剧名标签/分类生成与旧标签迁移、回退标题保守清洗（完整资源名、年份开头、中文季名、解析为空、正常标题不变、事件题材兜底使用清洗标题）、**#562 `title_is_fallback`（true 时使用 `torrent_title` 解析片名与 `title_year` 年份提示、torrent 不可解析时保留事件标题、分类优先媒体身份、显式 false 保留正常标题）**、动漫分类与 TMDB 显式身份条件（`tmdb`/`themoviedb` 兼容、非 TMDB + `tmdbid` 不查、无身份/`media_id=0`/非数字不查）、无历史识别（`Recognized` 成功缓存、`{}` 负缓存命中不重试、`Degraded` 不缓存重试、宿主错误不缓存、旧 `{}` 负缓存、旧非空缓存兼容、缓存读取失败不覆盖、缓存写入失败回滚并重试、Init 后重载缓存、别名/前缀）、qB remove/append best-effort 与分类重试、TR 事件写入前按 hash 重查、事件新上下文直读与历史/上下文/tracker/TMDB/识别回退（失败路径、题材不可得跳过分类且历史可修正、`media_id` 补 `tmdbID`、上下文 `Trackers` 回退、rTorrent 多 tracker）、qB 标签清册清理（首次基线/`removed_hashes` 触发/`full_update` 重置/无标签/无种子/非 qB/List 与 Delete 错误/`UnusedOnly`/501 分块/首块失败继续/Skipped/初始化调用/保存配置重置/5 分钟 cron/扫描后清理）、禁用/计划任务/固定间隔/清理任务、`onlyonce` 最新请求与取消（保存/真实配置变化/重初始化/Stop/宿主收敛保留/第三次 no-op 取消）、**#563 Init reason（`config_convergence` 保留 pending/跳过 ConfigSave/不重置游标、`reload` 取消 pending、空 reason 保留旧启发式、`runMu` 持锁时 Init 快速返回）**、APScheduler Cron 解析/匹配/非法表达式/数字星期/`last`/DOM+DOW AND/宿主数字超集翻译/`pluginsdk.ValidateCronExpr` 宿主契约、`OnCron` 过滤与手动 `/run`、HTTP `/state`/`/config`/`/options`、UI 布局与 Bridge 契约、manifest 与 YAML 一致性。
 
 ## 本轮更新（宿主 main 94a9913 / 下一版本）
 
+- **iframe 首屏高度修复**：修复 Bridge v2 握手门禁下初始 `resize` 早于 `ready` 被宿主丢弃、随后被 2 秒同高度节流延迟到约 2–3 秒后才展开的问题（首屏只显示宿主默认高度）。现在高度上报函数在 `readySent` 前直接返回，`sendReadyToHost` 在 v2/窗口两条握手路径成功后均重置 `lastSentHeight`/`lastSentAt` 并立即用 `setTimeout` 补发真实高度；补 `ui_bridge_ready_test.go` 回归测试。
 - **#562 `title_is_fallback`**：`event.go:handleDownloadAdded` 用 `payloadBool` 读取布尔标记；`meta.go:resolveEventMediaTitle` 在 `true` 时优先用 `torrent_title` 的本地解析片名，解析为空/仅季集标记时保留原 `title`（与上游 `metainfo.name or torrent.title` 一致）；`eventRecognizeYear` 从 `title_year` 的 “ (YYYY)” 后缀或 `torrent_title` 提取年份传给 `RecognizeMedia.Year`。分类仍优先 `genre_ids` → `tmdbid`/TMDB 身份 → `RecognizeMedia`，不再把回退标题当干净媒体标题。`title_is_fallback=false` 时正常媒体标题不被改写；字段缺失（v1.0.17）保持原 `cleanFallbackMediaTitle` 行为。测试：`event_test.go` 的 `TestHandleDownloadAddedTitleFallbackUsesTorrentTitleAndYear`、`...KeepsFallbackWhenTorrentUnparseable`、`...PrefersMediaIdentityForCategory`、`...FalseKeepsEventTitle`。
 - **#563 Init reason**：`plugin.go:initWithHost` 消费 `req.Reason`。`config_convergence` 仅应用配置并按需重挂固定间隔定时器（仅 `Enabled`/`Interval`/`IntervalTime`/`IntervalUnit` 变化时），保留 pending 并标记已收敛，跳过 `ConfigSave`、未使用标签游标重置、清理任务触发与 onlyonce 重排；其它非空 reason 走原有语义且不再使用收敛启发式；空 reason（v1.0.17）保留 `tryPreserveConvergedOnlyOnce`。测试：`schedule_test.go` 的 `TestInitReasonConfigConvergencePreservesPendingAndSkipsConfigSave`、`TestInitReasonReloadCancelsPendingOnlyOnce`；原 `TestInitPreservesPendingOnlyOnceOnHostConvergence` / 第三次 no-op 测试保持通过。
 - **#568 整理历史**：本插件不调用 `/host/v1/transfer/history`、不订阅 `transfer.complete`；下载历史 `media_source`/`media_id` 既有消费逻辑无回归，`episode_group` 未使用；无改动。
 - **#569 Init 锁/预算审计**：`Init` 只使用 `mu`（短）、`onceMu`（短）、`saveMu`（仅配置保存）与 `timerMu`（短）；历史补全任务独占的 `runMu` 不在 Init 任何路径获取；配置只在 dirty（onlyonce 复位/缺 `tracker_mappings_str`）时写回。收敛 Init 不写配置/不重置游标/不触发异步清理，历史任务持锁期间 Init 仍可快速返回（`TestInitDoesNotWaitForHistoryRunLock`）。Init 中唯一宿主桥写为 dirty 时的 `ConfigSave`（8s 级宿主桥超时），未新增长网络 I/O。
 - **#570 TMDB 扩展字段**：仅使用 `GetTMDBMetadata` 的 `GenreIDs` 补题材；`Status`/`NextEpisodeToAir`/`LastEpisodeToAir` 无需求，不消费。
 - **兼容性**：`min_core_version` 保持 `1.0.17`；旧宿主字段缺失/空 reason 全部回退旧行为；无新增权限/事件/依赖。
-- **本轮测试**：`go test -mod=mod -count=1 -timeout=300s -v ./...` → 162 个顶层测试函数（含子用例共 375 项）全部 PASS / 0 FAIL / 0 SKIP；`go vet -mod=mod ./...` 通过；`gofmt -l .` 为空；Linux 二进制/安装包与 `registry.json` 由 Lead 统一构建/发布。
+- **本轮测试**：`go test -mod=mod -count=1 -timeout=300s -v ./...` → 163 个顶层测试函数（含子用例共 376 项）全部 PASS / 0 FAIL / 0 SKIP；`go vet -mod=mod ./...` 通过；`gofmt -l .` 为空；Linux 二进制/安装包与 `registry.json` 由 Lead 统一构建/发布。
 
 ## 已知限制与风险
 

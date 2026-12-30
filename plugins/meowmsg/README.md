@@ -1,6 +1,6 @@
 # MeoW消息通知（MeowMsg）— Neo binary 插件
 
-版本 `1.0.33`。参考 **XIGUA 的 MeoW 消息通知 2.13.0**（MoviePilot V3 插件）的功能清单，在 **MoviePilot Neo Plugin API v1（Go binary 插件）** 上重新设计的 MeoW 推送插件。最低宿主：Neo `1.0.16+`（`net:fetch` 权限）。
+版本 `1.0.34`。参考 **XIGUA 的 MeoW 消息通知 2.13.0**（MoviePilot V3 插件）的功能清单，在 **MoviePilot Neo Plugin API v1（Go binary 插件）** 上重新设计的 MeoW 推送插件。最低宿主：Neo `1.0.16+`（`net:fetch` 权限）。
 
 > 这不是 1:1 移植：原插件是 V3 的 Python 插件 + Vue 联邦前端，本插件是 Neo 的 Go binary 插件 + 声明式 JSON UI Schema，并受 Neo 宿主能力（`HostClient`）边界约束。相同点与降级项见下文「与 MeoW 2.13.0 的差异与降级项」。功能设计参考自 MeoW消息通知（作者 XIGUA，`wangtao6616-gif/MoviePilot-Plugins-XIGUA`），未复用其代码或资源文件。
 >
@@ -166,7 +166,7 @@ tar -czf meowmsg-linux-amd64.tar.gz manifest.yaml meowmsg ui/index.html
 
 ## 发布状态
 
-- 当前版本 `1.0.33` 已打包为 `meowmsg-linux-amd64.tar.gz` 并登记在 `registry.json`（id `MeowMsg`，含 size / sha256）。
+- 当前版本 `1.0.34` 已打包为 `meowmsg-linux-amd64.tar.gz` 并登记在 `registry.json`（id `MeowMsg`，含 size / sha256）。
 
 ### 1.0.32 宿主 v1.0.17 / 最新 main 审计修订
 
@@ -203,7 +203,8 @@ tar -czf meowmsg-linux-amd64.tar.gz manifest.yaml meowmsg ui/index.html
 
 ### 下一版本（宿主 main `94a9913`，v1.0.18 预期）审计与适配
 
-> 本轮保持 `min_core_version` 与权限不变，发布版本升至 `1.0.33`；新字段均为可选消费，旧宿主（v1.0.17）下卡片行为不变。
+- **iframe 首屏高度修复**：修复 Bridge v2 握手门禁下初始 `resize` 早于 `ready` 被宿主丢弃、随后被 2 秒同高度节流延迟到约 2–3 秒后才展开的问题（首屏只显示宿主默认高度）。现在高度上报函数在 `readySent` 前直接返回，`sendReadyToHost` 在 v2/窗口两条握手路径成功后均重置 `lastSentHeight`/`lastSentAt` 并立即用 `setTimeout` 补发真实高度；补 `ui_bridge_ready_test.go` 回归测试。
+> 本轮保持 `min_core_version` 与权限不变，发布版本升至 `1.0.34`；新字段均为可选消费，旧宿主（v1.0.17）下卡片行为不变。
 
 - **#562 `download.added` 标题回退**：解析 `title_is_fallback`。为 `true` 时 `title` 只是回退资源名，不再当作干净媒体标题：干净标题优先取 `title_year`（「任务」行），资源名（`torrent_title`，缺失时回退 `title`）只展示一次为「种子」行，避免「任务」「种子」重复或把资源名误标为媒体标题；`title_year` 为空时仅展示「种子」一行；若 `title_year` 与资源名等价也只展示一次。旧宿主无该字段时保持原「任务（title_year>title>种子名兜底）+ 种子」行为。`download.added` 同时解析 `media_source`/`media_id`，仅当来源为 TMDB 且为纯数字 ID 时安全推导 `tmdbid` 用于元数据补全/链接。
 - **#568 `transfer.complete` 上下文**：解析 `media_source`/`media_id`/`episode_group`。TMDB 来源可安全推导 `tmdbid` 用于元数据补全与 TMDB 链接；非 TMDB 来源（douban/bangumi 等）在 `metadata:read` 权限内无法安全映射 TMDB，不参与补全，仅以「媒体标识：来源:ID」展示；`episode_group` 以「剧集组」展示（旧宿主为空不新增行）。

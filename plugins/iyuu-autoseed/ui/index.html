@@ -306,6 +306,9 @@ html.history-fit #hist thead th { position: sticky; top: 0; z-index: 1; backgrou
         window.parent.postMessage(ready, '*', [transfer]);
         portHandshakeSent = true;
         readySent = true;
+        lastSentHeight = 0;
+        lastSentAt = 0;
+        setTimeout(notifyResize, 0);
         return;
       } catch (e) {
         pendingTransferPort = transfer;
@@ -314,6 +317,9 @@ html.history-fit #hist thead th { position: sticky; top: 0; z-index: 1; backgrou
     }
     window.parent.postMessage(ready, '*');
     readySent = true;
+    lastSentHeight = 0;
+    lastSentAt = 0;
+    setTimeout(notifyResize, 0);
   }
   function handleHostMessage(d) {
     if (!d || d.channel !== 'mp-plugin-bridge') return;
@@ -370,6 +376,7 @@ html.history-fit #hist thead th { position: sticky; top: 0; z-index: 1; backgrou
 
   var lastSentHeight = 0, lastSentAt = 0;
   function notifyResize() {
+    if (!readySent) return;
     // 用内容包裹层高度而不是文档 scrollHeight：后者至少等于 iframe 视口高度，
     // 会被宿主回写高度后不断形成递增循环，导致页面下方出现无限可滚动的空白。
     var wrapEl = document.querySelector('.wrap');

@@ -756,6 +756,9 @@ var MDI_ICONS = {"mdi-refresh":"M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12
         pendingTransferPort = null;
         portHandshakeSent = true;
         readySent = true;
+        lastSentHeight = 0;
+        lastSentAt = 0;
+        setTimeout(notifyResize, 0);
         return;
       } catch (e) {
         closeBridgePorts();
@@ -763,6 +766,9 @@ var MDI_ICONS = {"mdi-refresh":"M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12
     }
     window.parent.postMessage(ready, '*');
     readySent = true;
+    lastSentHeight = 0;
+    lastSentAt = 0;
+    setTimeout(notifyResize, 0);
   }
   function callBridge(method, payload, timeoutMs) {
     var limit = typeof timeoutMs === 'number' ? timeoutMs : 60000;
@@ -870,6 +876,7 @@ var MDI_ICONS = {"mdi-refresh":"M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12
     return Math.ceil(rect.height + rect.top + 2);
   }
   function notifyResize() {
+    if (!readySent) return;
     var app = document.getElementById('app');
     if (!app) return;
     var avail = hostAvailableHeight();
