@@ -22,7 +22,7 @@ import (
 const (
 	manifestID  = "MeowMsg"
 	pluginTitle = "MeoW消息通知"
-	pluginVer   = "1.0.36"
+	pluginVer   = "1.0.37"
 )
 
 // hostAPI 是本插件实际使用的 HostClient 能力子集；*pluginsdk.HostClient 天然实现该接口。
@@ -81,6 +81,8 @@ type Plugin struct {
 
 	// 事件去重登记（内存窗口，窗口大小来自配置 DedupWindow）
 	seen *eventSeen
+	// 最近已发送整理入库卡片的媒体键，用于抑制宿主随后补发的重复入库批次通知
+	recentOrganize *recentKeys
 }
 
 var (
@@ -92,7 +94,7 @@ var (
 
 func newPlugin() *Plugin {
 	now := time.Now
-	p := &Plugin{cfg: defaultConfig(), now: now, metaCache: map[string]tmdbCacheEntry{}, seen: newEventSeen()}
+	p := &Plugin{cfg: defaultConfig(), now: now, metaCache: map[string]tmdbCacheEntry{}, seen: newEventSeen(), recentOrganize: newRecentKeys()}
 	// 未调用 Init 前（如测试直接读取 UISchema）也保持空存储可用。
 	p.store = newStore(nil, now)
 	return p
@@ -995,7 +997,7 @@ func (p *Plugin) startWorker() {
 	p.mu.Unlock()
 	go func() {
 		defer close(done)
-		// 同批合并缓冲：整理入库 / 媒体刮削事件先暂存，静默 aggregate_window 或达到上限后统一处理。
+		// 快速合并缓冲：订阅命中/添加下载等事件从首条到达起等待 aggregate_window 或达到上限后统一处理。
 		var pending []pluginsdk.PluginEvent
 		var batchStart time.Time
 		var flushTimer *time.Timer
@@ -1018,51 +1020,113 @@ func (p *Plugin) startWorker() {
 			p.processBatch(ctx, batch)
 			cancel()
 		}
+		// 整理合并缓冲：整理入库成功 / 媒体刮削从首条到达起等待 organize_window，
+		// 让同一部剧陆续入库的多集（如 E01 先入库、E02-E05 几分钟后入库）合成一张卡片。
+		var orgPending []pluginsdk.PluginEvent
+		var orgStart time.Time
+		var orgTimer *time.Timer
+		var orgC <-chan time.Time
+		stopOrgTimer := func() {
+			if orgTimer != nil {
+				orgTimer.Stop()
+				orgTimer = nil
+			}
+			orgC = nil
+		}
+		flushOrg := func() {
+			stopOrgTimer()
+			if len(orgPending) == 0 {
+				return
+			}
+			batch := orgPending
+			orgPending = nil
+			ctx, cancel := context.WithTimeout(workerCtx, 90*time.Second)
+			p.processBatch(ctx, batch)
+			cancel()
+		}
 		for {
 			select {
 			case <-stopCh:
 				if len(pending) > 0 {
 					pluginsdk.LogWarn("MeoW 停止时仍有未合并事件被丢弃", map[string]any{"dropped": len(pending)})
 				}
+				if len(orgPending) > 0 {
+					pluginsdk.LogWarn("MeoW 停止时仍有未合并整理事件被丢弃", map[string]any{"dropped": len(orgPending)})
+				}
 				if n := len(queue); n > 0 {
 					pluginsdk.LogWarn("MeoW 停止时仍有未处理事件被丢弃", map[string]any{"dropped": n})
 				}
 				stopFlushTimer()
+				stopOrgTimer()
 				return
 			case <-flushC:
 				flushBatch()
+			case <-orgC:
+				flushOrg()
 			case ev := <-queue:
 				cfg := p.config()
-				if aggregatableEvent(cfg, ev) {
-					if len(pending) == 0 {
-						batchStart = time.Now()
-					}
-					pending = append(pending, ev)
-					window := time.Duration(cfg.AggregateWindow) * time.Second
-					if window <= 0 {
-						window = 3 * time.Second
-					}
-					// 上限保护：批量过大或等待超过 3 倍窗口立即合并推送，避免无限延迟。
-					if len(pending) >= maxAggregateEvents || time.Since(batchStart) >= 3*window {
-						flushBatch()
+				// 整理入库失败不等待合并窗口，立即通知。
+				failedTransfer := ev.Type == pluginsdk.EventTransferComplete && ev.Payload != nil && !toBoolDefault(ev.Payload["success"], true)
+				if aggregatableEvent(cfg, ev) && !failedTransfer {
+					if delayedOrganizeEvent(ev) {
+						window := time.Duration(cfg.OrganizeWindow) * time.Second
+						if window <= 0 {
+							window = 300 * time.Second
+						}
+						// 事件到达即登记媒体键：宿主随后补发的重复入库批次通知会被抑制。
+						if p.shouldHandleEvent(cfg, ev) {
+							p.rememberOrganizeEvents([]pluginsdk.PluginEvent{ev})
+						}
+						if len(orgPending) == 0 {
+							orgStart = time.Now()
+							if orgTimer == nil {
+								orgTimer = time.NewTimer(window)
+							} else {
+								if !orgTimer.Stop() {
+									select {
+									case <-orgTimer.C:
+									default:
+									}
+								}
+								orgTimer.Reset(window)
+							}
+							orgC = orgTimer.C
+						}
+						orgPending = append(orgPending, ev)
+						// 上限保护：批量过大或等待满窗口立即合并推送。
+						if len(orgPending) >= maxAggregateEvents || time.Since(orgStart) >= window {
+							flushOrg()
+						}
 						continue
 					}
-					// 滑动收集：每来一条事件重新计时，静默满窗口后统一推送。
-					if flushTimer == nil {
-						flushTimer = time.NewTimer(window)
-					} else {
-						if !flushTimer.Stop() {
-							select {
-							case <-flushTimer.C:
-							default:
-							}
-						}
-						flushTimer.Reset(window)
+					window := time.Duration(cfg.AggregateWindow) * time.Second
+					if window <= 0 {
+						window = 60 * time.Second
 					}
-					flushC = flushTimer.C
+					if len(pending) == 0 {
+						batchStart = time.Now()
+						if flushTimer == nil {
+							flushTimer = time.NewTimer(window)
+						} else {
+							if !flushTimer.Stop() {
+								select {
+								case <-flushTimer.C:
+								default:
+								}
+							}
+							flushTimer.Reset(window)
+						}
+						flushC = flushTimer.C
+					}
+					pending = append(pending, ev)
+					// 固定窗口：从首条事件到达起最多等待 window，到期统一合并推送。
+					if len(pending) >= maxAggregateEvents || time.Since(batchStart) >= window {
+						flushBatch()
+					}
 					continue
 				}
-				// 非合并事件（如宿主批次通知）先落盘已缓冲事件，保持事件先后顺序。
+				// 非合并事件（如宿主批次通知）与整理失败：只冲刷快速缓冲；
+				// 整理缓冲继续等待长窗口，避免打断多集合并。
 				flushBatch()
 				ctx, eventCancel := context.WithTimeout(workerCtx, 45*time.Second)
 				if err := p.processEvent(ctx, ev); err != nil {
@@ -1297,6 +1361,12 @@ func (p *Plugin) processBatch(ctx context.Context, events []pluginsdk.PluginEven
 				payloads = append(payloads, ev.Payload)
 			}
 			var notice eventNotice
+			hasTransfer := false
+			for _, ev := range g.evs {
+				if ev.Type == pluginsdk.EventTransferComplete {
+					hasTransfer = true
+				}
+			}
 			switch g.evs[0].Type {
 			case pluginsdk.EventTransferComplete:
 				notice = mergedTransferNotice(payloads)
@@ -1311,6 +1381,9 @@ func (p *Plugin) processBatch(ctx context.Context, events []pluginsdk.PluginEven
 			} else {
 				pluginsdk.LogInfo("MeoW 同批事件已合并推送", map[string]any{"type": g.evs[0].Type, "events": len(g.evs)})
 				err = p.sendEventWith(ctx, cfg, notice)
+				if err == nil && hasTransfer {
+					p.rememberOrganizeEvents(g.evs)
+				}
 			}
 		} else {
 			err = p.dispatchEvent(ctx, cfg, g.evs[0])
@@ -1324,6 +1397,42 @@ func (p *Plugin) processBatch(ctx context.Context, events []pluginsdk.PluginEven
 	}
 }
 
+// rememberOrganizeEvents 记录刚成功发出的整理入库卡片的媒体键，供后续宿主批次通知去重。
+func (p *Plugin) rememberOrganizeEvents(events []pluginsdk.PluginEvent) {
+	if p.recentOrganize == nil {
+		return
+	}
+	now := p.now()
+	for _, ev := range events {
+		if ev.Type != pluginsdk.EventTransferComplete || ev.Payload == nil {
+			continue
+		}
+		if !toBoolDefault(ev.Payload["success"], true) {
+			continue
+		}
+		title := strings.TrimSpace(toStr(ev.Payload["title"]))
+		year := strings.TrimSpace(toStr(ev.Payload["year"]))
+		if year == "" {
+			title, year = splitTitleYear(title)
+		}
+		if key := organizeTitleKey(title, year); key != "" {
+			p.recentOrganize.add(key, now, recentOrganizeWindow)
+		}
+	}
+}
+
+// hostOrganizeNoticeDuplicate 判断宿主补发的「🎬 入库完成」批次通知是否与本插件刚发出的整理入库卡片重复。
+func (p *Plugin) hostOrganizeNoticeDuplicate(d pluginsdk.NoticeMessageEventData) bool {
+	if p.recentOrganize == nil {
+		return false
+	}
+	key := hostNoticeTitleKey(d.Title)
+	if key == "" {
+		return false
+	}
+	return p.recentOrganize.has(key, p.now(), recentOrganizeWindow)
+}
+
 // dispatchEvent 按事件类型生成卡片并推送（不含去重与合并）。
 func (p *Plugin) dispatchEvent(ctx context.Context, cfg Config, ev pluginsdk.PluginEvent) error {
 	if !cfg.Enabled {
@@ -1335,11 +1444,19 @@ func (p *Plugin) dispatchEvent(ctx context.Context, cfg Config, ev pluginsdk.Plu
 	switch ev.Type {
 	case pluginsdk.EventNoticeMessage:
 		d := parseNotice(ev.Payload)
+		if cfg.DedupEnabled && p.hostOrganizeNoticeDuplicate(d) {
+			pluginsdk.LogInfo("MeoW 宿主入库批次通知与已发送的整理入库卡片重复，已抑制", map[string]any{"title": d.Title})
+			return nil
+		}
 		in := RenderInput{Title: d.Title, Text: d.Text, Image: d.Image, Link: d.Link, Category: noticeCategory(d.MType)}
 		_, err := p.sendCard(ctx, cfg, in)
 		return err
 	case pluginsdk.EventTransferComplete:
-		return p.handleTransferEvent(ctx, cfg, ev.Payload)
+		err := p.handleTransferEvent(ctx, cfg, ev.Payload)
+		if err == nil {
+			p.rememberOrganizeEvents([]pluginsdk.PluginEvent{ev})
+		}
+		return err
 	case pluginsdk.EventSubscribeAdded, pluginsdk.EventSubscribeComplete:
 		return p.handleSubscribeLifecycleEvent(ctx, cfg, ev.Type, ev.Payload)
 	case pluginsdk.EventSubscribeMatched:

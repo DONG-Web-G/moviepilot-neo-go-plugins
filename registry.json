@@ -1,7 +1,7 @@
 {
     "schema_version":  1,
     "name":  "MoviePilot Neo Go 插件",
-    "updated_at":  "2026-12-30T08:30:29Z",
+    "updated_at":  "2026-12-30T08:25:00Z",
     "plugins":  [
                     {
                         "id":  "LibraryScraper",
@@ -61,7 +61,7 @@
                     {
                         "id":  "MeowMsg",
                         "name":  "MeoW消息通知",
-                        "version":  "1.0.36",
+                        "version":  "1.0.37",
                         "api_version":  1,
                         "runtime":  "binary",
                         "description":  "MeoW 推送、富文本卡片、HTTPS 图片、分档降级、历史统计与事件通知。",
@@ -70,8 +70,8 @@
                         "artifacts":  {
                                           "linux/amd64":  {
                                                               "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/meowmsg/meowmsg-linux-amd64.tar.gz",
-                                                              "size":  3587888,
-                                                              "sha256":  "39ed9cfa47dd48c9c8f57939756da4db100696f431a09c99cf52337b2b4909e7"
+                                                              "size":  3591446,
+                                                              "sha256":  "5456f1b5163985cee055358c58434872a032d4d3d91f7c2d6bd2e80bb386ee9c"
                                                           }
                                       },
                         "permissions":  [
@@ -277,7 +277,7 @@
                     {
                         "id":  "SubscribeReminder",
                         "name":  "订阅提醒",
-                        "version":  "1.1.4",
+                        "version":  "1.1.3",
                         "api_version":  1,
                         "runtime":  "binary",
                         "description":  "推送当天订阅更新内容：按完整媒体身份查询 TMDB 季集与电影上映日期，按订阅类型和 9 类消息类型推送，每条最多 8 项、随机配图、onlyonce 与每日定时；默认消息类型为「订阅」（旧配置 Plugin/插件 一次性迁移）；支持 episode_group、IMDB 与按季/动态 MediaSource 转换；需要 Neo 1.0.17+。",
@@ -286,8 +286,8 @@
                         "artifacts":  {
                                           "linux/amd64":  {
                                                               "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/subscribe-reminder/subscribe-reminder-linux-amd64.tar.gz",
-                                                              "size":  3429029,
-                                                              "sha256":  "9a648b5d3608d2b21ae3bea13cc7782f89cb85f0107fbf3ee8223fdc6b832b38"
+                                                              "size":  3428310,
+                                                              "sha256":  "7cb183c9e1e052f1fc1dd0e1355b38f923a15da3ce08a6d3e067ea7ae2aa3dba"
                                                           }
                                       },
                         "permissions":  [
@@ -299,11 +299,12 @@
                                             "ui:esm"
                                         ],
                         "min_core_version":  "1.0.17"
-                    },
+                    }
+,
                     {
                         "id":  "MediaServerRefresh",
                         "name":  "媒体库服务器刷新",
-                        "version": "1.0.1",
+                        "version":  "1.0.0",
                         "api_version":  1,
                         "runtime":  "binary",
                         "description":  "入库后自动刷新 Emby/Jellyfin/Plex 服务器海报墙；移植自 jxxghp/MoviePilot-Plugins 的 MediaServerRefresh v1.2（上游作者 jxxghp），刷新经宿主媒体服网关执行，API Key 留在宿主。",
@@ -312,8 +313,8 @@
                         "artifacts":  {
                                           "linux/amd64":  {
                                                               "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/media-server-refresh/media-server-refresh-linux-amd64.tar.gz",
-                                                              "size":  3250663,
-                                                              "sha256":  "660db5155b84f4669c423111159f4762ad7c9a54cc3b44e51e44f68736b2d6d9"
+                                                              "size":  3229114,
+                                                              "sha256":  "d994d87c09462078ab52de6b072eaeedb31bde6add4b6629fa579024a8fad12e"
                                                           }
                                       },
                         "permissions":  [
@@ -328,7 +329,7 @@
                     {
                         "id":  "SiteDailyStatistic",
                         "name":  "站点每日数据统计",
-                        "version": "1.0.1",
+                        "version":  "1.0.0",
                         "api_version":  1,
                         "runtime":  "binary",
                         "description":  "自动统计和展示当天累计站点数据；移植自 xiangt920/MoviePilot-Plugins 的 SiteDailyStatistic v3.4（上游作者 Xiang），基于宿主站点用户快照与插件 KV 历史统计。",
@@ -337,8 +338,8 @@
                         "artifacts":  {
                                           "linux/amd64":  {
                                                               "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/site-daily-statistic/site-daily-statistic-linux-amd64.tar.gz",
-                                                              "size":  3528450,
-                                                              "sha256":  "a63ea7fbc11ad5e3bee7887bfe443cc5213b346e6dadf4844bf78a698029427a"
+                                                              "size":  3453650,
+                                                              "sha256":  "e11bdbf805c30ddbbd954385179188aa3522d906e8b2063d1a731f3d672468a0"
                                                           }
                                       },
                         "permissions":  [
@@ -356,7 +357,7 @@
                     {
                         "id":  "PTDepilerMp",
                         "name":  "PT 站点保号状态",
-                        "version": "1.0.1",
+                        "version":  "1.0.0",
                         "api_version":  1,
                         "runtime":  "binary",
                         "description":  "展示PT站点当前等级、保号等级和保号缺口（移植自 zyt0339/MoviePilot-Plugins PTDepilerMp 1.38.18）；只读取宿主站点用户统计快照，不访问 PT 站点。",
@@ -365,8 +366,8 @@
                         "artifacts":  {
                                           "linux/amd64":  {
                                                               "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/pt-depiler-mp/pt-depiler-mp-linux-amd64.tar.gz",
-                                                              "size":  3582825,
-                                                              "sha256":  "1a5b4ae9d75967f8814c0d2e6d69cbafea1c0aa089cc5ca36d93c0ae318f7251"
+                                                              "size":  3579571,
+                                                              "sha256":  "dbbe10e2809766a643949fdf84196b51692dcbc9d13d7be4e66425dff1cb48fe"
                                                           }
                                       },
                         "permissions":  [

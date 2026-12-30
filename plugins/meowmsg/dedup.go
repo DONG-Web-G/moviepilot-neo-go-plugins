@@ -16,8 +16,10 @@ import (
 // 本文件实现两类事件抑制能力，解决宿主按「单文件」广播 transfer.complete / media.scraped
 // 导致一次多集入库产生大量重复卡片的问题（4 集入库原为 4+4+1=9 条）：
 //  1. 事件去重（dedup_enabled / dedup_window）：窗口内相同事件只推送一次，抑制宿主重投与重复整理；
-//  2. 同批合并（aggregate_enabled / aggregate_window）：把短时间内的多个整理入库 / 媒体刮削事件
-//     按媒体合并成一张卡片（同一部剧多集合并为「S01E01-E04」「入库成功（4 个文件）」）。
+//  2. 同批合并（aggregate_enabled）：订阅命中/添加下载按 aggregate_window（默认 60 秒）等待合并，
+//     整理入库/媒体刮削按 organize_window（默认 300 秒）从首条事件起等待合并，
+//     把陆续到达的多个事件按媒体合并成一张卡片（同一部剧多集合并为「S01E01-E04」「入库成功（N 个文件）」）；
+//  3. 宿主补发的重复「🎬 入库完成」批次通知，在最近已收到整理入库事件/卡片时被抑制（15 分钟窗口）。
 // 两条能力都只影响「业务事件」，手动发送与测试发送（/send、/test）不经过这里。
 
 const (
@@ -313,8 +315,24 @@ func aggregatableEvent(cfg Config, ev pluginsdk.PluginEvent) bool {
 	return false
 }
 
+// delayedOrganizeEvent 判断是否为需要按 organize_window 长窗口等待合并的整理事件：
+// 整理入库成功与媒体刮削；整理入库失败仍走快速窗口立即通知。
+func delayedOrganizeEvent(ev pluginsdk.PluginEvent) bool {
+	if ev.Payload == nil {
+		return false
+	}
+	switch ev.Type {
+	case pluginsdk.EventMediaScraped:
+		return true
+	case pluginsdk.EventTransferComplete:
+		return toBoolDefault(ev.Payload["success"], true)
+	}
+	return false
+}
+
 // eventAggregateGroupKey 返回事件的分组键；空串表示不合并、按单条事件处理。
 // 同一媒体（同标题/身份 + 季 + 成败）的多个文件归为一组，组内追加剧集并去重路径。
+// 整理入库与媒体刮削属于不同事件类型，各自独立成组（不跨类型合并）。
 // 订阅命中与添加下载共用同一个分组键（同媒体 + 同季），因此成对事件会合并为一张卡片。
 func eventAggregateGroupKey(cfg Config, ev pluginsdk.PluginEvent) string {
 	if !aggregatableEvent(cfg, ev) {
@@ -536,6 +554,71 @@ func mergedScrapedNotice(payloads []map[string]any) eventNotice {
 		Title: "媒体刮削完成", Category: "媒体服务器", Pairs: pairs,
 		TMDBID: tmdbID, MediaType: mediaType, Link: tmdbLink(mediaType, tmdbID),
 	}
+}
+
+// recentKeys 记录最近已发送通知的标题键（带时间戳），用于抑制宿主随后补发的重复批次通知。
+type recentKeys struct {
+	mu    sync.Mutex
+	items map[string]time.Time
+}
+
+func newRecentKeys() *recentKeys {
+	return &recentKeys{items: map[string]time.Time{}}
+}
+
+// add 记录 key 的最新时间并清理过期项。
+func (r *recentKeys) add(key string, now time.Time, window time.Duration) {
+	if r == nil || key == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.items == nil {
+		r.items = map[string]time.Time{}
+	}
+	for k, t := range r.items {
+		if now.Sub(t) >= window {
+			delete(r.items, k)
+		}
+	}
+	r.items[key] = now
+}
+
+// has 判断 key 是否在窗口内记录过。
+func (r *recentKeys) has(key string, now time.Time, window time.Duration) bool {
+	if r == nil || key == "" {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t, ok := r.items[key]
+	return ok && now.Sub(t) < window
+}
+
+// recentOrganizeWindow 宿主补发的入库批次通知最多滞后数分钟（等字幕/重检），保留 15 分钟抑制窗口。
+const recentOrganizeWindow = 15 * time.Minute
+
+// organizeTitleKey 生成「媒体标题|年份」规范键，用于匹配入库卡片与宿主批次通知。
+func organizeTitleKey(title, year string) string {
+	t := strings.ToLower(strings.TrimSpace(title))
+	y := strings.TrimSpace(year)
+	if t == "" && y == "" {
+		return ""
+	}
+	return t + "|" + y
+}
+
+// hostNoticeTitleKey 从宿主入库批次通知标题（「🎬 入库完成：标题 (2026)」）解析媒体键。
+func hostNoticeTitleKey(title string) string {
+	s := strings.TrimSpace(title)
+	for _, prefix := range []string{"🎬 入库完成：", "🎬 入库完成:", "🎬入库完成：", "🎬入库完成:", "入库完成：", "入库完成:"} {
+		if strings.HasPrefix(s, prefix) {
+			rest := strings.TrimSpace(strings.TrimPrefix(s, prefix))
+			t, y := splitTitleYear(rest)
+			return organizeTitleKey(t, y)
+		}
+	}
+	return ""
 }
 
 // mergedSubscriptionNotice 把同媒体同季的订阅命中（subscribe.matched）与添加下载（download.added）

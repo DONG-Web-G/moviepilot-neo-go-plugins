@@ -53,6 +53,9 @@ type Config struct {
 	DedupWindow      int
 	AggregateEnabled bool
 	AggregateWindow  int
+	// OrganizeWindow 是整理入库/媒体刮削事件从首条到达起的最长合并等待（秒）；
+	// 同一部剧陆续入库的多集（如前一批整理完数分钟后其余集才整理）在窗口内合并为一张卡片。
+	OrganizeWindow int
 
 	EnrichMetadata bool
 
@@ -92,7 +95,8 @@ func defaultConfig() Config {
 		DedupEnabled:     true,
 		DedupWindow:      60,
 		AggregateEnabled: true,
-		AggregateWindow:  3,
+		AggregateWindow:  60,
+		OrganizeWindow:   300,
 		EnrichMetadata:   true,
 		RenderMode:       "auto",
 		LayoutMode:       "auto",
@@ -136,6 +140,7 @@ func (c Config) ToMap() map[string]any {
 		"dedup_window":      c.DedupWindow,
 		"aggregate_enabled": c.AggregateEnabled,
 		"aggregate_window":  c.AggregateWindow,
+		"organize_window":   c.OrganizeWindow,
 		"enrich_metadata":   c.EnrichMetadata,
 		"render_mode":       c.RenderMode,
 		"layout_mode":       c.LayoutMode,
@@ -177,6 +182,7 @@ func configFromMap(m map[string]any) (Config, error) {
 	cfg.DedupWindow = pickInt(m, "dedup_window", cfg.DedupWindow)
 	cfg.AggregateEnabled = pickBool(m, "aggregate_enabled", cfg.AggregateEnabled)
 	cfg.AggregateWindow = pickInt(m, "aggregate_window", cfg.AggregateWindow)
+	cfg.OrganizeWindow = pickInt(m, "organize_window", cfg.OrganizeWindow)
 	cfg.EnrichMetadata = pickBool(m, "enrich_metadata", cfg.EnrichMetadata)
 	cfg.RenderMode = strings.ToLower(pickString(m, "render_mode", cfg.RenderMode))
 	cfg.LayoutMode = strings.ToLower(pickString(m, "layout_mode", cfg.LayoutMode))
@@ -284,7 +290,12 @@ func (c Config) normalize() (Config, error) {
 	c.HTMLHeight = clampInt(c.HTMLHeight, 0, 2000, 0)
 	c.RequestTimeout = clampInt(c.RequestTimeout, 3, 30, 10)
 	c.DedupWindow = clampInt(c.DedupWindow, 5, 600, 60)
-	c.AggregateWindow = clampInt(c.AggregateWindow, 1, 10, 3)
+	// 1.0.35/1.0.36 的旧默认值是 3 秒（范围 1–10），升级时迁到新的 60 秒默认值。
+	if c.AggregateWindow == 3 {
+		c.AggregateWindow = 60
+	}
+	c.AggregateWindow = clampInt(c.AggregateWindow, 1, 600, 60)
+	c.OrganizeWindow = clampInt(c.OrganizeWindow, 1, 600, 300)
 	return c, nil
 }
 

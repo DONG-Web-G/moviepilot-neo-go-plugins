@@ -1,6 +1,6 @@
 # MeoW消息通知（MeowMsg）— Neo binary 插件
 
-版本 `1.0.36`。参考 **XIGUA 的 MeoW 消息通知 2.13.0**（MoviePilot V3 插件）的功能清单，在 **MoviePilot Neo Plugin API v1（Go binary 插件）** 上重新设计的 MeoW 推送插件。最低宿主：Neo `1.0.16+`（`net:fetch` 权限）。
+版本 `1.0.37`。参考 **XIGUA 的 MeoW 消息通知 2.13.0**（MoviePilot V3 插件）的功能清单，在 **MoviePilot Neo Plugin API v1（Go binary 插件）** 上重新设计的 MeoW 推送插件。最低宿主：Neo `1.0.16+`（`net:fetch` 权限）。
 
 > 这不是 1:1 移植：原插件是 V3 的 Python 插件 + Vue 联邦前端，本插件是 Neo 的 Go binary 插件 + 声明式 JSON UI Schema，并受 Neo 宿主能力（`HostClient`）边界约束。相同点与降级项见下文「与 MeoW 2.13.0 的差异与降级项」。功能设计参考自 MeoW消息通知（作者 XIGUA，`wangtao6616-gif/MoviePilot-Plugins-XIGUA`），未复用其代码或资源文件。
 >
@@ -68,8 +68,9 @@
 | `event_scraped` | boolean | `true` | `media.scraped` → 媒体服务器卡片 |
 | `dedup_enabled` | boolean | `true` | 事件去重：时间窗口内相同业务事件只推送一次（仅作用业务事件，不影响手动/测试发送） |
 | `dedup_window` | number | `60` | 5–600 秒；去重身份按「事件类型 + 目标路径/媒体身份 + 季集 + 成败」判定，推送失败会撤销登记允许重投 |
-| `aggregate_enabled` | boolean | `true` | 同批合并：把短时间内的多条 `transfer.complete` / `media.scraped` / `subscribe.matched` / `download.added` 按媒体合并为一张卡片 |
-| `aggregate_window` | number | `3` | 1–10 秒的静默收集窗口（滑动计时；上限 64 条或 3 倍窗口立即冲刷）；组内仅 1 条时保持原单事件卡片格式 |
+| `aggregate_enabled` | boolean | `true` | 同批合并：把 `subscribe.matched` / `download.added` 及整理入库/媒体刮削事件按媒体合并为一张卡片 |
+| `aggregate_window` | number | `60` | 1–600 秒；订阅命中/添加下载从首条事件到达起固定等待该时长后合并推送（上限 64 条）；组内仅 1 条时保持原单事件卡片格式 |
+| `organize_window` | number | `300` | 1–600 秒；整理入库成功/媒体刮削从首条事件到达起最多等待该时长再合并推送（同剧跨批陆续入库的多集合成一张卡片）；等待期间宿主补发的重复「🎬 入库完成」批次通知会被抑制 |
 | `enrich_metadata` | boolean | `true` | 事件补查 TMDB 海报/评分/类型/简介 |
 | `render_mode` | select | `auto` | `auto` 智能适配 / `rich` 富文本优先（普通多行「字段：值」转表格）/ `html` 强制 HTML 卡片 / `text` 始终纯文本 |
 | `layout_mode` | select | `auto` | `auto`（有主图即左图右文）/ `portrait` 左图右文 / `landscape` 上图下文 |
@@ -142,7 +143,7 @@
 12. **go.mod 的 `replace` 为仓库内 vendor 路径**：与同仓库其他 Go 插件一致，`replace github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk => ../../vendor/github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk`；在仓库内构建可直接复用 `vendor/` 下的 SDK。独立构建时需将该 `replace` 改为对应 SDK 模块版本。
 13. **宿主热更新会重发 Init**：宿主 `PUT /api/v1/plugin/{id}` 会在不调用 `Stop` 的情况下再次执行 `Init`；插件会先停止并取消旧事件 worker/在途事件，避免每次热更新泄漏 goroutine。
 14. **宿主通知与业务事件默认同时开启**：`notice_enabled=true` 且四个 `event_*` 默认 `true`；宿主对整理入库、下载、订阅等动作既发送通知（`notice.message`）也广播业务事件，默认配置下同一动作可能收到两条卡片。如需只保留一条，可通过 `/config` 关闭 `notice_enabled` 或对应 `event_*`；
-15. **事件去重与同批合并（1.0.35 起，1.0.36 扩展）**：宿主按单文件广播 `transfer.complete`/`media.scraped`，且同一批可能因重复整理被多次上报；一次订阅命中 N 集还会成对产生 N 条 `subscribe.matched` + N 条 `download.added`。插件在 worker 内按 `aggregate_window` 静默窗口收集这四类事件：整理/刮削按「媒体身份（TMDB > 来源:ID > 标题+年份）+ 类型 + 季 + 成败」分组，同组 >1 条合并为一张卡片（「季集」合并为 `S01E01-E04`、「状态」标注 `入库成功（N 个文件）`、路径去重且最多展示 4 条后标注「… 等 N 个文件」）；订阅命中与添加下载共用同一分组键（媒体身份 + 季号，季号读自 `season`/`season_episode`），同组内两类事件混合也合并为一张卡片：两类都有为「订阅命中并推送下载」（状态「订阅命中 N 个种子，已推送 N 个下载任务」、下载器/大小/保存路径/种子列表最多 4 条并标注「… 等 N 个种子」），仅命中为「订阅命中」，仅下载为「已添加下载任务」。组内仅 1 条时沿用原单事件卡片（单集订阅命中+下载成对仍合并）。去重在进入 worker/处理前按窗口（默认 60 秒）抑制相同事件（重复整理的同路径事件、宿主重投、重复事件重投），推送失败会撤销登记。非合并事件（如 `notice.message`）到达前会先冲刷已缓冲的事件以保持顺序；`Stop` 时未冲刷的批次会记录丢弃数量。
+15. **事件去重与同批合并（1.0.35 起，1.0.37 调整窗口）**：宿主按单文件广播 `transfer.complete`/`media.scraped`，同一批可能被重复整理；一次订阅命中 N 集还会成对产生 N 条 `subscribe.matched` + N 条 `download.added`。插件在 worker 内分两条缓冲：① **整理缓冲**（整理入库成功 / 媒体刮削）：从首条事件到达起等待 `organize_window`（默认 300 秒，固定窗口），把同一部剧陆续入库的多集（如 E01 先入库、E02–E05 几分钟后入库）按媒体身份（TMDB > 来源:ID > 标题+年份）+ 类型 + 季 + 成败合并为一张卡片（「季集」`S01E01-E05`、「状态」`入库成功（N 个文件）`、路径去重且最多展示 4 条后标注「… 等 N 个文件」）；入库失败立即通知、不等待；整理入库与媒体刮削各自独立成组，互不合并。② **快速缓冲**（订阅命中 / 添加下载）：从首条事件到达起固定等待 `aggregate_window`（默认 60 秒），同组混合两类事件合并为「订阅命中并推送下载」，仅命中为「订阅命中」，仅下载为「已添加下载任务」；组内仅 1 条时沿用原单事件卡片。去重按 `dedup_window`（默认 60 秒）在进入缓冲前抑制相同事件（重复整理同路径、宿主重投），推送失败撤销登记。非合并事件（如 `notice.message`）到达时不会打断整理缓冲，只立即冲刷快速缓冲；等待整理缓冲期间或刚发送整理卡片后，宿主补发的「🎬 入库完成：<标题> (<年份>)」批次通知会在 15 分钟窗口内被抑制（`recentKeys` 按标题+年份匹配），不再重复推送。`Stop` 时未冲刷的缓冲会记录丢弃数量。
 
 ## 构建与测试
 
@@ -171,7 +172,15 @@ tar -czf meowmsg-linux-amd64.tar.gz manifest.yaml meowmsg ui/index.html
 
 ## 发布状态
 
-- 当前版本 `1.0.36` 已打包为 `meowmsg-linux-amd64.tar.gz` 并登记在 `registry.json`（id `MeowMsg`，含 size / sha256）。
+- 当前版本 `1.0.37` 已打包为 `meowmsg-linux-amd64.tar.gz` 并登记在 `registry.json`（id `MeowMsg`，含 size / sha256）。
+
+### 1.0.37 跨批整理合并（整理 5 分钟 / 命中下载 60 秒）与宿主重复入库通知抑制
+
+- **背景**：1.0.36 的合并窗口仅 3 秒静默。实测同一订阅 5 集在 16:22–16:27 分两批整理（E01 先整理、E02–E05 四分钟后才整理），E01 单独推送、其余合并；宿主还会在整理后补发一条重复的「🎬 入库完成」批次通知。
+- **整理合并窗口**：新增 `organize_window`（默认 `300` 秒，1–600，固定窗口从首条事件到达起算）。整理入库成功与媒体刮削进入独立整理缓冲；同一窗口内陆续入库的 E01–E05 合并为一张「整理入库完成（5 个文件）」与一张「媒体刮削完成」（两者独立分组、不跨类型合并）。入库失败不等待、立即通知。等待期间到达的 `notice.message` 不再提前冲刷整理缓冲。
+- **命中下载合并窗口**：`aggregate_window` 默认由 `3` 秒改为 `60` 秒（范围扩至 1–600 秒），改为从首条事件到达起固定等待；旧配置里保存的旧默认 `3` 会在升级时自动迁移为 `60`。一次订阅命中的 `subscribe.matched` + `download.added` 同组合并逻辑不变。
+- **宿主重复入库通知抑制**：整理事件到达即登记「标题+年份」键（15 分钟窗口）；宿主随后补发的 `🎬 入库完成：<标题> (<年份>)` `notice.message` 与该键匹配时直接抑制并记 INFO 日志，避免 E01–E05 合并卡片后 3 分钟又收到一条重复入库通知。
+- **版本**：MeowMsg 1.0.36 → **1.0.37**；`registry.json` 同步 size/sha256；`dedup_test.go` 更新配置默认/裁剪/迁移用例，并新增跨批整理合并、通知不打断整理缓冲、等待中抑制宿主入库通知 3 个异步 worker 测试；全量 `go vet` + `go test ./...` 通过。
 
 ### 1.0.36 订阅命中与添加下载纳入同批合并（修复一次订阅多集连发）
 

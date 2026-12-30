@@ -56,10 +56,12 @@ func configFieldSpecs() []pluginsdk.UIFormField {
 			Help: "宿主重投、重复整理产生的同一事件在时间窗口内只推送第一张卡片；仅作用于业务事件，不影响手动发送与测试"},
 		{Key: "dedup_window", Label: "去重时间窗口（秒）", Type: "number", Default: d.DedupWindow, Min: numPtr(5), Max: numPtr(600), Step: numPtr(5),
 			Help: "range 5–600 秒；同一事件（同类型 + 同路径或同媒体身份）在窗口内重复到达时被抑制"},
-		{Key: "aggregate_enabled", Label: "同批事件合并推送", Type: "boolean", Default: d.AggregateEnabled,
-			Help: "把短时间内的多条整理入库 / 媒体刮削 / 订阅命中 / 添加下载事件按媒体合并为一张卡片（多集合并为「S01E01-E04」，同批订阅命中+推送下载合并为「订阅命中并推送下载」）"},
-		{Key: "aggregate_window", Label: "合并收集窗口（秒）", Type: "number", Default: d.AggregateWindow, Min: numPtr(1), Max: numPtr(10), Step: numPtr(1),
-			Help: "range 1–10 秒；首条事件到达后静默该时长即汇总推送（最长等待 3 倍窗口或 64 条事件）"},
+		{Key: "aggregate_enabled", Label: "订阅命中/添加下载合并推送", Type: "boolean", Default: d.AggregateEnabled,
+			Help: "把同一批的订阅命中 / 添加下载事件按媒体合并为一张卡片（多集合并为 S01E01-E04，命中与下载合并为「订阅命中并推送下载」）"},
+		{Key: "aggregate_window", Label: "命中下载合并等待（秒）", Type: "number", Default: d.AggregateWindow, Min: numPtr(1), Max: numPtr(600), Step: numPtr(10),
+			Help: "range 1–600 秒（默认 60 秒）；订阅命中/添加下载从首条事件到达起最多等待该时长再合并推送（同批事件在窗口到期时统一发送，最多 64 条）"},
+		{Key: "organize_window", Label: "整理合并等待（秒）", Type: "number", Default: d.OrganizeWindow, Min: numPtr(1), Max: numPtr(600), Step: numPtr(10),
+			Help: "range 1–600 秒（默认 300 秒=5 分钟）；整理入库/媒体刮削从首条事件到达起最多等待该时长再合并推送，同一部剧陆续入库的多集可合成一张卡片；等待期间宿主补发的重复入库批次通知会被抑制"},
 		{Key: "enrich_metadata", Label: "补查 TMDB 海报与简介", Type: "boolean", Default: d.EnrichMetadata,
 			Help: "事件带 TMDB ID 时调用宿主 metadata:read 能力补全海报、评分、类型与简介（10 分钟内存缓存）"},
 
@@ -126,7 +128,7 @@ var configSectionPlan = []struct {
 	{
 		ID: "sources", Title: "通知来源",
 		Description: "宿主通知（notice.message）与四类业务直连事件的开关、类型过滤、去重合并与元数据补全",
-		Keys:        []string{"notice_enabled", "msgtypes", "include_directed", "event_transfer", "event_subscribe", "event_download", "event_scraped", "dedup_enabled", "dedup_window", "aggregate_enabled", "aggregate_window", "enrich_metadata"},
+		Keys:        []string{"notice_enabled", "msgtypes", "include_directed", "event_transfer", "event_subscribe", "event_download", "event_scraped", "dedup_enabled", "dedup_window", "aggregate_enabled", "aggregate_window", "organize_window", "enrich_metadata"},
 	},
 	{
 		ID: "layout", Title: "排版与卡片",

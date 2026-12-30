@@ -43,28 +43,37 @@ func scrapedPayload(episode int, targetPath string) map[string]any {
 
 func TestDedupAggregateConfigDefaultsAndClamp(t *testing.T) {
 	cfg := defaultConfig()
-	if !cfg.DedupEnabled || cfg.DedupWindow != 60 || !cfg.AggregateEnabled || cfg.AggregateWindow != 3 {
+	if !cfg.DedupEnabled || cfg.DedupWindow != 60 || !cfg.AggregateEnabled || cfg.AggregateWindow != 60 || cfg.OrganizeWindow != 300 {
 		t.Fatalf("去重/合并默认配置异常: %+v", cfg)
 	}
 	m := cfg.ToMap()
-	for _, k := range []string{"dedup_enabled", "dedup_window", "aggregate_enabled", "aggregate_window"} {
+	for _, k := range []string{"dedup_enabled", "dedup_window", "aggregate_enabled", "aggregate_window", "organize_window"} {
 		if _, ok := m[k]; !ok {
 			t.Fatalf("ToMap 缺少配置键 %s", k)
 		}
 	}
 	got := mustConfig(t, map[string]any{
 		"dedup_enabled": "false", "dedup_window": 1,
-		"aggregate_enabled": "0", "aggregate_window": 99,
+		"aggregate_enabled": "0", "aggregate_window": 999, "organize_window": 999,
 	})
 	if got.DedupEnabled || got.AggregateEnabled {
 		t.Fatalf("字符串布尔解析异常: %+v", got)
 	}
-	if got.DedupWindow != 5 || got.AggregateWindow != 10 {
-		t.Fatalf("范围裁剪异常: dedup=%d aggregate=%d", got.DedupWindow, got.AggregateWindow)
+	if got.DedupWindow != 5 || got.AggregateWindow != 600 || got.OrganizeWindow != 600 {
+		t.Fatalf("范围裁剪异常: dedup=%d aggregate=%d organize=%d", got.DedupWindow, got.AggregateWindow, got.OrganizeWindow)
 	}
-	got2 := mustConfig(t, map[string]any{"dedup_window": 0, "aggregate_window": 0})
-	if got2.DedupWindow != 60 || got2.AggregateWindow != 3 {
+	got2 := mustConfig(t, map[string]any{"dedup_window": 0, "aggregate_window": 0, "organize_window": 0})
+	if got2.DedupWindow != 60 || got2.AggregateWindow != 60 || got2.OrganizeWindow != 300 {
 		t.Fatalf("零值应回默认值: %+v", got2)
+	}
+	// 1.0.35/1.0.36 保存的旧默认 aggregate_window=3 应迁移为新的 60 秒默认值，其余显式值保留。
+	got3 := mustConfig(t, map[string]any{"aggregate_window": 3})
+	if got3.AggregateWindow != 60 {
+		t.Fatalf("旧默认 3 秒应迁移为 60 秒，实际 %d", got3.AggregateWindow)
+	}
+	got4 := mustConfig(t, map[string]any{"aggregate_window": 15})
+	if got4.AggregateWindow != 15 {
+		t.Fatalf("显式 aggregate_window 应保留，实际 %d", got4.AggregateWindow)
 	}
 }
 
@@ -335,7 +344,7 @@ func TestWorkerAggregatesBurstTransferEventsAsync(t *testing.T) {
 	p.store = newStore(host, p.now)
 	resp, err := p.initWithHost(ctx, host, pluginsdk.InitRequest{Config: map[string]any{
 		"enabled": true, "server": "https://api.chuckfang.com", "nickname": "tester",
-		"enrich_metadata": false, "aggregate_window": 1,
+		"enrich_metadata": false, "aggregate_window": 1, "organize_window": 1,
 	}})
 	if err != nil || resp == nil || !resp.Enabled {
 		t.Fatalf("初始化失败: resp=%+v err=%v", resp, err)
@@ -366,15 +375,15 @@ func TestWorkerAggregatesBurstTransferEventsAsync(t *testing.T) {
 	}
 }
 
-func TestWorkerFlushesBatchBeforeNonAggregatableEvent(t *testing.T) {
+func TestWorkerKeepsOrganizeBufferWhenNoticeArrives(t *testing.T) {
 	ctx := context.Background()
 	host := newFakeHost()
 	p := newPlugin()
 	p.store = newStore(host, p.now)
-	// 使用较大的合并窗口，验证宿主通知到达时会立即冲刷已缓冲的整理事件，而不是继续等待。
+	// 整理缓冲等待 organize_window；期间到达的宿主通知应立即处理，不提前冲刷整理缓冲。
 	if _, err := p.initWithHost(ctx, host, pluginsdk.InitRequest{Config: map[string]any{
 		"enabled": true, "server": "https://api.chuckfang.com", "nickname": "tester",
-		"enrich_metadata": false, "aggregate_window": 10,
+		"enrich_metadata": false, "aggregate_window": 1, "organize_window": 1,
 	}}); err != nil {
 		t.Fatalf("初始化失败: %v", err)
 	}
@@ -396,18 +405,113 @@ func TestWorkerFlushesBatchBeforeNonAggregatableEvent(t *testing.T) {
 	if err := p.OnEvent(ctx, notice); err != nil {
 		t.Fatalf("notice OnEvent: %v", err)
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	// 通知应立即发出，整理卡片仍在等待窗口合并。
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for host.fetchCount() < 1 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if host.fetchCount() != 1 {
+		t.Fatalf("通知应立即发送 1 条，fetch=%d", host.fetchCount())
+	}
+	if title, _ := fetchBodies(t, host)[0]["title"].(string); title != "入库完成" {
+		t.Fatalf("首条应为宿主通知，实际 %q", title)
+	}
+	deadline = time.Now().Add(4 * time.Second)
 	for host.fetchCount() < 2 && time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	if host.fetchCount() != 2 {
-		t.Fatalf("整理合并卡片与通知应各 1 条，fetch=%d", host.fetchCount())
+		t.Fatalf("整理缓冲到期后应再发 1 张合并卡片，fetch=%d", host.fetchCount())
 	}
-	bodies := fetchBodies(t, host)
-	firstTitle, _ := bodies[0]["title"].(string)
-	secondTitle, _ := bodies[1]["title"].(string)
-	if firstTitle != "整理入库完成" || secondTitle != "入库完成" {
-		t.Fatalf("事件顺序异常: first=%q second=%q", firstTitle, secondTitle)
+	if title, _ := fetchBodies(t, host)[1]["title"].(string); title != "整理入库完成" {
+		t.Fatalf("第二条应为合并整理卡片，实际 %q", title)
+	}
+}
+
+func TestWorkerMergesEpisodesAcrossOrganizeWindow(t *testing.T) {
+	ctx := context.Background()
+	host := newFakeHost()
+	p := newPlugin()
+	p.store = newStore(host, p.now)
+	if _, err := p.initWithHost(ctx, host, pluginsdk.InitRequest{Config: map[string]any{
+		"enabled": true, "server": "https://api.chuckfang.com", "nickname": "tester",
+		"enrich_metadata": false, "aggregate_window": 1, "organize_window": 1,
+	}}); err != nil {
+		t.Fatalf("初始化失败: %v", err)
+	}
+	defer func() { _ = p.Stop(context.Background()) }()
+
+	// E01 先到，稍后 E02-E05 才入库：同一窗口内应合并成一张「整理入库完成（5 个文件）」。
+	if err := p.OnEvent(ctx, pluginsdk.PluginEvent{
+		Type:    pluginsdk.EventTransferComplete,
+		Payload: transferPayload(1, "/media/tv/士兵荣耀/S01E01.mkv"),
+	}); err != nil {
+		t.Fatalf("E01 OnEvent: %v", err)
+	}
+	time.Sleep(400 * time.Millisecond)
+	for ep := 2; ep <= 5; ep++ {
+		ev := pluginsdk.PluginEvent{
+			Type:    pluginsdk.EventTransferComplete,
+			Payload: transferPayload(ep, "/media/tv/士兵荣耀/S01E0"+string(rune('0'+ep))+".mkv"),
+		}
+		if err := p.OnEvent(ctx, ev); err != nil {
+			t.Fatalf("E0%d OnEvent: %v", ep, err)
+		}
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	for host.fetchCount() == 0 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if host.fetchCount() != 1 {
+		t.Fatalf("窗口内跨批到达的 E01-E05 应合并为 1 张卡片，fetch=%d", host.fetchCount())
+	}
+	msg, _ := fetchBodies(t, host)[0]["msg"].(string)
+	if !strings.Contains(msg, "S01E01-E05") || !strings.Contains(msg, "入库成功（5 个文件）") {
+		t.Errorf("跨批合并卡片内容异常: %s", msg)
+	}
+}
+
+func TestWorkerSuppressesHostOrganizeNoticeWhileWaiting(t *testing.T) {
+	ctx := context.Background()
+	host := newFakeHost()
+	p := newPlugin()
+	p.store = newStore(host, p.now)
+	if _, err := p.initWithHost(ctx, host, pluginsdk.InitRequest{Config: map[string]any{
+		"enabled": true, "server": "https://api.chuckfang.com", "nickname": "tester",
+		"enrich_metadata": false, "aggregate_window": 1, "organize_window": 1,
+	}}); err != nil {
+		t.Fatalf("初始化失败: %v", err)
+	}
+	defer func() { _ = p.Stop(context.Background()) }()
+
+	if err := p.OnEvent(ctx, pluginsdk.PluginEvent{
+		Type:    pluginsdk.EventTransferComplete,
+		Payload: transferPayload(1, "/media/tv/士兵荣耀/S01E01.mkv"),
+	}); err != nil {
+		t.Fatalf("transfer OnEvent: %v", err)
+	}
+	// 宿主在整理事件推进后很快补发「🎬 入库完成」批次通知，应被抑制。
+	notice := pluginsdk.PluginEvent{
+		Type: pluginsdk.EventNoticeMessage,
+		Payload: map[string]any{
+			"mtype": "整理入库", "title": "🎬 入库完成：士兵荣耀 (2026)",
+			"text": "季集：S01E01\n分类：国漫",
+		},
+	}
+	if err := p.OnEvent(ctx, notice); err != nil {
+		t.Fatalf("notice OnEvent: %v", err)
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	for host.fetchCount() == 0 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if host.fetchCount() != 1 {
+		t.Fatalf("宿主重复入库通知应被抑制，只应收到 1 张整理卡片，fetch=%d", host.fetchCount())
+	}
+	if title, _ := fetchBodies(t, host)[0]["title"].(string); title != "整理入库完成" {
+		t.Fatalf("唯一卡片应为整理入库完成，实际 %q", title)
 	}
 }
 
