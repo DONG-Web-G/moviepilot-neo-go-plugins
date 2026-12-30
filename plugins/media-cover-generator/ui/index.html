@@ -1,0 +1,547 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>媒体库视觉封面</title>
+<script src="./bridge.js"></script>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<svg class="icon-sprite" aria-hidden="true" focusable="false">
+  <symbol id="icon-close" viewBox="0 0 24 24"><path d="M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z"/></symbol>
+  <symbol id="icon-refresh" viewBox="0 0 24 24"><path d="M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z"/></symbol>
+  <symbol id="icon-trash" viewBox="0 0 24 24"><path d="M9,3V4H4V6H5V19A2,2 0 0,0 7,21H17A2,2 0 0,0 19,19V6H20V4H15V3H9M7,6H17V19H7V6M9,8V17H11V8H9M13,8V17H15V8H13Z"/></symbol>
+  <symbol id="icon-dots" viewBox="0 0 24 24"><path d="M12,16A2,2 0 0,1 14,18A2,2 0 0,1 12,20A2,2 0 0,1 10,18A2,2 0 0,1 12,16M12,10A2,2 0 0,1 14,12A2,2 0 0,1 12,14A2,2 0 0,1 10,12A2,2 0 0,1 12,10M12,4A2,2 0 0,1 14,6A2,2 0 0,1 12,8A2,2 0 0,1 10,6A2,2 0 0,1 12,4Z"/></symbol>
+  <symbol id="icon-check" viewBox="0 0 24 24"><path d="M21,7L9,19L3.5,13.5L4.91,12.09L9,16.17L19.59,5.59L21,7Z"/></symbol>
+  <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="M7.41,8.58L12,13.17L16.59,8.58L18,10L12,16L6,10L7.41,8.58Z"/></symbol>
+  <symbol id="icon-alert" viewBox="0 0 24 24"><path d="M11,15H13V17H11V15M11,7H13V13H11V7M12,2C6.47,2 2,6.5 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M12,20A8,8 0 0,1 4,12A8,8 0 0,1 12,4A8,8 0 0,1 20,12A8,8 0 0,1 12,20Z"/></symbol>
+</svg>
+
+<div class="app" id="app">
+  <div class="app-inner" id="app-inner">
+    <div class="tabs" role="tablist" aria-label="媒体库视觉封面">
+      <button type="button" class="tab is-active" id="tab-config" role="tab" aria-selected="true" aria-controls="panel-config" tabindex="0" data-tab="config">配置</button>
+      <button type="button" class="tab" id="tab-data" role="tab" aria-selected="false" aria-controls="panel-data" tabindex="-1" data-tab="data">数据统计</button>
+    </div>
+
+    <div class="tab-panel config-panel" id="panel-config" role="tabpanel" aria-labelledby="tab-config">
+      <div class="load-banner" id="config-loading" role="status">
+        <span class="spinner" aria-hidden="true"></span>
+        <span>正在读取配置…</span>
+      </div>
+      <div class="load-banner load-error" id="config-load-error" role="alert" hidden>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-alert"></use></svg>
+        <span id="config-load-error-text"></span>
+        <button type="button" class="btn ghost small" id="config-retry">重试</button>
+      </div>
+
+      <form class="config-form" id="config-form" novalidate>
+        <section class="config-section" id="section-run" aria-labelledby="section-run-title">
+          <h2 class="section-title" id="section-run-title">运行设置</h2>
+          <div class="form-grid">
+            <label class="switch-field" data-field="enabled">
+              <input type="checkbox" id="f-enabled" data-model="enabled" data-type="boolean">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+              <span class="switch-label">启用定时生成</span>
+            </label>
+            <div class="field field-float" data-field="cron">
+              <label class="field-label" for="f-cron">执行周期</label>
+              <input type="text" id="f-cron" data-model="cron" data-type="string" placeholder="5位cron表达式，留空自动" autocomplete="off" spellcheck="false" inputmode="text">
+            </div>
+            <div class="field select-field select-clearable" data-field="trigger_event">
+              <label class="field-label" for="f-trigger_event">触发事件</label>
+              <select id="f-trigger_event" data-model="trigger_event" data-type="select">
+                <option value="organizer.completed">整理完成</option>
+                <option value="sync.completed">同步完成</option>
+                <option value="metadata.scrape.completed">刮削完成</option>
+              </select>
+              <span class="field-chevron" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><use href="#icon-chevron"></use></svg></span>
+              <button type="button" class="field-clear" id="trigger-clear" aria-label="清除触发事件" hidden><svg class="icon" viewBox="0 0 24 24"><use href="#icon-close"></use></svg></button>
+            </div>
+            <div class="field" data-field="delay">
+              <label class="field-label" for="f-delay">触发后延迟执行（秒）</label>
+              <input type="number" id="f-delay" data-model="delay" data-type="number" min="0" max="3600" step="1" inputmode="numeric">
+            </div>
+            <label class="switch-field" data-field="dry_run">
+              <input type="checkbox" id="f-dry_run" data-model="dry_run" data-type="boolean">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+              <span class="switch-label">预览模式（不上传）</span>
+            </label>
+            <div class="field" data-field="max_libraries">
+              <label class="field-label" for="f-max_libraries">单次处理媒体库上限</label>
+              <input type="number" id="f-max_libraries" data-model="max_libraries" data-type="number" min="1" max="50" step="1" inputmode="numeric">
+            </div>
+
+            <div class="target-selector" id="target-selector">
+              <div class="field multi-field" id="server-field" data-field="selected_servers">
+                <span class="field-label" id="server-label">媒体服务器</span>
+                <div class="multi-control" id="server-control" role="combobox" tabindex="0" aria-haspopup="listbox" aria-expanded="false" aria-controls="server-menu" aria-labelledby="server-label" aria-busy="false">
+                  <div class="multi-chips" id="server-chips"></div>
+                  <button type="button" class="field-clear" id="server-clear" aria-label="清除媒体服务器" hidden><svg class="icon" viewBox="0 0 24 24"><use href="#icon-close"></use></svg></button>
+                  <span class="field-chevron" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><use href="#icon-chevron"></use></svg></span>
+                </div>
+                <div class="select-menu" id="server-menu" role="listbox" aria-multiselectable="true" aria-labelledby="server-label" hidden></div>
+              </div>
+              <div class="field multi-field" id="library-field" data-field="library_targets">
+                <span class="field-label" id="library-label">更新媒体库</span>
+                <div class="multi-control" id="library-control" role="combobox" tabindex="0" aria-haspopup="listbox" aria-expanded="false" aria-controls="library-menu" aria-labelledby="library-label" aria-busy="false">
+                  <div class="multi-chips" id="library-chips"></div>
+                  <button type="button" class="field-clear" id="library-clear" aria-label="清除更新媒体库" hidden><svg class="icon" viewBox="0 0 24 24"><use href="#icon-close"></use></svg></button>
+                  <span class="field-chevron" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><use href="#icon-chevron"></use></svg></span>
+                </div>
+                <div class="select-menu" id="library-menu" role="listbox" aria-multiselectable="true" aria-labelledby="library-label" hidden></div>
+              </div>
+              <div class="target-error" id="target-error" role="alert" hidden>
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-alert"></use></svg>
+                <span id="target-error-text"></span>
+                <button type="button" class="btn text small" id="target-retry">重试</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="config-section" id="section-style" aria-labelledby="section-style-title">
+          <h2 class="section-title" id="section-style-title">封面样式</h2>
+          <div class="style-editor">
+            <section class="style-selection" aria-labelledby="style-composition-title">
+              <div class="style-controls">
+                <div class="subsection-heading">
+                  <strong id="style-composition-title">封面构图</strong>
+                  <span>选择样式，查看对应效果</span>
+                </div>
+                <div class="form-grid form-grid-single">
+                  <div class="field select-field" data-field="cover_mode">
+                    <label class="field-label" for="f-cover_mode">封面类型</label>
+                    <select id="f-cover_mode">
+                      <option value="static">静态</option>
+                      <option value="dynamic">动态</option>
+                    </select>
+                    <span class="field-chevron" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><use href="#icon-chevron"></use></svg></span>
+                  </div>
+                  <div class="field select-field" data-field="cover_style_base">
+                    <label class="field-label" for="f-cover_style_base">样式</label>
+                    <select id="f-cover_style_base" data-model="cover_style_base" data-type="select"></select>
+                    <span class="field-chevron" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><use href="#icon-chevron"></use></svg></span>
+                  </div>
+                  <div class="field select-field" data-field="animation_direction" data-cond="style-animated-diagonal">
+                    <label class="field-label" for="f-animation_direction">海报移动方向</label>
+                    <select id="f-animation_direction" data-model="animation_direction" data-type="select">
+                      <option value="up">向上</option>
+                      <option value="down">向下</option>
+                      <option value="alternate">交错滚动</option>
+                    </select>
+                    <span class="field-chevron" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><use href="#icon-chevron"></use></svg></span>
+                  </div>
+                  <div class="field select-field" data-field="cover_style_variant" data-cond="style-multi">
+                    <label class="field-label" for="f-cover_style_variant">多图布局</label>
+                    <select id="f-cover_style_variant" data-model="cover_style_variant" data-type="select">
+                      <option value="1">八宫格</option>
+                      <option value="2">主次拼贴</option>
+                      <option value="3">左右分镜</option>
+                      <option value="4">三联画</option>
+                    </select>
+                    <span class="field-chevron" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><use href="#icon-chevron"></use></svg></span>
+                  </div>
+                </div>
+              </div>
+              <figure class="selected-preview">
+                <figcaption class="subsection-heading" aria-live="polite">
+                  <strong id="sample-heading">八宫格 · 效果预览</strong>
+                  <span id="sample-note">八张剧照均匀排列</span>
+                </figcaption>
+                <button type="button" class="sample" id="sample-button" aria-label="放大查看八宫格">
+                  <img id="sample-image" src="./assets/thumbs/thumb-variant-grid.jpg" alt="八宫格成品封面样例" width="960" height="540">
+                  <span class="sample-badge" id="sample-badge">构图样例</span>
+                  <span class="sample-enlarge">查看大图 ↗</span>
+                </button>
+                <div class="preview-actions">
+                  <button type="button" class="btn ghost small" id="preview-btn">预览当前设置</button>
+                  <small>使用样例图片，不保存、不上传</small>
+                </div>
+                <p class="preview-error" id="preview-error" role="alert" hidden></p>
+              </figure>
+            </section>
+
+            <section class="settings-section" aria-labelledby="style-settings-title">
+              <div class="subsection-heading">
+                <strong id="style-settings-title">画面与标题</strong>
+              </div>
+              <div class="form-grid">
+                <div class="field select-field" data-field="sort_by">
+                  <label class="field-label" for="f-sort_by">媒体排序</label>
+                  <select id="f-sort_by" data-model="sort_by" data-type="select">
+                    <option value="Random">随机选择</option>
+                    <option value="DateCreated">按入库时间</option>
+                    <option value="PremiereDate">按首映时间</option>
+                  </select>
+                  <span class="field-chevron" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><use href="#icon-chevron"></use></svg></span>
+                </div>
+                <div class="field select-field" data-field="resolution" data-cond="static">
+                  <label class="field-label" for="f-resolution">输出分辨率</label>
+                  <select id="f-resolution" data-model="resolution" data-type="select">
+                    <option value="480p">854 × 480</option>
+                    <option value="720p">1280 × 720</option>
+                    <option value="1080p">1920 × 1080</option>
+                    <option value="custom">自定义</option>
+                  </select>
+                  <span class="field-chevron" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><use href="#icon-chevron"></use></svg></span>
+                </div>
+                <div class="field" data-field="custom_width" data-cond="static custom">
+                  <label class="field-label" for="f-custom_width">自定义宽度</label>
+                  <input type="number" id="f-custom_width" data-model="custom_width" data-type="number" min="320" max="7680" step="1" inputmode="numeric">
+                </div>
+                <div class="field" data-field="custom_height" data-cond="static custom">
+                  <label class="field-label" for="f-custom_height">自定义高度</label>
+                  <input type="number" id="f-custom_height" data-model="custom_height" data-type="number" min="180" max="4320" step="1" inputmode="numeric">
+                </div>
+                <div class="field select-field" data-field="zh_font_preset">
+                  <label class="field-label" for="f-zh_font_preset">主标题字体</label>
+                  <select id="f-zh_font_preset" data-model="zh_font_preset" data-type="select">
+                    <option value="wendao">文道潮黑</option>
+                    <option value="cuyasong">粗雅宋</option>
+                    <option value="modern">现代黑体</option>
+                    <option value="bold">电影粗黑</option>
+                    <option value="serif">典雅宋体</option>
+                  </select>
+                  <span class="field-chevron" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><use href="#icon-chevron"></use></svg></span>
+                </div>
+                <div class="field select-field" data-field="en_font_preset">
+                  <label class="field-label" for="f-en_font_preset">副标题字体</label>
+                  <select id="f-en_font_preset" data-model="en_font_preset" data-type="select">
+                    <option value="emblemaone">EmblemaOne</option>
+                    <option value="melete">Melete</option>
+                    <option value="phosphate">Phosphate</option>
+                    <option value="josefinsans">JosefinSans</option>
+                    <option value="lilitaone">LilitaOne</option>
+                    <option value="monoton">Monoton</option>
+                    <option value="plaster">Plaster</option>
+                    <option value="inter">Inter 简洁</option>
+                    <option value="cinema">Cinema 宽体</option>
+                    <option value="editorial">Editorial 衬线</option>
+                  </select>
+                  <span class="field-chevron" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><use href="#icon-chevron"></use></svg></span>
+                </div>
+                <div class="field select-field" data-field="text_finish">
+                  <label class="field-label" for="f-text_finish">文字质感</label>
+                  <select id="f-text_finish" data-model="text_finish" data-type="select">
+                    <option value="clean">海报白字</option>
+                    <option value="shadow">柔影立体</option>
+                    <option value="silver">银色质感</option>
+                  </select>
+                  <span class="field-chevron" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><use href="#icon-chevron"></use></svg></span>
+                </div>
+                <div class="field select-field" data-field="background_mode" data-cond="bg">
+                  <label class="field-label" for="f-background_mode">留白背景</label>
+                  <select id="f-background_mode" data-model="background_mode" data-type="select">
+                    <option value="solid">纯色底</option>
+                    <option value="blurred">柔焦取色</option>
+                    <option value="gradient">柔和渐变</option>
+                  </select>
+                  <span class="field-chevron" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><use href="#icon-chevron"></use></svg></span>
+                </div>
+                <div class="field" data-field="zh_font_size">
+                  <label class="field-label" for="f-zh_font_size">中文字号</label>
+                  <input type="number" id="f-zh_font_size" data-model="zh_font_size" data-type="number" min="20" max="400" step="1" inputmode="numeric">
+                </div>
+                <div class="field" data-field="en_font_size">
+                  <label class="field-label" for="f-en_font_size">英文字号</label>
+                  <input type="number" id="f-en_font_size" data-model="en_font_size" data-type="number" min="12" max="240" step="1" inputmode="numeric">
+                </div>
+                <div class="field" data-field="source_limit">
+                  <label class="field-label" for="f-source_limit">每张封面最多使用图片</label>
+                  <input type="number" id="f-source_limit" data-model="source_limit" data-type="number" min="1" max="12" step="1" inputmode="numeric">
+                </div>
+                <div class="field" data-field="blur_radius" data-cond="bg blurred">
+                  <label class="field-label" for="f-blur_radius">背景模糊强度</label>
+                  <input type="number" id="f-blur_radius" data-model="blur_radius" data-type="number" min="0" max="80" step="1" inputmode="numeric">
+                </div>
+                <div class="field" data-field="background_mix" data-cond="bg blurred">
+                  <label class="field-label" for="f-background_mix">底色占比（%）</label>
+                  <input type="number" id="f-background_mix" data-model="background_mix" data-type="number" min="0" max="100" step="1" inputmode="numeric">
+                </div>
+                <div class="field" data-field="background_light" data-cond="bg not-solid">
+                  <label class="field-label" for="f-background_light">横向提亮（%）</label>
+                  <input type="number" id="f-background_light" data-model="background_light" data-type="number" min="0" max="100" step="1" inputmode="numeric">
+                </div>
+                <div class="field" data-field="background_grain" data-cond="bg">
+                  <label class="field-label" for="f-background_grain">磨砂颗粒（0–10）</label>
+                  <input type="number" id="f-background_grain" data-model="background_grain" data-type="number" min="0" max="10" step="1" inputmode="numeric">
+                </div>
+                <div class="field" data-field="jpeg_quality">
+                  <label class="field-label" for="f-jpeg_quality">JPEG 质量（75–96）</label>
+                  <input type="number" id="f-jpeg_quality" data-model="jpeg_quality" data-type="number" min="75" max="96" step="1" inputmode="numeric">
+                </div>
+                <div class="field" data-field="background_color">
+                  <label class="field-label" for="f-background_color">背景底色／装饰色</label>
+                  <input type="text" id="f-background_color" data-model="background_color" data-type="string" autocomplete="off" spellcheck="false">
+                </div>
+                <label class="switch-field" data-field="use_primary">
+                  <input type="checkbox" id="f-use_primary" data-model="use_primary" data-type="boolean">
+                  <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                  <span class="switch-label">优先使用海报图</span>
+                </label>
+                <label class="switch-field" data-field="show_library_title">
+                  <input type="checkbox" id="f-show_library_title" data-model="show_library_title" data-type="boolean">
+                  <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                  <span class="switch-label">显示媒体库标题</span>
+                </label>
+                <label class="switch-field" data-field="show_item_count">
+                  <input type="checkbox" id="f-show_item_count" data-model="show_item_count" data-type="boolean">
+                  <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                  <span class="switch-label">显示媒体数量角标</span>
+                </label>
+                <div class="field field-float textarea-field full" data-field="title_config">
+                  <label class="field-label" for="f-title_config">媒体库标题配置（可选，每行一个）</label>
+                  <textarea id="f-title_config" data-model="title_config" data-type="string" rows="4" autocomplete="off" spellcheck="false"></textarea>
+                </div>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <section class="config-section" id="section-animation" aria-labelledby="section-animation-title">
+          <h2 class="section-title" id="section-animation-title">动态封面</h2>
+          <div class="form-grid">
+            <div class="field select-field" data-field="animation_format">
+              <label class="field-label" for="f-animation_format">动态格式</label>
+              <select id="f-animation_format" data-model="animation_format" data-type="select" aria-describedby="hint-animation_format">
+                <option value="webp">WebP</option>
+                <option value="apng">APNG</option>
+                <option value="gif">GIF</option>
+              </select>
+              <span class="field-chevron" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><use href="#icon-chevron"></use></svg></span>
+              <p class="field-hint" id="hint-animation_format">请根据媒体服务器类型选择。</p>
+            </div>
+            <div class="field select-field" data-field="animation_colors">
+              <label class="field-label" for="f-animation_colors">GIF 颜色数量</label>
+              <select id="f-animation_colors" data-model="animation_colors" data-type="select">
+                <option value="192">192 色</option>
+                <option value="256">256 色</option>
+              </select>
+              <span class="field-chevron" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><use href="#icon-chevron"></use></svg></span>
+            </div>
+            <div class="field" data-field="animation_duration">
+              <label class="field-label" for="f-animation_duration">动画时长（秒）</label>
+              <input type="number" id="f-animation_duration" data-model="animation_duration" data-type="number" min="2" max="60" step="1" inputmode="numeric" aria-describedby="hint-animation_duration">
+              <p class="field-hint" id="hint-animation_duration">默认 6 秒循环；高清 GIF 可能超过 20 MiB，请按实际结果调整。</p>
+            </div>
+            <div class="field" data-field="animation_fps">
+              <label class="field-label" for="f-animation_fps">动画帧率</label>
+              <input type="number" id="f-animation_fps" data-model="animation_fps" data-type="number" min="1" max="30" step="1" inputmode="numeric" aria-describedby="hint-animation_fps">
+              <p class="field-hint" id="hint-animation_fps">逐帧写入临时目录，最多 500 帧；超过时保留时长并降低实际帧率。</p>
+            </div>
+            <div class="field select-field" data-field="animation_resolution">
+              <label class="field-label" for="f-animation_resolution">动画分辨率</label>
+              <select id="f-animation_resolution" data-model="animation_resolution" data-type="select" aria-describedby="hint-animation_resolution">
+                <option value="320x180">320 × 180</option>
+                <option value="400x225">400 × 225（兼容推荐）</option>
+                <option value="480x270">480 × 270</option>
+                <option value="640x360">640 × 360</option>
+                <option value="1280x720">1280 × 720（720p）</option>
+                <option value="1920x1080">1920 × 1080（1080p）</option>
+              </select>
+              <span class="field-chevron" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><use href="#icon-chevron"></use></svg></span>
+              <p class="field-hint" id="hint-animation_resolution">控制动态封面的输出尺寸；分辨率越高，画面越清晰，生成耗时和文件体积也越大。</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="config-section" id="section-storage" aria-labelledby="section-storage-title">
+          <h2 class="section-title" id="section-storage-title">缓存与历史</h2>
+          <div class="form-grid">
+            <label class="switch-field" data-field="clean_images">
+              <input type="checkbox" id="f-clean_images" data-model="clean_images" data-type="boolean">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+              <span class="switch-label">生成后清理图片缓存</span>
+            </label>
+            <label class="switch-field" data-field="clean_fonts">
+              <input type="checkbox" id="f-clean_fonts" data-model="clean_fonts" data-type="boolean">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+              <span class="switch-label">生成后清理字体缓存</span>
+            </label>
+            <label class="switch-field" data-field="save_recent_covers">
+              <input type="checkbox" id="f-save_recent_covers" data-model="save_recent_covers" data-type="boolean">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+              <span class="switch-label">保留最近生成封面</span>
+            </label>
+            <label class="switch-field" data-field="skip_unchanged">
+              <input type="checkbox" id="f-skip_unchanged" data-model="skip_unchanged" data-type="boolean">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+              <span class="switch-label">跳过未变化封面</span>
+            </label>
+            <div class="field" data-field="covers_history_limit_per_library">
+              <label class="field-label" for="f-covers_history_limit_per_library">每个媒体库保留数量</label>
+              <input type="number" id="f-covers_history_limit_per_library" data-model="covers_history_limit_per_library" data-type="number" min="1" max="100" step="1" inputmode="numeric">
+            </div>
+            <div class="field" data-field="covers_page_history_limit">
+              <label class="field-label" for="f-covers_page_history_limit">页面历史显示数量</label>
+              <input type="number" id="f-covers_page_history_limit" data-model="covers_page_history_limit" data-type="number" min="10" max="500" step="1" inputmode="numeric">
+            </div>
+          </div>
+        </section>
+      </form>
+
+      <div class="config-actions" id="config-actions">
+        <div class="action-feedback" id="action-feedback">
+          <span class="dirty-hint" id="dirty-hint" hidden>有未保存的修改</span>
+          <span class="action-message" id="action-message" role="status" hidden></span>
+          <div class="generate-progress" id="generate-progress" role="status" aria-live="polite" hidden>
+            <span class="spinner" aria-hidden="true"></span>
+            <span id="generate-progress-text">正在生成…</span>
+            <div class="progress-line" aria-hidden="true"><span></span></div>
+          </div>
+          <div class="generate-result" id="generate-result" role="status" aria-live="polite" hidden></div>
+        </div>
+        <div class="action-buttons">
+          <button type="button" class="btn primary" id="save-btn">保存</button>
+          <button type="button" class="btn ghost" id="reset-btn">取消/重置</button>
+          <button type="button" class="btn ghost" id="generate-btn">立即生成</button>
+          <button type="button" class="btn ghost" id="data-btn">数据统计</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="tab-panel data-panel" id="panel-data" role="tabpanel" aria-labelledby="tab-data" hidden>
+      <section class="cover-history" id="cover-history" aria-label="媒体库视觉封面 · 数据统计">
+        <header class="history-header">
+          <h2>媒体库视觉封面 · 数据统计</h2>
+          <button type="button" class="icon-btn" id="history-close" aria-label="关闭" title="关闭数据统计">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-close"></use></svg>
+          </button>
+        </header>
+        <main class="history-main" id="history-main">
+          <div class="metrics">
+            <div><span>已生成</span><strong id="metric-generated">0</strong></div>
+            <div><span>已上传</span><strong id="metric-uploaded">0</strong></div>
+            <div><span>仅预览</span><strong id="metric-preview">0</strong></div>
+            <div><span>生成失败</span><strong id="metric-failed">0</strong></div>
+          </div>
+          <div class="history-heading">
+            <h3>历史封面</h3>
+            <span id="history-limit-text">最近 50 张</span>
+            <button type="button" class="btn text small" id="batch-toggle">批量清理</button>
+          </div>
+          <div class="filters">
+            <div class="field select-field">
+              <label class="field-label" for="filter-server">媒体服务器</label>
+              <select id="filter-server"><option value="">全部</option></select>
+              <span class="field-chevron" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><use href="#icon-chevron"></use></svg></span>
+            </div>
+            <div class="field select-field">
+              <label class="field-label" for="filter-library">媒体库</label>
+              <select id="filter-library"><option value="">全部</option></select>
+              <span class="field-chevron" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><use href="#icon-chevron"></use></svg></span>
+            </div>
+            <div class="field select-field">
+              <label class="field-label" for="filter-kind">封面类型</label>
+              <select id="filter-kind">
+                <option value="">全部</option>
+                <option value="static">静态</option>
+                <option value="dynamic">动态</option>
+              </select>
+              <span class="field-chevron" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><use href="#icon-chevron"></use></svg></span>
+            </div>
+            <div class="field select-field">
+              <label class="field-label" for="filter-status">生成结果</label>
+              <select id="filter-status">
+                <option value="">全部</option>
+                <option value="updated">已上传</option>
+                <option value="preview">仅预览</option>
+              </select>
+              <span class="field-chevron" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><use href="#icon-chevron"></use></svg></span>
+            </div>
+          </div>
+          <p class="history-error" id="history-error" role="alert" hidden>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-alert"></use></svg>
+            <span id="history-error-text"></span>
+            <button type="button" class="btn text small" id="history-retry">重试</button>
+          </p>
+          <div class="batch" id="history-batch" hidden>
+            <button type="button" class="btn text small" id="batch-select-all">全选已加载结果</button>
+            <button type="button" class="btn text small" id="batch-clear">取消全选</button>
+            <span id="batch-count">已选 0 张</span>
+            <button type="button" class="btn text small danger-text" id="batch-delete">清理所选</button>
+          </div>
+          <div class="history-loading" id="history-loading" role="progressbar" aria-label="正在加载历史封面" aria-busy="true" hidden><span></span></div>
+          <p class="empty" id="history-empty" hidden>暂无历史封面。开启“保留最近生成封面”后，新成品会保存在这里。</p>
+          <div class="gallery" id="history-gallery"></div>
+          <div class="sentinel" id="history-sentinel" aria-live="polite">已全部加载 · 0 / 0 张</div>
+        </main>
+        <footer class="history-footer">
+          <span>统计自历史功能启用起，含可恢复的旧成品</span>
+          <button type="button" class="btn text small" id="history-refresh">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-refresh"></use></svg>
+            刷新
+          </button>
+        </footer>
+      </section>
+    </div>
+  </div>
+</div>
+
+<dialog id="style-preview-dialog" class="cover-preview-dialog" aria-label="封面高清预览">
+  <div class="cover-preview-shell">
+    <header class="cover-preview-header">
+      <div>
+        <strong id="preview-dialog-title"></strong>
+        <span id="preview-dialog-meta"></span>
+      </div>
+      <button type="button" class="preview-scale" id="preview-scale" aria-pressed="false">原始尺寸</button>
+      <button type="button" class="preview-close" id="preview-close" aria-label="关闭大图" autofocus>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-close"></use></svg>
+      </button>
+    </header>
+    <p class="dialog-error" id="preview-dialog-error" role="alert" hidden></p>
+    <div class="cover-preview-image" id="preview-image-wrap">
+      <img id="preview-dialog-image" alt="">
+    </div>
+  </div>
+</dialog>
+
+<dialog id="history-preview-dialog" class="modal history-preview-dialog" aria-labelledby="history-preview-title">
+  <header class="history-preview-header">
+    <h2 id="history-preview-title"></h2>
+    <button type="button" class="icon-btn" id="history-preview-close" aria-label="关闭">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-close"></use></svg>
+    </button>
+  </header>
+  <div class="history-preview-body">
+    <img id="history-preview-image" class="cover-preview-image" alt="">
+  </div>
+</dialog>
+
+<dialog id="confirm-dialog" class="modal confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-body">
+  <div class="confirm-head">
+    <span class="confirm-icon" id="confirm-icon" aria-hidden="true"></span>
+    <h2 id="confirm-title"></h2>
+  </div>
+  <p class="confirm-body" id="confirm-body"></p>
+  <div class="confirm-actions">
+    <button type="button" class="btn ghost" id="confirm-cancel" autofocus>取消</button>
+    <button type="button" class="btn" id="confirm-ok"></button>
+  </div>
+</dialog>
+
+<div class="card-menu" id="card-menu" role="menu" aria-label="封面操作" hidden>
+  <button type="button" class="menu-item" role="menuitem" data-menu-action="apply">
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-refresh"></use></svg>
+    重新应用封面
+  </button>
+  <div class="menu-divider" role="separator"></div>
+  <button type="button" class="menu-item danger" role="menuitem" data-menu-action="delete">
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-trash"></use></svg>
+    删除历史封面
+  </button>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden>
+  <strong id="toast-title"></strong>
+  <span id="toast-detail" hidden></span>
+</div>
+
+<div class="menu-spacer" id="menu-spacer" aria-hidden="true"></div>
+
+<script src="./app.js"></script>
+</body>
+</html>

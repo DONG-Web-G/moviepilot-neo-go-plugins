@@ -1,0 +1,41 @@
+api_version: 1
+runtime: binary
+id: MediaCoverGenerator
+storage_namespace: MediaCoverGenerator
+name: 媒体库视觉封面
+version: 1.0.0
+min_core_version: "1.0.18"
+description: 为媒体库生成并上传静态/动态封面；移植自 CineCircuit media_cover_generator v1.0.10（上游作者 misthanl），通过宿主 v1.0.18+ 媒体库素材与主封面上传桥接工作。
+author: DONG-Web-G
+author_url: https://github.com/DONG-Web-G/moviepilot-neo-go-plugins
+label: 媒体库,封面,海报,Emby,Jellyfin,视觉
+icon: icon.png
+order: 59
+auth_level: 1
+binary: mediacovergenerator
+permissions:
+  - config:read
+  - config:write
+  - mediaserver:read
+  - mediaserver:write
+  - ui:esm
+events:
+  - transfer.complete
+  - media.scraped
+requires:
+  binaries:
+    - ffmpeg
+resources:
+  max_memory_mb: 1024
+http_proxy:
+  enabled: true
+  max_body_mb: 4
+  max_concurrency: 4
+action_routes:
+  - prefix: /generate
+    min_role: admin
+    timeout_seconds: 600
+ui:
+  mode: hybrid
+  iframe_entry: ui/index.html
+  mount_protocol: iframe
