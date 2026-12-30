@@ -93,6 +93,8 @@ func TestDashboardHTMLStaticContract(t *testing.T) {
 		"ptd-filter-cards", "全部", "已保号", "未保号", "无法判断",
 		"ptd-row-toggle", "ptd-rule-detail", "ptd-current-metric", "ptd-rule-success",
 		"ptd-dashboard-error",
+		// 站点链接保留上游 target=_blank 原意；沙箱禁止弹窗时降级为可复制 URL 弹层。
+		"ptd-url-modal", "ptd-url-modal-input", "openSiteURL", "target = '_blank'",
 	} {
 		if !strings.Contains(text, marker) {
 			t.Fatalf("dashboard.html 缺少布局标记 %q", marker)
@@ -106,7 +108,7 @@ func TestDashboardHTMLStaticContract(t *testing.T) {
 	}
 	for _, marker := range []string{
 		"mp_bridge_nonce", "mp-plugin-bridge", "MessagePort", "type: 'ready'", "type: 'resize'",
-		"if (!readySent) return;", "getTheme",
+		"if (!readySent) return;", "getTheme", "api('dashboard'",
 	} {
 		if !strings.Contains(text, marker) {
 			t.Fatalf("dashboard.html 缺少 Bridge 标记 %q", marker)

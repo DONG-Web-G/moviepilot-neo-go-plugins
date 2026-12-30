@@ -11,8 +11,9 @@ import (
 const (
 	pluginID      = "MediaServerRefresh"
 	pluginName    = "媒体库服务器刷新"
-	pluginVersion = "1.0.0"
+	pluginVersion = "1.0.1"
 	pluginBinary  = "mediaserverrefresh"
+	pluginIcon    = "icon.png"
 	pluginDesc    = "入库后自动刷新 Emby/Jellyfin/Plex 服务器海报墙；移植自 jxxghp/MoviePilot-Plugins 的 MediaServerRefresh v1.2（上游作者 jxxghp），刷新经宿主媒体服网关执行，API Key 留在宿主。"
 	pluginAuthor  = "DONG-Web-G"
 	authorURL     = "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins"

@@ -86,6 +86,52 @@ func TestValidateConfig(t *testing.T) {
 	}
 }
 
+func TestReconcileSelectionOrdersAndDetectsInvalid(t *testing.T) {
+	sites := []pluginsdk.SiteSummary{{ID: 2}, {ID: 1}, {ID: 3}}
+	// 上游按 all_sites 顺序过滤：保持站点列表顺序，而不是用户选择顺序。
+	kept, changed, allInvalid := reconcileSelection([]int64{3, 1, 9}, sites)
+	if !reflect.DeepEqual(kept, []int64{1, 3}) || !changed || allInvalid {
+		t.Fatalf("reconcile [3 1 9] => kept=%v changed=%v allInvalid=%v", kept, changed, allInvalid)
+	}
+	// 仅顺序不同也需要回写归一。
+	kept, changed, allInvalid = reconcileSelection([]int64{3, 1}, sites)
+	if !reflect.DeepEqual(kept, []int64{1, 3}) || !changed || allInvalid {
+		t.Fatalf("reconcile [3 1] => kept=%v changed=%v allInvalid=%v", kept, changed, allInvalid)
+	}
+	// 已是规范顺序：不产生回写。
+	kept, changed, allInvalid = reconcileSelection([]int64{1, 3}, sites)
+	if !reflect.DeepEqual(kept, []int64{1, 3}) || changed || allInvalid {
+		t.Fatalf("reconcile [1 3] => kept=%v changed=%v allInvalid=%v", kept, changed, allInvalid)
+	}
+	// 全部失效：changed 且 allInvalid。
+	kept, changed, allInvalid = reconcileSelection([]int64{9}, sites)
+	if len(kept) != 0 || !changed || !allInvalid {
+		t.Fatalf("reconcile [9] => kept=%v changed=%v allInvalid=%v", kept, changed, allInvalid)
+	}
+	if kept, changed, allInvalid = reconcileSelection(nil, sites); len(kept) != 0 || changed || allInvalid {
+		t.Fatalf("reconcile empty => kept=%v changed=%v allInvalid=%v", kept, changed, allInvalid)
+	}
+}
+
+// TestParseSiteIDsKeepsValidItems：上游对 statistic_sites 逐项过滤；Init 宽松解析
+// 应忽略非法项并保留有效 ID（保存路径仍因告警严格拒绝）。
+func TestParseSiteIDsKeepsValidItems(t *testing.T) {
+	cfg, warnings := parseConfigMap(map[string]any{
+		"statistic_sites": []any{float64(2), float64(0), "abc", "1", 1.5, float64(2)},
+	})
+	if !reflect.DeepEqual(cfg.StatisticSites, []int64{2, 1}) {
+		t.Fatalf("tolerant selection=%v, want [2 1]", cfg.StatisticSites)
+	}
+	if len(warnings) == 0 || !strings.Contains(strings.Join(warnings, "；"), "无效 ID") {
+		t.Fatalf("expected invalid-id warning, got %v", warnings)
+	}
+	p, _ := newFixture(t, defaultConfig(), time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC))
+	err := p.saveConfig(context.Background(), map[string]any{"statistic_sites": []any{float64(0), float64(1)}})
+	if err == nil || !strings.Contains(err.Error(), "无效 ID") {
+		t.Fatalf("saveConfig should reject invalid site ids, got %v", err)
+	}
+}
+
 func TestBuiltinManifestMatchesYAML(t *testing.T) {
 	m, err := pluginsdk.LoadManifestFile("manifest.yaml")
 	if err != nil || m == nil {
@@ -105,17 +151,39 @@ func TestBuiltinManifestMatchesYAML(t *testing.T) {
 	if !reflect.DeepEqual(m.Permissions, wantPerms) {
 		t.Fatalf("permissions=%v, want %v", m.Permissions, wantPerms)
 	}
-	if m.ID != "SiteDailyStatistic" || m.Name != "站点每日数据统计" || m.Version != "1.0.0" ||
+	if m.ID != "SiteDailyStatistic" || m.Name != "站点每日数据统计" || m.Version != "1.0.1" ||
 		m.MinCoreVersion != "1.0.17" || m.Binary != "sitedailystatistic" ||
-		m.Order != 58 || m.AuthLevel != 2 || m.StorageNamespace != "SiteDailyStatistic" {
+		m.Order != 58 || m.AuthLevel != 2 || m.StorageNamespace != "SiteDailyStatistic" ||
+		m.Icon != "icon.png" {
 		t.Fatalf("manifest basic fields mismatch: %+v", m)
 	}
-	if len(m.Events) != 0 {
-		t.Fatalf("events must be empty, got %v", m.Events)
+	// 上游 /site_daily_statistic 通过 PluginAction 响应；Neo 以 plugin.action 精准投递。
+	if !reflect.DeepEqual(m.Events, []string{pluginsdk.EventPluginAction}) {
+		t.Fatalf("events=%v, want [plugin.action]", m.Events)
+	}
+	if len(m.Commands) != 1 {
+		t.Fatalf("commands=%+v, want /site_daily_statistic", m.Commands)
+	}
+	cmd := m.Commands[0]
+	if cmd.Cmd != "/site_daily_statistic" || cmd.Action != "site_daily_statistic" ||
+		cmd.Desc != "站点每日数据统计" || cmd.Category != "站点" || cmd.Data["action"] != "site_daily_statistic" {
+		t.Fatalf("command mismatch: %+v", cmd)
 	}
 	if len(m.CronJobs) != 2 || m.CronJobs[0].ID != jobRefreshID || m.CronJobs[0].Expr != defaultCron ||
 		m.CronJobs[1].ID != jobSaveID || m.CronJobs[1].Expr != saveCron {
 		t.Fatalf("cron_jobs mismatch: %+v", m.CronJobs)
+	}
+	if len(m.ActionRoutes) != 3 {
+		t.Fatalf("action_routes=%+v, want /refresh,/save,/refresh_by_domain_daily", m.ActionRoutes)
+	}
+	foundDomainRoute := false
+	for _, rt := range m.ActionRoutes {
+		if rt.Prefix == "/refresh_by_domain_daily" {
+			foundDomainRoute = rt.MinRole == "admin" && rt.TimeoutSeconds > 0
+		}
+	}
+	if !foundDomainRoute {
+		t.Fatalf("action_routes 缺少 admin 的 /refresh_by_domain_daily: %+v", m.ActionRoutes)
 	}
 	if m.UI.Mode != pluginsdk.RenderModeHybrid || m.UI.IframeEntry != "ui/index.html" || m.UI.MountProtocol != "iframe" {
 		t.Fatalf("ui mismatch: %+v", m.UI)

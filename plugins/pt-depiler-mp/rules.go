@@ -259,7 +259,8 @@ func parseRuleFile(filename string, data []byte) (*Rule, error) {
 	if !ok {
 		return nil, fmt.Errorf("规则必须是对象且包含 levels 数组")
 	}
-	fileStem := strings.TrimSuffix(filename, filepath.Ext(filename))
+	// 上游 rules.py:387 对 path.stem 做 strip(); 文件名首尾空白不应影响 name 比对。
+	fileStem := strings.TrimSpace(strings.TrimSuffix(filename, filepath.Ext(filename)))
 	ruleID := strings.TrimSpace(valueString(raw["name"]))
 	if ruleID == "" || !strings.EqualFold(ruleID, fileStem) {
 		return nil, fmt.Errorf("规则 name 必须与文件名一致（忽略大小写）")
@@ -314,18 +315,25 @@ func (r *Rule) RuleForUser(joinAt string) *Rule {
 	if r == nil || len(r.Overrides) == 0 {
 		return r
 	}
-	joined, ok := parseDateTime(joinAt, time.Local)
+	joined, joinedZoned, ok := parseDateTimeZoned(joinAt, time.Local)
 	if !ok {
 		return r
 	}
 	levels := r.Levels
 	changed := false
 	for _, override := range r.Overrides {
-		joinBefore, ok := parseDateTime(override.JoinBefore, time.Local)
+		// 与 rules.py:437-441 一致：一方带时区、一方不带时，把不带时区的一方按对方的时区解释。
+		joinBefore, beforeZoned, ok := parseDateTimeZoned(override.JoinBefore, joined.Location())
 		if !ok || len(override.RemoveFields) == 0 {
 			continue
 		}
-		if !joined.Before(joinBefore) {
+		compared := joined
+		if !joinedZoned && beforeZoned {
+			if reparsed, okReparse := parseDateTime(joinAt, joinBefore.Location()); okReparse {
+				compared = reparsed
+			}
+		}
+		if !compared.Before(joinBefore) {
 			continue
 		}
 		remove := make(map[string]struct{}, len(override.RemoveFields))
@@ -926,34 +934,36 @@ func ratioTargets(v any) ([]float64, bool) {
 }
 
 func parseSizeValue(v any) (float64, bool) {
+	// rules.py parse_size：数值类型（int/float，非 bool）直接取 float；字符串只走容量正则
+	// （"[+-]?[\d.]+" + 可选单位），因此 "1e3"/"NaN"/"Inf"/"1,234" 在上游都解析失败。
+	text, ok := v.(string)
+	if ok {
+		m := sizePattern.FindStringSubmatch(text)
+		if m == nil {
+			return 0, false
+		}
+		number, okNumber := valueFloat(m[1])
+		if !okNumber {
+			return 0, false
+		}
+		unit := strings.ToUpper(m[2])
+		if unit == "" {
+			unit = "B"
+		}
+		multipliers := map[string]float64{
+			"B": sizeB, "KB": sizeKB, "MB": sizeMB, "GB": sizeGB, "TB": sizeTB, "PB": sizePB,
+			"KIB": sizeKiB, "MIB": sizeMiB, "GIB": sizeGiB, "TIB": sizeTiB, "PIB": sizePiB,
+		}
+		mult, okMult := multipliers[unit]
+		if !okMult {
+			return 0, false
+		}
+		return number * mult, true
+	}
 	if n, ok := valueFloat(v); ok {
 		return n, true
 	}
-	text, ok := v.(string)
-	if !ok {
-		return 0, false
-	}
-	m := sizePattern.FindStringSubmatch(text)
-	if m == nil {
-		return 0, false
-	}
-	number, ok := valueFloat(m[1])
-	if !ok {
-		return 0, false
-	}
-	unit := strings.ToUpper(m[2])
-	if unit == "" {
-		unit = "B"
-	}
-	multipliers := map[string]float64{
-		"B": sizeB, "KB": sizeKB, "MB": sizeMB, "GB": sizeGB, "TB": sizeTB, "PB": sizePB,
-		"KIB": sizeKiB, "MIB": sizeMiB, "GIB": sizeGiB, "TIB": sizeTiB, "PIB": sizePiB,
-	}
-	mult, ok := multipliers[unit]
-	if !ok {
-		return 0, false
-	}
-	return number * mult, true
+	return 0, false
 }
 
 func parseDateTime(raw string, loc *time.Location) (time.Time, bool) {
@@ -992,6 +1002,27 @@ func parseDateTime(raw string, loc *time.Location) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// parseDateTimeZoned 解析日期时间并报告字符串本身是否带时区（供 resolve_rule 的时区对齐）。
+// 带时区形式先按 RFC3339/空格偏移解析；无时区形式按 loc 解释。
+func parseDateTimeZoned(raw string, loc *time.Location) (time.Time, bool, bool) {
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		return time.Time{}, false, false
+	}
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		"2006-01-02T15:04:05Z07:00",
+		"2006-01-02 15:04:05Z07:00",
+		"2006-01-02 15:04:05.999999999Z07:00",
+	} {
+		if t, err := time.Parse(layout, text); err == nil {
+			return t, true, true
+		}
+	}
+	t, ok := parseDateTime(text, loc)
+	return t, false, ok
+}
+
 func addISODuration(base time.Time, raw string) (time.Time, bool) {
 	text := strings.ToUpper(strings.TrimSpace(raw))
 	m := durationPattern.FindStringSubmatch(text)
@@ -1028,8 +1059,12 @@ func addISODuration(base time.Time, raw string) (time.Time, bool) {
 }
 
 func durationSeconds(v any) (float64, bool) {
-	if n, ok := valueFloat(v); ok {
-		return n, true
+	// rules.py _seconds_from_duration：只有数值类型（int/float，非 bool）按秒数处理；
+	// 字符串必须能解析成 ISO 周期（如 "P1D"），"123" 这类数字字符串会得到 unknown。
+	if _, isString := v.(string); !isString {
+		if n, ok := valueFloat(v); ok {
+			return n, true
+		}
 	}
 	text, ok := v.(string)
 	if !ok {
@@ -1101,6 +1136,11 @@ func truthyAny(v any) bool {
 	case json.Number:
 		f, err := t.Float64()
 		return err == nil && f != 0
+	case []any:
+		// Python 真值语义：空列表/空对象为 False（影响 isKept / interval 等字段的极端取值）。
+		return len(t) > 0
+	case map[string]any:
+		return len(t) > 0
 	default:
 		return true
 	}

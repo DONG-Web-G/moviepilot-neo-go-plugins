@@ -18,7 +18,7 @@ import (
 const (
 	pluginID    = "PTDepilerMp"
 	pluginName  = "PT 站点保号状态"
-	pluginVer   = "1.0.0"
+	pluginVer   = "1.0.1"
 	pluginOrder = 59
 
 	jobRecalcID      = "PTDepilerMpRecalc"
@@ -298,6 +298,11 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 			return pluginsdk.Fail(err.Error())
 		}
 		return pluginsdk.OK(payload)
+	case "/dashboard":
+		if req.Method != http.MethodGet {
+			return pluginsdk.Fail("/dashboard 仅支持 GET 请求")
+		}
+		return pluginsdk.OK(p.buildDashboard(ctx))
 	case "/config":
 		if req.Method == http.MethodGet {
 			return pluginsdk.OK(configDisplayMap(p.currentConfig()))
@@ -327,6 +332,13 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 		}
 		status := strings.ToLower(strings.TrimSpace(req.Query["status"]))
 		sortKey := strings.ToLower(strings.TrimSpace(req.Query["sort"]))
+		// 上游 set_page_filter(status: str = "all", sort: str = "retention")：缺省/空值取默认。
+		if status == "" {
+			status = filterAll
+		}
+		if sortKey == "" {
+			sortKey = sortRetention
+		}
 		if !validFilter(status) {
 			return pluginsdk.Fail("不支持的筛选状态")
 		}
@@ -343,6 +355,13 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 		}
 		sortKey := strings.ToLower(strings.TrimSpace(req.Query["sort"]))
 		status := strings.ToLower(strings.TrimSpace(req.Query["status"]))
+		// 上游 set_page_sort(sort: str = "retention", status: str = "all")：缺省/空值取默认。
+		if sortKey == "" {
+			sortKey = sortRetention
+		}
+		if status == "" {
+			status = filterAll
+		}
 		if !validSort(sortKey) {
 			return pluginsdk.Fail("不支持的排序方式")
 		}
@@ -381,7 +400,7 @@ func (p *Plugin) buildUISchema() *pluginsdk.UISchema {
 					Fields: []pluginsdk.UIFormField{
 						{Key: "onlyonce", Label: "立即重新计算一次", Type: "boolean", Default: false, ColSpan: 1},
 						{Key: "cron", Label: "保号数据重算周期", Type: "cron", Help: "标准 5 段 Vixie Cron（分 时 日 月 周）；留空不创建定时任务", ColSpan: 2},
-						{Key: "donor_sites", Label: "黄星/捐赠者特殊保号站点", Type: "multiselect", Help: "禁用/公开站点不会出现在选项中；按站点名称匹配", ColSpan: 2},
+						{Key: "donor_sites", Label: "黄星/捐赠者特殊保号站点", Type: "multiselect", Help: "选项来自宿主启用站点列表（含公开站点，与上游 list_active 一致）；按站点名称匹配", ColSpan: 2},
 					},
 				},
 				{ID: "note1", Kind: pluginsdk.SectionKindAlert, Tone: "info", Description: info},
@@ -553,6 +572,8 @@ func (p *Plugin) ServeProxyHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeProxyOK(w, payload, "ok")
+	case clean == "/dashboard" && r.Method == http.MethodGet:
+		writeProxyOK(w, p.buildDashboard(r.Context()), "ok")
 	case clean == "/config" && r.Method == http.MethodGet:
 		writeProxyOK(w, configDisplayMap(p.currentConfig()), "ok")
 	case clean == "/config" && (r.Method == http.MethodPost || r.Method == http.MethodPut):
@@ -576,6 +597,12 @@ func (p *Plugin) ServeProxyHTTP(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
 		status := strings.ToLower(strings.TrimSpace(query.Get("status")))
 		sortKey := strings.ToLower(strings.TrimSpace(query.Get("sort")))
+		if status == "" {
+			status = filterAll
+		}
+		if sortKey == "" {
+			sortKey = sortRetention
+		}
 		if !validFilter(status) {
 			writeProxyErr(w, http.StatusBadRequest, "不支持的筛选状态")
 			return
@@ -592,6 +619,12 @@ func (p *Plugin) ServeProxyHTTP(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
 		sortKey := strings.ToLower(strings.TrimSpace(query.Get("sort")))
 		status := strings.ToLower(strings.TrimSpace(query.Get("status")))
+		if sortKey == "" {
+			sortKey = sortRetention
+		}
+		if status == "" {
+			status = filterAll
+		}
 		if !validSort(sortKey) {
 			writeProxyErr(w, http.StatusBadRequest, "不支持的排序方式")
 			return

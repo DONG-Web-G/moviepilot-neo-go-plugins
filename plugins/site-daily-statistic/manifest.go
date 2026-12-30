@@ -11,7 +11,7 @@ import (
 const (
 	pluginID      = "SiteDailyStatistic"
 	pluginName    = "站点每日数据统计"
-	pluginVersion = "1.0.0"
+	pluginVersion = "1.0.1"
 	pluginBinary  = "sitedailystatistic"
 	pluginDesc    = "自动统计和展示当天累计站点数据；移植自 xiangt920/MoviePilot-Plugins 的 SiteDailyStatistic v3.4（上游作者 Xiang），基于宿主站点用户快照与插件 KV 历史统计。"
 	pluginAuthor  = "DONG-Web-G"
@@ -45,6 +45,7 @@ func builtinManifest() pluginsdk.Manifest {
 		Author:           pluginAuthor,
 		AuthorURL:        authorURL,
 		Label:            "站点,统计,数据,PT,图表",
+		Icon:             "icon.png",
 		Order:            58,
 		AuthLevel:        2,
 		Binary:           pluginBinary,
@@ -69,6 +70,19 @@ func builtinManifest() pluginsdk.Manifest {
 		ActionRoutes: []pluginsdk.ActionRouteSpec{
 			{Prefix: "/refresh", MinRole: "admin", TimeoutSeconds: 300},
 			{Prefix: "/save", MinRole: "admin", TimeoutSeconds: 300},
+			{Prefix: "/refresh_by_domain_daily", MinRole: "admin", TimeoutSeconds: 300},
+		},
+		// 上游 refresh() 通过 @eventmanager.register(PluginAction) 接收 /site_daily_statistic
+		// 命令；Neo 侧以 manifest.commands + plugin.action 精准投递复刻（不新增权限）。
+		Events: []string{pluginsdk.EventPluginAction},
+		Commands: []pluginsdk.PluginCommandSpec{
+			{
+				Cmd:      "/site_daily_statistic",
+				Action:   siteDailyStatisticAction,
+				Desc:     "站点每日数据统计",
+				Category: "站点",
+				Data:     map[string]any{"action": siteDailyStatisticAction},
+			},
 		},
 		CronJobs: []pluginsdk.CronJobSpec{
 			{
@@ -136,4 +150,5 @@ var (
 	_ pluginsdk.RuntimeStatusPlugin = (*Plugin)(nil)
 	_ pluginsdk.CronPlugin          = (*Plugin)(nil)
 	_ pluginsdk.HTTPProxyPlugin     = (*Plugin)(nil)
+	_ pluginsdk.EventPlugin         = (*Plugin)(nil)
 )

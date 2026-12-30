@@ -145,13 +145,14 @@ func collectRows(ctx context.Context, api hostAPI, repo *RuleRepository, donorSi
 	for i := range items {
 		item := &items[i]
 		if item.SiteID > 0 {
-			if _, exists := byID[item.SiteID]; !exists {
+			// 同一 site_id 出现多行时按完整日期时间取最新（与上游 __init__.py:352-370 的名称分组取最新一致）。
+			if prev := byID[item.SiteID]; prev == nil || userDataNewer(item, prev) {
 				byID[item.SiteID] = item
 			}
 		}
 		name := strings.ToLower(strings.TrimSpace(item.Name))
 		if name != "" {
-			if _, exists := byName[name]; !exists {
+			if prev := byName[name]; prev == nil || userDataNewer(item, prev) {
 				byName[name] = item
 			}
 		}
@@ -190,12 +191,30 @@ func collectRows(ctx context.Context, api hostAPI, repo *RuleRepository, donorSi
 			SiteURL:  safeSiteURL(site.Domain),
 			User:     user,
 			RuleID:   ruleID,
-			Rule:     result.Rule,
-			Result:   result,
-			Stale:    snapshotStale(user, now),
+			// 上游行数据里的 rule 是匹配到的原始规则（__init__.py:385），evaluate_site 内部
+			// 应用的 levelRequirementOverrides 只影响判定结果，不影响展示（_retention_level /
+			// _level_panel / _dashboard_rule_detail 均读取 row["rule"]）。
+			Rule:   rule,
+			Result: result,
+			Stale:  snapshotStale(user, now),
 		})
 	}
 	return rows, sites, userDataErr
+}
+
+// userDataNewer 复刻上游 __init__.py:361-369 的名称分组“取最新”比较：
+// 先比 updated_day 再比 updated_time，相等时保留先出现的记录。
+func userDataNewer(candidate, current *pluginsdk.SiteUserDataItem) bool {
+	if candidate == nil {
+		return false
+	}
+	if current == nil {
+		return true
+	}
+	if candidate.UpdatedDay != current.UpdatedDay {
+		return candidate.UpdatedDay > current.UpdatedDay
+	}
+	return candidate.UpdatedTime > current.UpdatedTime
 }
 
 // ==================== 展示投影 ====================
@@ -221,16 +240,16 @@ func rowRetentionLevel(row SiteRow) (name string, level *RuleLevel, donor bool) 
 	}
 	if result.CurrentGroup == "vip" || result.CurrentGroup == "manager" {
 		if result.Current != nil {
-			if n := levelName(*result.Current); n != "" {
-				return n, result.Current, false
-			}
+			// 上游 _retention_level 返回 result.current_level 本身（即使 name 为空，
+			// 后续列展示再回退“未配置”），不回退到 user_level。
+			return levelName(*result.Current), result.Current, false
 		}
 		if n := strings.TrimSpace(row.User.UserLevel); n != "" {
 			return n, nil, false
 		}
 		return "VIP/管理等级", nil, false
 	}
-	if kept := minRetentionLevel(result.Rule); kept != nil {
+	if kept := minRetentionLevel(row.Rule); kept != nil {
 		return levelName(*kept), kept, false
 	}
 	return "", nil, false
@@ -242,7 +261,7 @@ func displayedRetentionLevel(row SiteRow) *RuleLevel {
 	if row.Result.RetentionType == "donor" {
 		return &RuleLevel{"name": "黄星（特殊保号）"}
 	}
-	return minRetentionLevel(row.Result.Rule)
+	return minRetentionLevel(row.Rule)
 }
 
 func levelOrdinary(level RuleLevel) bool { return levelGroup(level) == "user" }
@@ -321,7 +340,7 @@ func formatRequirementText(parts []string) string {
 }
 
 var gapKeyOrder = []string{
-	"totalTraffic", "seedingSize", "specialSeedingSize", "ratio", "trueRatio",
+	"totalTraffic", "trueDownloaded", "trueUploaded", "seedingSize", "specialSeedingSize", "ratio", "trueRatio",
 	"seedingTime", "averageSeedingTime", "bonus", "bonusPerHour", "seedingBonusPerHour",
 	"seeding", "uploads", "leeching", "snatches", "posts", "adoptions", "perfectFlacs",
 	"groups", "hnrUnsatisfied", "alternative",

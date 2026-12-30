@@ -93,6 +93,9 @@ func TestBuiltinManifestMatchesUpstreamPortRequirements(t *testing.T) {
 	if m.APIVersion != 1 || m.Runtime != "binary" || m.Author != pluginAuthor || m.AuthorURL != authorURL {
 		t.Fatalf("manifest 基础字段错误: %+v", m)
 	}
+	if m.Icon != pluginIcon {
+		t.Fatalf("manifest 图标应为 %q（上游 plugin_icon=refresh2.png 的本地化副本），实际 %q", pluginIcon, m.Icon)
+	}
 	if m.UI.Mode != pluginsdk.RenderModeHybrid || m.UI.IframeEntry != "ui/index.html" || m.UI.MountProtocol != "iframe" {
 		t.Fatalf("hybrid UI 配置错误: %+v", m.UI)
 	}
@@ -159,6 +162,9 @@ func TestManifestYAMLMatchesBuiltinManifest(t *testing.T) {
 	}
 	if fileManifest.Author != pluginAuthor || fileManifest.AuthorURL != authorURL {
 		t.Errorf("作者信息错误: %+v", fileManifest)
+	}
+	if fileManifest.Icon != builtin.Icon {
+		t.Errorf("icon 不一致: file=%q builtin=%q", fileManifest.Icon, builtin.Icon)
 	}
 	if fileManifest.Order != builtin.Order || fileManifest.AuthLevel != builtin.AuthLevel || fileManifest.Label != builtin.Label {
 		t.Errorf("排序/权限级别/标签不一致: file=%+v builtin=%+v", fileManifest, builtin)

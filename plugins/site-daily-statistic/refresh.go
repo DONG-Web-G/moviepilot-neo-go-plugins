@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
 )
@@ -49,7 +51,8 @@ func (p *Plugin) notifyUnread(ctx context.Context, name string, prevUnread, newU
 
 // notifyLowRatio 复刻分享率 <1 的预警；上游对每次刷新都会发送，ratio 为 0 时跳过。
 func (p *Plugin) notifyLowRatio(ctx context.Context, name string, ratio float64) {
-	if ratio == 0 || ratio >= 1 {
+	// 上游 `if ratio and float(ratio) < 1`：NaN 比较为 False，不告警。
+	if math.IsNaN(ratio) || ratio == 0 || ratio >= 1 {
 		return
 	}
 	title := "【站点分享率低预警】"
@@ -141,13 +144,9 @@ func (p *Plugin) refreshAllSiteData(ctx context.Context, save bool) error {
 
 	// 过滤已删除站点：上游在 init_plugin 与 SiteDeleted 事件中清理选择。
 	if len(cfg.StatisticSites) > 0 && len(allSites) > 0 {
-		valid := make(map[int64]bool, len(allSites))
-		for _, s := range allSites {
-			valid[s.ID] = true
-		}
-		kept, changed := filterSiteIDs(cfg.StatisticSites, valid)
+		kept, changed, allInvalid := reconcileSelection(cfg.StatisticSites, allSites)
 		if changed {
-			if len(kept) == 0 {
+			if allInvalid {
 				// 上游 SiteDeleted 事件：所选站点全部被删除时移除选择并禁用插件。
 				cfg = p.persistSelectionDisabled(ctx)
 				pluginsdk.LogWarn(logTag+"统计站点选择已全部失效，插件已自动禁用", nil)
@@ -189,13 +188,18 @@ func (p *Plugin) refreshAllSiteData(ctx context.Context, save bool) error {
 		refreshNames[siteDisplayName(s)] = true
 	}
 
-	// 读取基线：add 模式或 remove_failed=false 时加载 last_update_time 对应数据。
-	lastUpdate, err := p.loadLastUpdateTime(ctx)
-	if err != nil {
-		return err
-	}
+	// 读取基线：仅 add 模式或 remove_failed=false 时读取 last_update_time。
+	// 上游 all + remove_failed=true 会跳过该分支，稍后引用 last_update_time 时
+	// 触发 UnboundLocalError；按既定修复“未设置时视为空”：该组合不读取基线，
+	// /save 也不会推进 last_update_time。
+	lastUpdate := ""
 	baseline := map[string]SiteData{}
 	if cfg.StatisticType == "add" || !cfg.RemoveFailed {
+		var lerr error
+		lastUpdate, lerr = p.loadLastUpdateTime(ctx)
+		if lerr != nil {
+			return lerr
+		}
 		if lastUpdate != "" {
 			base, found, lerr := p.loadDay(ctx, lastUpdate)
 			if lerr != nil {
@@ -207,17 +211,46 @@ func (p *Plugin) refreshAllSiteData(ctx context.Context, save bool) error {
 		}
 	}
 
-	// 初始化：默认保留今日已获取的数据（仅本次刷新站点），remove_failed=true 时从空开始。
+	// 初始化 _sites_data：
+	// - remove_failed=false 且今日已存数据非空：只保留本次刷新站点的今日旧值；
+	// - 今日已存为空（如新一天首轮）：上游进程内存保留上次刷新结果（v3.1/v3.2
+	//   “无法获取数据时不丢历史/当日数据”），这里取上一个已存日期中本次刷新站点
+	//   的数据作近似，避免首轮缺快照站点直接消失（陈旧 updated_at 随旧数据保留）；
+	// - remove_failed=true：从空开始（上游字面实现仍保留内存旧值，但其语义是
+	//   “移除失效站点”，Neo 宿主只给最新成功快照，按 README 约定近似为丢弃）。
+	// prevSitesData 仅用于未读消息 prev 比较：remove_failed=true 时上游内存仍保留
+	// 旧值，取“上一已存日期 + 今日已存”的最新值，避免未读数不变却每次刷新都提醒。
+	oldTodayRaw, oldTodayFound, lerr := p.loadDay(ctx, todayDate)
+	if lerr != nil {
+		return lerr
+	}
+	_, prevDayRaw, _, lerr := p.loadPrevDay(ctx, todayDate)
+	if lerr != nil {
+		return lerr
+	}
+	oldToday := filterSiteData(oldTodayRaw, refreshNames)
+	prevDayData := filterSiteData(prevDayRaw, refreshNames)
+	prevSitesData := make(map[string]SiteData)
+	if cfg.RemoveFailed {
+		for name, d := range prevDayData {
+			prevSitesData[name] = d
+		}
+		for name, d := range oldToday {
+			prevSitesData[name] = d
+		}
+	} else if oldTodayFound && len(oldTodayRaw) > 0 {
+		for name, d := range oldToday {
+			prevSitesData[name] = d
+		}
+	} else {
+		for name, d := range prevDayData {
+			prevSitesData[name] = d
+		}
+	}
 	sitesData := map[string]SiteData{}
 	if !cfg.RemoveFailed {
-		if oldToday, found, lerr := p.loadDay(ctx, todayDate); lerr != nil {
-			return lerr
-		} else if found {
-			for name, d := range oldToday {
-				if refreshNames[name] {
-					sitesData[name] = d
-				}
-			}
+		for name, d := range prevSitesData {
+			sitesData[name] = d
 		}
 	}
 
@@ -248,30 +281,11 @@ func (p *Plugin) refreshAllSiteData(ctx context.Context, save bool) error {
 			// 在 remove_failed=true 时从当日数据中消失（上游“移除失效站点”的近似）。
 			continue
 		}
-		updatedAt := strings.TrimSpace(snap.UpdatedDay)
-		if updatedAt == "" && len(snap.UpdatedAt) >= 10 {
-			updatedAt = snap.UpdatedAt[:10]
+		data := siteDataFromSnapshot(site, snap, todayDate)
+		prev, hasPrev := sitesData[name]
+		if !hasPrev {
+			prev = prevSitesData[name]
 		}
-		if updatedAt == "" {
-			updatedAt = todayDate
-		}
-		data := SiteData{
-			Upload:        snap.Upload,
-			Username:      snap.Username,
-			UserLevel:     snap.UserLevel,
-			JoinAt:        snap.JoinAt,
-			Download:      snap.Download,
-			Ratio:         snap.Ratio,
-			Seeding:       snap.Seeding,
-			SeedingSize:   snap.SeedingSize,
-			Leeching:      snap.Leeching,
-			Bonus:         snap.Bonus,
-			URL:           site.Domain,
-			ErrMsg:        "",
-			MessageUnread: snap.MessageUnread,
-			UpdatedAt:     updatedAt,
-		}
-		prev := sitesData[name]
 		// 上游顺序：未读消息 → 分享率预警 → 写入 _sites_data。
 		p.notifyUnread(ctx, name, prev.MessageUnread, snap.MessageUnread, cfg.SItemMsg)
 		p.notifyLowRatio(ctx, name, snap.Ratio)
@@ -313,6 +327,77 @@ func siteDisplayName(site pluginsdk.SiteSummary) string {
 	return name
 }
 
+// filterSiteData 只保留站点名在 names 中的数据，保持上游“按本次刷新站点名筛选旧数据”。
+func filterSiteData(data map[string]SiteData, names map[string]bool) map[string]SiteData {
+	out := make(map[string]SiteData)
+	if len(data) == 0 || len(names) == 0 {
+		return out
+	}
+	for name, d := range data {
+		if names[name] {
+			out[name] = d
+		}
+	}
+	return out
+}
+
+// loadPrevSiteData 取某站点用于未读 prev 比较的最近已存数据：
+//   - remove_failed=false：当日已存数据非空时只用当日（上游 old_sites_data 会替换内存），
+//     当日为空时才回退上一已存日期；
+//   - remove_failed=true：上游内存保留上次刷新值，因此先取当日、再回退上一已存日期。
+func (p *Plugin) loadPrevSiteData(ctx context.Context, todayDate, name string, removeFailed bool) (SiteData, error) {
+	oldToday, found, err := p.loadDay(ctx, todayDate)
+	if err != nil {
+		return SiteData{}, err
+	}
+	if found {
+		if d, ok := oldToday[name]; ok {
+			return d, nil
+		}
+	}
+	if !removeFailed && found && len(oldToday) > 0 {
+		return SiteData{}, nil
+	}
+	_, prevDay, _, err := p.loadPrevDay(ctx, todayDate)
+	if err != nil {
+		return SiteData{}, err
+	}
+	return prevDay[name], nil
+}
+
+// siteDataFromSnapshot 把宿主用户快照投影为上游 _sites_data 字段。
+// updated_at 取宿主快照的 updated_day（无则 updated_at 前 10 位，再退化为今日），
+// 用于保留陈旧日期后缀；上游实时抓取时写的是抓取当日。
+func siteDataFromSnapshot(site pluginsdk.SiteSummary, snap pluginsdk.SiteUserDataItem, todayDate string) SiteData {
+	updatedAt := strings.TrimSpace(snap.UpdatedDay)
+	if updatedAt == "" && len(snap.UpdatedAt) >= 10 {
+		updatedAt = snap.UpdatedAt[:10]
+	}
+	if updatedAt == "" {
+		updatedAt = todayDate
+	}
+	url := strings.TrimSpace(site.Domain)
+	if url == "" {
+		url = strings.TrimSpace(snap.Domain)
+	}
+	return SiteData{
+		Upload:        snap.Upload,
+		Username:      snap.Username,
+		UserLevel:     snap.UserLevel,
+		JoinAt:        snap.JoinAt,
+		Download:      snap.Download,
+		Ratio:         snap.Ratio,
+		Seeding:       snap.Seeding,
+		SeedingSize:   snap.SeedingSize,
+		Leeching:      snap.Leeching,
+		Bonus:         snap.Bonus,
+		URL:           url,
+		ErrMsg:        "",
+		MessageUnread: snap.MessageUnread,
+		UpdatedAt:     updatedAt,
+	}
+}
+
 // persistSelection 在站点被删除后写回清理后的选择；失败只告警。
 func (p *Plugin) persistSelection(ctx context.Context, kept []int64) Config {
 	p.configMu.Lock()
@@ -333,7 +418,6 @@ func (p *Plugin) persistSelection(ctx context.Context, kept []int64) Config {
 		}
 	}
 	cfg.StatisticSites = append([]int64(nil), kept...)
-	cfg.OnlyOnce = false
 	p.cfg = cfg
 	saved := cfg.ToMap()
 	p.mu.Unlock()
@@ -363,4 +447,40 @@ func (p *Plugin) persistSelectionDisabled(ctx context.Context) Config {
 		}
 	}
 	return cfg
+}
+
+// cleanupStatisticSitesAtInit 复刻上游 init_plugin 的初始化清理：
+// 在 ListSites 成功且非空时按现存站点过滤 statistic_sites、按站点顺序归一，
+// 有变化才回写配置；全部失效时按 SiteDeleted 语义清空选择并禁用插件。
+// 列表读取失败或为空时保护性跳过，避免误清空用户选择。
+// 清理不改动 onlyonce，确保同一次 Init 后续的“立即运行一次”仍能执行。
+func (p *Plugin) cleanupStatisticSitesAtInit(ctx context.Context, cfg Config) Config {
+	host := p.hostClient()
+	if len(cfg.StatisticSites) == 0 || host == nil {
+		return cfg
+	}
+	sctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	sites, err := host.ListSites(sctx)
+	cancel()
+	if err != nil {
+		pluginsdk.LogWarn(logTag+"初始化清理统计站点：读取站点列表失败，保留现有选择", map[string]any{"error": err.Error()})
+		return cfg
+	}
+	if len(sites) == 0 {
+		// 保护性跳过：ListSites 暂空不能视为站点全部删除。
+		return cfg
+	}
+	kept, changed, allInvalid := reconcileSelection(cfg.StatisticSites, sites)
+	if !changed {
+		return cfg
+	}
+	if allInvalid {
+		// 全部选中站点已失效：按 SiteDeleted 语义清空选择并禁用；同时复位 onlyonce，
+		// 避免禁用后仍以空选择执行刷新（空选择在上游等价“全部站点”，会造成误统计）。
+		// 上游 SiteDeleted 本身不清 onlyonce，但其重启后会统计全部站点，Neo 不复刻该边界。
+		updated := p.persistSelectionDisabled(ctx)
+		pluginsdk.LogWarn(logTag+"初始化时统计站点选择已全部失效，插件已自动禁用", nil)
+		return updated
+	}
+	return p.persistSelection(ctx, kept)
 }

@@ -3,12 +3,13 @@ runtime: binary
 id: SiteDailyStatistic
 storage_namespace: SiteDailyStatistic
 name: 站点每日数据统计
-version: 1.0.0
+version: 1.0.1
 min_core_version: "1.0.17"
 description: 自动统计和展示当天累计站点数据；移植自 xiangt920/MoviePilot-Plugins 的 SiteDailyStatistic v3.4（上游作者 Xiang），基于宿主站点用户快照与插件 KV 历史统计。
 author: DONG-Web-G
 author_url: https://github.com/DONG-Web-G/moviepilot-neo-go-plugins
 label: 站点,统计,数据,PT,图表
+icon: icon.png
 order: 58
 auth_level: 2
 binary: sitedailystatistic
@@ -21,6 +22,8 @@ permissions:
   - site:userdata:read
   - notify:send
   - ui:esm
+events:
+  - plugin.action
 resources:
   max_memory_mb: 128
 http_proxy:
@@ -34,6 +37,17 @@ action_routes:
   - prefix: /save
     min_role: admin
     timeout_seconds: 300
+  - prefix: /refresh_by_domain_daily
+    min_role: admin
+    timeout_seconds: 300
+commands:
+  - cmd: /site_daily_statistic
+    action: site_daily_statistic
+    title: 站点每日数据统计
+    desc: 站点每日数据统计
+    category: 站点
+    data:
+      action: site_daily_statistic
 cron_jobs:
   - id: SiteDailyStatistic
     name: 站点每日数据统计服务

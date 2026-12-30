@@ -97,6 +97,35 @@ func (p *Plugin) loadDay(ctx context.Context, date string) (map[string]SiteData,
 	return data, true, nil
 }
 
+// loadPrevDay 读取早于 before 的最近一个已存日期及其数据。
+// 上游 `_sites_data` 会在进程内存中跨日保留上次刷新结果（v3.1/v3.2 的
+// “无法获取数据时不丢历史/当日已获取数据”修复）；Neo 插件进程无常驻内存缓存，
+// 用最近一个已存日期近似该“上次刷新数据”，供新一天首轮缺快照站点保留与
+// 未读消息 prev 比较使用。
+func (p *Plugin) loadPrevDay(ctx context.Context, before string) (string, map[string]SiteData, bool, error) {
+	if p.hostClient() == nil || before == "" {
+		return "", map[string]SiteData{}, false, nil
+	}
+	index, err := p.loadIndex(ctx)
+	if err != nil {
+		return "", nil, false, err
+	}
+	for i := len(index) - 1; i >= 0; i-- {
+		date := index[i]
+		if date >= before {
+			continue
+		}
+		data, found, derr := p.loadDay(ctx, date)
+		if derr != nil {
+			return "", nil, false, derr
+		}
+		if found {
+			return date, data, true, nil
+		}
+	}
+	return "", map[string]SiteData{}, false, nil
+}
+
 func (p *Plugin) loadLastUpdateTime(ctx context.Context) (string, error) {
 	host := p.hostClient()
 	if host == nil {

@@ -149,7 +149,7 @@ func (p *Plugin) buildState(ctx context.Context) (*StatePayload, error) {
 	return payload, nil
 }
 
-// detailPayload 供 /dashboard 或测试使用的最小数据。
+// detailPayload 供 /refresh 响应与测试使用的最小数据（不消费页面筛选/排序状态）。
 func (p *Plugin) detailPayload() map[string]any {
 	now := p.nowTime()
 	p.mu.RLock()
@@ -161,6 +161,36 @@ func (p *Plugin) detailPayload() map[string]any {
 		"rows":        sorted,
 		"summary":     summarize(allViews),
 		"generatedAt": formatGeneratedAt(now),
+	}
+}
+
+// DashboardPayload 是 /dashboard 返回给仪表盘 iframe 的数据。上游 get_dashboard() 只按
+// retention 排序并读取全部站点，不读取也不消费页面筛选/排序状态（_current_page_filter /
+// _current_page_sort 只在 get_page 中调用），因此仪表盘单独走这个不消费状态的取数入口。
+type DashboardPayload struct {
+	Rows        []RowView `json:"rows"`
+	Summary     Summary   `json:"summary"`
+	GeneratedAt string    `json:"generatedAt"`
+	Error       string    `json:"error,omitempty"`
+}
+
+// buildDashboard 在每次仪表盘取数时按最新快照重算（Neo 无 SiteRefreshed 的替代策略）。
+func (p *Plugin) buildDashboard(ctx context.Context) *DashboardPayload {
+	now := p.nowTime()
+	_, refreshErr := p.refresh(ctx)
+	p.mu.RLock()
+	rows := append([]SiteRow(nil), p.rows...)
+	lastErr := p.lastError
+	p.mu.RUnlock()
+	if refreshErr != nil {
+		lastErr = refreshErr.Error()
+	}
+	allViews := rowViews(rows, now)
+	return &DashboardPayload{
+		Rows:        sortViews(allViews, sortRetention),
+		Summary:     summarize(allViews),
+		GeneratedAt: formatGeneratedAt(now),
+		Error:       lastErr,
 	}
 }
 

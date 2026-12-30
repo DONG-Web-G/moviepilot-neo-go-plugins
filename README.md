@@ -25,16 +25,18 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | 硬盘守卫 | `HardDiskGuard` | `0.4.6` | 保种到期后将本地源文件受控移动到 115 上传监控目录（自定义配置/数据统计界面与宿主目录选择；需 Neo 1.0.16+，默认预演） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
 | 蜂巢论坛签到 | `FengchaoSignin` | `1.1.3` | 蜂巢论坛每日签到、PT 人生快照同步、论坛通知与身份/勋章/签到统计（配置/数据双页签；需 Neo 1.0.17+） | `plugins/fengchao-signin/fengchao-signin-linux-amd64.tar.gz` |
 | 下载任务分类与标签 | `DownloadSiteTag` | `1.1.3` | 自动给下载任务分类与打站点/剧名标签（历史补全、事件即时打标、qB 未使用标签清理；需 Neo 1.0.17+） | `plugins/download-site-tag/download-site-tag-linux-amd64.tar.gz` |
-| 订阅提醒 | `SubscribeReminder` | `1.1.3` | 推送当天订阅电视剧/电影更新（8 项分批、9 类消息类型；默认消息类型为「订阅」；需 Neo 1.0.17+） | `plugins/subscribe-reminder/subscribe-reminder-linux-amd64.tar.gz` |
-| 媒体库服务器刷新 | `MediaServerRefresh` | `1.0.0` | 入库后自动刷新 Emby/Jellyfin/Plex 服务器海报墙（上游 `jxxghp/MoviePilot-Plugins` MediaServerRefresh 1.2；事件 `transfer.complete`、延迟刷新、Jellyfin 根库；需 Neo 1.0.17+） | `plugins/media-server-refresh/media-server-refresh-linux-amd64.tar.gz` |
-| 站点每日数据统计 | `SiteDailyStatistic` | `1.0.0` | 基于宿主站点用户快照统计每日数据（上游 `xiangt920/MoviePilot-Plugins` SiteDailyStatistic 3.4；总览/今日饼图/明细表/仪表盘/通知；需 Neo 1.0.17+） | `plugins/site-daily-statistic/site-daily-statistic-linux-amd64.tar.gz` |
-| PT 站点保号状态 | `PTDepilerMp` | `1.0.0` | 离线规则计算 PT 站点当前等级、保号状态与缺口（上游 `zyt0339/MoviePilot-Plugins` PTDepilerMp 1.38.18；内置 258 站规则；需 Neo 1.0.17+） | `plugins/pt-depiler-mp/pt-depiler-mp-linux-amd64.tar.gz` |
+| 订阅提醒 | `SubscribeReminder` | `1.1.4` | 推送当天订阅电视剧/电影更新（8 项分批、9 类消息类型；默认消息类型为「订阅」；无内置通知渠道时不误报未送达；需 Neo 1.0.17+） | `plugins/subscribe-reminder/subscribe-reminder-linux-amd64.tar.gz` |
+| 媒体库服务器刷新 | `MediaServerRefresh` | `1.0.1` | 入库后自动刷新 Emby/Jellyfin/Plex 服务器海报墙（上游 `jxxghp/MoviePilot-Plugins` MediaServerRefresh 1.2；事件 `transfer.complete`、延迟刷新、Jellyfin 根库、媒体服清单短缓存；需 Neo 1.0.17+） | `plugins/media-server-refresh/media-server-refresh-linux-amd64.tar.gz` |
+| 站点每日数据统计 | `SiteDailyStatistic` | `1.0.1` | 基于宿主站点用户快照统计每日数据（上游 `xiangt920/MoviePilot-Plugins` SiteDailyStatistic 3.4；总览/今日饼图/明细表/仪表盘/通知/远程命令/按域 API；需 Neo 1.0.17+） | `plugins/site-daily-statistic/site-daily-statistic-linux-amd64.tar.gz` |
+| PT 站点保号状态 | `PTDepilerMp` | `1.0.1` | 离线规则计算 PT 站点当前等级、保号状态与缺口（上游 `zyt0339/MoviePilot-Plugins` PTDepilerMp 1.38.18；内置 258 站规则；8 列详情页 + 仪表盘；需 Neo 1.0.17+） | `plugins/pt-depiler-mp/pt-depiler-mp-linux-amd64.tar.gz` |
 
 > 旧版 `subscribe-assistant-enhanced`（0.1.0）已废弃并从仓库与索引中移除；请使用 `SubscribeAssistantEnhanced`。
 >
 > **宿主最新状态（2026-12-30，第 4 轮）**：正式版仍为 `v1.0.17`；`main`（`94a9913a`，29 commits after v1.0.17）已合入 #562/PR #577、#563/PR #575、#564/#565、#566/PR #572、#567/PR #579、#568/PR #578、#569/PR #574（文档契约）、#570/PR #576、#571/PR #573、#580 等。全部 10 款插件已按 main 94a9913 新契约完成运行时优雅降级适配，保持原 `min_core_version`（LibraryScraper/FengchaoSignin/DownloadSiteTag/SubscribeReminder `1.0.17+`，其余 `1.0.16`/`1.0.0`）；正式下一版本预期 v1.0.18（尚未发布/tag）。本轮关闭的宿主 Issue：#562/#563/#567/#568/#569/#570；新提交：#581/#582/#583/#584（详见文末本轮记录）。
 >
 > **第 5 轮补充（2026-12-30）**：宿主 `main` 已推进到 `dabdd6e5`（含 #585/#586/#587/#588，关闭上轮提交的 #581/#582/#583/#584）；本轮新增 3 款移植插件，并为媒体库封面提交宿主能力 Issue #591/#592（暂缓移植）、为站点用户数据桥提交 #590。详见文末第 5 轮记录。
+>
+> **第 6 轮补充（2026-12-30）**：三款移植插件再次与上游逐项对比查漏并升至 1.0.1（媒体服清单缓存/图标、站点格式化/命令/按域 API/图标、PT 舍入/规则解析/API 默认参数/仪表盘取数）；发布时保留远端并行提交 MeowMsg 1.0.36、SubscribeReminder 1.1.4（并修复 1.0.36 提交对根 README/registry 中 SubscribeReminder 1.1.4 记录的回退）。详见文末第 6 轮记录。
 >
 > **媒体库视觉封面（CineCircuit `media_cover_generator` 1.0.10）暂未上架**：宿主当前缺少媒体库目录/条目/图片字节桥与设置媒体服务器库主封面的接口（Issue #591/#592），待接口就绪后再完整移植；本轮先交付其余三款。
 
@@ -248,7 +250,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 订阅提醒（SubscribeReminder）
 
-- 版本：`1.1.3`
+- 版本：`1.1.4`
 - 最低宿主：Neo `1.0.17+`
 - 来源：移植自 `thsrite/MoviePilot-Plugins` V3 `plugins.v3/subscribereminder/__init__.py` v2.0.0（上游作者 `thsrite`，commit `50e27d53134f9f2879fd1c53ffcf67b4284934cd`）
 - 类型：Neo binary 插件（hybrid iframe 配置页；需 `ui:esm`）
@@ -259,10 +261,10 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 - 5 项配置键/默认值与 `get_form()` 3 行组件树一致：启用插件 / 立即运行一次（2 个 `md=4` 开关）、时间 / 订阅类型 / 9 项消息类型（3 个 `md=4` 字段）、`VAlert info tonal` 提示；上游 `get_page()` 为空，不增加详情页、页头或页签
 - 电视剧：按完整 `media_source/media_id` 解析身份（不回退旧 `tmdbid`），非 TMDB 身份（豆瓣/Bangumi/AniList/TVDB/IMDB 及动态 `MediaSource`）通过宿主 `ConvertMediaIdentity`（附带 `Season`）转换为 TMDB（#551/#536），再调用 `GetTMDBTVEpisodesWithOptions` 查询配置季逐集元数据并透传 `episode_group`（#534），合并当天集号（如 `E03-E04`）；电影：按身份读取上映日期（TMDB 使用结构化 `ReleaseDate`，豆瓣用原生字段，其他来源先转换）并仅当天提醒（#534）
 - 消息可达性（#535 + 本轮调整）：插件仍透传 9 项中文 `MType`；**默认消息类型改为「订阅」（Subscribe）**，旧配置遗留的 `Plugin`/`插件` 在 Init 时一次性迁移为 `Subscribe`（内部标记 `msgtype_migrated_v2`，已有标记后尊重显式 `Plugin`）；保留 `Plugin` 选项并在解析到它时 WARN——宿主「插件」默认继承「系统」= 仅管理员，Fail-Closed 不广播 `notice.message`，MeowMsg 等转发插件收不到。宿主 v1.0.17 的 9 项归一化（插件/智能体/手动处理未显式配置时回退系统，「其它」归系统，全局/渠道 `off` 仍硬拦截）保持
-- 每条消息最多 8 项；标题「电视剧更新 / 电影更新」，前缀 `📺︎` / `📽︎`；从本批非空图片随机选一张；逐条异常隔离并记录上游同款日志；宿主通知 `Success=false` 时记录未送达 WARN 且继续后续批次
+- 每条消息最多 8 项；标题「电视剧更新 / 电影更新」，前缀 `📺︎` / `📽︎`；从本批非空图片随机选一张；逐条异常隔离并记录上游同款日志；宿主通知 `Success=false` 时记录告警且继续后续批次；宿主无内置通知渠道（`通知渠道未注册`/`没有匹配的可发送通知渠道`）且消息类型为默认 All 分类（资源下载/整理入库/订阅）时改记 INFO（说明已通过 `notice.message` 由 MeoW 等转发插件送达），不再误报未送达
 - 9 项 V3 `MessageType` 选项按声明顺序完整保留；`onlyonce` 保存后 3 秒执行，执行前复位并持久化；动态 cron `0 {hour} * * *`，非法小时不注册任务并记录错误
 - UI：Bridge v2/v1、主题令牌、resize、pagehide unload、`--mp-panel-available-height`；无外链、无 confirm/alert、无 localStorage/sessionStorage；已用本地模拟宿主验证 Bridge v2 渲染与保存载荷
-- 验证：60 个顶层测试函数（含 184 个子用例共 244 项）PASS、0 FAIL/SKIP；`go vet` 通过；Linux amd64 二进制 ELF64 x86-64
+- 验证：63 个顶层测试函数（含 185 个子用例共 248 项）PASS、0 FAIL/SKIP；`go vet` 通过；Linux amd64 二进制 ELF64 x86-64
 
 宿主能力接入（v1.0.17）：`#534` TMDB `episode_group` 与电影 `release_date`、`#535` V3 `MessageType` 分类与默认「插件」送达、`#536` IMDB 身份转换、`#551` 季号感知转换与动态 `MediaSource` 均已接入并移除旧降级回退。新发现的宿主问题 `#558`（内置非 IMDB 来源 `SearchMedia` 无匹配返回 HTTP 500）已在插件侧按**收窄后的**错误文案过渡识别为无结果（电视剧 WARN 跳过、电影静默跳过）；宿主下一版本 PR #559 已合入 main（merge `24469dc85c`，含 `70e0e8d8b` 修正裸数字子串与 `GetDouban` 无匹配→404/503），#558 已关闭但正式版本待发布；插件保持与 v1.0.17 及下一版本兼容，暂不提升 `min_core_version`，过渡兜底待最低宿主提升后移除。1.1.1 同时修复宿主配置 API `onlyonce` 被收敛第二次 Init 取消的问题（宿主侧跟踪 `#563`）、下一版本 `GetTMDBMetadata`/季集 404 按无结果静默。1.1.2 进一步消费 `#563 InitRequest.Reason`（`config_convergence` 保留 pending、跳过取消/ConfigSave；空 reason 保留旧启发式），并将默认消息类型改为「订阅」+ 旧配置一次性迁移（解决订阅提醒默认 `Plugin` 被宿主 Fail-Closed 导致 MeowMsg 收不到的问题）；剩余差异（宿主主身份投影、通知返回 `Success=false` 仅告警、来源日期差异等）详见 `plugins/subscribe-reminder/README.md` 与 `_port-upstream/subscribereminder_host_gaps.md`。
 - iframe 首屏高度修复（Bridge v2 握手门禁）：高度上报函数在 `readySent` 前直接返回，`sendReadyToHost` 在 v2/窗口两条握手路径成功后重置高度去重节流（`lastSentHeight`/`lastSentAt`）并用 `setTimeout(..., 0)` 立即补发真实高度；修复初始 `resize` 早于 `ready` 被宿主丢弃后首屏停在默认 420px、约 2–3 秒才展开的问题。新增 `ui_bridge_ready_test.go` 回归测试
@@ -294,45 +296,47 @@ go test -mod=mod -count=1 ./...
 
 ### 媒体库服务器刷新（MediaServerRefresh）
 
-- 版本：`1.0.0`
+- 版本：`1.0.1`
 - 最低宿主：Neo `1.0.17+`（需 `mediaserver.refresh.v1`、`mediaserver:read` / `mediaserver:write` 与 `transfer.complete` 事件上下文）
 - 来源：移植自 `jxxghp/MoviePilot-Plugins` 的 `MediaServerRefresh`（`plugins/mediaserverrefresh`，v1.2，上游作者 `jxxghp`）
 - 作者：`DONG-Web-G`
 
 功能：
 
-- 监听宿主 `transfer.complete` 事件；仅在插件已启用且事件成功时刷新媒体库
+- 监听宿主 `transfer.complete` 事件；插件已启用时刷新媒体库（宿主仅在整理成功路径发布该事件；`success` 校验仅作旧/异常载荷防御）
 - Emby / Plex：按入库目标路径提交局部刷新（`RefreshMediaServer(mode=by_path)`，逐个已启用实例）；Jellyfin：触发根库刷新（`mode=library`，复刻上游 `refresh_root_library()`）
 - 延迟时间（秒）：`delay > 0` 时异步定时触发（不阻塞宿主 2 秒事件投递），`delay = 0` 时立即提交；`Stop` 取消未触发的定时器
 - 刷新目标路径与宿主整理链路口径一致：优先 `strm_path`，其次 `dest_path`，最后回退 `cloud_path`
-- 媒体服务器枚举：`ListAnnualMediaServers`（`mediaserver:read`）；读取失败时回退为全部已启用媒体服 `by_path` 刷新；无已启用 Emby/Jellyfin/Plex 时跳过并记录 WARN
-- 权限：`config:read`、`config:write`、`mediaserver:read`、`mediaserver:write`、`ui:esm`；事件 `transfer.complete`；无页面、Cron、KV 与通知
-- 差异与限制：宿主刷新网关只有 `by_path`/`item`/`library`/`scheduled_task`，不能像上游那样按标题 + 年份查询 Emby 剧集条目 ID，Emby/Plex 走路径/库级刷新；Jellyfin 保持根库刷新；宿主整理链路本身也会对入库路径提交媒体服刷新（带防抖），本插件按上游行为再提交一次，由宿主防抖队列合并；`delay` 上限 86400 秒（上游无上限，超出时保存拒绝）
+- 媒体服务器枚举：`ListAnnualMediaServers`（`mediaserver:read`）；成功结果缓存 30 秒、并发事件合并为一次枚举、失败沿用旧缓存并 10 秒内限频重试、单次枚举 10 秒超时；宿主特征列表明确不含 `stats.annual.v1` 或读取失败且无缓存时回退为全部已启用媒体服 `by_path` 刷新；无已启用 Emby/Jellyfin/Plex 时跳过并记录 WARN
+- 图标沿用上游 `refresh2.png`（`icon.png` + manifest `icon`）；权限：`config:read`、`config:write`、`mediaserver:read`、`mediaserver:write`、`ui:esm`；事件 `transfer.complete`；无页面、Cron、KV 与通知
+- 差异与限制：宿主刷新网关只有 `by_path`/`item`/`library`/`scheduled_task`，不能按标题 + 年份查询 Emby 剧集条目 ID；Jellyfin 保持根库刷新；宿主整理链路本身也会对入库路径提交带防抖刷新，本插件按上游行为再提交一次；`delay` 上限 86400 秒（上游无上限，超出时保存拒绝）；Neo 无 `settings.MEDIASERVER` 全局类型开关，全部已启用 Emby/Jellyfin/Plex 都会刷新；媒体服概览不暴露 v1.0.17 的 `strm_only`；列表失败回退会连带刷新其它已启用媒体服并将 Jellyfin 降为 `by_path`（宿主缺少轻量清单接口）；缺少可刷新路径时跳过
 - UI：`ui/index.html` 与上游 `get_form()` 布局一致（`VForm` 两行 `VRow`：`VCol(12, md=6)` 的「启用插件」`VSwitch`；`VCol(12)` 的「延迟时间（秒）」`VTextField`，placeholder `0`），仅保留 V3 外层「取消 / 保存」动作栏；Bridge v2/v1、主题令牌、ready→resize
-- 验证：21 个顶层测试函数（含子用例共 33 项）PASS / 0 FAIL / 0 SKIP；`go vet`、`gofmt` 通过；内联脚本通过 Node `node --check`
+- 验证：30 个顶层测试函数（含子用例共 46 项）PASS / 0 FAIL / 0 SKIP；`go vet`、`gofmt` 通过；内联脚本通过 Node `node --check`
 
 ### 站点每日数据统计（SiteDailyStatistic）
 
-- 版本：`1.0.0`
-- 最低宿主：Neo `1.0.17+`（需 `site.userdata.v1`、`site:read`、`site:userdata:read`、`notify:send`）
+- 版本：`1.0.1`
+- 最低宿主：Neo `1.0.17+`（需 `site.userdata.v1`、`site:read`、`site:userdata:read`、`notify:send`、`plugin.action` 命令能力）
 - 来源：移植自 `xiangt920/MoviePilot-Plugins` 的 `SiteDailyStatistic`（`plugins/sitedailystatistic`，v3.4，上游作者 `Xiang`）
 - 作者：`DONG-Web-G`
 
 功能：
 
 - 配置页与上游 `get_form()` 一致：启用插件 / 发送通知 / 立即运行一次、执行周期、队列数量、统计类型（全量 / 增量）、仪表板组件（今日数据 / 汇总数据 / 所有数据）、统计站点多选、站点未读消息、移除失效站点（10 个字段、4 行布局与默认值）
-- 数据页复刻上游 `get_page()`：4 张总览指标卡（总上传量 / 总下载量 / 总做种数 / 总做种体积）、2 个今日上传 / 下载饼图（内联 SVG + 图例 + 标题）、9 列站点明细表；无快照时显示「暂无数据」
+- 数据页复刻上游 `get_page()`：4 张总览指标卡（VAvatar 使用上游 `plugin_icon/{upload,download,seed,database}.png` 图标）、2 个今日上传 / 下载饼图（内联 SVG + 图例 + 标题）、9 列站点明细表；无快照时显示「暂无数据」；分享率按 V3 页面 JS 数字语义显示（`2.0→2`、`0.85`、`0`）
 - 仪表盘组件 `ui/dashboard.html` 复刻上游 `get_dashboard()`：按 `dashboard_type` 显示今日（饼图）/ 汇总（指标卡）/ 全部（指标卡 + 饼图），以自定义 iframe 仪表盘接入（`ui.dashboard_widget`，`mode: esm`、`iframe_entry: ui/dashboard.html`）
-- 每日算法：读取宿主 `ListSiteUserData` 最新快照按日期落 KV（日期 key + 索引 + `last_update_time`），取最新两个日期做增量/累计；`__sub_dict` 负值归零、总览、饼图（GB 保留 1 位）、排序与上游文案；`format_compact_size` 精确复刻 MoviePilot（`0B` / `1023B` / `1.0K` / `1.5K`…）
-- 通知：`MType=站点`；汇总 + 各站上传/下载（`statistic_type=all` 累计 / `add` 与基线差值）；未读消息仅计数（上游回退文案）；分享率 < 1 预警；尊重 `notify` / `sitemsg`
-- 定时：刷新任务使用 `cron`（默认 `5 1 * * *`；空则 0–1 点随机每日一次）；`59 23 * * *` 保存基线；`onlyonce` 3 秒后立即运行；动态 Cron 通过 `RuntimeStatus`；修正上游在 `statistic_type=all + remove_failed=true` 时 `last_update_time` 未绑定导致的崩溃
-- 权限：`config:read`、`config:write`、`kv:read`、`kv:write`、`site:read`、`site:userdata:read`、`notify:send`、`ui:esm`
-- 限制：不主动抓取站点，仅读取宿主快照（宿主默认每 6 小时刷新一次，可在站点页手动刷新）；无法获取未读消息正文、失败站点错误行与 CustomSites；`queue_cnt` 保留但不产生并发；未提供上游 `/refresh_by_domain_daily` 外部 API 与 `/site_daily_statistic` 命令；首日无昨日基线时按上游规则直接显示今日数据。宿主补全建议见 Issue #590
-- 验证：30 个顶层测试函数（30 项）PASS / 0 FAIL / 0 SKIP；`go vet`、`gofmt` 通过；`ui/index.html` 与 `ui/dashboard.html` 内联脚本通过 Node `node --check`
+- 每日算法：读取宿主 `ListSiteUserData` 最新快照按日期落 KV（日期 key + 索引 + `last_update_time`），取最新两个日期做增量/累计；`__sub_dict` 负值归零、总览、饼图（GB 保留 1 位）、排序与上游文案；`format_compact_size` 精确复刻 MoviePilot V3（`0.0B` / `1023.0B` / `1.0K` / `1.5K`…、负值 `-1B`）
+- 状态与基线：`remove_failed=false` 新一天首轮缺快照沿用上一已存日期数据（保留陈旧 `updated_at` 与通知日期后缀）；未读消息 prev 跨日/同值不重复提醒；`statistic_type=all + remove_failed=true` 不读取/不推进 `last_update_time`（修正上游未绑定崩溃）；Init 按现存站点清理/归一 `statistic_sites`（不消费 `onlyonce`、convergence 跳过）；空 `cron` 生成 00:01–01:00 随机时刻（含 `0 1 * * *`），非收敛 Init 重新生成并取消遗留 onlyonce 定时器
+- 通知：`MType=站点`；汇总 + 各站上传/下载（`statistic_type=all` 累计 / `add` 与基线差值）；未读消息仅计数（上游回退文案）；分享率 < 1 预警（NaN 不告警）；尊重 `notify` / `sitemsg`
+- 命令与 API：`/site_daily_statistic`（`manifest.commands` + `events: [plugin.action]` + `OnEvent`，先发「开始刷新站点数据 ...」→ 刷新 →「站点数据刷新完成！」）；`GET /refresh_by_domain_daily?domain=&apikey=`（宿主 admin/API_TOKEN 鉴权；按域名匹配站点、返回脱敏快照与未读/分享率提醒，不落盘、不推进基线）
+- 定时：刷新任务使用 `cron`（默认 `5 1 * * *`；空则 00:01–01:00 随机每日一次）；`59 23 * * *` 保存基线；`onlyonce` 3 秒后立即运行；动态 Cron 通过 `RuntimeStatus`
+- 权限：`config:read`、`config:write`、`kv:read`、`kv:write`、`site:read`、`site:userdata:read`、`notify:send`、`ui:esm`；事件 `plugin.action`（不新增权限）、`action_routes` 增加 `/refresh_by_domain_daily`（admin）
+- 限制：不主动抓取站点，仅读取宿主快照（宿主默认每 6 小时刷新一次，可在站点页手动刷新）；无法获取未读消息正文、失败站点错误行与 CustomSites；`queue_cnt` 保留但不产生并发；API 路径比上游多 `/action/` 段（`/api/v1/plugin/SiteDailyStatistic/action/refresh_by_domain_daily`），鉴权由宿主完成、插件不自校验 `apikey`，重复调用未读提醒可能重复；`remove_failed=true` 按语义丢弃缺快照站点（上游字面内存保留）、Init 选择全部失效时按 SiteDeleted 语义清空并禁用；缺失配置键按 `get_form` 默认补齐；仪表盘 60s 自动刷新为宿主默认；并列排序/URL/`updated_at` 差异见插件 README；宿主补全建议见 Issue #590
+- 验证：47 个顶层测试函数（含 2 个子用例共 49 项）PASS / 0 FAIL / 0 SKIP；`go vet`、`gofmt` 通过；`ui/index.html` 与 `ui/dashboard.html` 内联脚本通过 Node `node --check`
 
 ### PT 站点保号状态（PTDepilerMp）
 
-- 版本：`1.0.0`
+- 版本：`1.0.1`
 - 最低宿主：Neo `1.0.17+`（需 `site.userdata.v1`、`site:read`、`site:userdata:read`）
 - 来源：移植自 `zyt0339/MoviePilot-Plugins` 的 `PTDepilerMp`（`plugins.v2/ptdepilermp`，v1.38.18，上游作者 `zyt0339`）
 - 作者：`DONG-Web-G`
@@ -340,14 +344,14 @@ go test -mod=mod -count=1 ./...
 功能：
 
 - 完全离线：只读取宿主 `ListSites` + `ListSiteUserData` 快照，不访问 PT 站点，不使用 SiteFetch / NetFetch / Cookie / Passkey
-- 规则引擎：嵌入上游 258 个 `site_rules/*.json`（约 602KB、2457 个等级项；支持 `MP_PLUGIN_DATA_DIR/site_rules` 覆盖），按站点名称忽略大小写精确匹配；复刻 `rules.py` 的当前等级识别、`isKept` 保号阈值、VIP/管理组/黄星特殊保号、等级条件评估（区间/容量/分享率/魔力/做种/时长/alternative/hnr）与未知值三态
+- 规则引擎：嵌入上游 258 个 `site_rules/*.json`（约 602KB、2457 个等级项；支持 `MP_PLUGIN_DATA_DIR/site_rules` 覆盖），按站点名称忽略大小写精确匹配；复刻 `rules.py` 的当前等级识别、`isKept` 保号阈值、VIP/管理组/黄星特殊保号、等级条件评估（区间/容量/分享率/魔力/做种/时长/alternative/hnr）与未知值三态；`levelRequirementOverrides` 仅影响判定，展示沿用匹配到的原始规则；容量/数值格式化与 V3 `format_compact_size`（Python `round` 银行家舍入、`1e+16`/负数分支）一致，字符串容量/时长只按 `rules.py` 正则与 ISO 周期解析
 - 配置表单与上游 `get_form()` 一致：立即重新计算一次、保号数据重算周期（Cron）、黄星/捐赠者特殊保号站点多选 + 两条 VAlert
 - 数据页复刻上游 `get_page()`：8 列 1250px 网格、4 个状态筛选卡（全部 / 已保号 / 未保号 / 无法判断）、批量打开 iframe（沙箱无弹窗，降级为 URL 弹层/复制）、排序菜单、行内展开完整等级规则与保号缺口、站点链接与数据时间
-- 仪表盘组件 `ui/dashboard.html` 复刻上游 `get_dashboard()`：4 个过滤卡 + 8 列表格 + 行内展开完整等级规则（自定义 iframe 仪表盘）
-- 运行：无 `enabled` 开关，插件始终启用；`onlyonce` 立即重算并回写关闭；空 Cron 不建任务；页面筛选/排序状态写入插件 KV；每次刷新及读取页面/仪表盘时按最新快照重算
+- 仪表盘组件 `ui/dashboard.html` 复刻上游 `get_dashboard()`：4 个过滤卡 + 8 列表格 + 行内展开完整等级规则；取数走 `/dashboard`（不消费页面筛选/排序状态），站点链接在沙箱无 `allow-popups` 时降级为可复制 URL 弹层
+- 运行：无 `enabled` 开关，插件始终启用；`onlyonce` 立即重算并回写关闭；空 Cron 不建任务；页面筛选/排序状态写入插件 KV 并在 `/state` 消费一次；`/page_filter`、`/page_sort` 缺省/空参数回退 `all`/`retention`；每次刷新及读取页面/仪表盘时按最新快照重算
 - 权限：`config:read`、`config:write`、`kv:read`、`kv:write`、`site:read`、`site:userdata:read`、`ui:esm`
-- 限制：按上游仅按站点名匹配，Neo 目录默认名称下 258 条规则中 107 条可直接命中（另 32 条可按目录 id 对应但默认不启用，119 条无法匹配）；NexusPHP 快照缺 `join_at` / `seeding_size`（宿主 Issue #590），对应门槛显示数据不足；无 `SiteRefreshed` 事件，改为页面/仪表盘读取时重算；无法读取刷新失败状态与站点完整 URL；社区沙箱不能 `window.open`，批量打开降级为 URL 弹层
-- 验证：29 个顶层测试函数（29 项）PASS / 0 FAIL / 0 SKIP；`go vet`、`gofmt` 通过；`ui/index.html` 与 `ui/dashboard.html` 内联脚本通过 Node `node --check`
+- 限制：按上游仅按站点名匹配，Neo 目录默认名称下 258 条规则中 107 条可直接命中（另 32 条可按目录 id 对应但默认不启用，119 条无法匹配）；NexusPHP 快照缺 `join_at` / `seeding_size`（宿主 Issue #590），对应门槛显示数据不足；无 `SiteRefreshed` 事件，改为页面/仪表盘读取时重算；无法读取刷新失败状态与站点完整 URL；注册周数/7 天陈旧/时区显示使用插件进程本地时区（宿主未暴露 `settings.TZ`）；社区沙箱不能 `window.open`，批量打开与站点链接降级为 URL 弹层；保留公开站点（上游 `list_active()` 语义）
+- 验证：44 个顶层测试函数（44 项）PASS / 0 FAIL / 0 SKIP；`go vet`、`gofmt` 通过；`ui/index.html` 与 `ui/dashboard.html` 内联脚本通过 Node `node --check`
 
 ## 目录结构
 
@@ -365,10 +369,10 @@ go test -mod=mod -count=1 ./...
 │   ├── harddiskguard/                  HardDiskGuard 0.4.6
 │   ├── fengchao-signin/                FengchaoSignin 1.1.3
 │   ├── download-site-tag/              DownloadSiteTag 1.1.3
-│   ├── subscribe-reminder/             SubscribeReminder 1.1.3
-│   ├── media-server-refresh/           MediaServerRefresh 1.0.0
-│   ├── site-daily-statistic/           SiteDailyStatistic 1.0.0
-│   └── pt-depiler-mp/                  PTDepilerMp 1.0.0
+│   ├── subscribe-reminder/             SubscribeReminder 1.1.4
+│   ├── media-server-refresh/           MediaServerRefresh 1.0.1
+│   ├── site-daily-statistic/           SiteDailyStatistic 1.0.1
+│   └── pt-depiler-mp/                  PTDepilerMp 1.0.1
 ├── main.go / manifest.yaml             早期 MeowNotify 1.0.0 示例（非当前发布插件）
 └── vendor/                             Plugin SDK 依赖
 ```
@@ -381,6 +385,23 @@ go test -mod=mod -count=1 ./...
 - 提交信息建议使用 `fix:` / `feat:` / `chore:` 前缀，并注明涉及插件与版本
 
 ## 版本更新记录
+
+### 2026-12-30（第 6 轮：三款移植插件二次上游对比查漏，MediaServerRefresh / SiteDailyStatistic / PTDepilerMp 1.0.1）
+
+对三款插件再次与上游源码（jxxghp v1.2、xiangt920 v3.4、zyt0339 v1.38.18）及 MoviePilot V3 框架语义逐项复核；本轮确认并修复以下遗漏/偏差（完整证据、未修项与逐文件校验见 `_port-upstream/issues/RESOLUTIONS-round6.md`）：
+
+- **MediaServerRefresh 1.0.1**：补上游图标 `refresh2.png`（`icon.png` + manifest `icon`）；宿主 `ListAnnualMediaServers` 每次枚举会请求各媒体服 `/Users`、`/accounts`，新增 30 秒成功缓存、并发合并、失败沿用旧缓存 + 10 秒限频重试、单次 10 秒超时；按 `InitRequest.HostFeatures` 对 `stats.annual.v1` 保守门控（特征列表明确缺失才跳过枚举回退全服务器 `by_path`）；README 校正 success、`settings.MEDIASERVER`、StrmOnly 与回退口径。验证：30 顶层 / 46 项 PASS。
+- **SiteDailyStatistic 1.0.1**：修复字节容量格式化（V3 `StringUtils.str_filesize` <1K 为 `0.0B`/`1023.0B`、负值 `-1B`，此前误为 `0B`/`1023B`）与页面分享率（JS 数字显示 `2.0→2`）；空 cron 随机定时补齐 `00:01–01:00`；`all+remove_failed` 不读取/不推进 `last_update_time`；Init 按现存站点清理/归一 `statistic_sites`（不消费 `onlyonce`、convergence 跳过）并取消遗留 onlyonce；`remove_failed=false` 新一天首轮缺快照沿用上一已存数据、未读 prev 跨日不重复提醒；补齐 `/site_daily_statistic` 远程命令与 `GET /refresh_by_domain_daily`（宿主 admin/API_TOKEN 鉴权）；指标卡改用上游 `plugin_icon` 四张 PNG；UI 占位/回退改 `0.0B`。验证：47 顶层 / 49 项 PASS。
+- **PTDepilerMp 1.0.1**：`/page_filter`、`/page_sort` 缺省/空参数按上游默认（`all`/`retention`）；容量/数值格式化改为 Python `round` 银行家舍入与 `str(float)` 入口行为（`1152B→1.12K` 等）；字符串容量/时长只按 `rules.py` 正则/ISO 周期解析；展示改用匹配到的原始规则（`levelRequirementOverrides` 仅影响判定）；补齐 `gapText` `trueDownloaded/trueUploaded` 顺序、规则文件名 `strip`、`joinBefore` 时区对齐、Python falsy 语义与同名/同 id 快照取最新；仪表盘新增不消费页面状态的 `/dashboard` 取数并在沙箱内对站点链接降级；README 修正 Public 站点/UISchema/内部动作说明。验证：44 顶层 / 44 项 PASS。
+- **范围与宿主**：本轮未新增宿主 Issue；#590（站点用户数据字段/刷新事件/触发刷新）、#591/#592（媒体库封面）保持 open；MSR 轻量媒体服实例清单（不触发 `/Users`、`/accounts`）与 PT 宿主时区（`settings.TZ`）作为后续候选记录。媒体库视觉封面继续按用户确认暂缓。
+- **验证与发布**：全量 13 款插件 `go test` 合计 **1847 项 PASS（含子用例）/ 1 SKIP（MeowMsg 既有 Windows 平台用例）/ 0 FAIL**（顶层 1068）；`go vet`、`gofmt` 全部通过；三款 UI 内联脚本通过 Node `--check`；重建 3 款 Linux amd64 二进制与安装包（MSR 含 `icon.png`；Site 含 `ui/dashboard.html` + `ui/plugin_icon/*.png`；PT 含 `ui/dashboard.html`）；更新 `registry.json` `updated_at` 与三款 size/sha256；发布保留远端并行提交 MeowMsg 1.0.36、SubscribeReminder 1.1.4，并修复 1.0.36 提交对根 README/registry 中 SubscribeReminder 1.1.4 记录的回退。
+- **版本**：MediaServerRefresh 1.0.0 → **1.0.1**、SiteDailyStatistic 1.0.0 → **1.0.1**、PTDepilerMp 1.0.0 → **1.0.1**；`min_core_version` 与权限不变（Site 新增 `events: [plugin.action]`、`commands` 与 `/refresh_by_domain_daily` 路由，不新增权限）。其余 10 款版本不变（LibraryScraper 3.3.0、TorrentTransfer 1.0.42、MeowMsg 1.0.36、IYUUAutoSeed 1.0.45、SubscribeAssistantEnhanced 0.9.32、HDHavenSignIn 1.2.13、HardDiskGuard 0.4.6、FengchaoSignin 1.1.3、DownloadSiteTag 1.1.3、SubscribeReminder 1.1.4）。
+
+### 2026-12-30（SubscribeReminder 1.1.4：宿主无内置通知渠道时不再误报「未送达」）
+
+- **问题**：Neo `systemconfig.Notifications` 为空（未配置任何内置通知渠道）时，宿主通知桥对插件返回 `Success=false / 通知渠道未注册`，但宿主对默认范围 All 的分类（资源下载/整理入库/订阅）仍广播 `notice.message`，MeowMsg 等转发插件实际可送达（线上 15:52:16 订阅提醒报「未送达」的同一秒，MeoW 历史已成功推送「电视剧更新」）。插件原先把所有 `Success=false` 都记为未送达 WARN，导致每次运行误报。
+- **修复**：`reminder.go` 识别 `通知渠道未注册` / `没有匹配的可发送通知渠道` 且消息类型为 `订阅/资源下载/整理入库`（宿主默认 scope=All）时，改为 INFO 说明已通过 `notice.message` 事件广播并可经 MeoW 等转发插件送达，并提示可在 Neo「设置 → 通知渠道」添加内置渠道；`插件/站点/媒体服务器/手动处理/智能体/其它` 等默认 admin 分类及其他失败仍记 WARN 未送达并继续后续批次。
+- **验证与发布**：`go vet`、`go test -count=1 ./...` 通过（新增 3 个测试函数）；重建 Linux amd64 二进制与 `subscribe-reminder-linux-amd64.tar.gz`，`manifest.yaml`、插件/根 README 与 `registry.json` 同步 1.1.4；无权限与 `min_core_version` 变更。
 
 ### 2026-12-30（MeowMsg 1.0.36：订阅命中与添加下载纳入同批合并）
 

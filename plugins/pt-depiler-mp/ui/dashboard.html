@@ -144,6 +144,19 @@ body {
 .ptd-site-grey { color: rgb(var(--v-theme-on-surface)); }
 .ptd-dashboard-error { margin: 0 0 10px; padding: 10px 12px; border-radius: 8px; background: rgba(var(--v-theme-error), .16); color: rgb(var(--v-theme-error)); }
 .ptd-dashboard-empty { padding: 18px 8px; color: rgba(var(--v-theme-on-surface), .7); }
+/* 沙箱无 allow-popups 时的站点链接降级（与数据页一致：保留 target=_blank 原意，失败时给出可复制的 URL） */
+.ptd-url-modal { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center;
+  padding: 20px; background: rgba(0, 0, 0, .55); }
+.ptd-url-modal[hidden] { display: none; }
+.ptd-url-modal__box { width: min(560px, 100%); max-height: 80vh; overflow: auto; padding: 16px; border-radius: 8px;
+  background: rgb(var(--v-theme-surface)); color: rgb(var(--v-theme-on-surface));
+  border: 1px solid rgba(var(--v-theme-on-surface), .16); box-shadow: 0 16px 48px rgba(0, 0, 0, .4); }
+.ptd-url-modal__title { font-size: .9375rem; margin-bottom: 12px; }
+.ptd-url-modal__input { width: 100%; padding: 8px 10px; border: 1px solid rgba(var(--v-theme-on-surface), .24);
+  border-radius: 4px; background: transparent; color: inherit; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .8125rem; }
+.ptd-url-modal__actions { display: flex; justify-content: flex-end; margin-top: 12px; }
+.ptd-url-modal__btn { appearance: none; border: 0; border-radius: 4px; padding: 6px 14px; font-size: .8125rem;
+  background: rgba(var(--v-theme-on-surface), .12); color: inherit; cursor: pointer; }
 @media (max-width: 600px) {
   .ptd-filter-cards { gap: 4px; }
   .ptd-filter-card { padding: 10px 1px; font-size: .625rem; }
@@ -154,6 +167,15 @@ body {
 </head>
 <body>
 <div id="ptd-dashboard" class="ptd-dashboard-filter"></div>
+<div id="ptd-url-modal" class="ptd-url-modal" hidden role="dialog" aria-modal="true" aria-label="打开站点链接">
+  <div class="ptd-url-modal__box">
+    <div class="ptd-url-modal__title">当前宿主沙箱不允许直接打开新窗口，请手动复制以下站点地址：</div>
+    <input id="ptd-url-modal-input" class="ptd-url-modal__input" type="text" readonly aria-label="站点地址">
+    <div class="ptd-url-modal__actions">
+      <button type="button" id="ptd-url-modal-close" class="ptd-url-modal__btn">关闭</button>
+    </div>
+  </div>
+</div>
 <script>
 (function () {
   'use strict';
@@ -333,6 +355,26 @@ body {
   var currentFilter = 'all';
   var lastRows = [];
   var lastSummary = {};
+  function closeURLModal() {
+    var modal = document.getElementById('ptd-url-modal');
+    if (modal) modal.hidden = true;
+  }
+  function showURLModal(url) {
+    var modal = document.getElementById('ptd-url-modal');
+    var input = document.getElementById('ptd-url-modal-input');
+    if (!modal || !input) return;
+    input.value = String(url || '');
+    modal.hidden = false;
+    try { input.focus(); input.select(); } catch (e) {}
+  }
+  function openSiteURL(ev, url) {
+    if (ev) ev.preventDefault();
+    try {
+      var win = window.open(url, '_blank', 'noopener,noreferrer');
+      if (win) { try { win.opener = null; } catch (e) {} return; }
+    } catch (e) {}
+    showURLModal(url);
+  }
   function el(tag, cls, text) {
     var e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -408,6 +450,7 @@ body {
         link.href = row.site_url;
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
+        link.addEventListener('click', function (ev) { openSiteURL(ev, row.site_url); });
         siteCell.appendChild(link);
       } else {
         siteCell.textContent = row.site_name || '未知站点';
@@ -462,7 +505,8 @@ body {
   }
 
   function loadState() {
-    return api('state', 'GET', null, 60000).then(function (data) {
+    // 上游 get_dashboard() 不读取/消费页面筛选状态；使用不消费页面状态且只含行/汇总的 /dashboard。
+    return api('dashboard', 'GET', null, 60000).then(function (data) {
       render(data || {});
       return data;
     }).catch(function (err) {
@@ -476,6 +520,11 @@ body {
 
   function boot() {
     document.documentElement.style.colorScheme = 'dark';
+    var urlModal = document.getElementById('ptd-url-modal');
+    var urlModalClose = document.getElementById('ptd-url-modal-close');
+    if (urlModalClose) urlModalClose.addEventListener('click', closeURLModal);
+    if (urlModal) urlModal.addEventListener('click', function (ev) { if (ev.target === urlModal) closeURLModal(); });
+    document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') closeURLModal(); });
     if (window.matchMedia) {
       try {
         var mq = window.matchMedia('(prefers-color-scheme: light)');

@@ -97,6 +97,23 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 	p.stopped = false
 	p.mu.Unlock()
 
+	// 上游 init_plugin 在读取配置后立即按当前站点列表过滤 statistic_sites 并
+	// __update_config() 回写；convergence Init 是宿主在插件回写配置后补发的同步
+	// 调用，跳过清理以避免重复写配置/重复触发。
+	if !convergence {
+		// 上游 init_plugin 开头 stop_service()：重新初始化会取消上一轮遗留的
+		// onlyonce 一次性任务；convergence 不清，保留本次刚安排的定时器。
+		p.resetPendingOnce()
+		cfg = p.cleanupStatisticSitesAtInit(ctx, cfg)
+		// 上游每次 init 都会重建 get_service()：留空 cron 时重新生成 0–1 点随机时刻。
+		// convergence 保留本次刚生成的随机时刻，避免宿主收敛时改期。
+		p.mu.Lock()
+		if strings.TrimSpace(cfg.Cron) == "" {
+			p.randomCron = ""
+		}
+		p.mu.Unlock()
+	}
+
 	m := p.Manifest()
 	if convergence {
 		return &pluginsdk.InitResponse{OK: true, Enabled: cfg.Enabled, SidebarNav: m.SidebarNav, CronJobs: p.cronJobs()}, nil
@@ -154,10 +171,23 @@ func (p *Plugin) RuntimeStatus(context.Context) (bool, []pluginsdk.SidebarNavIte
 	return enabled, m.SidebarNav, p.cronJobs()
 }
 
-// randomDailyCron 在 cron 留空时生成 0–1 点之间的随机一次触发（上游
-// TimerUtils.random_scheduler(num_executions=1, begin_hour=0, end_hour=1, ...)）。
+// randomDailyCron 在 cron 留空时生成 0–1 点之间的随机一次触发。
+// 上游 TimerUtils.random_scheduler(num_executions=1, begin_hour=0, end_hour=1,
+// min_interval=1, max_interval=60) 从 00:00 起加 1..60 分钟，因此区间是
+// 00:01–01:00（间隔 60 分钟时为 01:00，即 "0 1 * * *"），不是只到 00:59。
 func randomDailyCron() string {
-	return fmt.Sprintf("%d 0 * * *", rand.Intn(59)+1)
+	return dailyCronFromMinutes(rand.Intn(60) + 1)
+}
+
+// dailyCronFromMinutes 把 00:00 起的分钟偏移（1..60）映射为 5 段 cron。
+func dailyCronFromMinutes(minutes int) string {
+	if minutes >= 60 {
+		return "0 1 * * *"
+	}
+	if minutes < 1 {
+		minutes = 1
+	}
+	return fmt.Sprintf("%d 0 * * *", minutes)
 }
 
 // cronJobs 按配置动态返回宿主定时任务；禁用时返回非 nil 空切片显式清空动态 cron。
@@ -264,6 +294,19 @@ func (p *Plugin) scheduleOnce() {
 	p.mu.Unlock()
 }
 
+// resetPendingOnce 取消尚未触发的 onlyonce 定时器并清除挂起标记（Init/Stop 语义）。
+func (p *Plugin) resetPendingOnce() {
+	p.mu.Lock()
+	for t := range p.timers {
+		t.Stop()
+		delete(p.timers, t)
+	}
+	p.mu.Unlock()
+	p.onceMu.Lock()
+	p.oncePending = false
+	p.onceMu.Unlock()
+}
+
 func (p *Plugin) publicConfigMap() map[string]any {
 	cfg := p.currentConfig()
 	m := cfg.ToMap()
@@ -323,6 +366,77 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	return nil
 }
 
+// OnEvent 处理宿主派发的 plugin.action 远程命令事件（manifest.commands 声明
+// /site_daily_statistic），复刻上游 @eventmanager.register(PluginAction) 的 refresh：
+// 校验 action 后先发“开始刷新站点数据 ...”，刷新完成再发“站点数据刷新完成！”。
+// 宿主单次事件投递硬超时 2s，实际刷新与两条消息在后台协程执行，OnEvent 立即返回。
+func (p *Plugin) OnEvent(_ context.Context, ev pluginsdk.PluginEvent) error {
+	if ev.Type != pluginsdk.EventPluginAction {
+		return nil
+	}
+	payload := ev.Payload
+	if payload == nil {
+		return nil
+	}
+	// 兼容 Neo PluginActionEventData 的 action 与 command 字段；其他动作忽略
+	// （上游仅在 event_data.get("action") == "site_daily_statistic" 时响应）。
+	action := eventPayloadString(payload, "action")
+	command := eventPayloadString(payload, "command", "text")
+	if action != siteDailyStatisticAction && !strings.EqualFold(command, "/site_daily_statistic") {
+		return nil
+	}
+	channel := eventPayloadString(payload, "channel")
+	userID := eventPayloadString(payload, "userid", "user")
+	chatID := eventPayloadString(payload, "chat_id")
+	pluginsdk.LogInfo(logTag+"收到命令，开始刷新站点数据 ...", map[string]any{
+		"channel": channel, "userid": userID, "chat_id": chatID,
+	})
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		p.sendCommandMessage(ctx, channel, userID, chatID, "开始刷新站点数据 ...")
+		if err := p.refreshAllSiteData(ctx, false); err != nil {
+			pluginsdk.LogWarn(logTag+"命令刷新失败", map[string]any{"error": err.Error()})
+			return
+		}
+		p.sendCommandMessage(ctx, channel, userID, chatID, "站点数据刷新完成！")
+	}()
+	return nil
+}
+
+// sendCommandMessage 复刻上游 post_message(channel=..., title=..., userid=...)：
+// 不指定 mtype（宿主将空 mtype 归入“插件”默认分类），仅标题、无正文。
+func (p *Plugin) sendCommandMessage(ctx context.Context, channel, userID, chatID, title string) {
+	host := p.hostClient()
+	if host == nil {
+		return
+	}
+	_, err := host.SendMessage(ctx, pluginsdk.NotifyMessageRequest{
+		Channel: channel,
+		Title:   title,
+		UserID:  userID,
+		ChatID:  chatID,
+	})
+	if err != nil {
+		pluginsdk.LogWarn(logTag+"发送命令通知失败", map[string]any{"title": title, "error": err.Error()})
+	}
+}
+
+// eventPayloadString 依次取事件载荷中第一个非空字符串字段，避免把 nil 转成 "<nil>"。
+func eventPayloadString(payload map[string]any, keys ...string) string {
+	for _, key := range keys {
+		v, ok := payload[key]
+		if !ok || v == nil {
+			continue
+		}
+		s := strings.TrimSpace(fmt.Sprint(v))
+		if s != "" && s != "<nil>" {
+			return s
+		}
+	}
+	return ""
+}
+
 func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest) *pluginsdk.ActionResponse {
 	if req == nil {
 		return pluginsdk.Fail("无效请求")
@@ -374,6 +488,16 @@ func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest)
 			return pluginsdk.Fail(err.Error())
 		}
 		return pluginsdk.OK(map[string]any{"message": "站点数据已保存"}, "站点数据已保存")
+	case "/refresh_by_domain_daily":
+		if req.Method != http.MethodGet {
+			return pluginsdk.Fail("/refresh_by_domain_daily 仅支持 GET 请求")
+		}
+		domain := strings.TrimSpace(req.Query["domain"])
+		res, failMsg := p.refreshByDomain(ctx, domain)
+		if res == nil {
+			return pluginsdk.Fail(failMsg)
+		}
+		return pluginsdk.OK(res, "站点 "+domain+" 刷新成功")
 	default:
 		return pluginsdk.Fail("未知操作: " + req.Action)
 	}
@@ -416,6 +540,15 @@ func (p *Plugin) ServeProxyHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeProxyOK(w, map[string]any{"message": "站点数据已保存"}, "站点数据已保存")
+	case clean == "/refresh_by_domain_daily" && r.Method == http.MethodGet:
+		domain := strings.TrimSpace(r.URL.Query().Get("domain"))
+		res, failMsg := p.refreshByDomain(r.Context(), domain)
+		if res == nil {
+			// 上游 schemas.Response 对业务失败也以 success=false 返回；代理保持同一结构。
+			writeProxyJSON(w, http.StatusOK, map[string]any{"success": false, "message": failMsg})
+			return
+		}
+		writeProxyOK(w, res, "站点 "+domain+" 刷新成功")
 	default:
 		writeProxyErr(w, http.StatusNotFound, "未知路径")
 	}

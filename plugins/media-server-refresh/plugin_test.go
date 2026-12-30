@@ -23,6 +23,8 @@ type fakeRefreshHost struct {
 	servers      []pluginsdk.AnnualMediaServerOverview
 	listErr      error
 	listCalls    int
+	listStarted  chan struct{}
+	listRelease  chan struct{}
 	refreshErrs  map[string]error
 	calls        []refreshCall
 	savedConfigs []map[string]any
@@ -57,20 +59,43 @@ func (f *fakeRefreshHost) RefreshMediaServer(_ context.Context, req pluginsdk.Me
 	return &pluginsdk.MediaServerRefreshResponse{Success: true, Server: req.Server, Mode: req.Mode, Message: "ok"}, nil
 }
 
-func (f *fakeRefreshHost) ListAnnualMediaServers(context.Context) ([]pluginsdk.AnnualMediaServerOverview, error) {
+func (f *fakeRefreshHost) ListAnnualMediaServers(ctx context.Context) ([]pluginsdk.AnnualMediaServerOverview, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.listCalls++
-	if f.listErr != nil {
-		return nil, f.listErr
+	started := f.listStarted
+	release := f.listRelease
+	listErr := f.listErr
+	servers := append([]pluginsdk.AnnualMediaServerOverview(nil), f.servers...)
+	f.mu.Unlock()
+	if started != nil {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
 	}
-	return append([]pluginsdk.AnnualMediaServerOverview(nil), f.servers...), nil
+	if release != nil {
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if listErr != nil {
+		return nil, listErr
+	}
+	return servers, nil
 }
 
 func (f *fakeRefreshHost) callsSnapshot() []refreshCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]refreshCall(nil), f.calls...)
+}
+
+func (f *fakeRefreshHost) listCallCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.listCalls
 }
 
 func (f *fakeRefreshHost) savedSnapshot() []map[string]any {
@@ -88,6 +113,7 @@ func newTestPlugin(host hostAPI, cfg Config) *Plugin {
 	p := NewPlugin()
 	p.host = host
 	p.cfg = cfg
+	p.serverListSupported = true
 	return p
 }
 
@@ -270,6 +296,9 @@ func TestStopCancelsPendingDelayedRefresh(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	if n := len(host.callsSnapshot()); n != 0 {
 		t.Fatalf("Stop 后不应再执行延迟刷新: %d", n)
+	}
+	if n := host.listCallCount(); n != 0 {
+		t.Fatalf("Stop 后不应再枚举媒体服: %d", n)
 	}
 }
 

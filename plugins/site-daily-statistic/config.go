@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -146,11 +145,16 @@ func parseConfigMap(m map[string]any) (Config, []string) {
 		}
 	}
 	if v, ok := m["statistic_sites"]; ok && v != nil {
-		sites, err := parseSiteIDs(v)
+		sites, invalid, err := parseSiteIDs(v)
 		if err != nil {
 			warnings = append(warnings, "统计站点无效，已清空站点选择: "+err.Error())
 			cfg.StatisticSites = []int64{}
 		} else {
+			// 上游过滤语义：逐项忽略非法/不存在项，保留有效站点 ID。
+			// Init 记录告警后继续；保存路径会把告警视为校验失败。
+			if len(invalid) > 0 {
+				warnings = append(warnings, "统计站点包含无效 ID，已忽略: "+strings.Join(invalid, ", "))
+			}
 			cfg.StatisticSites = sites
 		}
 	}
@@ -186,28 +190,32 @@ func isValidCronExpr(expr string) bool {
 }
 
 // parseSiteIDs 接受 JSON 数字数组、数字字符串数组、[]int64 或单个数字/字符串。
-func parseSiteIDs(v any) ([]int64, error) {
+// 返回可解析的正整数 ID（去重）、被忽略的非法项文本，以及数组类型整体非法时的 fatal 错误。
+// 逐项非法不会丢弃其它有效 ID，以对齐上游 [site_id for site_id in all_sites if
+// site_id in selected] 的过滤语义；保存路径由 warnings 严格拒绝。
+func parseSiteIDs(v any) (ids []int64, invalid []string, fatal error) {
 	var raw []any
 	switch x := v.(type) {
 	case []int64:
 		out := make([]int64, 0, len(x))
 		for _, id := range x {
 			if id <= 0 {
-				return nil, fmt.Errorf("非法站点 ID: %d", id)
+				invalid = append(invalid, fmt.Sprintf("%d", id))
+				continue
 			}
 			out = append(out, id)
 		}
-		return dedupeSiteIDs(out), nil
+		return dedupeSiteIDs(out), invalid, nil
 	case []any:
 		raw = x
 	case string:
 		s := strings.TrimSpace(x)
 		if s == "" {
-			return []int64{}, nil
+			return []int64{}, nil, nil
 		}
 		raw = []any{s}
 	default:
-		return nil, errors.New("统计站点必须为站点 ID 数组")
+		return nil, nil, errors.New("统计站点必须为站点 ID 数组")
 	}
 	out := make([]int64, 0, len(raw))
 	for _, item := range raw {
@@ -219,30 +227,35 @@ func parseSiteIDs(v any) ([]int64, error) {
 			id = n
 		case float64:
 			if n != float64(int64(n)) {
-				return nil, fmt.Errorf("非法站点 ID: %v", n)
+				invalid = append(invalid, fmt.Sprint(item))
+				continue
 			}
 			id = int64(n)
 		case json.Number:
 			parsed, err := n.Int64()
 			if err != nil {
-				return nil, fmt.Errorf("非法站点 ID: %v", item)
+				invalid = append(invalid, fmt.Sprint(item))
+				continue
 			}
 			id = parsed
 		case string:
 			parsed, err := strconv.ParseInt(strings.TrimSpace(n), 10, 64)
 			if err != nil {
-				return nil, fmt.Errorf("非法站点 ID: %s", n)
+				invalid = append(invalid, n)
+				continue
 			}
 			id = parsed
 		default:
-			return nil, fmt.Errorf("非法站点 ID: %v", item)
+			invalid = append(invalid, fmt.Sprint(item))
+			continue
 		}
 		if id <= 0 {
-			return nil, fmt.Errorf("非法站点 ID: %v", item)
+			invalid = append(invalid, fmt.Sprint(item))
+			continue
 		}
 		out = append(out, id)
 	}
-	return dedupeSiteIDs(out), nil
+	return dedupeSiteIDs(out), invalid, nil
 }
 
 func dedupeSiteIDs(ids []int64) []int64 {
@@ -261,27 +274,36 @@ func dedupeSiteIDs(ids []int64) []int64 {
 	return out
 }
 
-func filterSiteIDs(ids []int64, valid map[int64]bool) (kept []int64, changed bool) {
-	if len(ids) == 0 {
-		return []int64{}, false
+// reconcileSelection 复刻上游 init_plugin / SiteDeleted 对 statistic_sites 的处理：
+// 只保留仍存在的站点，并按上游 all_sites 顺序（list_order_by_pri，Neo 为宿主
+// ListSites 顺序）重排。changed 表示过滤或重排发生；allInvalid 表示选择非空
+// 但全部失效（上游 SiteDeleted 语义下需清空选择并禁用插件）。
+func reconcileSelection(selected []int64, allSites []pluginsdk.SiteSummary) (kept []int64, changed, allInvalid bool) {
+	if len(selected) == 0 {
+		return []int64{}, false, false
 	}
-	kept = make([]int64, 0, len(ids))
-	for _, id := range ids {
-		if valid[id] {
-			kept = append(kept, id)
-		} else {
-			changed = true
+	want := make(map[int64]bool, len(selected))
+	for _, id := range selected {
+		want[id] = true
+	}
+	kept = make([]int64, 0, len(selected))
+	seen := make(map[int64]bool, len(selected))
+	for _, s := range allSites {
+		if want[s.ID] && !seen[s.ID] {
+			seen[s.ID] = true
+			kept = append(kept, s.ID)
 		}
 	}
-	return kept, changed
-}
-
-// sortedInt64s 保持站点选择顺序，同时便于测试比较。
-func sortedInt64s(ids []int64) []int64 {
-	out := make([]int64, len(ids))
-	copy(out, ids)
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
-	return out
+	changed = len(kept) != len(selected)
+	if !changed {
+		for i := range kept {
+			if kept[i] != selected[i] {
+				changed = true
+				break
+			}
+		}
+	}
+	return kept, changed, len(kept) == 0
 }
 
 func anyString(v any) string {

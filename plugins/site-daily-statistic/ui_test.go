@@ -6,6 +6,27 @@ import (
 	"testing"
 )
 
+// assertCardIconAssets 校验上游 plugin_icon 卡片图标已随 ui/ 打包且为有效 PNG。
+func assertCardIconAssets(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"upload.png", "download.png", "seed.png", "database.png"} {
+		path := "ui/plugin_icon/" + name
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Errorf("缺少卡片图标 %s: %v", path, err)
+			continue
+		}
+		if len(raw) < 8 || string(raw[:8]) != "\x89PNG\r\n\x1a\n" {
+			t.Errorf("%s 不是有效 PNG（%d 字节）", path, len(raw))
+			continue
+		}
+		// 至少校验 IHDR 与 IEND：截断的 PNG（如上游 .t 缓存中损坏的 seed.png）仅签名有效。
+		if len(raw) < 32 || string(raw[12:16]) != "IHDR" || string(raw[len(raw)-8:len(raw)-4]) != "IEND" {
+			t.Errorf("%s 不是完整 PNG（IHDR/IEND 缺失，%d 字节）", path, len(raw))
+		}
+	}
+}
+
 func readUIFile(t *testing.T, path string) string {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -46,6 +67,17 @@ func TestIndexUILayoutAndUpstreamLabels(t *testing.T) {
 		"统计站点", "站点未读消息", "移除失效站点", "5 1 * * *",
 		// 上游 get_page 指标卡与明细表
 		"总上传量", "总下载量", "总做种数", "总做种体积",
+		// 上游 VAvatar 内 VImg：./plugin_icon/{upload,download,seed,database}.png
+		`<img src="./plugin_icon/upload.png" alt="">`,
+		`<img src="./plugin_icon/download.png" alt="">`,
+		`<img src="./plugin_icon/seed.png" alt="">`,
+		`<img src="./plugin_icon/database.png" alt="">`,
+		`id="total-upload">0.0B</span>`,
+		`id="total-download">0.0B</span>`,
+		`id="total-seeding-size">0.0B</span>`,
+		`totals.upload_text || '0.0B'`,
+		`totals.download_text || '0.0B'`,
+		`totals.seeding_size_text || '0.0B'`,
 		"站点", "用户名", "用户等级", "上传量", "下载量", "分享率", "魔力值", "做种数", "做种体积",
 		"暂无数据",
 		"今日上传", "今日下载",
@@ -71,6 +103,10 @@ func TestIndexUILayoutAndUpstreamLabels(t *testing.T) {
 	if strings.Contains(s, "window.parent.postMessage(ready, '*', [transfer])") == false {
 		t.Error("缺少 Bridge v2 MessagePort 移交")
 	}
+	if strings.Contains(s, `<svg viewBox="0 0 24 24"`) {
+		t.Error("指标卡不应再使用内联 SVG 近似，应使用上游 plugin_icon 图片")
+	}
+	assertCardIconAssets(t)
 }
 
 func TestDashboardUILayout(t *testing.T) {
@@ -80,6 +116,12 @@ func TestDashboardUILayout(t *testing.T) {
 		"mp_bridge_nonce", "MessagePort", "readySent",
 		"total-upload", "total-download", "total-seeding", "total-seeding-size",
 		"总上传量", "总下载量", "总做种数", "总做种体积",
+		`<img src="./plugin_icon/upload.png" alt="">`,
+		`<img src="./plugin_icon/download.png" alt="">`,
+		`<img src="./plugin_icon/seed.png" alt="">`,
+		`<img src="./plugin_icon/database.png" alt="">`,
+		`id="total-upload">0.0B</span>`,
+		`totals.upload_text || '0.0B'`,
 		"今日上传", "今日下载", "暂无数据",
 		"dashboard_type", "today", "total", "all",
 		"cards-row", "charts-row",
@@ -88,6 +130,9 @@ func TestDashboardUILayout(t *testing.T) {
 		if !strings.Contains(s, want) {
 			t.Errorf("ui/dashboard.html 缺少上游仪表盘标记 %q", want)
 		}
+	}
+	if strings.Contains(s, `<svg viewBox="0 0 24 24"`) {
+		t.Error("仪表盘指标卡不应再使用内联 SVG 近似，应使用上游 plugin_icon 图片")
 	}
 }
 

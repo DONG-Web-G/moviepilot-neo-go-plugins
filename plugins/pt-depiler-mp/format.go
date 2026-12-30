@@ -13,15 +13,26 @@ import (
 // formatCompactSize 复刻 MoviePilot StringUtils.str_filesize 的紧凑容量格式
 // （MoviePilot V3 app/foundation/size.py format_compact_size(precision=2) 的历史行为）：
 // 阈值使用 1024^n - 1，单位 K/M/G/T，小于 1024 显示 "N.0B"；常见如 500GB→465.66G。
+//
+// 与 V3 的入口行为保持一致（app/foundation/size.py:42-84 先对 str(size) 做数字判断）：
+//   - Python 对 float 使用科学计数法时（|x| >= 1e16 或 0 < |x| < 1e-4）不进入数值阈值分支，
+//     而是把 str(size) 原样追加 "B"（如 1e16 → "1e+16B"）；
+//   - 负数因 "-" 使 isdigit() 为 False，同样原样追加 "B"（如 -1024.0 → "-1024.0B"）；
+//   - 正常数值用 Python round(x, 2)（银行家舍入）保留 2 位，再按 str(float) 输出。
 func formatCompactSize(size float64) string {
 	if math.IsNaN(size) {
-		return "nan"
+		// Python str(float('nan')) 不满足 isdigit 且无 KMGTP，结果为 "nanB"。
+		return "nanB"
 	}
 	if math.IsInf(size, 1) {
-		return "inf"
+		return "infB"
 	}
 	if math.IsInf(size, -1) {
-		return "-inf"
+		return "-infB"
+	}
+	abs := math.Abs(size)
+	if size < 0 || math.Signbit(size) || abs >= 1e16 || (size != 0 && abs < 1e-4) {
+		return pythonFloatEntryString(size) + "B"
 	}
 	limits := []float64{1023, 1024*1024 - 1, 1024*1024*1024 - 1, 1024*1024*1024*1024 - 1}
 	units := []string{"K", "M", "G", "T"}
@@ -31,8 +42,31 @@ func formatCompactSize(size float64) string {
 	}
 	index := idx - 1
 	value := size / (limits[index] + 1)
-	rounded := math.Round(value*100) / 100
+	// Python round(value, 2) 是银行家舍入；math.Round 是四舍五入且先乘 100 会二次舍入
+	// （例如 1152B：上游 1.12K，math.Round 得到 1.13K）。Go 的 FormatFloat 按正确舍入的
+	// ties-to-even 输出 2 位小数，与 Python round 一致。
+	rounded := roundDecimal2LikePython(value)
 	return formatPythonFloat(rounded) + units[index]
+}
+
+// roundDecimal2LikePython 用 Python round(v, 2) 的银行家舍入语义把 v 保留 2 位小数。
+func roundDecimal2LikePython(v float64) float64 {
+	s := strconv.FormatFloat(v, 'f', 2, 64)
+	if rounded, err := strconv.ParseFloat(s, 64); err == nil {
+		return rounded
+	}
+	return math.Round(v*100) / 100
+}
+
+// pythonFloatEntryString 复刻 Python str(float) 在 format_compact_size 入口的表示：
+// 科学计数法阈值（|x| >= 1e16 或 0 < |x| < 1e-4）之外使用定点表示并保留 ".0"。
+func pythonFloatEntryString(size float64) string {
+	abs := math.Abs(size)
+	if abs >= 1e16 || (size != 0 && abs < 1e-4) {
+		// Go 'g' 的最短往返表示与 Python repr 的指数写法一致（如 1e+16、9.223372036854776e+18）。
+		return strconv.FormatFloat(size, 'g', -1, 64)
+	}
+	return formatPythonFloat(size)
 }
 
 // formatPythonFloat 近似 Python str(float)：整数值保留 ".0"（如 1.0、50.0）。

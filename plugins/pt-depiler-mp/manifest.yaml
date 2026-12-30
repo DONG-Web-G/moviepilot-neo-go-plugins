@@ -3,7 +3,7 @@ runtime: binary
 id: PTDepilerMp
 storage_namespace: PTDepilerMp
 name: PT 站点保号状态
-version: 1.0.0
+version: 1.0.1
 min_core_version: "1.0.17"
 description: 展示PT站点当前等级、保号等级和保号缺口（移植自 zyt0339/MoviePilot-Plugins PTDepilerMp 1.38.18）；只读取宿主站点用户统计快照，不访问 PT 站点。
 author: DONG-Web-G

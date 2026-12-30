@@ -10,9 +10,11 @@ func TestFormatCompactSize(t *testing.T) {
 		in   int64
 		want string
 	}{
-		{0, "0B"},
-		{1, "1B"},
-		{1023, "1023B"},
+		// 上游 format_compact_size 的 <1K 分支返回 f"{float}B"（N.0B）。
+		{0, "0.0B"},
+		{1, "1.0B"},
+		{512, "512.0B"},
+		{1023, "1023.0B"},
 		{1024, "1.0K"},
 		{1536, "1.5K"},
 		{1024*1024 - 1, "1024.0K"},
@@ -21,6 +23,10 @@ func TestFormatCompactSize(t *testing.T) {
 		{1024 * 1024 * 1024, "1.0G"},
 		{4 * gib, "4.0G"},
 		{1024 * 1024 * 1024 * 1024, "1.0T"},
+		{1024*1024*1024*1024 - 1, "1024.0G"},
+		// 负数不进入浮点分支，原样拼 "B"（如 str_filesize(-1) == "-1B"）。
+		{-1, "-1B"},
+		{-1024, "-1024B"},
 	}
 	for _, tc := range cases {
 		if got := formatCompactSize(tc.in); got != tc.want {
@@ -48,11 +54,31 @@ func TestFormatBonusRatioAndThousands(t *testing.T) {
 	if got := formatRatio(1.5); got != "1.5" {
 		t.Errorf("formatRatio(1.5)=%q", got)
 	}
-	if got := formatRatio(2); got != "2.0" {
-		t.Errorf("formatRatio(2)=%q", got)
+	// 页面表格按 JS String(number) 显示：整数不带 .0。
+	if got := formatRatio(2); got != "2" {
+		t.Errorf("formatRatio(2)=%q, want 2", got)
+	}
+	if got := formatRatio(100); got != "100" {
+		t.Errorf("formatRatio(100)=%q, want 100", got)
 	}
 	if got := formatRatio(0.85); got != "0.85" {
 		t.Errorf("formatRatio(0.85)=%q", got)
+	}
+	// JS 在 [1e-6, 1e21) 之外使用指数形式，且指数不带前导零。
+	if got := formatRatio(1e-7); got != "1e-7" {
+		t.Errorf("formatRatio(1e-7)=%q, want 1e-7", got)
+	}
+	if got := formatRatio(1.5e-7); got != "1.5e-7" {
+		t.Errorf("formatRatio(1.5e-7)=%q, want 1.5e-7", got)
+	}
+	if got := formatRatio(1e-6); got != "0.000001" {
+		t.Errorf("formatRatio(1e-6)=%q, want 0.000001", got)
+	}
+	if got := formatRatio(1e21); got != "1e+21" {
+		t.Errorf("formatRatio(1e21)=%q, want 1e+21", got)
+	}
+	if got := formatRatio(-2); got != "-2" {
+		t.Errorf("formatRatio(-2)=%q, want -2", got)
 	}
 	if got := formatIntThousands(1234567); got != "1,234,567" {
 		t.Errorf("formatIntThousands=%q", got)

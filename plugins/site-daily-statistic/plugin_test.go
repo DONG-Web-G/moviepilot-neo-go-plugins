@@ -52,14 +52,31 @@ func TestInitDefaultsAndDynamicCron(t *testing.T) {
 		t.Fatalf("init random cron: %v", err)
 	}
 	expr := resp2.CronJobs[0].Expr
-	if !regexp.MustCompile(`^([1-9]|[1-5][0-9]) 0 \* \* \*$`).MatchString(expr) {
-		t.Fatalf("random cron %q not in 00:01–00:59", expr)
+	if !regexp.MustCompile(`^(([1-9]|[1-5][0-9]) 0|0 1) \* \* \*$`).MatchString(expr) {
+		t.Fatalf("random cron %q not in 00:01–01:00", expr)
 	}
 	if err := pluginsdk.ValidateCronExpr(expr); err != nil {
 		t.Fatalf("random cron invalid: %v", err)
 	}
 	if got := p2.cronJobs()[0].Expr; got != expr {
 		t.Fatalf("random cron should be stable, got %q want %q", got, expr)
+	}
+	// 上游 random_scheduler 从 00:00 加 1..60 分钟：59→00:59，60→01:00。
+	if got := dailyCronFromMinutes(59); got != "59 0 * * *" {
+		t.Fatalf("dailyCronFromMinutes(59)=%q, want 59 0 * * *", got)
+	}
+	if got := dailyCronFromMinutes(60); got != "0 1 * * *" {
+		t.Fatalf("dailyCronFromMinutes(60)=%q, want 0 1 * * *", got)
+	}
+	if got := dailyCronFromMinutes(1); got != "1 0 * * *" {
+		t.Fatalf("dailyCronFromMinutes(1)=%q, want 1 0 * * *", got)
+	}
+	// 随机生成始终落在 00:01–01:00 内（含 01:00 的映射已由 dailyCronFromMinutes 覆盖）。
+	for i := 0; i < 600; i++ {
+		got := randomDailyCron()
+		if !regexp.MustCompile(`^(([1-9]|[1-5][0-9]) 0|0 1) \* \* \*$`).MatchString(got) {
+			t.Fatalf("random cron %q out of 00:01–01:00", got)
+		}
 	}
 
 	// 禁用时动态 cron 显式清空。
