@@ -57,7 +57,7 @@ func configFieldSpecs() []pluginsdk.UIFormField {
 		{Key: "dedup_window", Label: "去重时间窗口（秒）", Type: "number", Default: d.DedupWindow, Min: numPtr(5), Max: numPtr(600), Step: numPtr(5),
 			Help: "range 5–600 秒；同一事件（同类型 + 同路径或同媒体身份）在窗口内重复到达时被抑制"},
 		{Key: "aggregate_enabled", Label: "同批事件合并推送", Type: "boolean", Default: d.AggregateEnabled,
-			Help: "把短时间内的多条整理入库 / 媒体刮削事件按媒体合并为一张卡片（同一部剧多集合并为「S01E01-E04」「入库成功（N 个文件）」）"},
+			Help: "把短时间内的多条整理入库 / 媒体刮削 / 订阅命中 / 添加下载事件按媒体合并为一张卡片（多集合并为「S01E01-E04」，同批订阅命中+推送下载合并为「订阅命中并推送下载」）"},
 		{Key: "aggregate_window", Label: "合并收集窗口（秒）", Type: "number", Default: d.AggregateWindow, Min: numPtr(1), Max: numPtr(10), Step: numPtr(1),
 			Help: "range 1–10 秒；首条事件到达后静默该时长即汇总推送（最长等待 3 倍窗口或 64 条事件）"},
 		{Key: "enrich_metadata", Label: "补查 TMDB 海报与简介", Type: "boolean", Default: d.EnrichMetadata,

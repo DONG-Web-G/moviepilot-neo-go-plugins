@@ -1,12 +1,12 @@
 # MeoW消息通知（MeowMsg）— Neo binary 插件
 
-版本 `1.0.35`。参考 **XIGUA 的 MeoW 消息通知 2.13.0**（MoviePilot V3 插件）的功能清单，在 **MoviePilot Neo Plugin API v1（Go binary 插件）** 上重新设计的 MeoW 推送插件。最低宿主：Neo `1.0.16+`（`net:fetch` 权限）。
+版本 `1.0.36`。参考 **XIGUA 的 MeoW 消息通知 2.13.0**（MoviePilot V3 插件）的功能清单，在 **MoviePilot Neo Plugin API v1（Go binary 插件）** 上重新设计的 MeoW 推送插件。最低宿主：Neo `1.0.16+`（`net:fetch` 权限）。
 
 > 这不是 1:1 移植：原插件是 V3 的 Python 插件 + Vue 联邦前端，本插件是 Neo 的 Go binary 插件 + 声明式 JSON UI Schema，并受 Neo 宿主能力（`HostClient`）边界约束。相同点与降级项见下文「与 MeoW 2.13.0 的差异与降级项」。功能设计参考自 MeoW消息通知（作者 XIGUA，`wangtao6616-gif/MoviePilot-Plugins-XIGUA`），未复用其代码或资源文件。
 >
 > 通知分类与消息类型过滤以 **Neo 宿主 v1.0.17** 的 `NormalizeNotificationCategory` / `MessageType` 语义为准；XIGUA MeoW 2.13.0 源码未随本仓库分发，本轮未能逐项复核其分类选项，故不做“与 2.13.0 分类完全一致”的承诺。
 >
-> 范围说明：上游 2.13.0 没有的每日统计报告/定时任务、宿主渠道回退、工作流/MCP/跨插件导出入口、默认分类配置、TMDB 图片镜像均已移除，仅保留上游核心能力与 Neo 适配必需项。**自 1.0.35 起新增「业务事件去重 + 同批合并」**（`dedup_enabled` / `aggregate_enabled`，默认开启）：宿主按单文件广播 `transfer.complete` / `media.scraped`，4 集入库原会产生 4+4+1=9 条卡片，去重合并后为 1 张「整理入库完成（4 个文件）」+ 1 张「媒体刮削完成」+ 1 条宿主批次通知。
+> 范围说明：上游 2.13.0 没有的每日统计报告/定时任务、宿主渠道回退、工作流/MCP/跨插件导出入口、默认分类配置、TMDB 图片镜像均已移除，仅保留上游核心能力与 Neo 适配必需项。**自 1.0.35 起新增「业务事件去重 + 同批合并」**（`dedup_enabled` / `aggregate_enabled`，默认开启）：宿主按单文件广播 `transfer.complete` / `media.scraped`，4 集入库原会产生 4+4+1=9 条卡片，去重合并后为 1 张「整理入库完成（4 个文件）」+ 1 张「媒体刮削完成」+ 1 条宿主批次通知；**自 1.0.36 起** `subscribe.matched` / `download.added` 也参与合并，一次订阅命中 5 集由 10 条合并为 1 张「订阅命中并推送下载」。
 
 ## 能力一览
 
@@ -68,7 +68,7 @@
 | `event_scraped` | boolean | `true` | `media.scraped` → 媒体服务器卡片 |
 | `dedup_enabled` | boolean | `true` | 事件去重：时间窗口内相同业务事件只推送一次（仅作用业务事件，不影响手动/测试发送） |
 | `dedup_window` | number | `60` | 5–600 秒；去重身份按「事件类型 + 目标路径/媒体身份 + 季集 + 成败」判定，推送失败会撤销登记允许重投 |
-| `aggregate_enabled` | boolean | `true` | 同批合并：把短时间内的多条 `transfer.complete` / `media.scraped` 按媒体合并为一张卡片 |
+| `aggregate_enabled` | boolean | `true` | 同批合并：把短时间内的多条 `transfer.complete` / `media.scraped` / `subscribe.matched` / `download.added` 按媒体合并为一张卡片 |
 | `aggregate_window` | number | `3` | 1–10 秒的静默收集窗口（滑动计时；上限 64 条或 3 倍窗口立即冲刷）；组内仅 1 条时保持原单事件卡片格式 |
 | `enrich_metadata` | boolean | `true` | 事件补查 TMDB 海报/评分/类型/简介 |
 | `render_mode` | select | `auto` | `auto` 智能适配 / `rich` 富文本优先（普通多行「字段：值」转表格）/ `html` 强制 HTML 卡片 / `text` 始终纯文本 |
@@ -142,7 +142,7 @@
 12. **go.mod 的 `replace` 为仓库内 vendor 路径**：与同仓库其他 Go 插件一致，`replace github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk => ../../vendor/github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk`；在仓库内构建可直接复用 `vendor/` 下的 SDK。独立构建时需将该 `replace` 改为对应 SDK 模块版本。
 13. **宿主热更新会重发 Init**：宿主 `PUT /api/v1/plugin/{id}` 会在不调用 `Stop` 的情况下再次执行 `Init`；插件会先停止并取消旧事件 worker/在途事件，避免每次热更新泄漏 goroutine。
 14. **宿主通知与业务事件默认同时开启**：`notice_enabled=true` 且四个 `event_*` 默认 `true`；宿主对整理入库、下载、订阅等动作既发送通知（`notice.message`）也广播业务事件，默认配置下同一动作可能收到两条卡片。如需只保留一条，可通过 `/config` 关闭 `notice_enabled` 或对应 `event_*`；
-15. **事件去重与同批合并（1.0.35）**：宿主按单文件广播 `transfer.complete`/`media.scraped`，且同一批可能因重复整理被多次上报。插件在 worker 内按 `aggregate_window` 静默窗口收集这两类事件，按「媒体身份（TMDB > 来源:ID > 标题+年份）+ 类型 + 季 + 成败」分组：同组 >1 条时合并为一张卡片（「季集」合并为 `S01E01-E04`、「状态」标注 `入库成功（N 个文件）`、路径去重且最多展示 4 条后标注「… 等 N 个文件」）；同组仅 1 条时沿用原单事件卡片。去重在进入 worker/处理前按窗口（默认 60 秒）抑制相同事件（重复整理的同路径事件、宿主重投），推送失败会撤销登记。非合并事件（如 `notice.message`）到达前会先冲刷已缓冲的整理/刮削事件以保持顺序；`Stop` 时未冲刷的批次会记录丢弃数量。
+15. **事件去重与同批合并（1.0.35 起，1.0.36 扩展）**：宿主按单文件广播 `transfer.complete`/`media.scraped`，且同一批可能因重复整理被多次上报；一次订阅命中 N 集还会成对产生 N 条 `subscribe.matched` + N 条 `download.added`。插件在 worker 内按 `aggregate_window` 静默窗口收集这四类事件：整理/刮削按「媒体身份（TMDB > 来源:ID > 标题+年份）+ 类型 + 季 + 成败」分组，同组 >1 条合并为一张卡片（「季集」合并为 `S01E01-E04`、「状态」标注 `入库成功（N 个文件）`、路径去重且最多展示 4 条后标注「… 等 N 个文件」）；订阅命中与添加下载共用同一分组键（媒体身份 + 季号，季号读自 `season`/`season_episode`），同组内两类事件混合也合并为一张卡片：两类都有为「订阅命中并推送下载」（状态「订阅命中 N 个种子，已推送 N 个下载任务」、下载器/大小/保存路径/种子列表最多 4 条并标注「… 等 N 个种子」），仅命中为「订阅命中」，仅下载为「已添加下载任务」。组内仅 1 条时沿用原单事件卡片（单集订阅命中+下载成对仍合并）。去重在进入 worker/处理前按窗口（默认 60 秒）抑制相同事件（重复整理的同路径事件、宿主重投、重复事件重投），推送失败会撤销登记。非合并事件（如 `notice.message`）到达前会先冲刷已缓冲的事件以保持顺序；`Stop` 时未冲刷的批次会记录丢弃数量。
 
 ## 构建与测试
 
@@ -171,7 +171,15 @@ tar -czf meowmsg-linux-amd64.tar.gz manifest.yaml meowmsg ui/index.html
 
 ## 发布状态
 
-- 当前版本 `1.0.35` 已打包为 `meowmsg-linux-amd64.tar.gz` 并登记在 `registry.json`（id `MeowMsg`，含 size / sha256）。
+- 当前版本 `1.0.36` 已打包为 `meowmsg-linux-amd64.tar.gz` 并登记在 `registry.json`（id `MeowMsg`，含 size / sha256）。
+
+### 1.0.36 订阅命中与添加下载纳入同批合并（修复一次订阅多集连发）
+
+- **背景**：1.0.35 只合并 `transfer.complete` / `media.scraped`。新订阅首搜一次推送 5 集时，宿主每集下发 `subscribe.matched` + `download.added` 各一条，插件逐条推送，10 条通知连发（实测 16:12:47–16:12:54）。
+- **合并范围**：`aggregatableEvent` 纳入 `subscribe.matched` / `download.added`；两者共用分组键 `sub|<媒体身份>|<季号>`（身份 TMDB > 来源:ID > 标题+年份，`download.added` 兼容 `tmdbid` 与 `title_year` 年份拆分；季号读自 `season` 或 `season_episode`/`season_fmt`，集号从 `season_episode`/`download_episodes` 的 `E05`/`E01-E05` 解析）。
+- **合并卡片**：同组 >1 条时——两类都有 →「订阅命中并推送下载」（分类 订阅；字段：订阅、季集、状态、站点、下载器、大小、保存路径、种子、订阅 ID）；仅命中 →「订阅命中」（状态：订阅命中 N 个种子）；仅下载 →「已添加下载任务」（状态：已添加 N 个下载任务，保留媒体类型行）；种子列表超过 4 条截断为「… 等 N 个种子」。单条组沿用原卡片。
+- **顺带修正**：`subscribe.added` 生命周期卡片原文案误用「订阅命中」，改为「新增订阅」（`subscribe.complete` 保持「订阅已完成」）。
+- **测试**：`dedup_test.go` 新增 5 个用例（10 条成对事件合并 1 张、仅订阅命中、仅下载、单集成对、异步 worker 合并），全量 `go test ./...` 通过；不新增权限/配置键，`min_core_version` 保持 `1.0.16`。
 
 ### 1.0.35 事件去重与同批合并（修复一次入库刷屏）
 

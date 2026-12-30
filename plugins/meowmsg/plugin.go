@@ -22,7 +22,7 @@ import (
 const (
 	manifestID  = "MeowMsg"
 	pluginTitle = "MeoW消息通知"
-	pluginVer   = "1.0.35"
+	pluginVer   = "1.0.36"
 )
 
 // hostAPI 是本插件实际使用的 HostClient 能力子集；*pluginsdk.HostClient 天然实现该接口。
@@ -1302,6 +1302,9 @@ func (p *Plugin) processBatch(ctx context.Context, events []pluginsdk.PluginEven
 				notice = mergedTransferNotice(payloads)
 			case pluginsdk.EventMediaScraped:
 				notice = mergedScrapedNotice(payloads)
+			case pluginsdk.EventSubscribeMatched, pluginsdk.EventDownloadAdded:
+				// 同组可能混有 subscribe.matched 与 download.added，统一按事件构造合并卡片。
+				notice = mergedSubscriptionNotice(g.evs)
 			}
 			if notice.Title == "" && len(notice.Pairs) == 0 {
 				err = p.dispatchEvent(ctx, cfg, g.evs[0])
@@ -1801,9 +1804,14 @@ func (p *Plugin) handleSubscribeLifecycleEvent(ctx context.Context, cfg Config, 
 	if len(pairs) == 0 {
 		return nil
 	}
-	cardTitle := "订阅命中"
-	if eventType == "subscribe.complete" {
+	cardTitle := "新增订阅"
+	switch eventType {
+	case pluginsdk.EventSubscribeComplete:
 		cardTitle = "订阅已完成"
+	case pluginsdk.EventSubscribeAdded:
+		cardTitle = "新增订阅"
+	default:
+		cardTitle = "订阅命中"
 	}
 	return p.sendEventWith(ctx, cfg, eventNotice{Title: cardTitle, Category: "订阅", Pairs: pairs, TMDBID: d.TMDBID, MediaType: d.MediaType, Link: tmdbLink(d.MediaType, d.TMDBID)})
 }

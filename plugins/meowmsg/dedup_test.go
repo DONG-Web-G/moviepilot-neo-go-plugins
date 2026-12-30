@@ -410,3 +410,183 @@ func TestWorkerFlushesBatchBeforeNonAggregatableEvent(t *testing.T) {
 		t.Fatalf("事件顺序异常: first=%q second=%q", firstTitle, secondTitle)
 	}
 }
+
+func subscribeMatchedPayload(ep int, season int, torrent, site string) map[string]any {
+	return map[string]any{
+		"subscribe_id": float64(77), "title": "雪中悍刀行", "year": "2026", "media_type": "tv",
+		"tmdb_id": float64(7788), "season": float64(season),
+		"torrent_title": torrent, "site": site, "episode": ep,
+	}
+}
+
+func downloadAddedPayload(season, ep int, torrent, hash string, size int64) map[string]any {
+	se := "S0" + string(rune('0'+season)) + "E0" + string(rune('0'+ep))
+	return map[string]any{
+		"download_hash": hash, "downloader": "qb", "title": "雪中悍刀行",
+		"title_year": "雪中悍刀行 (2026)", "torrent_title": torrent,
+		"season_episode": se, "download_episodes": "",
+		"tmdbid": float64(7788), "save_path": "/downloads/雪中悍刀行", "size": size,
+		"subscribe_id": float64(77),
+	}
+}
+
+func TestProcessBatchMergesSubscriptionAndDownloadPairsIntoOneCard(t *testing.T) {
+	now, _ := fixedClock(t)
+	ctx := context.Background()
+	p, host := newReadyPlugin(t, map[string]any{"enrich_metadata": false}, now)
+	// 真实宿主 DTO：subscribe.matched 无集号字段，download.added 无 media_type/站点。
+	// 模拟一次订阅命中 5 集，每集成对到达（共 10 条），应合并成 1 张卡片。
+	evs := make([]pluginsdk.PluginEvent, 0, 10)
+	for ep := 1; ep <= 5; ep++ {
+		torrent := "Warriors Brisk in Snow S01E0" + string(rune('0'+ep)) + " 2160p WEB-DL"
+		matched := subscribeMatchedPayload(ep, 1, torrent, "观众")
+		delete(matched, "episode") // 宿主真实载荷不含 episode
+		evs = append(evs,
+			pluginsdk.PluginEvent{Type: pluginsdk.EventSubscribeMatched, Payload: matched},
+			pluginsdk.PluginEvent{Type: pluginsdk.EventDownloadAdded, Payload: downloadAddedPayload(1, ep, torrent, "hash-"+string(rune('a'+ep)), int64(2<<30))},
+		)
+	}
+	p.processBatch(ctx, evs)
+	if host.fetchCount() != 1 {
+		t.Fatalf("5 集订阅命中+下载（10 条事件）应合并为 1 张卡片，fetch=%d", host.fetchCount())
+	}
+	body := fetchBodies(t, host)[0]
+	if body["title"] != "订阅命中并推送下载" || body["category"] != "订阅" {
+		t.Fatalf("合并卡片标题/分类异常: %v", body)
+	}
+	msg, _ := body["msg"].(string)
+	for _, want := range []string{
+		"<th>订阅</th><td>雪中悍刀行（2026）</td>",
+		"<th>季集</th><td>S01E01-E05</td>",
+		"<th>状态</th><td>订阅命中 5 个种子，已推送 5 个下载任务</td>",
+		"<th>站点</th><td>观众</td>",
+		"<th>下载器</th><td>qb</td>",
+		"<th>保存路径</th><td>/downloads/雪中悍刀行</td>",
+		"… 等 5 个种子",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("合并卡片缺少 %q\nmsg=%s", want, msg)
+		}
+	}
+	h, _, _ := p.store.Snapshot()
+	if len(h) != 1 || h[0].Title != "订阅命中并推送下载" {
+		t.Fatalf("合并卡片应只记录 1 条历史: %+v", h)
+	}
+}
+
+func TestProcessBatchMergesSubscribeMatchedOnly(t *testing.T) {
+	now, _ := fixedClock(t)
+	ctx := context.Background()
+	p, host := newReadyPlugin(t, map[string]any{"enrich_metadata": false}, now)
+	var evs []pluginsdk.PluginEvent
+	for ep := 1; ep <= 3; ep++ {
+		m := subscribeMatchedPayload(ep, 1, "雪中悍刀行 S01E0"+string(rune('0'+ep)), "观众")
+		delete(m, "episode")
+		evs = append(evs, pluginsdk.PluginEvent{Type: pluginsdk.EventSubscribeMatched, Payload: m})
+	}
+	p.processBatch(ctx, evs)
+	if host.fetchCount() != 1 {
+		t.Fatalf("3 条订阅命中应合并为 1 张卡片，fetch=%d", host.fetchCount())
+	}
+	body := fetchBodies(t, host)[0]
+	if body["title"] != "订阅命中" || body["category"] != "订阅" {
+		t.Fatalf("订阅命中合并卡片标题/分类异常: %v", body)
+	}
+	msg, _ := body["msg"].(string)
+	for _, want := range []string{"<th>订阅</th><td>雪中悍刀行（2026）</td>", "<th>状态</th><td>订阅命中 3 个种子</td>", "S01"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("订阅命中合并卡片缺少 %q\nmsg=%s", want, msg)
+		}
+	}
+}
+
+func TestProcessBatchMergesDownloadAddedOnly(t *testing.T) {
+	now, _ := fixedClock(t)
+	ctx := context.Background()
+	p, host := newReadyPlugin(t, map[string]any{"enrich_metadata": false}, now)
+	// 无 TMDB、无订阅来源时按「标题+年份」分组：year 从 title_year 拆分，与另一条无 year 的写法一致。
+	d1 := downloadAddedPayload(2, 1, "雪花 S02E01", "h1", int64(1<<30))
+	d1["tmdbid"] = float64(0)
+	d2 := downloadAddedPayload(2, 2, "雪花 S02E02", "h2", int64(1<<30))
+	d2["tmdbid"] = float64(0)
+	p.processBatch(ctx, []pluginsdk.PluginEvent{
+		{Type: pluginsdk.EventDownloadAdded, Payload: d1},
+		{Type: pluginsdk.EventDownloadAdded, Payload: d2},
+	})
+	if host.fetchCount() != 1 {
+		t.Fatalf("2 条同媒体下载事件应合并为 1 张卡片，fetch=%d", host.fetchCount())
+	}
+	body := fetchBodies(t, host)[0]
+	if body["title"] != "已添加下载任务" || body["category"] != "资源下载" {
+		t.Fatalf("下载合并卡片标题/分类异常: %v", body)
+	}
+	msg, _ := body["msg"].(string)
+	for _, want := range []string{
+		"<th>任务</th><td>雪中悍刀行（2026）</td>",
+		"<th>季集</th><td>S02E01-E02</td>",
+		"<th>状态</th><td>已添加 2 个下载任务</td>",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("下载合并卡片缺少 %q\nmsg=%s", want, msg)
+		}
+	}
+}
+
+func TestProcessBatchSingleEpisodePairMergesToCombinedCard(t *testing.T) {
+	now, _ := fixedClock(t)
+	ctx := context.Background()
+	p, host := newReadyPlugin(t, map[string]any{"enrich_metadata": false}, now)
+	m := subscribeMatchedPayload(1, 1, "雪中悍刀行 S01E01", "观众")
+	delete(m, "episode")
+	p.processBatch(ctx, []pluginsdk.PluginEvent{
+		{Type: pluginsdk.EventSubscribeMatched, Payload: m},
+		{Type: pluginsdk.EventDownloadAdded, Payload: downloadAddedPayload(1, 1, "雪中悍刀行 S01E01", "h1", int64(1<<30))},
+	})
+	if host.fetchCount() != 1 {
+		t.Fatalf("单集订阅命中+下载应合并为 1 张卡片，fetch=%d", host.fetchCount())
+	}
+	body := fetchBodies(t, host)[0]
+	if body["title"] != "订阅命中并推送下载" {
+		t.Fatalf("标题异常: %v", body["title"])
+	}
+	msg, _ := body["msg"].(string)
+	if !strings.Contains(msg, "<th>季集</th><td>S01E01</td>") || !strings.Contains(msg, "订阅命中 1 个种子，已推送 1 个下载任务") {
+		t.Errorf("单集合并卡片内容异常: %s", msg)
+	}
+}
+
+func TestWorkerAggregatesSubscribeBurstAsync(t *testing.T) {
+	ctx := context.Background()
+	host := newFakeHost()
+	p := newPlugin()
+	p.store = newStore(host, p.now)
+	if _, err := p.initWithHost(ctx, host, pluginsdk.InitRequest{Config: map[string]any{
+		"enabled": true, "server": "https://api.chuckfang.com", "nickname": "tester",
+		"enrich_metadata": false, "aggregate_window": 1,
+	}}); err != nil {
+		t.Fatalf("初始化失败: %v", err)
+	}
+	defer func() { _ = p.Stop(context.Background()) }()
+	for ep := 1; ep <= 3; ep++ {
+		m := subscribeMatchedPayload(ep, 1, "雪中悍刀行 S01E0"+string(rune('0'+ep)), "观众")
+		delete(m, "episode")
+		if err := p.OnEvent(ctx, pluginsdk.PluginEvent{Type: pluginsdk.EventSubscribeMatched, Payload: m}); err != nil {
+			t.Fatalf("matched OnEvent: %v", err)
+		}
+		if err := p.OnEvent(ctx, pluginsdk.PluginEvent{Type: pluginsdk.EventDownloadAdded, Payload: downloadAddedPayload(1, ep, "雪中悍刀行 S01E0"+string(rune('0'+ep)), "h"+string(rune('a'+ep)), int64(1<<30))}); err != nil {
+			t.Fatalf("download OnEvent: %v", err)
+		}
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	for host.fetchCount() == 0 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if host.fetchCount() != 1 {
+		t.Fatalf("worker 应把 3 集成对订阅/下载事件合并为 1 次推送，fetch=%d", host.fetchCount())
+	}
+	msg, _ := fetchBodies(t, host)[0]["msg"].(string)
+	if !strings.Contains(msg, "S01E01-E03") || !strings.Contains(msg, "已推送 3 个下载任务") {
+		t.Errorf("异步合并卡片内容异常: %s", msg)
+	}
+}

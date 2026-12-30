@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -138,16 +139,120 @@ func eventDedupKey(ev pluginsdk.PluginEvent) string {
 func mediaIdentityKey(p map[string]any) string {
 	src := strings.ToLower(strings.TrimSpace(firstString(p, "media_source")))
 	id := strings.TrimSpace(firstString(p, "media_id", "mediaid"))
-	if tmdb := tmdbIDFromMediaIdentity(int(toInt64(p["tmdb_id"])), src, id); tmdb > 0 {
+	// download.added DTO 的 TMDB 字段名为 tmdbid，与其它事件的 tmdb_id 兼容读取。
+	if tmdb := tmdbIDFromMediaIdentity(int(toInt64(firstAny(p, "tmdb_id", "tmdbid"))), src, id); tmdb > 0 {
 		return "tmdb:" + strconv.Itoa(tmdb)
 	}
 	if src != "" && id != "" {
 		return src + ":" + id
 	}
-	if title := strings.TrimSpace(toStr(p["title"])); title != "" {
-		return "title:" + title + "|" + strings.TrimSpace(toStr(p["year"]))
+	title := strings.TrimSpace(firstString(p, "title", "name"))
+	year := strings.TrimSpace(toStr(p["year"]))
+	if titleYear := strings.TrimSpace(toStr(p["title_year"])); titleYear != "" {
+		clean, parsedYear := splitTitleYear(titleYear)
+		if title == "" {
+			title = clean
+		}
+		if year == "" {
+			year = parsedYear
+		}
+	}
+	if title != "" {
+		return "title:" + title + "|" + year
 	}
 	return ""
+}
+
+// splitTitleYear 从「片名 (2026)」/「片名（2026）」形式的展示标题里拆出片名与年份；
+// 不符合该格式时原样返回标题，年份为空。
+func splitTitleYear(s string) (string, string) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", ""
+	}
+	open := strings.LastIndexAny(s, "(（")
+	close := strings.LastIndexAny(s, ")）")
+	if open <= 0 || close <= open {
+		return s, ""
+	}
+	year := strings.TrimSpace(s[open+1 : close])
+	if len(year) != 4 {
+		return s, ""
+	}
+	for i := 0; i < len(year); i++ {
+		if year[i] < '0' || year[i] > '9' {
+			return s, ""
+		}
+	}
+	return strings.TrimSpace(s[:open]), year
+}
+
+// seasonFromToken 从「S01E05」「S01E01-E05」「S01」等文本中解析季号。
+func seasonFromToken(s string) *int {
+	s = strings.TrimSpace(s)
+	if len(s) < 2 || (s[0] != 'S' && s[0] != 's') {
+		return nil
+	}
+	n, digits := 0, 0
+	for i := 1; i < len(s) && digits < 4; i++ {
+		c := s[i]
+		if c < '0' || c > '9' {
+			break
+		}
+		n = n*10 + int(c-'0')
+		digits++
+	}
+	if digits == 0 {
+		return nil
+	}
+	return &n
+}
+
+// episodeRangeRe 匹配「E05」「E01-E05」「E01~E05」形式的集号/集号范围。
+var episodeRangeRe = regexp.MustCompile(`(?i)E(\d{1,3})(?:\s*[-~]\s*E?(\d{1,3}))?`)
+
+// payloadSeason 返回事件的季号：优先 season 字段，其次从 season_episode / season_fmt 解析。
+func payloadSeason(p map[string]any) *int {
+	if s := toIntPtr(p["season"]); s != nil {
+		return s
+	}
+	for _, key := range []string{"season_episode", "season_fmt"} {
+		if s := seasonFromToken(toStr(p[key])); s != nil {
+			return s
+		}
+	}
+	return nil
+}
+
+// payloadEpisodeNumbers 返回事件携带的集号：
+// 整理/刮削读取 episodes/episode；订阅命中与下载读取 season_episode / download_episodes 文本。
+func payloadEpisodeNumbers(p map[string]any) []int {
+	eps := append([]int(nil), toIntSlice(p["episodes"])...)
+	if ep := toIntPtr(p["episode"]); ep != nil {
+		eps = append(eps, *ep)
+	}
+	for _, key := range []string{"season_episode", "download_episodes"} {
+		text := strings.TrimSpace(toStr(p[key]))
+		if text == "" {
+			continue
+		}
+		for _, m := range episodeRangeRe.FindAllStringSubmatch(text, -1) {
+			start, err := strconv.Atoi(m[1])
+			if err != nil || start <= 0 {
+				continue
+			}
+			end := start
+			if m[2] != "" {
+				if v, err := strconv.Atoi(m[2]); err == nil && v >= start && v-start <= 200 {
+					end = v
+				}
+			}
+			for e := start; e <= end; e++ {
+				eps = append(eps, e)
+			}
+		}
+	}
+	return sortUniqueInts(eps)
 }
 
 // payloadEpisodesKey 返回季集身份的规范串（形如 s1e2 或 s1e2-3）。
@@ -192,13 +297,17 @@ func sortUniqueInts(in []int) []int {
 
 // ---- 同批事件合并 ----
 
-// aggregatableEvent 判断事件是否参与同批合并（整理入库与媒体刮削按单文件广播，最需要合并）。
+// aggregatableEvent 判断事件是否参与同批合并：
+//   - 整理入库 / 媒体刮削：宿主按单文件广播，一次多集入库/刮削会逐文件成串；
+//   - 订阅命中 / 添加下载：一次订阅命中会按集成对产生 subscribe.matched + download.added，
+//     5 集会连发 10 条，需要合并。
 func aggregatableEvent(cfg Config, ev pluginsdk.PluginEvent) bool {
 	if !cfg.AggregateEnabled || ev.Payload == nil {
 		return false
 	}
 	switch ev.Type {
-	case pluginsdk.EventTransferComplete, pluginsdk.EventMediaScraped:
+	case pluginsdk.EventTransferComplete, pluginsdk.EventMediaScraped,
+		pluginsdk.EventSubscribeMatched, pluginsdk.EventDownloadAdded:
 		return true
 	}
 	return false
@@ -206,6 +315,7 @@ func aggregatableEvent(cfg Config, ev pluginsdk.PluginEvent) bool {
 
 // eventAggregateGroupKey 返回事件的分组键；空串表示不合并、按单条事件处理。
 // 同一媒体（同标题/身份 + 季 + 成败）的多个文件归为一组，组内追加剧集并去重路径。
+// 订阅命中与添加下载共用同一个分组键（同媒体 + 同季），因此成对事件会合并为一张卡片。
 func eventAggregateGroupKey(cfg Config, ev pluginsdk.PluginEvent) string {
 	if !aggregatableEvent(cfg, ev) {
 		return ""
@@ -227,6 +337,17 @@ func eventAggregateGroupKey(cfg Config, ev pluginsdk.PluginEvent) string {
 		}
 		mediaType := normalizeMediaType(toStr(p["media_type"]))
 		return "scraped|" + ident + "|" + mediaType + "|" + payloadSeasonKey(p)
+	case pluginsdk.EventSubscribeMatched, pluginsdk.EventDownloadAdded:
+		ident := mediaIdentityKey(p)
+		if ident == "" {
+			return ""
+		}
+		season := ""
+		if s := payloadSeason(p); s != nil {
+			season = "s" + strconv.Itoa(*s)
+		}
+		// download.added 的 DTO 不含 media_type，故分组键不纳入媒体类型，避免与 subscribe.matched 拆组。
+		return "sub|" + ident + "|" + season
 	}
 	return ""
 }
@@ -255,6 +376,11 @@ func joinUniqueStrings(items []string, sep string) string {
 
 // joinCappedFiles 去重后按行连接；超过 max 条时截断并追加「… 等 N 个文件」。
 func joinCappedFiles(items []string, max int) string {
+	return joinCappedItems(items, max, "文件")
+}
+
+// joinCappedItems 去重后按行连接；超过 max 条时截断并追加「… 等 N 个<label>」。
+func joinCappedItems(items []string, max int, label string) string {
 	seen := map[string]bool{}
 	out := make([]string, 0, len(items))
 	for _, it := range items {
@@ -269,7 +395,7 @@ func joinCappedFiles(items []string, max int) string {
 		return ""
 	}
 	if max > 0 && len(out) > max {
-		return strings.Join(out[:max], "\n") + fmt.Sprintf("\n… 等 %d 个文件", len(out))
+		return strings.Join(out[:max], "\n") + fmt.Sprintf("\n… 等 %d 个%s", len(out), label)
 	}
 	return strings.Join(out, "\n")
 }
@@ -308,7 +434,7 @@ func payloadsTMDBID(payloads []map[string]any) int {
 	for _, p := range payloads {
 		src := firstString(p, "media_source")
 		id := firstString(p, "media_id", "mediaid")
-		if n := tmdbIDFromMediaIdentity(int(toInt64(p["tmdb_id"])), src, id); n > 0 {
+		if n := tmdbIDFromMediaIdentity(int(toInt64(firstAny(p, "tmdb_id", "tmdbid"))), src, id); n > 0 {
 			return n
 		}
 	}
@@ -408,6 +534,157 @@ func mergedScrapedNotice(payloads []map[string]any) eventNotice {
 	}
 	return eventNotice{
 		Title: "媒体刮削完成", Category: "媒体服务器", Pairs: pairs,
+		TMDBID: tmdbID, MediaType: mediaType, Link: tmdbLink(mediaType, tmdbID),
+	}
+}
+
+// mergedSubscriptionNotice 把同媒体同季的订阅命中（subscribe.matched）与添加下载（download.added）
+// 事件合并为一张卡片。一次订阅推送 N 集会成对产生 N 条命中 + N 条下载（共 2N 条），合并后只发 1 张：
+// 两类都有 →「订阅命中并推送下载」；只有命中 →「订阅命中」；只有下载 →「已添加下载任务」。
+func mergedSubscriptionNotice(events []pluginsdk.PluginEvent) eventNotice {
+	var matched, downloads []map[string]any
+	for _, ev := range events {
+		if ev.Payload == nil {
+			continue
+		}
+		switch ev.Type {
+		case pluginsdk.EventSubscribeMatched:
+			matched = append(matched, ev.Payload)
+		case pluginsdk.EventDownloadAdded:
+			downloads = append(downloads, ev.Payload)
+		}
+	}
+	if len(matched) == 0 && len(downloads) == 0 {
+		return eventNotice{}
+	}
+	all := make([]map[string]any, 0, len(matched)+len(downloads))
+	all = append(all, matched...)
+	all = append(all, downloads...)
+
+	// 标题/年份：订阅命中优先；download.added DTO 没有独立 year 字段，从 title_year 拆出。
+	title := firstNonEmptyField(matched, "title")
+	if title == "" {
+		title = firstNonEmptyField(downloads, "title")
+	}
+	year := firstNonEmptyField(matched, "year")
+	if title == "" || year == "" {
+		for _, p := range all {
+			if ty := strings.TrimSpace(toStr(p["title_year"])); ty != "" {
+				clean, y := splitTitleYear(ty)
+				if title == "" {
+					title = clean
+				}
+				if year == "" {
+					year = y
+				}
+			}
+		}
+	}
+	if clean, y := splitTitleYear(title); y != "" {
+		if year == "" {
+			year = y
+		}
+		title = clean
+	}
+	displayTitle := joinTitleYear(title, year)
+
+	mediaType := ""
+	for _, p := range all {
+		if mt := normalizeMediaType(firstString(p, "media_type", "type")); mt != "" {
+			mediaType = mt
+			break
+		}
+	}
+	var season *int
+	for _, p := range all {
+		if s := payloadSeason(p); s != nil {
+			season = s
+			break
+		}
+	}
+	episodes := make([]int, 0, len(downloads))
+	for _, p := range downloads {
+		episodes = append(episodes, payloadEpisodeNumbers(p)...)
+	}
+	episodes = sortUniqueInts(episodes)
+
+	pairs := [][2]string{}
+	if len(matched) > 0 {
+		addField(&pairs, "订阅", displayTitle)
+	} else {
+		addField(&pairs, "任务", displayTitle)
+	}
+	if mediaType != "movie" {
+		if len(episodes) > 0 {
+			addField(&pairs, "季集", formatTransferEpisode("tv", season, nil, episodes))
+		} else if season != nil {
+			addField(&pairs, "季集", formatEpisode(season, nil))
+		}
+	}
+	switch {
+	case len(matched) > 0 && len(downloads) > 0:
+		addField(&pairs, "状态", fmt.Sprintf("订阅命中 %d 个种子，已推送 %d 个下载任务", len(matched), len(downloads)))
+	case len(matched) > 0:
+		addField(&pairs, "状态", fmt.Sprintf("订阅命中 %d 个种子", len(matched)))
+	default:
+		addField(&pairs, "状态", fmt.Sprintf("已添加 %d 个下载任务", len(downloads)))
+	}
+	if len(matched) == 0 {
+		addField(&pairs, "媒体类型", mediaTypeLabel(mediaType))
+	}
+
+	sites := make([]string, 0, len(all))
+	for _, p := range all {
+		sites = append(sites, firstString(p, "site_name", "site"))
+	}
+	addField(&pairs, "站点", joinUniqueStrings(sites, "、"))
+
+	if len(downloads) > 0 {
+		downloaders := make([]string, 0, len(downloads))
+		savePaths := make([]string, 0, len(downloads))
+		var totalSize int64
+		for _, p := range downloads {
+			downloaders = append(downloaders, firstString(p, "downloader"))
+			savePaths = append(savePaths, firstString(p, "save_path", "path"))
+			totalSize += toInt64(p["size"])
+		}
+		addField(&pairs, "下载器", joinUniqueStrings(downloaders, "、"))
+		addField(&pairs, "大小", formatBytes(totalSize))
+		addField(&pairs, "保存路径", joinCappedFiles(savePaths, maxAggregatePaths))
+	}
+
+	// 种子列表：下载事件的 torrent_title 优先，去重后最多展示 4 条。
+	torrents := make([]string, 0, len(downloads)+len(matched))
+	for _, p := range downloads {
+		torrents = append(torrents, firstString(p, "torrent_title", "original_name"))
+	}
+	for _, p := range matched {
+		torrents = append(torrents, firstString(p, "torrent_title", "original_name"))
+	}
+	addField(&pairs, "种子", joinCappedItems(torrents, maxAggregatePaths, "种子"))
+
+	subIDs := make([]string, 0, len(all))
+	seenSub := map[int64]bool{}
+	for _, p := range all {
+		if id := toInt64(firstAny(p, "subscribe_id", "sub_id")); id > 0 && !seenSub[id] {
+			seenSub[id] = true
+			subIDs = append(subIDs, strconv.FormatInt(id, 10))
+		}
+	}
+	if len(subIDs) > 0 {
+		addField(&pairs, "订阅 ID", strings.Join(subIDs, "、"))
+	}
+
+	cardTitle, category := "已添加下载任务", "资源下载"
+	switch {
+	case len(matched) > 0 && len(downloads) > 0:
+		cardTitle, category = "订阅命中并推送下载", "订阅"
+	case len(matched) > 0:
+		cardTitle, category = "订阅命中", "订阅"
+	}
+	tmdbID := payloadsTMDBID(all)
+	return eventNotice{
+		Title: cardTitle, Category: category, Pairs: pairs,
 		TMDBID: tmdbID, MediaType: mediaType, Link: tmdbLink(mediaType, tmdbID),
 	}
 }

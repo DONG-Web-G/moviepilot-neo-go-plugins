@@ -1274,7 +1274,7 @@ func TestSubscribeAddedAndDownloadAliases(t *testing.T) {
 	}
 	subBody := decodeLastBody(t, host)
 	subMsg, _ := subBody["msg"].(string)
-	if subBody["title"] != "订阅命中" || subBody["category"] != "订阅" || !strings.Contains(subMsg, "西虹市首富") || !strings.Contains(subMsg, "订阅 ID</th><td>42") {
+	if subBody["title"] != "新增订阅" || subBody["category"] != "订阅" || !strings.Contains(subMsg, "西虹市首富") || !strings.Contains(subMsg, "订阅 ID</th><td>42") {
 		t.Fatalf("订阅通知异常: title=%v category=%v msg=%s", subBody["title"], subBody["category"], subMsg)
 	}
 

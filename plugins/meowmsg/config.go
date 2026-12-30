@@ -48,7 +48,7 @@ type Config struct {
 	EventDownload  bool
 	EventScraped   bool
 
-	// 事件去重与同批合并（解决单文件事件导致一次入库产生大量重复卡片）
+	// 事件去重与同批合并（解决单文件/成对事件导致一次入库或一次订阅推送产生大量重复卡片）
 	DedupEnabled     bool
 	DedupWindow      int
 	AggregateEnabled bool

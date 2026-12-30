@@ -18,14 +18,14 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | --- | --- | --- | --- | --- |
 | 媒体库刮削 | `LibraryScraper` | `3.3.0` | 定时刮削媒体库，补齐元数据与图片（受控本地刮削桥、季级剧集组、单集 NFO、请求级 mode；旧宿主回退 REST；需 Neo 1.0.17+） | `library-scraper/LibraryScraper-3.3.0-linux-amd64.tar.gz` |
 | 自动转移做种 | `TorrentTransfer` | `1.0.42` | qBittorrent 做种转移到其他下载器 | `plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz` |
-| MeoW消息通知 | `MeowMsg` | `1.0.35` | MeoW 推送、富文本卡片、事件通知（事件去重与同批合并；需 Neo 1.0.16+） | `plugins/meowmsg/meowmsg-linux-amd64.tar.gz` |
+| MeoW消息通知 | `MeowMsg` | `1.0.36` | MeoW 推送、富文本卡片、事件通知（事件去重与同批合并，含订阅命中/添加入库合并；需 Neo 1.0.16+） | `plugins/meowmsg/meowmsg-linux-amd64.tar.gz` |
 | IYUU自动辅种 | `IYUUAutoSeed` | `1.0.45` | 对接 IYUU API 自动跨站辅种 | `plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz` |
 | 订阅助手（增强版） | `SubscribeAssistantEnhanced` | `0.9.32` | 订阅全生命周期自动化管理（需 Neo 1.0.16+） | `plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz` |
 | 栖影自动签到 | `HDHavenSignIn` | `1.2.13` | 栖影 HDHaven 每日自动签到（Cookie 鉴权、普通/赌狗签到、失败重试、数据统计；需 Neo 1.0.16+） | `plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz` |
 | 硬盘守卫 | `HardDiskGuard` | `0.4.6` | 保种到期后将本地源文件受控移动到 115 上传监控目录（自定义配置/数据统计界面与宿主目录选择；需 Neo 1.0.16+，默认预演） | `plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz` |
 | 蜂巢论坛签到 | `FengchaoSignin` | `1.1.3` | 蜂巢论坛每日签到、PT 人生快照同步、论坛通知与身份/勋章/签到统计（配置/数据双页签；需 Neo 1.0.17+） | `plugins/fengchao-signin/fengchao-signin-linux-amd64.tar.gz` |
 | 下载任务分类与标签 | `DownloadSiteTag` | `1.1.3` | 自动给下载任务分类与打站点/剧名标签（历史补全、事件即时打标、qB 未使用标签清理；需 Neo 1.0.17+） | `plugins/download-site-tag/download-site-tag-linux-amd64.tar.gz` |
-| 订阅提醒 | `SubscribeReminder` | `1.1.4` | 推送当天订阅电视剧/电影更新（8 项分批、9 类消息类型；默认消息类型为「订阅」；无内置通知渠道时不误报未送达；需 Neo 1.0.17+） | `plugins/subscribe-reminder/subscribe-reminder-linux-amd64.tar.gz` |
+| 订阅提醒 | `SubscribeReminder` | `1.1.3` | 推送当天订阅电视剧/电影更新（8 项分批、9 类消息类型；默认消息类型为「订阅」；需 Neo 1.0.17+） | `plugins/subscribe-reminder/subscribe-reminder-linux-amd64.tar.gz` |
 | 媒体库服务器刷新 | `MediaServerRefresh` | `1.0.0` | 入库后自动刷新 Emby/Jellyfin/Plex 服务器海报墙（上游 `jxxghp/MoviePilot-Plugins` MediaServerRefresh 1.2；事件 `transfer.complete`、延迟刷新、Jellyfin 根库；需 Neo 1.0.17+） | `plugins/media-server-refresh/media-server-refresh-linux-amd64.tar.gz` |
 | 站点每日数据统计 | `SiteDailyStatistic` | `1.0.0` | 基于宿主站点用户快照统计每日数据（上游 `xiangt920/MoviePilot-Plugins` SiteDailyStatistic 3.4；总览/今日饼图/明细表/仪表盘/通知；需 Neo 1.0.17+） | `plugins/site-daily-statistic/site-daily-statistic-linux-amd64.tar.gz` |
 | PT 站点保号状态 | `PTDepilerMp` | `1.0.0` | 离线规则计算 PT 站点当前等级、保号状态与缺口（上游 `zyt0339/MoviePilot-Plugins` PTDepilerMp 1.38.18；内置 258 站规则；需 Neo 1.0.17+） | `plugins/pt-depiler-mp/pt-depiler-mp-linux-amd64.tar.gz` |
@@ -79,7 +79,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### MeoW消息通知（MeowMsg）
 
-- 版本：`1.0.35`
+- 版本：`1.0.36`
 - 来源：参考 MeoW 消息通知 2.13.0 的 Neo 重新设计实现
 - 作者：`DONG-Web-G`
 
@@ -92,7 +92,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 - 自定义 iframe 配置页（20 个配置字段 + 底部保存/取消），适配宿主主题令牌
 - 已移除「系统代理 / 宿主全局代理」配置项，请求固定直连
 - 整理入库事件按媒体类型展示季集（电影不显示 `S00`），多集包按宿主 `episodes` 展示区间
-- 事件去重与同批合并（1.0.35，默认开启）：窗口内重复事件只推一次；同批多集整理/刮削事件按媒体合并为一张卡片（`S01E01-E04`、`入库成功（N 个文件）`），单条事件保持原卡片格式
+- 事件去重与同批合并（1.0.35 起，默认开启）：窗口内重复事件只推一次；同批多集整理/刮削事件按媒体合并为一张卡片（`S01E01-E04`、`入库成功（N 个文件）`）；1.0.36 起 `subscribe.matched`/`download.added` 同媒体同季也参与合并，一次订阅命中 5 集从 10 条合并为 1 张「订阅命中并推送下载」卡片，并修正 `subscribe.added` 卡片标题为「新增订阅」
 - 宿主热更新重发 Init 时停止旧事件 worker 并取消在途事件；命中授权门禁时重查宿主权限，运行期补授立即生效
 - 宿主 v1.0.17/最新 main 适配（1.0.32）：通知分类补齐宿主 10 类（含「智能体」）及全部别名，`msgtypes` 过滤按宿主「系统/插件」回退矩阵；新增 `action_routes`（`/send`、`/config` 180s）；`download.added` 卡片读取 `site_name`/`title_year`/`media_type`/`season_episode`/`download_episodes`/`torrent_title`/`tmdbid` 等新字段；`genre_ids` 三态不消费（卡片类型来自 TMDB 补全）；Bridge v2 核对
 - 宿主 main 94a9913 预适配（1.0.33）：#562 `title_is_fallback`（回退资源名只展示一次为「种子」，干净标题取 `title_year`）；#568 `transfer.complete` 消费 `media_source`/`media_id`/`episode_group`（非 TMDB 展示媒体标识、剧集组）；#570 剧集卡片新增「连载状态/下集/最新集」；Init 审计不写配置、无长动作锁（上界约 8.5s）；通知分类/Fail-Closed 行为不变并补文档
@@ -248,7 +248,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 
 ### 订阅提醒（SubscribeReminder）
 
-- 版本：`1.1.4`
+- 版本：`1.1.3`
 - 最低宿主：Neo `1.0.17+`
 - 来源：移植自 `thsrite/MoviePilot-Plugins` V3 `plugins.v3/subscribereminder/__init__.py` v2.0.0（上游作者 `thsrite`，commit `50e27d53134f9f2879fd1c53ffcf67b4284934cd`）
 - 类型：Neo binary 插件（hybrid iframe 配置页；需 `ui:esm`）
@@ -259,10 +259,10 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 - 5 项配置键/默认值与 `get_form()` 3 行组件树一致：启用插件 / 立即运行一次（2 个 `md=4` 开关）、时间 / 订阅类型 / 9 项消息类型（3 个 `md=4` 字段）、`VAlert info tonal` 提示；上游 `get_page()` 为空，不增加详情页、页头或页签
 - 电视剧：按完整 `media_source/media_id` 解析身份（不回退旧 `tmdbid`），非 TMDB 身份（豆瓣/Bangumi/AniList/TVDB/IMDB 及动态 `MediaSource`）通过宿主 `ConvertMediaIdentity`（附带 `Season`）转换为 TMDB（#551/#536），再调用 `GetTMDBTVEpisodesWithOptions` 查询配置季逐集元数据并透传 `episode_group`（#534），合并当天集号（如 `E03-E04`）；电影：按身份读取上映日期（TMDB 使用结构化 `ReleaseDate`，豆瓣用原生字段，其他来源先转换）并仅当天提醒（#534）
 - 消息可达性（#535 + 本轮调整）：插件仍透传 9 项中文 `MType`；**默认消息类型改为「订阅」（Subscribe）**，旧配置遗留的 `Plugin`/`插件` 在 Init 时一次性迁移为 `Subscribe`（内部标记 `msgtype_migrated_v2`，已有标记后尊重显式 `Plugin`）；保留 `Plugin` 选项并在解析到它时 WARN——宿主「插件」默认继承「系统」= 仅管理员，Fail-Closed 不广播 `notice.message`，MeowMsg 等转发插件收不到。宿主 v1.0.17 的 9 项归一化（插件/智能体/手动处理未显式配置时回退系统，「其它」归系统，全局/渠道 `off` 仍硬拦截）保持
-- 每条消息最多 8 项；标题「电视剧更新 / 电影更新」，前缀 `📺︎` / `📽︎`；从本批非空图片随机选一张；逐条异常隔离并记录上游同款日志；宿主通知 `Success=false` 时记录告警且继续后续批次；宿主无内置通知渠道（`通知渠道未注册`/`没有匹配的可发送通知渠道`）且消息类型为默认 All 分类（资源下载/整理入库/订阅）时改记 INFO（说明已通过 `notice.message` 由 MeoW 等转发插件送达），不再误报未送达
+- 每条消息最多 8 项；标题「电视剧更新 / 电影更新」，前缀 `📺︎` / `📽︎`；从本批非空图片随机选一张；逐条异常隔离并记录上游同款日志；宿主通知 `Success=false` 时记录未送达 WARN 且继续后续批次
 - 9 项 V3 `MessageType` 选项按声明顺序完整保留；`onlyonce` 保存后 3 秒执行，执行前复位并持久化；动态 cron `0 {hour} * * *`，非法小时不注册任务并记录错误
 - UI：Bridge v2/v1、主题令牌、resize、pagehide unload、`--mp-panel-available-height`；无外链、无 confirm/alert、无 localStorage/sessionStorage；已用本地模拟宿主验证 Bridge v2 渲染与保存载荷
-- 验证：63 个顶层测试函数（含 185 个子用例共 248 项）PASS、0 FAIL/SKIP；`go vet` 通过；Linux amd64 二进制 ELF64 x86-64
+- 验证：60 个顶层测试函数（含 184 个子用例共 244 项）PASS、0 FAIL/SKIP；`go vet` 通过；Linux amd64 二进制 ELF64 x86-64
 
 宿主能力接入（v1.0.17）：`#534` TMDB `episode_group` 与电影 `release_date`、`#535` V3 `MessageType` 分类与默认「插件」送达、`#536` IMDB 身份转换、`#551` 季号感知转换与动态 `MediaSource` 均已接入并移除旧降级回退。新发现的宿主问题 `#558`（内置非 IMDB 来源 `SearchMedia` 无匹配返回 HTTP 500）已在插件侧按**收窄后的**错误文案过渡识别为无结果（电视剧 WARN 跳过、电影静默跳过）；宿主下一版本 PR #559 已合入 main（merge `24469dc85c`，含 `70e0e8d8b` 修正裸数字子串与 `GetDouban` 无匹配→404/503），#558 已关闭但正式版本待发布；插件保持与 v1.0.17 及下一版本兼容，暂不提升 `min_core_version`，过渡兜底待最低宿主提升后移除。1.1.1 同时修复宿主配置 API `onlyonce` 被收敛第二次 Init 取消的问题（宿主侧跟踪 `#563`）、下一版本 `GetTMDBMetadata`/季集 404 按无结果静默。1.1.2 进一步消费 `#563 InitRequest.Reason`（`config_convergence` 保留 pending、跳过取消/ConfigSave；空 reason 保留旧启发式），并将默认消息类型改为「订阅」+ 旧配置一次性迁移（解决订阅提醒默认 `Plugin` 被宿主 Fail-Closed 导致 MeowMsg 收不到的问题）；剩余差异（宿主主身份投影、通知返回 `Success=false` 仅告警、来源日期差异等）详见 `plugins/subscribe-reminder/README.md` 与 `_port-upstream/subscribereminder_host_gaps.md`。
 - iframe 首屏高度修复（Bridge v2 握手门禁）：高度上报函数在 `readySent` 前直接返回，`sendReadyToHost` 在 v2/窗口两条握手路径成功后重置高度去重节流（`lastSentHeight`/`lastSentAt`）并用 `setTimeout(..., 0)` 立即补发真实高度；修复初始 `resize` 早于 `ready` 被宿主丢弃后首屏停在默认 420px、约 2–3 秒才展开的问题。新增 `ui_bridge_ready_test.go` 回归测试
@@ -358,14 +358,14 @@ go test -mod=mod -count=1 ./...
 ├── library-scraper/                    LibraryScraper 3.3.0
 ├── plugins/
 │   ├── torrent-transfer/               TorrentTransfer 1.0.42
-│   ├── meowmsg/                        MeowMsg 1.0.35
+│   ├── meowmsg/                        MeowMsg 1.0.36
 │   ├── iyuu-autoseed/                  IYUUAutoSeed 1.0.45
 │   ├── subscribeassistantenhanced/     SubscribeAssistantEnhanced 0.9.32
 │   ├── hdhaven-signin/                 HDHavenSignIn 1.2.13
 │   ├── harddiskguard/                  HardDiskGuard 0.4.6
 │   ├── fengchao-signin/                FengchaoSignin 1.1.3
 │   ├── download-site-tag/              DownloadSiteTag 1.1.3
-│   ├── subscribe-reminder/             SubscribeReminder 1.1.4
+│   ├── subscribe-reminder/             SubscribeReminder 1.1.3
 │   ├── media-server-refresh/           MediaServerRefresh 1.0.0
 │   ├── site-daily-statistic/           SiteDailyStatistic 1.0.0
 │   └── pt-depiler-mp/                  PTDepilerMp 1.0.0
@@ -382,11 +382,11 @@ go test -mod=mod -count=1 ./...
 
 ## 版本更新记录
 
-### 2026-12-30（SubscribeReminder 1.1.4：宿主无内置通知渠道时不再误报「未送达」）
+### 2026-12-30（MeowMsg 1.0.36：订阅命中与添加下载纳入同批合并）
 
-- **问题**：Neo `systemconfig.Notifications` 为空（未配置任何内置通知渠道）时，宿主通知桥对插件返回 `Success=false / 通知渠道未注册`，但宿主对默认范围 All 的分类（资源下载/整理入库/订阅）仍广播 `notice.message`，MeowMsg 等转发插件实际可送达（线上 15:52:16 订阅提醒报「未送达」的同一秒，MeoW 历史已成功推送「电视剧更新」）。插件原先把所有 `Success=false` 都记为未送达 WARN，导致每次运行误报。
-- **修复**：`reminder.go` 识别 `通知渠道未注册` / `没有匹配的可发送通知渠道` 且消息类型为 `订阅/资源下载/整理入库`（宿主默认 scope=All）时，改为 INFO 说明已通过 `notice.message` 事件广播并可经 MeoW 等转发插件送达，并提示可在 Neo「设置 → 通知渠道」添加内置渠道；`插件/站点/媒体服务器/手动处理/智能体/其它` 等默认 admin 分类及其他失败仍记 WARN 未送达并继续后续批次。
-- **验证与发布**：`go vet`、`go test -count=1 ./...` 通过（新增 3 个测试函数）；重建 Linux amd64 二进制与 `subscribe-reminder-linux-amd64.tar.gz`，`manifest.yaml`、插件/根 README 与 `registry.json` 同步 1.1.4；无权限与 `min_core_version` 变更。
+- **问题**：1.0.35 的合并只覆盖 `transfer.complete` / `media.scraped`。新订阅首搜一次性推送 5 集时，宿主每集成对下发 `subscribe.matched` + `download.added`，插件逐条推送，10 条通知连发（16:12:47–16:12:54 实测）。
+- **修复**：`aggregatableEvent` 纳入 `subscribe.matched` / `download.added`；两者共用同一分组键（媒体身份 TMDB > 来源:ID > 标题+年份 + 季号，季号从 `season`/`season_episode` 解析）；同批事件合并为一张卡片——两类都有为「订阅命中并推送下载」（订阅/季集 `S01E01-E05`/站点/下载器/大小/保存路径/种子列表/订阅 ID），仅命中为「订阅命中」，仅下载为「已添加下载任务」；`download.added` 的 `tmdbid` 与 `title_year` 也纳入媒体身份识别；顺带修正 `subscribe.added` 卡片标题显示为「新增订阅」（原误标为「订阅命中」）。
+- **版本**：MeowMsg 1.0.35 → **1.0.36**；不新增权限、配置键与默认值不变；`registry.json` 同步 size/sha256；新增 5 个合并回归测试（含真实宿主 DTO 字段与异步 worker），全量 `go test ./...` 通过。
 
 ### 2026-12-30（MeowMsg 1.0.35：业务事件去重与同批合并，修复一次入库刷屏）
 
