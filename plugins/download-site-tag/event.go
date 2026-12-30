@@ -48,6 +48,8 @@ func (p *Plugin) OnEvent(_ context.Context, ev pluginsdk.PluginEvent) error {
 // 宿主 v1.0.17 的 download.added 直接透传事件上下文（#537）：
 //   - site：payload site_name →（字段缺失）下载历史 torrent_site → 快照 trackers / 下载上下文 Trackers 映射；
 //   - title：payload title →（缺失）下载历史 title → 下载上下文 title；
+//     宿主 #562 的 title_is_fallback=true 表示 title 不是真实媒体标题：此时优先使用 torrent_title 本地解析干净片名
+//     （解析为空/仅季集标记时保留 title），并可用 title_year 提供识别年份提示；旧宿主字段缺失保持原有清洗逻辑；
 //   - type：payload media_type/type →（缺失）下载历史 type → 下载上下文 type → 季集字段推断；
 //   - 媒体身份：payload media_source/media_id →（缺失）下载历史 media_source/media_id → 下载上下文；
 //     来源/ID 必须成对有效（空或 "0" 同时清空），不再用 tmdbid 推断主身份；
@@ -102,6 +104,10 @@ func (p *Plugin) handleDownloadAdded(ctx context.Context, payload map[string]any
 		payloadString(payload, "title"),
 		payloadString(payload, "name"),
 	)
+	// 宿主 #562：title_is_fallback=true 时 title 只是回退资源名/兜底片名，不能当作干净媒体标题。
+	// 旧宿主无该字段时 payloadBool 返回 false，保持原有行为。
+	titleIsFallback := payloadBool(payload, "title_is_fallback")
+	titleYearHint := payloadString(payload, "title_year")
 	// 宿主事件标题回退为资源名时，torrent_title 用于识别 F2 标题回退并做保守清洗。
 	torrentName := payloadString(payload, "torrent_title")
 	mediaType := firstNonEmptyString(
@@ -215,8 +221,9 @@ func (p *Plugin) handleDownloadAdded(ctx context.Context, payload map[string]any
 			tmdbID = n
 		}
 	}
-	// F2：仅当标题是宿主回退的种子资源名时，生成标签/识别题材前做保守清洗；正常标题不变。
-	mediaTitle = cleanFallbackMediaTitle(mediaTitle, torrentName)
+	// F2/#562：生成标签/识别题材前解析媒体标题。title_is_fallback=true 时优先使用 torrent_title 解析出的
+	// 干净片名（不使用可能只是回退资源名的 title）；字段缺失（旧宿主）或 false 时保持原有保守清洗逻辑。
+	mediaTitle = resolveEventMediaTitle(mediaTitle, torrentName, titleIsFallback)
 
 	// 站点兜底：快照 trackers（优先）或下载上下文 trackers → 映射/域名 → 站点名（同历史补全算法）。
 	// qB 快照只有单 tracker；快照未能解析出站点时，复用/调用 GetDownloadContext 补齐全量 trackers 后重试。
@@ -284,6 +291,7 @@ func (p *Plugin) handleDownloadAdded(ctx context.Context, payload map[string]any
 		if !genreKnown && strings.TrimSpace(mediaTitle) != "" {
 			resp, err := api.RecognizeMedia(ctx, pluginsdk.MediaRecognizeRequest{
 				Title:     mediaTitle,
+				Year:      eventRecognizeYear(titleYearHint, torrentName),
 				MediaType: "电视剧",
 			})
 			switch {
@@ -370,6 +378,25 @@ func payloadInt(payload map[string]any, keys ...string) int {
 		}
 	}
 	return 0
+}
+
+// payloadBool 读取事件 payload 的布尔标记（宿主 JSON 解码为 bool）。
+// 字段缺失/null/非法值按 false 处理，以兼容无该字段的旧宿主（v1.0.17）。
+func payloadBool(payload map[string]any, key string) bool {
+	v, ok := payload[key]
+	if !ok || v == nil {
+		return false
+	}
+	switch x := v.(type) {
+	case bool:
+		return x
+	case string:
+		switch strings.ToLower(strings.TrimSpace(x)) {
+		case "true", "1", "yes":
+			return true
+		}
+	}
+	return false
 }
 
 // payloadGenreIDs 读取事件 payload 的 genre_ids，并返回该键是否“显式提供”（含空列表）。

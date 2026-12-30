@@ -29,8 +29,12 @@ type Plugin struct {
 	hostFeatures          []string
 	grantedPermissions    []string
 	hostCapabilitiesKnown bool
-	manifestOnce          sync.Once
-	manifest              pluginsdk.Manifest
+	// stateLoaded 标记本进程是否已成功从宿主 KV 加载过任务状态/历史/配置备份。
+	// 热更新/收敛 Init 运行在同一进程内，内存状态可能比 KV 更新（在途长任务结束才 flush），
+	// 不能再用 KV 旧快照覆盖；首次加载失败时保持 false 以便宿主重试。
+	stateLoaded  bool
+	manifestOnce sync.Once
+	manifest     pluginsdk.Manifest
 }
 
 var _ pluginsdk.Plugin = (*Plugin)(nil)
@@ -62,6 +66,15 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 	return p.initWithHost(ctx, host, req)
 }
 
+// initWithHost 不获取 runMu（清理/扫描/移动长动作锁），也不消费 run_once：该一次性开关只在
+// saveConfig（/config 动作或 iframe 保存）路径复位并持久化后触发一次运行。Init 唯一可能写回配置的
+// 路径是“宿主配置被清空但插件 KV 有备份”的恢复分支（复位 enabled/run_once 后 ConfigSave 一次）；
+// 宿主随后补发的 config_convergence Init 携带恢复后的配置，只会更新备份并 flush 私有 KV，不再写回，
+// 因此收敛轮无需额外 reason 分支，也不会误消费/重复回写。
+//
+// 状态 KV 每进程只在首次 Init 成功加载一次：热更新/收敛 Init 与在途长任务同进程到达时，
+// 内存状态可能已更新而 KV 仍是上一轮快照，重载 KV 会吞掉在途进度；跳过重载后，Init 的 flush 与
+// 长任务结束时的 flush 都由 persistMu 串行化并以当时内存快照落盘，不会被旧值覆盖。
 func (p *Plugin) initWithHost(ctx context.Context, host hostAPI, req pluginsdk.InitRequest) (*pluginsdk.InitResponse, error) {
 	cfg, err := parseConfigMap(req.Config)
 	if err != nil {
@@ -88,17 +101,30 @@ func (p *Plugin) initWithHost(ctx context.Context, host hostAPI, req pluginsdk.I
 			return nil, err
 		}
 	}
-	if !p.loadKV(ctx) {
-		// KV 读取失败时不能继续初始化：内存是空/旧状态，随后的 flush 会把
-		// 未读到的历史、任务状态和配置备份直接覆盖掉。回滚本次 Init 交由宿主重试。
-		p.mu.Lock()
-		p.host = prevHost
-		p.cfg = prevCfg
-		p.hostFeatures = prevFeatures
-		p.grantedPermissions = prevGranted
-		p.hostCapabilitiesKnown = prevCapsKnown
-		p.mu.Unlock()
-		return nil, fmt.Errorf("读取插件状态失败，已暂停初始化以避免覆盖历史与任务状态，请稍后重试")
+	// 状态 KV 每进程只在首次 Init 成功加载一次：热更新/收敛 Init 与在途长任务同进程到达时，
+	// 内存状态可能已更新（在途任务结束才 flush）而 KV 仍是上一轮快照，重载 KV 会吞掉在途进度；
+	// 跳过重载后，Init 与长任务的 flush 都由 persistMu 串行化并以当时内存快照落盘，不会被旧值覆盖。
+	p.mu.RLock()
+	stateLoaded := p.stateLoaded
+	p.mu.RUnlock()
+	if !stateLoaded {
+		if !p.loadKV(ctx) {
+			// 首次加载失败时不能继续初始化：内存是空/旧状态，随后的 flush 会把
+			// 未读到的历史、任务状态和配置备份直接覆盖掉。回滚本次 Init 交由宿主重试。
+			p.mu.Lock()
+			p.host = prevHost
+			p.cfg = prevCfg
+			p.hostFeatures = prevFeatures
+			p.grantedPermissions = prevGranted
+			p.hostCapabilitiesKnown = prevCapsKnown
+			p.mu.Unlock()
+			return nil, fmt.Errorf("读取插件状态失败，已暂停初始化以避免覆盖历史与任务状态，请稍后重试")
+		}
+		if host != nil {
+			p.mu.Lock()
+			p.stateLoaded = true
+			p.mu.Unlock()
+		}
 	}
 	p.applyConfigOnInit(ctx, cfg)
 	p.refreshHostCapabilities(ctx)

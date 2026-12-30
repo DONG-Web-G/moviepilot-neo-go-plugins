@@ -19,7 +19,7 @@ import (
 const (
 	pluginID        = "SubscribeReminder"
 	pluginName      = "订阅提醒"
-	pluginVersion   = "1.1.1"
+	pluginVersion   = "1.1.2"
 	pluginBinary    = "subscribereminder"
 	pluginOrder     = 33
 	pluginAuthLevel = 1
@@ -206,16 +206,49 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	cfg := parseConfigMap(req.Config)
+	rawCfg := req.Config
+	cfg := parseConfigMap(rawCfg)
+	// 默认消息类型已改为「订阅」；旧配置遗留的 msgtype=Plugin/插件 做一次性迁移。
+	// 内部标记键 msgtype_migrated_v2 避免每次 Init 重复覆盖；标记存在后尊重用户显式选择 Plugin。
+	migrated, writeMarker := planMsgTypeMigration(rawCfg)
+	if migrated {
+		cfg.MsgType = defaultMsgTypeName
+	}
 	onlyOnce := cfg.OnlyOnce
 	cfg.OnlyOnce = false
 	cfgKey := onceConfigKey(cfg)
+
+	// #563：宿主显式 reason 优先。
+	//   - config_convergence：仅应用配置并返回运行态，保留一次性任务、跳过取消/ConfigSave；直接返回；
+	//   - 其它非空 reason（startup/user_save/reload）：按原有语义处理一次性开关，不再使用收敛启发式；
+	//   - 空 reason（旧宿主 v1.0.17）：保留 consumeOnceConvergence 启发式兜底。
+	reason := strings.TrimSpace(req.Reason)
+	convergence := reason == pluginsdk.InitReasonConfigConvergence
+	converged := false
+	if convergence {
+		converged = p.markOnceConverged()
+		p.mu.Lock()
+		p.host = api
+		p.cfg = cfg.clone()
+		p.mu.Unlock()
+		if migrated {
+			logWarn("订阅提醒消息类型迁移：遗留「插件」(Plugin) 将改为「订阅」(Subscribe)；config_convergence Init 不写配置，将在下次真实 Init 时持久化", map[string]any{"init_reason": reason})
+		}
+		p.logInitComplete(cfg, onlyOnce, reason, converged, migrated)
+		return &pluginsdk.InitResponse{
+			OK:       true,
+			Enabled:  cfg.Enabled,
+			CronJobs: p.cronJobsFor(cfg),
+		}, nil
+	}
 
 	// The host's SavePluginConfig calls Init again after a plugin rewrites its
 	// config during Init (e.g. our onlyonce reset). Preserve the freshly armed
 	// run for that single convergence Init; any real config change, a third
 	// no-op Init, Stop or a cancellation still clears it.
-	converged := p.consumeOnceConvergence(onlyOnce, cfgKey)
+	if reason == "" {
+		converged = p.consumeOnceConvergence(onlyOnce, cfgKey)
+	}
 	if onlyOnce {
 		// Upstream init_plugin() calls stop_service() first. A new onlyonce
 		// request always replaces an older pending run.
@@ -235,7 +268,7 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 			p.mu.Unlock()
 			logWarn("订阅提醒一次性任务未执行：宿主未连接", nil)
 		default:
-			if err := api.ConfigSave(ctx, cfg.ToMap()); err != nil {
+			if err := api.ConfigSave(ctx, buildInitConfigForSave(rawCfg, cfg)); err != nil {
 				// Upstream init_plugin() persists the reset before starting the
 				// scheduler, so a persistence exception aborts the one-time run.
 				// Keep the same fail-closed outcome here (and never fail Init).
@@ -250,32 +283,66 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 				p.scheduleOnceArmed(cfgKey)
 			}
 		}
-	} else if !converged {
-		// Real Init with onlyonce=false (or the second no-op Init after the
-		// convergence Init) cancels any stale pending run.
-		p.cancelOnce()
 	} else {
-		logInfo("订阅提醒一次性任务保留：检测到宿主配置收敛（仅 onlyonce 复位）", nil)
-	}
-
-	if cfg.Enabled {
-		if _, ok := parseHourValue(cfg.Time); !ok {
-			logError("订阅提醒时间配置无效："+pyStr(cfg.Time), nil)
+		// 迁移标记/遗留消息类型回写（仅 onlyonce=false 路径；与 onlyonce 复位共用一次落盘）。
+		if writeMarker || migrated {
+			if api != nil {
+				if err := api.ConfigSave(ctx, buildInitConfigForSave(rawCfg, cfg)); err != nil {
+					logWarn("订阅提醒消息类型迁移写回配置失败（本次运行仍按「订阅」处理，下次 Init 重试）: "+err.Error(), nil)
+				}
+			} else if migrated {
+				logWarn("订阅提醒消息类型迁移未持久化：宿主未连接", nil)
+			}
+		}
+		if !converged {
+			// Real Init with onlyonce=false (or the second no-op Init after the
+			// convergence Init) cancels any stale pending run.
+			p.cancelOnce()
+		} else {
+			logInfo("订阅提醒一次性任务保留：检测到宿主配置收敛（仅 onlyonce 复位）", nil)
 		}
 	}
-	logInfo("SubscribeReminder 初始化完成", map[string]any{
-		"enabled":    cfg.Enabled,
-		"time":       pyStr(cfg.Time),
-		"subtype":    pyStr(cfg.Subtype),
-		"msgtype":    resolveMessageType(cfg.MsgType).Name,
-		"only_once":  onlyOnce,
-		"cron_count": len(p.cronJobsFor(cfg)),
-	})
+
+	p.logInitComplete(cfg, onlyOnce, reason, converged, migrated)
 	return &pluginsdk.InitResponse{
 		OK:       true,
 		Enabled:  cfg.Enabled,
 		CronJobs: p.cronJobsFor(cfg),
 	}, nil
+}
+
+// logInitComplete 输出 Init 诊断日志，并在有效消息类型为 Plugin 时给出 WARN。
+func (p *Plugin) logInitComplete(cfg Config, onlyOnce bool, reason string, onlyOnceKept, migrated bool) {
+	if cfg.Enabled {
+		if _, ok := parseHourValue(cfg.Time); !ok {
+			logError("订阅提醒时间配置无效："+pyStr(cfg.Time), nil)
+		}
+	}
+	messageType := resolveMessageType(cfg.MsgType)
+	p.warnIfPluginMessageType("init", messageType)
+	logInfo("SubscribeReminder 初始化完成", map[string]any{
+		"enabled":          cfg.Enabled,
+		"time":             pyStr(cfg.Time),
+		"subtype":          pyStr(cfg.Subtype),
+		"msgtype":          messageType.Name,
+		"only_once":        onlyOnce,
+		"only_once_kept":   onlyOnceKept,
+		"msgtype_migrated": migrated,
+		"init_reason":      reason,
+		"cron_count":       len(p.cronJobsFor(cfg)),
+	})
+}
+
+// warnIfPluginMessageType 在有效消息类型解析为「插件」(Plugin) 时记录 WARN，
+// 说明宿主 Fail-Closed 行为与 MeowMsg 等插件转发的限制。
+func (p *Plugin) warnIfPluginMessageType(stage string, messageType messageTypeDef) {
+	if messageType.Name != msgTypePluginName {
+		return
+	}
+	logWarn("订阅提醒消息类型为「插件」(Plugin)：宿主「插件」通知分类默认继承「系统」= 仅管理员（Fail-Closed），不会广播 notice.message 给 MeowMsg 等插件转发；如需转发请改选「订阅」，或在宿主通知场景开关/通知渠道中将「插件」显式设为全部范围并开启对应渠道。", map[string]any{
+		"stage":   stage,
+		"msgtype": messageType.Name,
+	})
 }
 
 // Stop implements pluginsdk.Plugin. A pending one-time timer is cancelled.
@@ -367,6 +434,18 @@ func (p *Plugin) consumeOnceConvergence(onlyOnce bool, cfgKey string) bool {
 	p.onceMu.Lock()
 	defer p.onceMu.Unlock()
 	if p.onceArmed == nil || p.onceArmed.converged || p.onceCancel == nil || p.onceArmed.configKey != cfgKey {
+		return false
+	}
+	p.onceArmed.converged = true
+	return true
+}
+
+// markOnceConverged 记录显式 reason=config_convergence 的收敛 Init 已到达：
+// 保留刚安排的一次性任务并标记已收敛；返回是否存在待执行的一次性任务。
+func (p *Plugin) markOnceConverged() bool {
+	p.onceMu.Lock()
+	defer p.onceMu.Unlock()
+	if p.onceArmed == nil || p.onceCancel == nil {
 		return false
 	}
 	p.onceArmed.converged = true
@@ -507,7 +586,11 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 		logWarn("订阅提醒配置保存失败：宿主未连接，保留当前配置与待执行任务", nil)
 		return errors.New("宿主未连接，无法保存配置")
 	}
-	if err := host.ConfigSave(ctx, cfg.ToMap()); err != nil {
+	// saveConfig 是用户显式保存：尊重用户选择的 msgtype（包括 Plugin），并写入迁移标记，
+	// 使后续 Init 不再把显式 Plugin 当作遗留配置迁移。
+	toSave := cfg.ToMap()
+	toSave[msgTypeMigratedKey] = true
+	if err := host.ConfigSave(ctx, toSave); err != nil {
 		return err
 	}
 	p.mu.Lock()
@@ -519,11 +602,13 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 			logError("订阅提醒时间配置无效："+pyStr(cfg.Time), nil)
 		}
 	}
+	messageType := resolveMessageType(cfg.MsgType)
+	p.warnIfPluginMessageType("save", messageType)
 	logInfo("SubscribeReminder 配置已保存", map[string]any{
 		"enabled":    cfg.Enabled,
 		"time":       pyStr(cfg.Time),
 		"subtype":    pyStr(cfg.Subtype),
-		"msgtype":    resolveMessageType(cfg.MsgType).Name,
+		"msgtype":    messageType.Name,
 		"only_once":  onlyOnce,
 		"cron_count": len(p.cronJobsFor(cfg)),
 	})

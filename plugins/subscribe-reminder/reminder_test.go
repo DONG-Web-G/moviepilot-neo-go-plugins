@@ -956,8 +956,8 @@ func TestSendReminderGroupsTVThenMoviesWithUpstreamText(t *testing.T) {
 	if movieMsg.Text != wantMovieText {
 		t.Fatalf("电影通知文本不符合上游格式:\n got=%q\nwant=%q", movieMsg.Text, wantMovieText)
 	}
-	if tvMsg.MType != "插件" || movieMsg.MType != "插件" {
-		t.Fatalf("默认 msgtype=Plugin 应映射为「插件」: %q %q", tvMsg.MType, movieMsg.MType)
+	if tvMsg.MType != "订阅" || movieMsg.MType != "订阅" {
+		t.Fatalf("默认 msgtype=Subscribe 应映射为「订阅」: %q %q", tvMsg.MType, movieMsg.MType)
 	}
 	if tvMsg.Image != "tv-b.jpg" || movieMsg.Image != "movie-b.jpg" {
 		t.Fatalf("应随机选择本批非空图片: tv=%q movie=%q", tvMsg.Image, movieMsg.Image)

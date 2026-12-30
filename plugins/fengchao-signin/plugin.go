@@ -17,7 +17,7 @@ import (
 const (
 	pluginID        = "FengchaoSignin"
 	pluginName      = "蜂巢论坛签到"
-	pluginVersion   = "1.1.1"
+	pluginVersion   = "1.1.2"
 	pluginBinary    = "fengchaosignin"
 	pluginOrder     = 24
 	pluginAuthLevel = 2
@@ -333,6 +333,14 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 	for _, warning := range warnings {
 		pluginsdk.LogWarn("FengchaoSignin 配置项无效，已回退默认值", map[string]any{"warning": warning})
 	}
+	reason := strings.TrimSpace(req.Reason)
+	// #563：config_convergence 是宿主因插件在 Init/保存期间回写配置而补发的收敛 Init。
+	// 它只应用配置并返回准确 Cron：跳过一次性开关消费/重排、随机错峰任务取消、
+	// KV 读取与重复 saveKV/persistConfig，也不探测宿主能力（避免 30s Init 预算内不必要 IO）。
+	// 空 reason（旧宿主 v1.0.17）及其它 reason 保持原有 init_plugin 语义。
+	if reason == pluginsdk.InitReasonConfigConvergence {
+		return p.applyConvergenceConfig(api, req, cfg), nil
+	}
 
 	features := map[string]bool{}
 	for _, f := range req.HostFeatures {
@@ -377,8 +385,66 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 		"cron": finalCfg.Cron, "timed_update_enabled": finalCfg.TimedUpdateEnabled,
 		"timed_update_cron": finalCfg.TimedUpdateCron, "mp_push_enabled": finalCfg.MPPushEnabled,
 		"webhook_enabled": finalCfg.WebhookEnabled, "history": p.historyCount(),
+		"init_reason": reason,
 	})
 	return &pluginsdk.InitResponse{OK: true, Enabled: finalCfg.Enabled, CronJobs: p.cronJobs()}, nil
+}
+
+// applyConvergenceConfig 处理宿主显式 reason=config_convergence 的 Init（#563）：
+//   - 只应用最新配置（内存 cfg + active* 运行态）并返回准确 Cron；
+//   - 不加载 KV、不探测宿主能力、不消费 onlyonce/update_info_now/force_refresh/webhook_test_now、
+//     不取消/重排随机错峰任务、不 saveKV、不 persistConfig；
+//   - 一次性开关若出现在收敛配置中则保持未消费状态，记录 WARN 等待后续真实 Init 处理。
+func (p *Plugin) applyConvergenceConfig(api hostAPI, req pluginsdk.InitRequest, cfg Config) *pluginsdk.InitResponse {
+	// 合并已有 features 与请求声明（不调用 GetHostCapabilities，避免额外宿主桥 IO）。
+	features := map[string]bool{}
+	p.mu.RLock()
+	for name := range p.features {
+		features[name] = true
+	}
+	hostVersion := p.hostVersion
+	p.mu.RUnlock()
+	for _, f := range req.HostFeatures {
+		if s := strings.ToLower(strings.TrimSpace(f)); s != "" {
+			features[s] = true
+		}
+	}
+	if hostVersion == "" {
+		hostVersion = strings.TrimSpace(req.CoreVersion)
+	}
+
+	p.mu.Lock()
+	p.host = api
+	p.features = features
+	p.hostVersion = hostVersion
+	p.cfg = cfg
+	// 运行态与配置保持一致，避免后续真实 Init 把收敛后的配置误判为变更。
+	p.activeInitialized = true
+	p.activeEnabled = cfg.Enabled
+	p.activeCron = cfg.Cron
+	p.activeTimedEnabled = cfg.TimedUpdateEnabled
+	p.activeTimedCron = cfg.TimedUpdateCron
+	p.mu.Unlock()
+
+	if cfg.OnlyOnce || cfg.UpdateInfoNow || cfg.ForceRefresh || cfg.WebhookTestNow {
+		pluginsdk.LogWarn("FengchaoSignin 收到 config_convergence Init 且含一次性开关；按 #563 跳过消费/重排与落盘，等待后续真实 Init 处理", map[string]any{
+			"onlyonce":         cfg.OnlyOnce,
+			"update_info_now":  cfg.UpdateInfoNow,
+			"force_refresh":    cfg.ForceRefresh,
+			"webhook_test_now": cfg.WebhookTestNow,
+		})
+	}
+	if cfg.Enabled && cfg.APIKey == "" {
+		pluginsdk.LogWarn("FengchaoSignin 已启用但尚未配置 MP 专用 API Key，签到与同步不会成功", nil)
+	}
+	pluginsdk.LogInfo("FengchaoSignin 初始化完成", map[string]any{
+		"enabled": cfg.Enabled, "configured": cfg.APIKey != "",
+		"cron": cfg.Cron, "timed_update_enabled": cfg.TimedUpdateEnabled,
+		"timed_update_cron": cfg.TimedUpdateCron, "mp_push_enabled": cfg.MPPushEnabled,
+		"webhook_enabled": cfg.WebhookEnabled, "history": p.historyCount(),
+		"init_reason": req.Reason, "config_convergence": true,
+	})
+	return &pluginsdk.InitResponse{OK: true, Enabled: cfg.Enabled, CronJobs: p.cronJobs()}
 }
 
 func (p *Plugin) historyCount() int {

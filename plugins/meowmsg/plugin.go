@@ -22,7 +22,7 @@ import (
 const (
 	manifestID  = "MeowMsg"
 	pluginTitle = "MeoW消息通知"
-	pluginVer   = "1.0.32"
+	pluginVer   = "1.0.33"
 )
 
 // hostAPI 是本插件实际使用的 HostClient 能力子集；*pluginsdk.HostClient 天然实现该接口。
@@ -1344,6 +1344,22 @@ func (p *Plugin) sendEventWithOutcome(ctx context.Context, cfg Config, en eventN
 			if poster := tmdbPoster(meta.PosterPath); poster != "" {
 				image = poster
 			}
+			// 宿主 main #570：消费结构化 Status / NextEpisodeToAir / LastEpisodeToAir。
+			// 旧宿主这些字段为空/缺省时不新增任何行，既有卡片内容保持不变。
+			if meta.MediaType == "tv" || en.MediaType == "tv" {
+				if st := tmdbTVStatusLabel(meta.Status); st != "" {
+					pairs = append(pairs, [2]string{"连载状态", st})
+				}
+				if meta.NextEpisodeToAir != nil {
+					if brief := formatTMDBEpisodeBrief(meta.NextEpisodeToAir); brief != "" {
+						pairs = append(pairs, [2]string{"下集", brief})
+					}
+				} else if meta.LastEpisodeToAir != nil {
+					if brief := formatTMDBEpisodeBrief(meta.LastEpisodeToAir); brief != "" {
+						pairs = append(pairs, [2]string{"最新集", brief})
+					}
+				}
+			}
 		}
 	}
 	lines := make([]string, 0, len(pairs))
@@ -1356,6 +1372,82 @@ func (p *Plugin) sendEventWithOutcome(ctx context.Context, cfg Config, en eventN
 		Image: image, Link: en.Link, Category: en.Category,
 	}
 	return p.sendCardWithOutcome(ctx, cfg, in)
+}
+
+// tmdbTVStatusLabel 将宿主 TMDBMetadataResponse.Status 常见取值本地化；未知值原样保留。
+func tmdbTVStatusLabel(raw string) string {
+	s := strings.TrimSpace(raw)
+	switch strings.ToLower(s) {
+	case "":
+		return ""
+	case "ended":
+		return "已完结"
+	case "canceled", "cancelled":
+		return "已取消"
+	case "returning series":
+		return "连载中"
+	case "in production":
+		return "制作中"
+	case "planned":
+		return "计划中"
+	case "pilot":
+		return "试播集"
+	default:
+		return clipRunes(s, 40)
+	}
+}
+
+// formatTMDBEpisodeBrief 将宿主结构化 TMDBEpisodeItem 格式化为「SxxExx（播出日期）」。
+func formatTMDBEpisodeBrief(ep *pluginsdk.TMDBEpisodeItem) string {
+	if ep == nil {
+		return ""
+	}
+	label := ""
+	switch {
+	case ep.SeasonNumber > 0 && ep.EpisodeNumber > 0:
+		label = fmt.Sprintf("S%02dE%02d", ep.SeasonNumber, ep.EpisodeNumber)
+	case ep.SeasonNumber > 0:
+		label = fmt.Sprintf("S%02d", ep.SeasonNumber)
+	case ep.EpisodeNumber > 0:
+		label = fmt.Sprintf("E%02d", ep.EpisodeNumber)
+	}
+	air := clipRunes(strings.TrimSpace(ep.AirDate), 32)
+	switch {
+	case label != "" && air != "":
+		return label + "（" + air + "）"
+	case label != "":
+		return label
+	default:
+		return air
+	}
+}
+
+// tmdbIDFromMediaIdentity 在 tmdbid 缺省时安全推导 TMDB ID：仅当规范媒体来源为 TMDB
+// 且 media_id 为纯数字时成立；douban/bangumi 等来源无法在 metadata:read 权限内安全映射，
+// 保持不推导（避免把非 TMDB ID 当 TMDB ID 查询）。
+func tmdbIDFromMediaIdentity(tmdbID int, mediaSource, mediaID string) int {
+	if tmdbID > 0 {
+		return tmdbID
+	}
+	src := strings.ToLower(strings.TrimSpace(mediaSource))
+	if src != "tmdb" && src != "themoviedb" {
+		return 0
+	}
+	id := strings.TrimSpace(mediaID)
+	if id == "" {
+		return 0
+	}
+	n := 0
+	for _, r := range id {
+		if r < '0' || r > '9' {
+			return 0
+		}
+		n = n*10 + int(r-'0')
+		if n > 1<<31-1 {
+			return 0
+		}
+	}
+	return n
 }
 
 func tmdbPoster(posterPath string) string {
@@ -1412,21 +1504,31 @@ func (p *Plugin) fetchTMDB(ctx context.Context, mediaType string, tmdbID int) *p
 }
 
 func (p *Plugin) handleTransferEvent(ctx context.Context, cfg Config, payload map[string]any) error {
+	// 宿主 main #568 (event.transfer_complete.context.v1)：规范媒体身份与剧集组。
+	// 旧宿主为空；仅 TMDB 身份可安全推导 tmdb_id（其余来源无法在 metadata:read 下映射）。
+	mediaSource := firstString(payload, "media_source")
+	mediaID := firstString(payload, "media_id", "mediaid")
+	episodeGroup := firstString(payload, "episode_group")
+	rawTMDBID := int(toInt64(payload["tmdb_id"]))
+	tmdbID := tmdbIDFromMediaIdentity(rawTMDBID, mediaSource, mediaID)
 	d := pluginsdk.TransferCompleteEventData{
-		TransferID:  toInt64(payload["transfer_id"]),
-		SrcPath:     toStr(payload["src_path"]),
-		DestPath:    toStr(payload["dest_path"]),
-		DestStorage: toStr(payload["dest_storage"]),
-		CloudPath:   toStr(payload["cloud_path"]),
-		StrmPath:    toStr(payload["strm_path"]),
-		Title:       toStr(payload["title"]),
-		Year:        toStr(payload["year"]),
-		MediaType:   normalizeMediaType(toStr(payload["media_type"])),
-		TMDBID:      int(toInt64(payload["tmdb_id"])),
-		Season:      toIntPtr(payload["season"]),
-		Episode:     toIntPtr(payload["episode"]),
-		Episodes:    toIntSlice(payload["episodes"]),
-		Success:     toBoolDefault(payload["success"], true),
+		TransferID:   toInt64(payload["transfer_id"]),
+		SrcPath:      toStr(payload["src_path"]),
+		DestPath:     toStr(payload["dest_path"]),
+		DestStorage:  toStr(payload["dest_storage"]),
+		CloudPath:    toStr(payload["cloud_path"]),
+		StrmPath:     toStr(payload["strm_path"]),
+		Title:        toStr(payload["title"]),
+		Year:         toStr(payload["year"]),
+		MediaType:    normalizeMediaType(toStr(payload["media_type"])),
+		TMDBID:       rawTMDBID,
+		MediaSource:  mediaSource,
+		MediaID:      mediaID,
+		Season:       toIntPtr(payload["season"]),
+		Episode:      toIntPtr(payload["episode"]),
+		Episodes:     toIntSlice(payload["episodes"]),
+		EpisodeGroup: episodeGroup,
+		Success:      toBoolDefault(payload["success"], true),
 	}
 	if d.Title == "" && d.DestPath == "" && d.SrcPath == "" {
 		return nil
@@ -1434,6 +1536,13 @@ func (p *Plugin) handleTransferEvent(ctx context.Context, cfg Config, payload ma
 	pairs := [][2]string{}
 	addField(&pairs, "媒体", joinTitleYear(d.Title, d.Year))
 	addField(&pairs, "季集", formatTransferEpisode(d.MediaType, d.Season, d.Episode, d.Episodes))
+	// 剧集组只在宿主提供时展示（旧宿主为空，不新增行）；非 TMDB 主身份展示为「来源:ID」。
+	addField(&pairs, "剧集组", d.EpisodeGroup)
+	if d.MediaSource != "" && d.MediaID != "" {
+		if src := strings.ToLower(strings.TrimSpace(d.MediaSource)); src != "tmdb" && src != "themoviedb" {
+			addField(&pairs, "媒体标识", d.MediaSource+":"+d.MediaID)
+		}
+	}
 	if d.Success {
 		addField(&pairs, "状态", "入库成功")
 	} else {
@@ -1450,7 +1559,7 @@ func (p *Plugin) handleTransferEvent(ctx context.Context, cfg Config, payload ma
 	if !d.Success {
 		title = "整理入库异常"
 	}
-	return p.sendEventWith(ctx, cfg, eventNotice{Title: title, Category: "整理入库", Pairs: pairs, TMDBID: d.TMDBID, MediaType: d.MediaType, Link: tmdbLink(d.MediaType, d.TMDBID)})
+	return p.sendEventWith(ctx, cfg, eventNotice{Title: title, Category: "整理入库", Pairs: pairs, TMDBID: tmdbID, MediaType: d.MediaType, Link: tmdbLink(d.MediaType, tmdbID)})
 }
 
 func (p *Plugin) handleSubscribeEvent(ctx context.Context, cfg Config, payload map[string]any) error {
@@ -1528,6 +1637,15 @@ func (p *Plugin) handleDownloadEvent(ctx context.Context, cfg Config, payload ma
 	// site_name/media_type/tmdbid/season_episode/download_episodes/genre_ids 等）在这里兼容读取：
 	// 标题优先使用带年份的 title_year（宿主为 title + year），种子标题单独展示；
 	// 旧宿主/旧载荷缺少新字段时保持原行为。genre_ids 不消费（见下方说明）。
+	// 宿主 main #562 新增 title_is_fallback：true 表示 title 只是回退资源名（干净片名/种子名），
+	// 不能当作干净媒体标题；此时优先展示 title_year，资源名只以「种子」展示一次，避免重复/误标。
+	rawTitle := firstString(payload, "title", "name")
+	titleYear := firstString(payload, "title_year")
+	rawTorrentTitle := firstString(payload, "torrent_title", "original_name")
+	titleIsFallback := toBoolDefault(payload["title_is_fallback"], false)
+	mediaSource := firstString(payload, "media_source")
+	mediaID := firstString(payload, "media_id", "mediaid")
+
 	title := firstString(payload, "title_year", "title", "name")
 	torrentTitle := firstString(payload, "torrent_title", "original_name")
 	if title == "" {
@@ -1535,17 +1653,22 @@ func (p *Plugin) handleDownloadEvent(ctx context.Context, cfg Config, payload ma
 		torrentTitle = ""
 	}
 	mediaType := normalizeMediaType(firstString(payload, "media_type", "type"))
+	rawTMDBID := int(toInt64(firstAny(payload, "tmdbid", "tmdb_id")))
+	tmdbID := tmdbIDFromMediaIdentity(rawTMDBID, mediaSource, mediaID)
 	d := pluginsdk.DownloadAddedEventData{
 		DownloadHash:     firstString(payload, "download_hash", "hash", "info_hash"),
 		Downloader:       firstString(payload, "downloader"),
 		SiteName:         firstString(payload, "site_name", "site"),
 		Title:            title,
+		TitleIsFallback:  titleIsFallback,
 		TitleYear:        firstString(payload, "title_year"),
 		MediaType:        firstString(payload, "media_type", "type"),
+		MediaSource:      mediaSource,
+		MediaID:          mediaID,
 		TorrentTitle:     torrentTitle,
 		SeasonEpisode:    firstString(payload, "season_episode"),
 		DownloadEpisodes: firstString(payload, "download_episodes"),
-		TMDBID:           int(toInt64(firstAny(payload, "tmdbid", "tmdb_id"))),
+		TMDBID:           rawTMDBID,
 		SavePath:         firstString(payload, "save_path", "path"),
 		Size:             toInt64(firstAny(payload, "size", "size_bytes")),
 		SubscribeID:      toInt64(firstAny(payload, "subscribe_id", "sub_id")),
@@ -1554,10 +1677,25 @@ func (p *Plugin) handleDownloadEvent(ctx context.Context, cfg Config, payload ma
 		return nil
 	}
 	pairs := [][2]string{}
-	addField(&pairs, "任务", d.Title)
+	if titleIsFallback {
+		// title_is_fallback=true：title 只是资源名。干净标题优先取 title_year；
+		// 资源名（torrent_title，旧载荷回退 title）只展示一次，避免「任务」「种子」两行重复。
+		cleanTitle := titleYear
+		resourceTitle := rawTorrentTitle
+		if strings.TrimSpace(resourceTitle) == "" {
+			resourceTitle = rawTitle
+		}
+		if cleanTitle != "" && !strings.EqualFold(cleanTitle, resourceTitle) {
+			addField(&pairs, "任务", cleanTitle)
+		}
+		addField(&pairs, "种子", resourceTitle)
+	} else {
+		// 旧宿主/旧载荷：保持原字段行为（title_year > title > 种子名兜底）。
+		addField(&pairs, "任务", d.Title)
+		addField(&pairs, "种子", d.TorrentTitle)
+	}
 	addField(&pairs, "季集", firstString(payload, "season_episode", "download_episodes"))
 	addField(&pairs, "媒体类型", mediaTypeLabel(mediaType))
-	addField(&pairs, "种子", d.TorrentTitle)
 	addField(&pairs, "站点", d.SiteName)
 	addField(&pairs, "下载器", d.Downloader)
 	addField(&pairs, "大小", formatBytes(d.Size))
@@ -1573,7 +1711,7 @@ func (p *Plugin) handleDownloadEvent(ctx context.Context, cfg Config, payload ma
 	// 补全，因此不消费 genre_ids，三态变化不影响过滤与卡片内容。
 	return p.sendEventWith(ctx, cfg, eventNotice{
 		Title: "已添加下载任务", Category: "资源下载", Pairs: pairs,
-		TMDBID: d.TMDBID, MediaType: mediaType, Link: tmdbLink(mediaType, d.TMDBID),
+		TMDBID: tmdbID, MediaType: mediaType, Link: tmdbLink(mediaType, tmdbID),
 	})
 }
 

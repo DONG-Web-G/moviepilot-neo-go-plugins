@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	pluginVersion     = "1.0.40"
+	pluginVersion     = "1.0.41"
 	kvHistoryKey      = "history"
 	kvPendingRemovals = "pending_removals"
 	kvHashAliases     = "hash_aliases"
@@ -327,16 +327,25 @@ func hostCallDeadline(ctx context.Context, fallback time.Duration) (context.Cont
 	return context.WithTimeout(ctx, fallback)
 }
 
+// Init 实现宿主初始化契约：只做配置应用、KV 回填、一次性开关消费与运行态计算，不获取 runMu
+// （在途转移/队列校验的长动作锁）。一次性运行经 runOnceAsync 在后台调用 runTransfer 并排队获取
+// runMu，因此长任务执行期间到达的热更新/收敛 Init 可快速返回（宿主固定 30s 预算）。
 func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req pluginsdk.InitRequest) (*pluginsdk.InitResponse, error) {
 	p.mu.Lock()
 	p.host = host
 	p.applyConfigMap(req.Config)
 	en := p.cfg.Enabled
-	// 旧版本保存 onlyonce=true 后若在运行完成前重启会留下持久化 true；
-	// 启动时消费一次并立即写回 false，再异步触发一次运行，避免开关永久卡住。
-	onlyOnce := p.cfg.OnlyOnce
-	if onlyOnce {
-		p.cfg.OnlyOnce = false
+	// #563（宿主 main 94a9913）：config_convergence 轮只应用最新配置并计算运行态，跳过 onlyonce
+	// 消费/ConfigSave/异步启动，避免宿主补发收敛 Init 时重复运行或重复回写；startup/user_save/reload
+	// 仍按原语义消费；旧宿主 reason 为空时保留原逻辑（消费并写回）。
+	onlyOnce := false
+	if strings.TrimSpace(req.Reason) != pluginsdk.InitReasonConfigConvergence {
+		// 旧版本保存 onlyonce=true 后若在运行完成前重启会留下持久化 true；
+		// 启动/保存时消费一次并立即写回 false，再异步触发一次运行，避免开关永久卡住。
+		onlyOnce = p.cfg.OnlyOnce
+		if onlyOnce {
+			p.cfg.OnlyOnce = false
+		}
 	}
 	crons := p.cronJobsLocked()
 	cfgMap := p.configMapLocked()
@@ -479,7 +488,7 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 	p.mu.RUnlock()
 	pluginsdk.LogInfo("TorrentTransfer 插件初始化完成", map[string]any{
 		"enabled": en, "cron": cronExpr, "from_downloader": from, "to_downloader": to,
-		"pending": pend, "history": hist, "only_once": onlyOnce,
+		"pending": pend, "history": hist, "only_once": onlyOnce, "reason": req.Reason,
 	})
 	if !en {
 		pluginsdk.LogInfo("TorrentTransfer 当前为禁用状态，定时任务不会执行", nil)

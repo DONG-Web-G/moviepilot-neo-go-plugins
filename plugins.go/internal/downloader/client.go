@@ -461,8 +461,12 @@ func (t *TRClient) AddTorrent(ctx context.Context, opts AddOptions) error {
 		args["labels"] = opts.Tags
 	}
 	var addRes struct {
-		TorrentAdded     *struct{ ID int64 `json:"id"` } `json:"torrent-added"`
-		TorrentDuplicate *struct{ ID int64 `json:"id"` } `json:"torrent-duplicate"`
+		TorrentAdded *struct {
+			ID int64 `json:"id"`
+		} `json:"torrent-added"`
+		TorrentDuplicate *struct {
+			ID int64 `json:"id"`
+		} `json:"torrent-duplicate"`
 	}
 	if err := t.rpc(ctx, "torrent-add", args, &addRes); err != nil {
 		return err

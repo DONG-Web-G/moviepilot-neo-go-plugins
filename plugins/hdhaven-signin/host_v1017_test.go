@@ -159,9 +159,10 @@ func TestActionRoutesDeclareRecheckTimeout(t *testing.T) {
 	}
 }
 
-// TestOnlyOnceConvergenceInitNotBlockedBySignIn 复现宿主 SavePluginConfigWithCondition 的收敛重发：
-// 首次 Init 复位 onlyonce 并 ConfigSave 后，宿主立即用 onlyonce=false 再次 Init；
-// 一次性签到必须等第二次 Init 返回后才开始，避免占住 runMu 让收敛 Init 超时（宿主 Init 预算 30s）。
+// TestOnlyOnceConvergenceInitNotBlockedBySignIn 复现 #563/#569：
+// 首次 user_save Init 复位 onlyonce 并 ConfigSave 后，一次性签到立即在后台开始并持有 runMu
+// （签到 + 账号刷新最坏可超过 30s）。宿主随后的收敛 Init（以及并发 user_save Init）不得获取/等待
+// runMu，必须快速返回；重复 Init 不得重复签到，也不得取消已在途的签到。
 func TestOnlyOnceConvergenceInitNotBlockedBySignIn(t *testing.T) {
 	fh := newFakeHost()
 	var (
@@ -198,7 +199,7 @@ func TestOnlyOnceConvergenceInitNotBlockedBySignIn(t *testing.T) {
 		"cookie": "hdh_session=abc", "server": DefaultServer,
 		"onlyonce": true, "cron": "0 9 * * *", "retry_count": 0,
 	}
-	resp, err := p.initWithHost(context.Background(), fh, pluginsdk.InitRequest{Config: firstCfg})
+	resp, err := p.initWithHost(context.Background(), fh, pluginsdk.InitRequest{Config: firstCfg, Reason: pluginsdk.InitReasonUserSave})
 	if err != nil || resp == nil || !resp.OK {
 		t.Fatalf("首次 Init 失败: resp=%+v err=%v", resp, err)
 	}
@@ -213,17 +214,18 @@ func TestOnlyOnceConvergenceInitNotBlockedBySignIn(t *testing.T) {
 		t.Fatalf("持久化配置 onlyonce 应复位为 false，实际 %v", saved["onlyonce"])
 	}
 
-	// 留出时间让旧实现（无收敛闸门）的一次性 goroutine 抢先执行；有闸门时不会开始网络请求。
-	time.Sleep(50 * time.Millisecond)
+	// #569：移除收敛闸门后，一次性签到应立即在后台开始并持有 runMu（被 releaseCh 阻塞）。
 	select {
 	case <-checkinStart:
-		t.Fatal("一次性签到在宿主收敛 Init 前就开始了（会占住 runMu 阻塞第二次 Init）")
-	default:
+	case <-time.After(2 * time.Second):
+		t.Fatal("user_save 后一次性签到未开始")
 	}
 
-	// 模拟宿主收敛第二次 Init：使用插件刚回写的配置（onlyonce=false）。
+	// 模拟宿主收敛 Init：使用插件刚回写的配置（onlyonce=false）。不得等待在途签到持有的 runMu。
 	start := time.Now()
-	resp2, err2 := p.initWithHost(context.Background(), fh, pluginsdk.InitRequest{Config: saved})
+	resp2, err2 := p.initWithHost(context.Background(), fh, pluginsdk.InitRequest{
+		Config: saved, Reason: pluginsdk.InitReasonConfigConvergence,
+	})
 	elapsed := time.Since(start)
 	if err2 != nil || resp2 == nil || !resp2.OK {
 		t.Fatalf("收敛 Init 失败: resp=%+v err=%v", resp2, err2)
@@ -231,19 +233,31 @@ func TestOnlyOnceConvergenceInitNotBlockedBySignIn(t *testing.T) {
 	if elapsed > 500*time.Millisecond {
 		t.Fatalf("收敛 Init 被一次性签到阻塞，耗时 %v", elapsed)
 	}
-
-	// 第二次 Init 返回后，一次性签到应开始并（放行后）完成。
-	select {
-	case <-checkinStart:
-	case <-time.After(2 * time.Second):
-		t.Fatal("收敛 Init 返回后一次性签到未开始")
+	// 并发 user_save Init 同样不得等待在途签到持有的 runMu。
+	start = time.Now()
+	if _, err := p.initWithHost(context.Background(), fh, pluginsdk.InitRequest{
+		Config: saved, Reason: pluginsdk.InitReasonUserSave,
+	}); err != nil {
+		t.Fatalf("并发 user_save Init 失败: %v", err)
 	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("user_save Init 等待在途签到 runMu，耗时 %v", elapsed)
+	}
+	// 重复 Init 不得重复安排签到，也不得取消在途签到。
+	time.Sleep(150 * time.Millisecond)
+	if got := fh.fetchCount(); got != 1 {
+		t.Fatalf("重复 Init 不应产生额外签到请求，fetches=%d", got)
+	}
+
+	// 放行在途签到：它仍应完成并落库（未被并发 Init 取消）。
 	release()
 	waitForHistory(t, p, 1, 3*time.Second)
 
-	// 再次 no-op Init 不应重复签到。
-	if _, err := p.initWithHost(context.Background(), fh, pluginsdk.InitRequest{Config: saved}); err != nil {
-		t.Fatalf("第三次 Init 失败: %v", err)
+	// 完成后再次 no-op Init 不应重复签到。
+	if _, err := p.initWithHost(context.Background(), fh, pluginsdk.InitRequest{
+		Config: saved, Reason: pluginsdk.InitReasonConfigConvergence,
+	}); err != nil {
+		t.Fatalf("收敛 Init 失败: %v", err)
 	}
 	time.Sleep(120 * time.Millisecond)
 	p.mu.RLock()
@@ -260,13 +274,10 @@ func TestOnlyOnceConvergenceInitNotBlockedBySignIn(t *testing.T) {
 	}
 }
 
-// TestOnlyOnceRunsAfterGraceWithoutConvergence 验证若宿主未重发收敛 Init（如旧宿主或启动 Init），
-// 一次性任务在 onceConvergeGrace 后仍会自行执行，不会永久挂起。
-func TestOnlyOnceRunsAfterGraceWithoutConvergence(t *testing.T) {
-	oldGrace := onceConvergeGrace
-	onceConvergeGrace = 80 * time.Millisecond
-	t.Cleanup(func() { onceConvergeGrace = oldGrace })
-
+// TestOnlyOnceRunsWithoutConvergenceGate 验证 #569 移除收敛闸门后：
+// 宿主未重发收敛 Init（旧宿主空 reason/启动 Init）时一次性任务立即执行，不会永久挂起；
+// 空 reason 仍按旧逻辑消费 onlyonce 并写回 false。
+func TestOnlyOnceRunsWithoutConvergenceGate(t *testing.T) {
 	fh := newFakeHost()
 	fh.fetchFn = func(req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error) {
 		switch {
@@ -290,6 +301,22 @@ func TestOnlyOnceRunsAfterGraceWithoutConvergence(t *testing.T) {
 	waitForHistory(t, p, 1, 2*time.Second)
 	if got := fh.fetchCount(); got != 2 {
 		t.Fatalf("fetch 次数 = %d, want 2（签到 + 账号刷新）", got)
+	}
+	fh.mu.Lock()
+	saveCount := fh.saveCount
+	saved := fh.savedConfig
+	fh.mu.Unlock()
+	if saveCount != 1 || saved == nil {
+		t.Fatalf("旧宿主空 reason 仍应消费 onlyonce 并 ConfigSave: saveCount=%d", saveCount)
+	}
+	if v, ok := saved["onlyonce"]; !ok || v != false {
+		t.Fatalf("持久化 onlyonce 应复位为 false，实际 %v", saved["onlyonce"])
+	}
+	p.mu.RLock()
+	onlyOnce := p.cfg.OnlyOnce
+	p.mu.RUnlock()
+	if onlyOnce {
+		t.Fatal("旧宿主空 reason 消费后内存 onlyonce 应复位为 false")
 	}
 }
 

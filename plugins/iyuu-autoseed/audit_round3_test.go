@@ -30,6 +30,7 @@ type mockHostBridge struct {
 	kv               map[string]json.RawMessage
 	configSaves      []map[string]any
 	failConfigN      int // 接下来前 N 次 ConfigSave 返回 500
+	failKVGet        bool
 	snaps            []pluginsdk.DownloaderSnapshot
 	sites            []pluginsdk.SiteSummary
 	addReqs          []pluginsdk.AddTorrentRequest
@@ -63,6 +64,10 @@ func (m *mockHostBridge) handler() http.Handler {
 			}
 			switch r.Method {
 			case http.MethodGet:
+				if m.failKVGet {
+					writeJSON(w, 500, map[string]any{"success": false, "message": "mock kv get failed"})
+					return
+				}
 				raw, ok := m.kv[key]
 				if !ok {
 					writeJSON(w, 200, map[string]any{"key": key, "found": false})

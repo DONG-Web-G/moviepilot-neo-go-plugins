@@ -1,6 +1,6 @@
 # MeoW消息通知（MeowMsg）— Neo binary 插件
 
-版本 `1.0.32`。参考 **XIGUA 的 MeoW 消息通知 2.13.0**（MoviePilot V3 插件）的功能清单，在 **MoviePilot Neo Plugin API v1（Go binary 插件）** 上重新设计的 MeoW 推送插件。最低宿主：Neo `1.0.16+`（`net:fetch` 权限）。
+版本 `1.0.33`。参考 **XIGUA 的 MeoW 消息通知 2.13.0**（MoviePilot V3 插件）的功能清单，在 **MoviePilot Neo Plugin API v1（Go binary 插件）** 上重新设计的 MeoW 推送插件。最低宿主：Neo `1.0.16+`（`net:fetch` 权限）。
 
 > 这不是 1:1 移植：原插件是 V3 的 Python 插件 + Vue 联邦前端，本插件是 Neo 的 Go binary 插件 + 声明式 JSON UI Schema，并受 Neo 宿主能力（`HostClient`）边界约束。相同点与降级项见下文「与 MeoW 2.13.0 的差异与降级项」。功能设计参考自 MeoW消息通知（作者 XIGUA，`wangtao6616-gif/MoviePilot-Plugins-XIGUA`），未复用其代码或资源文件。
 >
@@ -166,7 +166,7 @@ tar -czf meowmsg-linux-amd64.tar.gz manifest.yaml meowmsg ui/index.html
 
 ## 发布状态
 
-- 当前版本 `1.0.32` 已打包为 `meowmsg-linux-amd64.tar.gz` 并登记在 `registry.json`（id `MeowMsg`，含 size / sha256）。
+- 当前版本 `1.0.33` 已打包为 `meowmsg-linux-amd64.tar.gz` 并登记在 `registry.json`（id `MeowMsg`，含 size / sha256）。
 
 ### 1.0.32 宿主 v1.0.17 / 最新 main 审计修订
 
@@ -200,3 +200,14 @@ tar -czf meowmsg-linux-amd64.tar.gz manifest.yaml meowmsg ui/index.html
 - 事件契约补齐：`notice.message` 顶层 `title`/`text` 为空时，回退解析宿主 v1.0.16 的结构化 `content`（title/subtitle/summary/fields/blocks/links/footer），避免纯结构化通知被静默跳过。
 - iframe 桥接兼容：`ui/index.html` 从 URL hash 读取 `mp_bridge_nonce` 并随 `ready`/`resize`/`request` 回传，兼容宿主 v1.0.16 与强制 nonce 的宿主 main。
 - 每次发版需同步更新：`manifest.yaml` 版本、`plugin.go` 的 `pluginVer`、`registry.json` 版本与包校验值、仓库二进制与安装包。
+
+### 下一版本（宿主 main `94a9913`，v1.0.18 预期）审计与适配
+
+> 本轮保持 `min_core_version` 与权限不变，发布版本升至 `1.0.33`；新字段均为可选消费，旧宿主（v1.0.17）下卡片行为不变。
+
+- **#562 `download.added` 标题回退**：解析 `title_is_fallback`。为 `true` 时 `title` 只是回退资源名，不再当作干净媒体标题：干净标题优先取 `title_year`（「任务」行），资源名（`torrent_title`，缺失时回退 `title`）只展示一次为「种子」行，避免「任务」「种子」重复或把资源名误标为媒体标题；`title_year` 为空时仅展示「种子」一行；若 `title_year` 与资源名等价也只展示一次。旧宿主无该字段时保持原「任务（title_year>title>种子名兜底）+ 种子」行为。`download.added` 同时解析 `media_source`/`media_id`，仅当来源为 TMDB 且为纯数字 ID 时安全推导 `tmdbid` 用于元数据补全/链接。
+- **#568 `transfer.complete` 上下文**：解析 `media_source`/`media_id`/`episode_group`。TMDB 来源可安全推导 `tmdbid` 用于元数据补全与 TMDB 链接；非 TMDB 来源（douban/bangumi 等）在 `metadata:read` 权限内无法安全映射 TMDB，不参与补全，仅以「媒体标识：来源:ID」展示；`episode_group` 以「剧集组」展示（旧宿主为空不新增行）。
+- **#570 宿主 TMDB 结构化字段**：`GetTMDBMetadata` 补全在剧集卡片中新增「连载状态」（`Status`，常见值本地化为 已完结/已取消/连载中/制作中/计划中/试播集，未知值原样展示）、「下集」（`NextEpisodeToAir` → `SxxExx（播出日期）`）；无下集时以「最新集」展示 `LastEpisodeToAir`。电影卡片不展示剧集字段；旧宿主这些字段为空时不新增任何行，卡片内容与既有测试一致。
+- **#563/#569 Init 审计结论（不改为强制 reason 分支）**：MeowMsg 的 `Init` **不写配置**（无 `ConfigSave`、无一次性开关）、**不获取长动作锁**（插件没有 `runMu`/长动作互斥）；其耗时上界为 `stopWorker` 等待旧 worker 退出 ≤1.5s + `store.Load` ≤5s + 宿主能力探测 ≤2s ≈ 8.5s，远低于宿主 30s Init 预算。`config_convergence` 轮会幂等重载配置/状态并重启 worker，不产生配置回写，因此无需额外分支；旧宿主空 reason 行为一致。新增测试固定「Init 不写配置且快速返回」基线。
+- **通知分类与 Fail-Closed 提醒**：现有通知分类/回退矩阵与 `notice.message` 行为不变。宿主对 `admin`/`off` 范围分类 Fail-Closed 不广播 `notice.message`；本轮由 B 组把 `SubscribeReminder` 默认 `msgtype` 调整为「订阅」（`Subscribe`）并对遗留 `Plugin`/`插件` 做一次性迁移——若管理员仍显式选择「插件」类型，宿主默认仅通知管理员，MeowMsg 不会收到该类订阅提醒（需在宿主通知设置中调整投递范围）。本插件对此不做任何特判。
+- **测试**：新增 `v1018_audit_test.go`（`title_is_fallback` 重复/等价/缺省/旧宿主、TMDB 身份推导、`transfer.complete` 媒体标识/剧集组/TMDB 推导、`Status`/`Next`/`Last` 消费与电影/旧宿主回退、Init 不写配置审计）；既有测试保持通过。

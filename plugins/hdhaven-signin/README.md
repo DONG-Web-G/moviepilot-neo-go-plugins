@@ -1,6 +1,6 @@
 # 栖影自动签到（HDHavenSignIn）
 
-MoviePilot Neo binary 插件，版本 `1.2.11`。最低宿主：Neo `1.0.16+`（`net:fetch` 权限自 v1.0.16 起可用）。
+MoviePilot Neo binary 插件，版本 `1.2.12`。最低宿主：Neo `1.0.16+`（`net:fetch` 权限自 v1.0.16 起可用）。
 
 栖影 HDHaven（<https://hdhaven.com>）每日自动签到插件：使用浏览器会话 Cookie 鉴权，支持普通签到 / 赌狗签到、失败自动重试、结果通知、账号信息与签到记录展示。
 
@@ -136,7 +136,8 @@ plugins/hdhaven-signin/
 ├── plugin_test.go   单元测试（假宿主）
 ├── stats_test.go    数据统计聚合测试
 ├── audit_test.go    宿主联动审计回归测试（清单/重试/HTML 校验/持久化串行化）
-├── host_v1017_test.go 宿主 v1.0.17 回归（严格 Vixie Cron、/recheck 动作超时、onlyonce 收敛闸门）
+├── host_v1017_test.go 宿主 v1.0.17 回归（严格 Vixie Cron、/recheck 动作超时、onlyonce 与并发 Init）
+├── v1018_audit_test.go 宿主 main 94a9913 回归（Init 不等待 runMu、账号切换丢弃旧结果、reason-aware）
 ├── ui/index.html    hybrid 配置页
 ├── hdhavensignin    Linux amd64 二进制
 └── hdhaven-signin-linux-amd64.tar.gz
@@ -172,3 +173,16 @@ tar -czf hdhaven-signin-linux-amd64.tar.gz manifest.yaml hdhavensignin ui/index.
 - 插件数据（签到记录、运行记录、账号缓存、重试队列与 Cookie 指纹）保存在插件 KV 命名空间 `HDHavenSignIn`，重装不丢失；更换 Cookie/站点会清空这些账号绑定状态，避免旧账号「今日已签到」或失败次数污染新账号。
 - 宿主 `PUT /api/v1/plugin/{id}` 热更新配置会再次执行 `Init`；插件在 `Init` 中同样校验 Cookie 指纹并清理旧账号状态，无需依赖 iframe 保存路径。
 - 签到结果通知使用宿主内置分类「站点」；该分类默认仅通知管理员（宿主通知范围策略），如需让通知转发类插件收到，需在宿主通知设置中调整该分类的投递范围。
+
+### 下一版本（宿主 main `94a9913`，v1.0.18 预期）审计与适配
+
+> 本轮保持 `min_core_version` 与权限不变，发布版本升至 `1.2.12`；`/host/v1/init` 的 `reason` 为可选字段，旧宿主缺失时保持原逻辑。
+
+- **#569 移除 Init 对 `runMu` 的获取（修复规范 §3.3 违规）**：
+  - `Init` 不再获取/等待在途签到/刷新共享的 `runMu`，改为 `configMu`（配置状态锁）+ 短 `p.mu`；在途签到/刷新继续以「配置快照 + 账号代际」运行，完成后由代际校验丢弃旧账号结果。
+  - `Init` 代码路径完全不引用 `runMu`：仅本进程**首次** Init 从 KV 恢复状态（`stateLoaded` 标记）；此后所有状态修改都先更新内存再 `flush`，内存始终不旧于 KV，因此进程内热更新（`user_save`/`reload`）直接以内存状态为准，不重读 KV，也不会覆盖在途签到已写入的状态。
+  - 新增 `v1018_audit_test.go`：长签到持锁期间 `Init(config_convergence)` / `Init(user_save)` 均 <1s 返回；账号切换时旧签到结果被丢弃且不落库；新账号签到正常；直接占锁场景验证 Init 不触碰 `runMu`。
+- **移除 `onceConvergeGrace` / `onceGate`**：Init 不再阻塞后，旧闸门（让一次性任务等待收敛 Init 拿锁）已无意义并会延迟一次性签到。一次性任务改为立即在后台获取 `runMu` 执行；`oncePending` 保持到任务结束，避免并发 Init/保存重复调度（重复签到请求）；`Stop` 语义不变。
+- **#563 Init `reason`**：`config_convergence` 只应用最新配置、校正账号指纹/重试状态并返回准确 `Enabled`/`SidebarNav`/`CronJobs`；**跳过** `onlyonce` 消费、`ConfigSave` 与一次性任务重排，也不重读 KV（避免覆盖在途签到已更新的内存状态）。`user_save`/`startup`/`reload` 与旧宿主空 reason 保持原有一次性消费/落盘逻辑。
+- **#562/#568/#570 核对结论**：本插件不订阅 `download.added`、不消费整理历史/媒体身份上下文、不调用宿主 TMDB 元数据接口，三组新字段与本插件无关，无代码改动。
+- **测试**：重写/更新 `host_v1017_test.go` 中 onlyonce 用例（不再依赖已移除的闸门；空 reason 仍消费并写回 `onlyonce=false`），`audit_fix_test.go` 同步移除 `onceGate` 断言；既有 v1.0.17 回归保持通过。

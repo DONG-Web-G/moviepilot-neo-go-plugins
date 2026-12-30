@@ -1,6 +1,6 @@
 # 蜂巢论坛签到（FengchaoSignin）
 
-MoviePilot Neo binary 插件，版本 `1.1.1`。最低宿主：Neo `1.0.17+`（需要宿主 v1.0.17 的 `site:userdata:read`、`public:route`、`plugin.public_routes.v1` 与 NetFetch PUT / 关闭重定向 / 诊断响应头能力）。
+MoviePilot Neo binary 插件，版本 `1.1.2`。最低宿主：Neo `1.0.17+`（需要宿主 v1.0.17 的 `site:userdata:read`、`public:route`、`plugin.public_routes.v1` 与 NetFetch PUT / 关闭重定向 / 诊断响应头能力）。
 
 蜂巢论坛（<https://fengchao.chat>）每日签到插件：使用论坛「MP 专用 API Key」鉴权，支持定时签到、PT 人生快照同步、结果通知、论坛站外通知回连，以及身份卡、六维能力画像、勋章、签到日历与签到历史展示。
 
@@ -13,25 +13,27 @@ MoviePilot Neo binary 插件，版本 `1.1.1`。最低宿主：Neo `1.0.17+`（�
 >
 > 剩余真实差异（`domain` 取值、NetFetch 单次超时、Cron 插件侧转换、消息本地化、通知默认链接/图标与同步投递、首次保存前默认值、公开授权探测时序等）见「已知差异与限制」。
 
+> **宿主下一版本（main 94a9913）兼容说明（2026-12-30）**：宿主 main 已合入 #562/#563/#568/#569/#570 等新契约，正式版本预期 v1.0.18（尚未发布/tag）。本插件消费 #563 `InitRequest.Reason`：`config_convergence` 只应用配置并返回准确 Cron，不消费一次性开关、不重排、不重复 KV/配置落盘；空 reason（v1.0.17）保持原逻辑。其余 #562/#568/#570 无引用；详见「本轮更新（宿主 main 94a9913 / 下一版本）」。
+
 ## 上游来源与版本对应
 
 - 上游仓库：`madrays/MoviePilot-Plugins`，`main` 提交 `5e3f834437eb062658861216ad4c34d140a4c05a`
 - 上游文件：`plugins.v3/fengchaosignin/__init__.py`（本工作区对照文件 `_port-upstream/fengchaosignin.py`，2541 行）
 - 上游插件版本：`plugin_version = "3.1.10"`（`FengchaoSignin`，作者 `madrays`）
 - 上游元数据：`plugin_name = "蜂巢论坛签到"`、`plugin_order = 24`、`auth_level = 2`、`plugin_config_prefix = "fengchaosignin_"`
-- 本插件：ID `FengchaoSignin`、storage namespace `FengchaoSignin`、binary `fengchaosignin`、版本 `1.1.1`、`min_core_version: 1.0.17`、`author: DONG-Web-G`
+- 本插件：ID `FengchaoSignin`、storage namespace `FengchaoSignin`、binary `fengchaosignin`、版本 `1.1.2`、`min_core_version: 1.0.17`、`author: DONG-Web-G`
 - 图标：上游 `icons/fengchao.png` 已下载为 `icon.png`；配置页顶部论坛横版 Logo 已本地化为 `ui/logo.png`（不依赖外链图片）
 - 移植原则：配置项、默认值、流程顺序、接口与请求头、幂等键、错误分类、通知标题/正文、历史合并与清理规则、UI 组件树均与上游保持一致；宿主 v1.0.17 的站点用户统计、公开回调路由与 NetFetch 扩展按新契约接入，不再保留旧宿主兼容回退；Cron 语义按插件侧适配；剩余差异见「已知差异与限制」。UI 层用页签承载 V3 的两个弹窗。
 
 ### 版本号与请求头说明
 
-上游把 `plugin_version`（3.1.10）写入请求头与快照。本插件按移植要求将插件自身版本定为 `1.1.1`，因此：
+上游把 `plugin_version`（3.1.10）写入请求头与快照。本插件按移植要求将插件自身版本定为 `1.1.2`，因此：
 
-| 字段 | 上游 3.1.10 | 本插件 1.1.1 |
+| 字段 | 上游 3.1.10 | 本插件 1.1.2 |
 | --- | --- | --- |
-| `User-Agent` | `MoviePilot-FengchaoSignin/3.1.10` | `MoviePilot-FengchaoSignin/1.1.1` |
-| `X-MoviePilot-Plugin-Version` | `3.1.10` | `1.1.1` |
-| 快照 `pluginVersion` | `3.1.10` | `1.1.1` |
+| `User-Agent` | `MoviePilot-FengchaoSignin/3.1.10` | `MoviePilot-FengchaoSignin/1.1.2` |
+| `X-MoviePilot-Plugin-Version` | `3.1.10` | `1.1.2` |
+| 快照 `pluginVersion` | `3.1.10` | `1.1.2` |
 | `X-MoviePilot-Version` | `settings.VERSION_FLAG` | 宿主 `CoreVersion`（来自 InitRequest / HostCapabilities，当前为 `1.0.17`） |
 | 快照 `moviePilotVersion` | `settings.VERSION_FLAG` | 宿主 `CoreVersion` |
 | `X-MoviePilot-Instance-Id` / 快照 `instanceId` | 实例 UUID | 实例 UUID（持久化于 KV） |
@@ -360,7 +362,7 @@ plugins/fengchao-signin/
 └── README.md
 ```
 
-测试文件：`api_test.go`、`config_test.go`、`cron_test.go`、`form_test.go`、`manifest_ui_test.go`、`page_test.go`、`plugin_test.go`、`ptlife_test.go`、`signin_test.go`、`testutil_test.go`、`util_test.go`、`webhook_test.go`。
+测试文件：`api_test.go`、`config_test.go`、`cron_test.go`、`form_test.go`、`manifest_ui_test.go`、`page_test.go`、`plugin_test.go`、`ptlife_test.go`、`reason_test.go`、`signin_test.go`、`testutil_test.go`、`util_test.go`、`webhook_test.go`。
 
 ## 构建与测试
 
@@ -374,17 +376,29 @@ go test -mod=mod -count=1 -timeout=300s ./...
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=mod -trimpath -ldflags "-s -w" -o fengchaosignin .
 ```
 
-v1.1.1（二次审计修复；宿主 v1.0.17 能力接入）验证结果（工作区 `.toolchain/go1.27.5`，`CGO_ENABLED=0`）：
+v1.1.2（本轮审计修复；宿主 main 94a9913 预适配）验证结果（工作区 `.toolchain/go1.27.5`，`CGO_ENABLED=0`）：
 
 - `gofmt -l .`：无输出（全部源码/测试已格式化）
 - `go vet -mod=mod ./...`：通过（退出码 0）
-- `go test -mod=mod -count=1 -timeout=300s -v ./...`：**117 个顶层测试函数（含 34 个子用例共 151 项）全部 PASS，0 FAIL，0 SKIP**
-- 二进制/安装包：已重建 Linux amd64 `fengchaosignin`（ELF64 x86-64，`CGO_ENABLED=0`）与 `fengchao-signin-linux-amd64.tar.gz`（含 `manifest.yaml`、二进制、`icon.png` 与 `ui/` 资源）；`registry.json` 已同步版本、大小与 sha256。
+- `go test -mod=mod -count=1 -timeout=300s -v ./...`：**123 个顶层测试函数（含子用例共 161 项）全部 PASS，0 FAIL，0 SKIP**
+- Linux amd64 `fengchaosignin`、`fengchao-signin-linux-amd64.tar.gz` 与 `registry.json` 由 Lead 统一重建/更新；插件版本 `1.1.2`、`min_core_version` `1.0.17`。
 - 测试覆盖：配置默认值/截断/回退、APScheduler 3.x Cron 校验/匹配（数字星期、DOM/DOW AND、`last`、名称/步长边界）、宿主数字超集表达式与逐分钟超集断言、`pluginsdk.ValidateCronExpr` 严格校验、OnCron 到期过滤与手动动作绕过、API 请求头/重试/Retry-After/非 JSON 错误/诊断响应头优先级/NetFetch PUT 与 `FollowRedirects=false`/3xx 直接处理/超时上限/无直连回退、API base 日志脱敏、签到成功/已签到/失败重试/重试耗尽/无 Key、历史合并与清理、PT 同步（强类型站点字段映射/排序/200 条/bonus 边界/`ready=false` 与空 Items/`ErrForbidden` 授权错误/未就绪 30-90-180 秒重试/成功通知与批号复用）、`/fengchao_sync` 首次与第二次 status 读取失败分支、资格变化与刷新通知、`cachedStatus` 深拷贝与并发读写、Webhook 鉴权/限流/幂等/渲染/能力与授权探测/无能力与无授权降级/6 小时节流/启用与关闭/成功体 `data:null`/`Idempotency-Key` 长度/尾随 JSON/投递失败 500/并发投递落盘顺序/公开回调 `ServePublicHTTP` 协议与 query token 拒绝、`formatReward` 的 Python 舍入与 `:g` 边界、表单与页面组件树（身份卡、雷达、勋章、日历、PT、表格、空状态、90 行限制）、UI 静态契约（两页签、默认配置、Bridge nonce、图标内联、无外链、无 confirm/alert/storage）、动作与代理路由、定时调度与一次性开关复位；二次审计修复覆盖 Python `str(float)`/大额 bonus、`action_routes`、空 `account`、公开授权撤销/恢复、尾随 JSON、手动 Cron 未安排文案、缓存数组截断顺序、超大浮点配置截断、onlyonce 宿主收敛第二次 Init 保留 pending 任务。
+
+## 本轮更新（宿主 main 94a9913 / 下一版本）
+
+- **#563 Init reason**：`plugin.go:initWithHost` 消费 `req.Reason`。`config_convergence` 走 `applyConvergenceConfig`：只应用配置（内存 `cfg` + `active*` 运行态）、合并 `HostFeatures` 并返回准确 `CronJobs`；**不**调用 `GetHostCapabilities`、不 `loadKVState`、不消费 `onlyonce`/`update_info_now`/`force_refresh`/`webhook_test_now`、不取消/重排随机错峰任务、不 `saveKV`/`persistConfig`；收敛配置若含一次性开关则保持未消费并记录 WARN。其它非空 reason（`startup`/`user_save`/`reload`）与空 reason（v1.0.17）走原 `activateConfig` 逻辑；`reason==config_convergence` 不再依赖旧启发式（本插件原本就不会取消 `jobManualRun`，现有空 reason 收敛回归测试保留通过）。
+- **#569 锁与 Init 时长审计**：
+  - `Init` 仅持有 `configMu`（与 `saveConfigFromBody` 串行，保护配置保存/生效状态），不获取签到/推送长动作锁 `signinMu`/`pushMu`/`webhookLock`；`TestInitDoesNotWaitForLongActionLocks` 覆盖在途签到/推送持锁时 `config_convergence`/`user_save` Init 均快速返回。
+  - 收敛 Init 已消除全部宿主桥 IO（`TestInitReasonConfigConvergenceSkipsIOAndKeepsPendingTask` 断言 KV 读/写、能力探测、配置回写均为 0 增量）。
+  - 正常 Init 的 KV 落盘改为按变更写：实例 UUID 仅变化时 `saveKV`，API Key 指纹仅变化或存在遗留 prefix 时写入，避免重复 `saveKV`（`TestInitUnchangedConfigSkipsRedundantWrites`）。`loadKVState` 共享 8 秒上下文；`GetHostCapabilities` 2 秒；`saveKV`/`persistConfig` 各 8 秒；正常 UDS 路径为毫秒级，收敛路径无这些调用。
+  - 残留边界：正常 `user_save`/启动 Init 仍会读取 KV 并探测能力，极端慢宿主下最坏耗时仍受上述超时约束（理论可超过 30 秒）；本轮不再压缩正常 Init 的读写语义，仅消除收敛与无变化写入。
+- **#562/#568/#570 核对**：本插件不订阅 `download.added`、不调用 `/host/v1/transfer/history`、不订阅 `transfer.complete`、不调用 TMDB 元数据接口；无引用/无改动。
+- **测试**：新增 `reason_test.go`（收敛跳过 IO 并保留 pending、收敛应用配置并返回准确 Cron、收敛不消费一次性开关、`user_save` 保留一次性消费语义、长动作持锁不阻塞 Init、未变化配置不重复落盘）；原有空 reason 收敛、`TestInitSchedulesOneShotTasksAndResetsFlags`、`TestHostConvergenceSecondInitKeepsPendingManualTask`、Key 轮换/实例解析等测试保持通过。
+- **兼容性**：`min_core_version` 保持 `1.0.17`；旧宿主无 `Reason` 字段走原逻辑；无新增权限/依赖。
 
 ## 已知差异与限制
 
-1. **插件版本号**：`1.1.1` 替代上游 `3.1.10` 出现在 `User-Agent`、`X-MoviePilot-Plugin-Version` 与快照 `pluginVersion`；其余语义不变。若论坛后续要求最低插件版本，需要调整版本后再验证。
+1. **插件版本号**：`1.1.2` 替代上游 `3.1.10` 出现在 `User-Agent`、`X-MoviePilot-Plugin-Version` 与快照 `pluginVersion`；其余语义不变。若论坛后续要求最低插件版本，需要调整版本后再验证。
 2. **宿主版本字段**：`X-MoviePilot-Version` 与快照 `moviePilotVersion` 使用宿主 `CoreVersion`（当前 `1.0.17`），不再读取上游 `settings.VERSION_FLAG`。
 3. **站点统计 `domain`、受管范围与失败行（#531）**：宿主 `SiteUserDataItem` 不提供 indexer `url`，快照 `domain` 使用宿主规范化 `Domain`，上游使用 indexer `url`；宿主 provider 只返回当前受管站点按 `site_id` 去重后的最新有效快照并已过滤失败行/未受管站点，插件不再调用 `ListSites`、不再按 `SiteSummary.Enabled` 过滤、不再自行按 `err_msg`/日期去重（上游 `get_indexers()` 也不按 `is_active` 过滤）。上游 `_get_site_statistics` 只按受管站点名称过滤、不显式过滤 `err_msg` 行，而宿主 provider 已过滤失败行并返回最新有效快照；本插件信任 provider，不重复过滤。`updated_day` 相同时按 `SiteID` 升序（上游稳定排序保留原始顺序）。`bonus` 依据宿主 `float64` 按 Python `str(float)` 语义格式化：`1e-4 <= |值| < 1e16` 使用定点（整数保留 `.0`、大额小数保留小数位），`>= 1e16` 或 `< 1e-4` 使用科学计数（如 `1e+16`、`1e-05`）；因此 `1234567.89`、`1000000.5` 可原样通过上游 `\d{1,34}(\.\d{1,4})?` 校验，而 `1e16`/`1e-05`/超过 4 位小数仍归为 `0`，与上游对 `Float` 列的行为一致。
 4. **公开回调的权限与边缘限制（#532）**：需管理员授予高危权限 `public:route`；未授权时不会注册论坛回调。宿主边缘另加 `插件+路由+客户端 IP` 维度 120 次/分钟、burst 60 限流，并与插件内上游 60 秒 120 次全局窗口叠加；宿主强制 1 MiB 请求体上限并剥离未列入 `allowed_headers` 的请求头（含 Cookie/Authorization/X-MP-* 等）。公开 URL 使用 Neo 路径 `/api/v1/plugin/public/FengchaoSignin/fengchao_webhook`（上游为 `/api/v1/plugin/FengchaoSignin/fengchao_webhook`）。管理员撤销 `public:route` 后宿主立即拒绝公开回调；宿主授权变更不向插件推送，插件不轮询，仅在 webhook 配置/URL/事件变化、插件 Init/配置保存、`webhook_test_now` 时重新探测。gating 失败会清除 `webhook_verified_fingerprint` 并持久化，保留 `webhook_registered` 语义；授权恢复后上述下一次触发会重新执行候选测试/启用并恢复 `webhook_status`。`enabled=false`（插件总开关关闭）时宿主按启用态拒绝公开路由（403）；该组合下候选测试/回调会被宿主门控，但不会改变 `webhook_enabled=false` 时向论坛关闭 webhook 的流程。
@@ -408,7 +422,7 @@ v1.1.1（二次审计修复；宿主 v1.0.17 能力接入）验证结果（工�
 14. **远程用户图片**：论坛返回的头像/勋章图片可能经外链加载；配置页 Logo 与图标均已本地化，无外链脚本/样式/字体。
 15. **首次保存配置前的运行语义（F5）**：Neo 首次安装时宿主下发的配置为空 map，本插件按 `get_form()` 默认值运行（注册签到与同步任务、`history_days=30`、同步重试 1/2）；上游类默认值为 `_cron=None`、`_history_days=None`、`_timed_update_retry_count=0`、`_timed_update_retry_interval=0`，首次保存配置前不注册签到任务、不清理历史、同步失败不重试。该差异在首次保存配置后消失；如需严格对齐可在首次保存前使用上游类默认，当前保留 form 默认行为并在此说明。
 16. **通知框架差异（F6）**：V3 `_PluginBase.post_message` 会为无 `link` 的通知默认填入 MP 插件页链接、注入插件图标，且非 strict 投递经消息队列异步入队立即返回；Neo 宿主 `notify/send` 为同步发送、不提供默认 link/icon 或 MP 公网基址，公开回调路由另有 15 秒单次转发超时。因此本插件的结果/失败/资格类通知不带默认插件页链接/图标，慢渠道会拖慢签到/同步动作，webhook 投递在慢渠道下可能超过 15 秒而返回 504（论坛可重试）。本轮仅文档披露，不改代码/上游默认逻辑；如需完全复刻，需宿主提供默认插件页链接/图标、MP 公网基址或异步通知/可配置公开路由超时。
-17. **其他已知限制（M5/M7）**：`logPlan` 输出的“下次”是不含 jitter 的计划分钟（上游 APScheduler `next_run_time` 含随机错峰延迟）；宿主首次 `/_internal/init` 预算为 5 秒，而插件 Init 最多执行 15 次 KV 读取（共享 8 秒上限）+ capabilities 探测（2 秒）+ 可选 ConfigSave（8 秒）及 webhook 启用时的指纹探测，极慢存储/宿主下存在启动超时风险；正常 UDS 路径远低于预算。
+17. **其他已知限制（M5/M7）**：`logPlan` 输出的“下次”是不含 jitter 的计划分钟（上游 APScheduler `next_run_time` 含随机错峰延迟）；宿主首次 `/_internal/init` 预算为 5 秒（main 94a9913 起运行期热更新/收敛 Init 固定 30 秒），而插件正常 Init 最多执行 15 次 KV 读取（共享 8 秒上限）+ capabilities 探测（2 秒）+ 条件性 KV 写入（8 秒/次，仅变化时）+ 可选 ConfigSave（8 秒）及 webhook 启用时的指纹探测，极慢存储/宿主下存在启动超时风险；正常 UDS 路径远低于预算。`config_convergence` 收敛 Init 不读取 KV、不探测能力、不落盘，不受该风险影响。
 
 ## 1.1.1 二次审计修复记录
 
@@ -423,4 +437,4 @@ v1.1.1（二次审计修复；宿主 v1.0.17 能力接入）验证结果（工�
 - **onlyonce 复核**：本插件 `activateConfig` 不取消 `jobManualRun`，宿主补发第二次 Init（同配置 `onlyonce=false`）不会取消已安排的一次性任务；已补 `TestHostConvergenceSecondInitKeepsPendingManualTask` 回归测试。iframe 保存语义不变。
 - **M1**：`Idempotency-Key` 长度校验移至启用态/鉴权之后、请求体之前，对齐 FastAPI 依赖校验顺序。
 - **M5/M7**：保留实现，限制见 #17。
-- **宿主侧跟进**：本轮为订阅提醒/下载分类相关宿主问题提交 PR #559 评论与 #560-#563；本插件不调用 `SearchMedia`/`GetTMDB`/`GetDouban`，PR #559 对 FengchaoSignin 无直接影响；#563（Init 收敛重发）已由回归测试确认本插件手动任务不受影响。
+- **宿主侧跟进**：本轮为订阅提醒/下载分类相关宿主问题提交 PR #559 评论与 #560-#563；本插件不调用 `SearchMedia`/`GetTMDB`/`GetDouban`，PR #559 对 FengchaoSignin 无直接影响；#563（Init 收敛重发）已在宿主 main 以 `InitRequest.Reason` 关闭，本轮插件改为消费 reason，空 reason 仍保留原收敛回归测试。

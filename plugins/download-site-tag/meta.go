@@ -56,6 +56,8 @@ var (
 	reCRCToken      = regexp.MustCompile(`(?i)^[0-9a-f]{8}$`)
 	// reBareMediaMarker 匹配“只有季/集标记、没有片名”的解析结果，避免把片名清洗成“第二季”/S01。
 	reBareMediaMarker = regexp.MustCompile(`(?i)^(?:第\s*[0-9一二三四五六七八九十百零两]+\s*[季集话話期幕]|全\s*[0-9一二三四五六七八九十百零两]+\s*集|[0-9一二三四五六七八九十百零两]+\s*集全|s\d{1,2}(?:e\d{1,4})?|season\s*\d{1,2}|ep?\d{1,4})$`)
+	// reTrailingTitleYear 匹配宿主 title_year 中显式附加的 “ (YYYY)” 年份后缀（如 “示例剧 (2026)”）。
+	reTrailingTitleYear = regexp.MustCompile(`\((19|20)(\d{2})\)$`)
 )
 
 // stripMediaExtension 去掉常见影视/音频扩展名，返回去扩展后的名称与是否音频。
@@ -372,4 +374,33 @@ func cleanFallbackMediaTitle(title, torrentName string) string {
 		return title
 	}
 	return name
+}
+
+// resolveEventMediaTitle 解析 download.added 的媒体标题（宿主 #562 title_is_fallback）。
+//   - title_is_fallback=false（含旧宿主字段缺失）：保持原有保守清洗逻辑（仅 title==torrent_title 时清洗）；
+//   - title_is_fallback=true：title 不是真实元数据标题（可能是宿主解析器兜底片名或原始种子名），
+//     优先使用 torrent_title 本地解析出的干净片名；解析为空或仅得到季/集标记时保留 title
+//     （与上游 `metainfo.name or torrent.title` 一致，不凭空丢弃媒体标题）。
+//
+// 事件分类仍优先使用媒体身份/tmdbid 与 title_year；本函数只决定剧名标签与识别兜底使用的标题文本。
+func resolveEventMediaTitle(title, torrentTitle string, titleIsFallback bool) string {
+	if !titleIsFallback {
+		return cleanFallbackMediaTitle(title, torrentTitle)
+	}
+	title = strings.TrimSpace(title)
+	if torrentTitle = strings.TrimSpace(torrentTitle); torrentTitle != "" {
+		if name := strings.TrimSpace(parseTorrentMeta(torrentTitle).Name); name != "" && !reBareMediaMarker.MatchString(name) {
+			return name
+		}
+	}
+	return title
+}
+
+// eventRecognizeYear 为题材识别兜底提供年份提示：优先 payload title_year 的 “ (YYYY)” 后缀，
+// 其次从 torrent_title 本地解析；都没有时返回空串（旧宿主无 title_year 时行为不变）。
+func eventRecognizeYear(titleYear, torrentTitle string) string {
+	if m := reTrailingTitleYear.FindStringSubmatch(strings.TrimSpace(titleYear)); len(m) == 3 {
+		return m[1] + m[2]
+	}
+	return strings.TrimSpace(parseTorrentMeta(torrentTitle).Year)
 }

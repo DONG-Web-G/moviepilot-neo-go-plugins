@@ -272,10 +272,17 @@ func (p *Plugin) activateConfig(ctx context.Context, cfg Config, configPresent, 
 	p.instanceIDValue = resolvedInstance
 	p.persistedInstanceID = resolvedInstance
 	p.mu.Unlock()
-	p.saveKV(ctx, kvInstanceID, resolvedInstance)
+	// #569：只在实例标识实际变化时落盘，避免每次正常 Init 重复 saveKV 拖长 30s Init 预算。
+	if resolvedInstance != persistedInstance {
+		p.saveKV(ctx, kvInstanceID, resolvedInstance)
+	}
 	if cfg.APIKey != "" {
-		p.saveKV(ctx, kvAPIKeyFingerprint, currentFingerprint)
-		p.saveKV(ctx, kvAPIKeyPrefix, nil)
+		if currentFingerprint != prevFingerprint || prevPrefix != "" {
+			p.saveKV(ctx, kvAPIKeyFingerprint, currentFingerprint)
+		}
+		if prevPrefix != "" {
+			p.saveKV(ctx, kvAPIKeyPrefix, nil)
+		}
 		p.mu.Lock()
 		p.apiKeyFingerprint = currentFingerprint
 		p.apiKeyPrefix = ""

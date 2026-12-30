@@ -1,13 +1,15 @@
 # 订阅提醒（SubscribeReminder）
 
-MoviePilot Neo binary 插件，版本 `1.1.1`。最低宿主：Neo `1.0.17+`（`min_core_version: "1.0.17"`）。
+MoviePilot Neo binary 插件，版本 `1.1.2`。最低宿主：Neo `1.0.17+`（`min_core_version: "1.0.17"`）。
 
 - 上游：`thsrite/MoviePilot-Plugins` 的 `plugins.v3/subscribereminder/__init__.py`（`SubscribeReminder` v2.0.0，上游作者 `thsrite`，commit `50e27d53134f9f2879fd1c53ffcf67b4284934cd`）
 - 插件 ID：`SubscribeReminder`
 - 二进制：`subscribereminder`（Linux amd64）
 - 作者：`DONG-Web-G`
-- 接入的宿主 v1.0.17 能力：TMDB `episode_group` 与电影 `release_date`（#534）、V3 消息分类（#535）、IMDB 身份转换（#536）、按季非 TMDB 转换与动态 `MediaSource`（#551）。插件不再保留针对旧宿主的能力探测/降级回退与缺口提示。
+- 接入的宿主 v1.0.17 能力：TMDB `episode_group` 与电影 `release_date`（#534）、V3 消息分类（#535）、IMDB 身份转换（#536）、按季非 TMDB 转换与动态 `MediaSource`（#551）。插件不再保留针对旧宿主的能力探测/降级回退与缺口提示。本轮另以运行时降级方式接入宿主 main `94a9913` 的 #563 Init reason（旧宿主 `Reason` 为空时保留原收敛启发式）；默认消息类型由 `Plugin` 改为 `Subscribe`（订阅），并一次性迁移旧配置遗留的 `Plugin`/`插件`。
 - 兼容性：同时兼容宿主 v1.0.17 与包含 #558 修复的下一版本（PR #559 已合入 main：merge `24469dc85c`，含后续提交 `70e0e8d8b`；正式版本待发布）。下一版本的 `GetTMDBMetadata`、季集接口与 `GetDoubanMetadata` 无匹配均返回 404，已按无结果处理；503/5xx/超时仍按逐条失败。v1.0.17 下 `GetDoubanMetadata` 无匹配仍为 200+`Error`、`SearchMedia` 无匹配为 500，因此仍保留收窄后的过渡识别；详见「已知限制」第 10 条。
+
+> **宿主下一版本状态（2026-12-30）**：宿主 main（`94a9913a`，29 commits after v1.0.17）已合入 #562/#563/#568/#569/#570 等新契约，正式版本预期 v1.0.18（尚未发布）。v1.0.17 仍可运行：`InitRequest.Reason` 缺失时插件保留原收敛启发式，默认消息类型与迁移不依赖新宿主字段。
 
 ## 功能
 
@@ -17,10 +19,10 @@ MoviePilot Neo binary 插件，版本 `1.1.1`。最低宿主：Neo `1.0.17+`（`
 - 电视剧无效身份与错误分类：转换返回 `400`/`404`（非法参数、未命中、动态来源无转换插件等）、`ErrUnsupportedCapability`、空候选或候选 `TMDBID<=0`、TMDB 直连 ID 非正整数时，记录「订阅 X 无法转换为有效 TMDB 身份，跳过电视剧提醒」WARN 并跳过；转换返回 `503`/`5xx`/超时/连接失败等真实宿主或提供者故障时按逐条订阅失败处理（返回错误，由 `sendReminder` 记录「订阅 X 更新查询失败」）。季集查询 `GetTMDBTVEpisodesWithOptions` 返回 `404`（季或分组不存在）时静默跳过；`503`/`5xx` 等按逐条失败处理。
 - 电影订阅：按完整媒体身份读取上映日期，仅当上映日期为当天时推送。豆瓣身份走 `GetDoubanMetadata` 的 `ReleaseDate`；TMDB 身份走 `GetTMDBMetadata("movie", tmdbID)`，优先使用规范化的 `ReleaseDate`（`YYYY-MM-DD`），为空时回退 `Raw` 别名 `release_date`/`releaseDate`/`ReleaseDate`/`premiere_date`（空首键继续回退）；其它来源（含 IMDB 与动态 `MediaSource`）先 `ConvertMediaIdentity` 得到 TMDB 候选，再 `GetTMDBMetadata("movie", candidate.TMDBID)`。
 - 电影无结果/缺日期与错误分类：上映日期缺失或非当天时静默跳过（与上游 `__movie_reminder` 无 `mediainfo` 或无日期时一致），不再输出 #534/#536 缺口 WARN；转换返回 `400`/`404`/`ErrUnsupportedCapability` 或候选无有效 `TMDBID` 也按「无结果」静默跳过；豆瓣 `GetDoubanMetadata` 返回宿主 `404`，或返回 `Error` 且属于明确未找到/404 且无真实故障证据时静默；豆瓣 `RateLimited` 与其它错误仍按逐条失败；`GetTMDBMetadata` 返回宿主 `404`（电影条目不存在）时无日期静默；TMDB 元数据 `503`/`5xx`、转换 `503`/`5xx`/超时/连接失败等按逐条订阅失败记录。
-- 按「订阅类型」筛选 `movie` / `tv`；按「消息类型」透传 V3 `MessageType` 的 9 个分类（中文 `MType` 值保持不变）。
+- 按「订阅类型」筛选 `movie` / `tv`；按「消息类型」透传 V3 `MessageType` 的 9 个分类（中文 `MType` 值保持不变）。**默认消息类型为「订阅」(Subscribe)**；旧配置遗留的 `Plugin`/`插件` 在 Init 时一次性迁移为 `Subscribe`（内部标记 `msgtype_migrated_v2`，已有标记后尊重用户显式选择的 `Plugin`）；解析到 `Plugin` 时记录 WARN。
 - 每条消息最多 8 项；电视剧在标题下列出 `SxxExx`，电影仅列标题；每批从非空图片中随机选一张。
 - 空订阅、空订阅类型按上游语义记录并提前返回；订阅列表读取失败终止本轮（与上游列表异常传播一致）；单条订阅查询异常逐条隔离并继续；宿主通知返回 `Success=false` 时记录未送达 WARN，并继续后续批次（上游 `post_message` 不返回投递结果）。V3 模块/事件派发会吞掉元数据/转换异常并返回 `None`/`[]`；本插件对 503/5xx/超时/连接失败保留逐条失败是**有意的可观测性偏离**，400/404/未命中/不支持能力仍按无结果处理。
-- 「立即运行一次」在配置成功持久化（`onlyonce` 复位为 `false`）后 3 秒执行（与上游 APScheduler `date` 任务一致），即使 `enabled=false` 也执行。`Init` 路径无宿主或复位持久化失败时 fail-closed：保留 `onlyonce=true`、不执行，`Init` 仍返回成功；`/config` 保存路径无宿主或 `ConfigSave` 失败时返回错误，保留当前配置与既有待执行任务，不启动新任务。宿主 `SavePluginConfig` 在 `Init` 内插件回写配置后会补发第二次 `Init`（仅 `onlyonce` 由 true 变 false、其余键相同）；插件识别这次单次收敛并保留刚安排的任务，第三次 no-op `Init`、真实配置变化或 `Stop` 仍取消。
+- 「立即运行一次」在配置成功持久化（`onlyonce` 复位为 `false`）后 3 秒执行（与上游 APScheduler `date` 任务一致），即使 `enabled=false` 也执行。`Init` 路径无宿主或复位持久化失败时 fail-closed：保留 `onlyonce=true`、不执行，`Init` 仍返回成功；`/config` 保存路径无宿主或 `ConfigSave` 失败时返回错误，保留当前配置与既有待执行任务，不启动新任务。宿主 `SavePluginConfig` 在 `Init` 内插件回写配置后会补发第二次 `Init`（仅 `onlyonce` 由 true 变 false、其余键相同）；插件识别这次单次收敛并保留刚安排的任务，第三次 no-op `Init`、真实配置变化或 `Stop` 仍取消。宿主 main（#563）起 `/_internal/init` 传 `reason`：`config_convergence` 时插件仅应用配置并返回准确 Cron，保留一次性任务、跳过取消/ConfigSave；其它非空 reason 按旧语义；空 reason（v1.0.17）保留上述 `consumeOnceConvergence` 启发式。
 
 ## 配置
 
@@ -30,7 +32,8 @@ MoviePilot Neo binary 插件，版本 `1.1.1`。最低宿主：Neo `1.0.17+`（`
 | `onlyonce` | `false` | 立即运行一次；复位并持久化后 3 秒执行，即使 `enabled=false` 也会执行 |
 | `time` | `9` | 每天执行的小时（0–23，按字符串转整数解析；非法值不注册任务并记录错误） |
 | `subtype` | `["movie","tv"]` | 订阅类型：`movie` 电影、`tv` 电视剧；兼容逗号分隔字符串与大小写 |
-| `msgtype` | `"Plugin"` | 消息类型：支持 9 个 `MessageType` 名称或显示值，未知值回退 `Manual`（手动处理） |
+| `msgtype` | `"Subscribe"` | 消息类型：支持 9 个 `MessageType` 名称或显示值，未知值回退 `Manual`（手动处理）；默认「订阅」，旧配置 `Plugin`/`插件` 一次性迁移为 `Subscribe`，`Plugin` 选项保留 |
+| `msgtype_migrated_v2` | （无） | 内部标记（仅宿主持久化配置，`/config`、`/state` 不暴露）：记录默认消息类型迁移已评估/完成；已有标记后 Init 不再迁移，用户显式保存的 `Plugin` 被尊重 |
 
 `msgtype` 选项顺序与 V3 `app/schemas/types.py` 一致：
 `Download(资源下载)`、`Organize(整理入库)`、`Subscribe(订阅)`、`SiteMessage(站点)`、`MediaServer(媒体服务器)`、`Manual(手动处理)`、`Plugin(插件)`、`Agent(智能体)`、`Other(其它)`。
@@ -40,8 +43,8 @@ MoviePilot Neo binary 插件，版本 `1.1.1`。最低宿主：Neo `1.0.17+`（`
 上游 `get_form()` 是 UI 唯一真相，`ui/index.html` 原样内嵌 Vuetify 组件树并用最小语义渲染器复刻：
 
 1. 第一行：`启用插件`、`立即运行一次` 两个 `VSwitch`（各 `md=4`，第三列留空）。
-2. 第二行（均 `md=4`）：`时间` `VTextField`（placeholder `默认9点`）、`订阅类型` 多选 `VSelect`（电影/电视剧）、`消息类型` 单选 `VSelect`（9 项）。
-3. 第三行：通栏 `VAlert info tonal`，文案「默认每天9点推送，需开启（订阅）通知类型。」。
+2. 第二行（均 `md=4`）：`时间` `VTextField`（placeholder `默认9点`）、`订阅类型` 多选 `VSelect`（电影/电视剧）、`消息类型` 单选 `VSelect`（9 项，默认选中「订阅」）。
+3. 第三行：通栏 `VAlert info tonal`，文案「默认每天9点推送，消息类型为「订阅」（需在通知渠道开启「订阅」）；旧版默认的「插件」会自动迁移为「订阅」。若坚持「插件」：宿主「插件」分类默认继承「系统」= 仅管理员（Fail-Closed），不会广播给 MeowMsg 等插件转发，需在通知场景开关/渠道中显式设为全部并开启对应渠道。」。
 
 上游 `get_page()` 返回 `[]`，因此本插件**不增加**详情页、页头、导航或页签；只保留 V3 配置页外层的「取消 / 保存」动作栏。iframe 使用 Bridge v2（`nonce` + `MessageChannel/MessagePort`）/ v1 自动协商、宿主主题令牌、`resize`、`pagehide unload` 与 `--mp-panel-available-height`，无外链资源、无 `window.confirm/alert/prompt`、无 localStorage/sessionStorage。
 
@@ -52,8 +55,8 @@ MoviePilot Neo binary 插件，版本 `1.1.1`。最低宿主：Neo `1.0.17+`（`
 - 运行串行化，避免定时与「立即运行一次」重叠造成重复推送。
 - 配置保存（iframe 或宿主 API）分两条路径：
   - iframe `/config`：合并当前配置的部分更新；无宿主或 `ConfigSave` 失败时返回错误并保留当前配置与既有待执行任务；持久化成功后更新内存配置，`onlyonce=true` 立即安排新的一次性任务（同时取消旧任务），`onlyonce=false` 取消旧 pending。
-  - 宿主 `Init`：把请求配置视为完整配置；`onlyonce=true` 时先取消旧任务，再复位并持久化 `onlyonce=false`（失败则 fail-closed 保留 `onlyonce=true` 且不执行）；宿主因插件回写补发的单次收敛 `Init` 保留本次待执行任务。
-- `Init` 将请求中的配置视为完整配置（缺键回退默认）；`/config` 保存则合并当前配置的部分更新。宿主 iframe 与 `SavePluginConfig` 均发送完整五键时配置结果等价；`onlyonce=true` 时宿主 API 会触发第二次收敛 `Init`，插件侧已识别并保留 pending（宿主侧跟踪 Issue #563：建议 `InitRequest` 暴露原因/修订以移除该启发式）。直接向 `Init` 传部分配置时行为不同，与上游 `init_plugin` 只读取传入配置一致。
+  - 宿主 `Init`：把请求配置视为完整配置；`onlyonce=true` 时先取消旧任务，再复位并持久化 `onlyonce=false`（失败则 fail-closed 保留 `onlyonce=true` 且不执行）；遗留 `Plugin` 消息类型在同一次 Init 内迁移为 `Subscribe` 并写内部标记（与 `onlyonce` 复位共用一次回写，失败则本次运行仍按 `Subscribe` 处理并告警，下次 Init 重试）；宿主因插件回写补发的单次收敛 `Init` 保留本次待执行任务。
+- `Init` 将请求中的配置视为完整配置（缺键回退默认）；`/config` 保存则合并当前配置的部分更新。宿主 iframe 与 `SavePluginConfig` 均发送完整五键时配置结果等价；`onlyonce=true` 时宿主 API 会触发第二次收敛 `Init`，插件侧已识别并保留 pending。宿主 main 已提供 `InitRequest.Reason`（#563），插件优先消费 `reason`；空 reason（v1.0.17）保留上述启发式兜底。直接向 `Init` 传部分配置时行为不同，与上游 `init_plugin` 只读取传入配置一致。
 - `/run` 为手动运行入口（不检查 `enabled`/小时，便于排障，等价于「立即运行一次」语义）；宿主定时触发仍走 `OnCron` 的启用与合法小时守卫。上游没有 `/run`。
 - `Stop` 会取消尚未触发的 `onlyonce`；不等待已进入 `runReminder` 的调用结束（宿主进程退出/重载会终止它）。上游 APScheduler `shutdown()` 默认等待任务结束，属生命周期差异。
 - `time` 为整数值的 JSON 浮点（如 `9.0`）按整数 `9` 接受（Go JSON 解码无法区分 `9` 与 `9.0`，宿主回传默认值亦为整数）；字符串 `"9.0"` 与非整数仍被拒绝。
@@ -65,12 +68,13 @@ MoviePilot Neo binary 插件，版本 `1.1.1`。最低宿主：Neo `1.0.17+`（`
 v1.0.17 宿主能力接入（原 #534/#535/#536/#551 缺口已关闭）：
 
 - **#534 `episode_group` 与 `release_date`**：电视剧提醒通过 `GetTMDBTVEpisodesWithOptions(Season, EpisodeGroup)` 透传订阅的 `episode_group`，不再有降级 WARN；宿主返回的分组响应（`Season`/`Seasons`/`Episodes`）按匹配分季条目取集。电影优先读取 `TMDBMetadataResponse.ReleaseDate`，保留空首键回退的 `Raw` 别名兼容；缺日期静默跳过。
-- **#535 消息分类**：插件仍按上游值原样发送中文 `MType`。v1.0.17 宿主行为：前端场景新增「插件」（默认 `admin`，旧配置未含时继承「系统」）；后端 9 项独立归一化，`插件`/`智能体`/`手动处理` 未显式配置时回退「系统」；`其它`→「系统」；全局或渠道 `off` 仍硬拦截；前端不新增「智能体」「手动处理」独立开关。因此默认 `Plugin`（插件）消息不再因渠道未勾选「插件」而被静默丢弃；插件继续消费 `Success=false` 并记录未送达 WARN，不中止后续批次。
+- **#535 消息分类与 Fail-Closed**：插件仍按配置值原样发送中文 `MType`。v1.0.17 宿主行为：前端场景新增「插件」（默认 `admin`，旧配置未含时继承「系统」）；后端 9 项独立归一化，`插件`/`智能体`/`手动处理` 未显式配置时回退「系统」；`其它`→「系统」；全局或渠道 `off` 仍硬拦截；前端不新增「智能体」「手动处理」独立开关。**「插件」分类默认继承「系统」= 仅管理员（admin），宿主 `EmitDispatch`/`shouldDispatchNotice` 对 admin 分类 Fail-Closed 不广播 `notice.message`，因此 MeowMsg 等订阅 `notice.message` 的转发插件收不到；宿主「系统设置 → 通知渠道 → 测试通知」强制 `SkipDispatchHook: true`，也不会触发 `notice.message`。** 本轮将默认 `msgtype` 改为 `Subscribe`（订阅，默认全局范围 `all`），MeowMsg 可收到；如坚持选 `Plugin`，需在宿主通知场景开关/通知渠道中显式把「插件」设为全部范围（非仅管理员）并开启对应渠道，插件会记录 WARN。插件继续消费 `Success=false` 并记录未送达 WARN，不中止后续批次。
 - **#536 IMDB 身份转换**：`imdb` 不再有特殊分支、`host_issue` 字段或「IMDB 身份转换不可用」错误；电视剧与电影均走 `ConvertMediaIdentity`（宿主 `SearchMedia` 支持 `source=imdb`），失败按无效身份/无结果或逐条失败分类。
 - **#551 按季/动态来源转换**：非 TMDB 电视剧在 `ConvertMediaIdentity` 中传 `Season`，由宿主按季匹配；不再手动调用 `MatchTMDBMetadata` 做回退。动态 `MediaSource` 由宿主 `media.recognize_convert` 钩子派发到来源插件实现，本插件只消费转换结果，不声明 hooks、不实现转换处理器；未安装对应转换插件时宿主返回 404，电视剧按无效身份 WARN 跳过、电影按无结果静默跳过。
 
 剩余框架/实现差异：
 
+- **默认消息类型偏离上游**：上游默认 `Plugin`；本插件默认 `Subscribe`（订阅），并把旧配置遗留的 `Plugin`/`插件` 一次性迁移为 `Subscribe`（标记 `msgtype_migrated_v2`）。原因见上条：宿主对「插件」分类默认 admin 且不广播 `notice.message`，MeowMsg 收不到。`Plugin` 选项保留；用户显式选择 `Plugin` 且已有标记时保留并 WARN。
 - **框架级通知附加信息**：Neo `NotifyMessageRequest` 已有 `Link` 字段且宿主会消费，但宿主未向插件提供 MP_DOMAIN/插件详情页地址来源，通知模型也没有插件图标输入；插件仅发送核心 `mtype/title/text/image`，不伪造链接与图标。V3 `post_message` 会自动补插件页链接与图标。
 - **订阅列表范围（已核对一致）**：`ListAllSubscribes` 返回 N/R/H/S/P 未归档订阅（含暂停/待定）。V3 完成订阅时先写历史再删除订阅行，宿主归档同样删除行；两者列表都只返回剩余订阅，**不存在“已归档完成订阅”差异**（旧 README/缺口报告的此条已撤销）。
 - **主身份投影**：宿主 `SubscribeItem.MediaSource/MediaID` 按 `TMDBID > DoubanID > BangumiID > 原始身份` 解析后投影；V3 使用订阅主身份。电影在“豆瓣主身份 + 辅助 TMDBID”时会走 TMDB 路径，v1.0.17 已能读取 TMDB `release_date`，仅当豆瓣与 TMDB 上映日期不一致时结果可能不同；电视剧在宿主优先投影出辅助 TMDBID 时可能直接进入 TMDB 直连路径，跳过 V3 的按季 `async_convert_media_identity`，若辅助 TMDBID 与按季转换结果不同，结果也可能不同（不只是电影）。
@@ -97,7 +101,20 @@ go vet -mod=mod ./...
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=mod -trimpath -ldflags "-s -w" -o subscribereminder .
 ```
 
-本版本结果：48 个顶层测试函数（含 172 个子用例共 220 项）全部通过、`go vet` 通过、`gofmt -l .` 无输出；Linux amd64 二进制为 ELF64 x86-64。其中包含基于真实 `pluginsdk.HostClient` 的 Unix domain socket 宿主桥测试，覆盖转换错误 400/404/不支持能力与 503/500 的分类、分组季集请求与电影 `ReleaseDate` 读取路径。
+本轮测试结果：59 个顶层测试函数（含子用例共 243 项）全部通过、`go vet` 通过、`gofmt -l .` 无输出；Linux amd64 二进制/安装包与 `registry.json` 由 Lead 统一重建/更新。其中包含基于真实 `pluginsdk.HostClient` 的 Unix domain socket 宿主桥测试，覆盖转换错误 400/404/不支持能力与 503/500 的分类、分组季集请求与电影 `ReleaseDate` 读取路径。
+
+## 本轮更新（宿主 main 94a9913 / 下一版本）
+
+- **默认消息类型改为「订阅」+ 旧配置一次性迁移（#535 Fail-Closed 处理）**：
+  - `config.go`：`defaultMsgTypeName` 改为 `Subscribe`；新增内部标记键 `msgtype_migrated_v2`；`planMsgTypeMigration` 仅当配置显式给出 `msgtype` 且解析为 `Plugin`（名称或显示值「插件」）时迁移；已有标记则不再迁移并尊重显式 `Plugin`；`buildInitConfigForSave` 保留原始未知键、规范化五键并写标记。
+  - `plugin.go:initWithHost`：迁移与 `onlyonce` 复位共用一次 `ConfigSave`；仅迁移写回失败时本次运行仍按 `Subscribe` 处理并 WARN，下次 Init 重试；`saveConfig` 始终写标记并尊重用户选择（含 `Plugin`）；`sendReminder`/Init/`saveConfig` 在有效类型为 `Plugin` 时记录 WARN（说明宿主 admin Fail-Closed 与 MeowMsg 不转发）；`/config`、`/state` 仍只暴露五键。
+  - `ui/index.html`：默认 `msgtype` 改为 `Subscribe`；提示 Alert 更新为「默认订阅、旧版插件自动迁移、坚持插件时宿主仅管理员且 MeowMsg 等不转发」。
+  - **旧宿主兼容**：迁移不依赖宿主新字段；无 `msgtype` 的旧/空配置默认即 `Subscribe` 且不写配置；`Plugin` 选项保留。
+- **#563 Init reason**：`initWithHost` 在 `req.Reason == config_convergence` 时仅应用配置并返回准确 Cron，保留一次性任务（标记已收敛）、跳过取消/`ConfigSave`；其它非空 reason（`startup`/`user_save`/`reload`）按旧语义并停用收敛启发式；`reason==""`（v1.0.17）继续使用 `consumeOnceConvergence`。新增 `markOnceConverged`。
+- **#569 锁审计**：`Init` 不获取 `runReminder` 持有的 `runMu`；收敛 Init 跳过取消/落盘；新增 `TestInitDoesNotWaitForRunReminderLock` 验证在途推送持锁时 Init 快速返回。
+- **#570/#562/#568 核对**：电影元数据仍只读取 `ReleaseDate`（`#570` 的 `Status`/`NextEpisodeToAir`/`LastEpisodeToAir` 无需求）；本插件不订阅 `download.added`（#562 无关）；不调用 `/host/v1/transfer/history`、不订阅 `transfer.complete`（#568 无关）；无改动。
+- **测试**：新增 `config_test.go`（`TestPlanMsgTypeMigration`、`TestBuildInitConfigForSavePreservesUnknownKeysAndWritesMarker`）与 `migration_reason_test.go`（迁移/幂等/显式 Plugin/迁移失败重试/`config_convergence` 保留 pending 且不写配置/`user_save` 取消 pending/Plugin WARN/`runMu` 持锁快速返回）；原有旧宿主空 reason 收敛、第三次 no-op、Stop 取消等测试保持通过。
+- **兼容性**：`min_core_version` 保持 `1.0.17`；无新增权限/事件/依赖；默认值与迁移行为变化需在发布说明中注明。
 
 ## 已知限制
 
@@ -111,3 +128,4 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=mod -trimpath -ldflags "-s -
 8. 宿主前端不新增「智能体」「手动处理」独立开关：这两类 `msgtype` 在未显式配置时按「系统」回退生效（插件仍完整透传 9 项值）；「其它」在宿主侧归一为「系统」。
 9. 宿主通知返回 `Success=false` 时只记录未送达 WARN 并继续后续批次；若需将未送达视为失败，可在后续版本根据运维需求调整。
 10. **#558 过渡兜底（仍保留，兼容 v1.0.17）**：宿主 v1.0.17 对内置非 IMDB 来源（douban/bangumi/anilist/tvdb）的 `SearchMedia` 无匹配返回 HTTP 500（`metadata.ErrNoMetadataResult` 未映射，宿主 Issue #558），`GetDoubanMetadata` 无匹配返回 200+`Error`。PR #559 已合入 main（merge `24469dc85c`，含后续提交 `70e0e8d8b`）：(a) 普通非 IMDB 无匹配→404、`GetTMDB` 404/503、`GetDouban` 无匹配→404/不可用→503；(b) `isMetadataNotFoundErr` 改用 HTTP/结构化上下文判断，含 `500` 等数字的条目 ID 不再误判；(c) 真实提供者 5xx/超时仍为 500（按现有设计）。正式版本尚未发布。因本插件最低宿主仍为 `1.0.17`，仍保留**窄化**过渡识别：仅 400/404/不支持能力、明确的未匹配/负缓存/未找到文案且无真实故障证据（HTTP 401/403/429/5xx、timeout、connection 等）时判无结果；真实 5xx 带聚合前缀、超时、连接失败等一律逐条失败；含 `500` 的 404 文本仍判无结果。**移除条件**：将 `min_core_version` 提升到包含 #558 修复的正式版本（并确认 503/5xx 仍为逐条失败语义）后，可仅依赖 404 状态码并移除文案兜底。
+11. **消息类型迁移标记与 Fail-Closed**：默认 `Subscribe`；旧配置 `Plugin`/`插件` 一次性迁移为 `Subscribe`，标记 `msgtype_migrated_v2` 仅存在于宿主持久化配置（`/config`、`/state` 仍返回五键，不暴露内部键）。通过插件 UI 或 `/config` 保存的显式 `Plugin` 一定带标记并被尊重；若管理员绕过插件、通过宿主 API 直接写入 `msgtype=Plugin` 且此前从未产生标记，会被视为遗留配置迁移。`Plugin` 分类在宿主默认继承「系统」= 仅管理员，Fail-Closed 不广播 `notice.message`（MeowMsg 等收不到），插件在 Init/保存/发送解析到 `Plugin` 时均记录 WARN；如确需插件转发，须在宿主通知场景开关/渠道中显式将「插件」设为全部范围并开启对应渠道。

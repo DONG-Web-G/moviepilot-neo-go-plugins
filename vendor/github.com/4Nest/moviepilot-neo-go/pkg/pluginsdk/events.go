@@ -1,6 +1,9 @@
 package pluginsdk
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // 标准可订阅异步事件常量（manifest.events 白名单）。
 // 投递语义为「至多一次（at-most-once）」：队列满或插件重启期间事件可能丢失，
@@ -89,9 +92,12 @@ type TransferCompleteEventData struct {
 	Year         string `json:"year,omitempty"`
 	MediaType    string `json:"media_type,omitempty"`
 	TMDBID       int    `json:"tmdb_id,omitempty"`
+	MediaSource  string `json:"media_source,omitempty"`
+	MediaID      string `json:"media_id,omitempty"`
 	Season       *int   `json:"season,omitempty"`
 	Episode      *int   `json:"episode,omitempty"`
 	Episodes     []int  `json:"episodes,omitempty"`
+	EpisodeGroup string `json:"episode_group,omitempty"`
 	Success      bool   `json:"success"`
 }
 
@@ -133,11 +139,17 @@ type SubscribeMatchedEventData struct {
 
 // DownloadAddedEventData 是 download.added 事件的标准脱敏载荷 DTO。
 // 仅透传任务标识、脱敏站点展示名与宿主内存/事件已有媒体元数据，严禁暴露私有页面链接、种子描述、用户名、Cookie 或 Passkey 等凭据。
+//
+// GenreIDs 采用三态 JSON 语义（保持 []int 零破坏兼容）：
+//   - nil：题材未知或上游未提供，序列化省略 "genre_ids" 键；
+//   - 非 nil 空切片（[]int{}）：上游已明确判定无题材，显式输出 "genre_ids":[]；
+//   - 非空切片：已知正整数题材 ID 列表，输出 "genre_ids":[...]。
 type DownloadAddedEventData struct {
 	DownloadHash     string `json:"download_hash"`
 	Downloader       string `json:"downloader,omitempty"`
 	SiteName         string `json:"site_name,omitempty"`
 	Title            string `json:"title,omitempty"`
+	TitleIsFallback  bool   `json:"title_is_fallback,omitempty"`
 	TitleYear        string `json:"title_year,omitempty"`
 	MediaType        string `json:"media_type,omitempty"`
 	GenreIDs         []int  `json:"genre_ids,omitempty"`
@@ -150,6 +162,21 @@ type DownloadAddedEventData struct {
 	SavePath         string `json:"save_path,omitempty"`
 	Size             int64  `json:"size,omitempty"`
 	SubscribeID      int64  `json:"subscribe_id,omitempty"`
+}
+
+// MarshalJSON 保留 GenreIDs 三态语义：nil 省略键，非 nil 空切片显式输出 "genre_ids":[]，其余字段维持原有 omitempty 行为。
+func (d DownloadAddedEventData) MarshalJSON() ([]byte, error) {
+	type alias DownloadAddedEventData
+	if d.GenreIDs != nil && len(d.GenreIDs) == 0 {
+		return json.Marshal(struct {
+			alias
+			GenreIDs []int `json:"genre_ids"`
+		}{
+			alias:    alias(d),
+			GenreIDs: []int{},
+		})
+	}
+	return json.Marshal(alias(d))
 }
 
 // MediaScrapedEventData 是 media.scraped 事件的标准脱敏载荷 DTO。

@@ -162,15 +162,19 @@ func TestInitOnlyOnceResetsPersistedFlagAndRunsEvenWhenDisabled(t *testing.T) {
 	}
 	want := map[string]any{
 		"enabled": false, "onlyonce": false, "time": 9,
-		"subtype": []string{"movie"}, "msgtype": "Plugin",
+		"subtype": []string{"movie"}, "msgtype": "Subscribe",
+		msgTypeMigratedKey: true,
 	}
 	if !reflect.DeepEqual(saved[0], want) {
-		t.Fatalf("持久化配置不符合上游五键:\n got=%#v\nwant=%#v", saved[0], want)
+		t.Fatalf("持久化配置不符合预期（五键 + 迁移标记）:\n got=%#v\nwant=%#v", saved[0], want)
 	}
 	waitFor(t, func() bool { return len(f.sentMessages()) == 1 }, 2*time.Second)
 	sent := f.sentMessages()
 	if sent[0].Title != movieReminderTitle || sent[0].Text != moviePrefix+"电影\n" {
 		t.Fatalf("一次性任务应在禁用状态也执行: %#v", sent[0])
+	}
+	if sent[0].MType != "订阅" {
+		t.Fatalf("遗留 Plugin 配置迁移后应按「订阅」发送: %q", sent[0].MType)
 	}
 }
 
@@ -228,6 +232,7 @@ func TestSaveConfigResetsOnlyOnceAndUpdatesRuntimeStatus(t *testing.T) {
 	wantSaved := map[string]any{
 		"enabled": true, "onlyonce": false, "time": "8",
 		"subtype": []string{"tv"}, "msgtype": "Agent",
+		msgTypeMigratedKey: true,
 	}
 	if !reflect.DeepEqual(saved[0], wantSaved) {
 		t.Fatalf("保存配置不符合预期:\n got=%#v\nwant=%#v", saved[0], wantSaved)
@@ -257,6 +262,7 @@ func TestSaveConfigResetsOnlyOnceAndUpdatesRuntimeStatus(t *testing.T) {
 	wantPartial := map[string]any{
 		"enabled": true, "onlyonce": false, "time": "8",
 		"subtype": []string{"tv"}, "msgtype": "Manual",
+		msgTypeMigratedKey: true,
 	}
 	if !reflect.DeepEqual(saved[1], wantPartial) {
 		t.Fatalf("部分保存结果不正确:\n got=%#v\nwant=%#v", saved[1], wantPartial)
@@ -654,7 +660,7 @@ func TestHandleActionCompatibilityEndpoints(t *testing.T) {
 		t.Fatalf("state 失败: %#v", out)
 	}
 	data := out["data"].(map[string]any)
-	if data["msgtype"] != "Plugin" {
+	if data["msgtype"] != "Subscribe" {
 		t.Fatalf("state 默认配置不正确: %#v", data)
 	}
 	out = decode(t, p.HandleAction(context.Background(), &pluginsdk.ActionRequest{
@@ -716,7 +722,7 @@ func TestProxyEndpointsExposeStateAndSaveConfig(t *testing.T) {
 		t.Fatalf("Cache-Control 应为 no-store: %q", cc)
 	}
 	data := out["data"].(map[string]any)
-	if data["enabled"] != false || data["time"] != float64(9) || data["msgtype"] != "Plugin" {
+	if data["enabled"] != false || data["time"] != float64(9) || data["msgtype"] != "Subscribe" {
 		t.Fatalf("默认 state 不正确: %#v", data)
 	}
 
@@ -977,7 +983,7 @@ func TestUIMatchesUpstreamFormTreeAndBridgeConstraints(t *testing.T) {
 	alert := asObj(asArr(col3["content"])[0])
 	ap := asObj(alert["props"])
 	if alert["component"] != "VAlert" || ap["type"] != "info" || ap["variant"] != "tonal" ||
-		ap["text"] != "默认每天9点推送，需开启（订阅）通知类型。" {
+		ap["text"] != "默认每天9点推送，消息类型为「订阅」（需在通知渠道开启「订阅」）；旧版默认的「插件」会自动迁移为「订阅」。若坚持「插件」：宿主「插件」分类默认继承「系统」= 仅管理员（Fail-Closed），不会广播给 MeowMsg 等插件转发，需在通知场景开关/渠道中显式设为全部并开启对应渠道。" {
 		t.Fatalf("提示 Alert 与上游不一致: %#v", alert)
 	}
 
@@ -987,7 +993,7 @@ func TestUIMatchesUpstreamFormTreeAndBridgeConstraints(t *testing.T) {
 	}
 	wantDefaults := map[string]any{
 		"enabled": false, "onlyonce": false, "subtype": []any{"movie", "tv"},
-		"msgtype": "Plugin", "time": float64(9),
+		"msgtype": "Subscribe", "time": float64(9),
 	}
 	if !reflect.DeepEqual(defaults, wantDefaults) {
 		t.Fatalf("上游默认值不一致:\n got=%#v\nwant=%#v", defaults, wantDefaults)

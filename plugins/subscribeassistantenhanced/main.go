@@ -169,24 +169,57 @@ func (p *Plugin) Manifest() pluginsdk.Manifest {
 	}
 }
 
+// initConfigGetTimeout 是 Init 在请求未携带配置时回退宿主 ConfigGet 的有界预算，
+// 避免单次宿主 RPC 耗尽 30s Init 预算；失败时按请求/默认配置继续（不落盘覆盖）。
+const initConfigGetTimeout = 10 * time.Second
+
 func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req pluginsdk.InitRequest) (*pluginsdk.InitResponse, error) {
-	p.timers.StopAll()
+	convergence := req.Reason == pluginsdk.InitReasonConfigConvergence
+	// #563：收敛 Init 不重建/打扰在途定时器与一次性延迟动作；非收敛 Init 保持原行为。
+	if !convergence {
+		p.timers.StopAll()
+	}
+
+	rawCfg := req.Config
+	if len(rawCfg) == 0 && host != nil {
+		// 空配置回退宿主 ConfigGet：放在 p.mu 之外并施加有界超时，避免慢 RPC 在持有短锁
+		// 期间阻塞运行态读取，也避免耗尽宿主 30s Init 预算。
+		cctx, cancel := context.WithTimeout(ctx, initConfigGetTimeout)
+		loaded, err := host.ConfigGet(cctx)
+		cancel()
+		if err == nil && len(loaded) > 0 {
+			rawCfg = loaded
+		} else if err != nil {
+			pluginsdk.LogWarn("SubscribeAssistantEnhanced Init 读取宿主配置失败，按请求/默认配置继续", map[string]any{"error": err.Error()})
+		}
+	}
+	nextCfg, needSave := ParseConfig(DefaultConfig(), rawCfg)
+
 	p.mu.Lock()
 	p.host = host
 	p.store.SetBackend(host)
 	if mp, ok := p.api.(*MPClient); ok {
 		mp.SetHost(host)
 	}
-	rawCfg := req.Config
-	if len(rawCfg) == 0 && host != nil {
-		if loaded, err := host.ConfigGet(ctx); err == nil && len(loaded) > 0 {
-			rawCfg = loaded
-		}
-	}
-	nextCfg, needSave := ParseConfig(DefaultConfig(), rawCfg)
 	p.cfg = nextCfg
 	p.recGuard = NewRecognitionGuard(p.api, nextCfg.RecognitionGuardCacheMaxsize)
 	p.mu.Unlock()
+
+	if convergence {
+		// #563：config_convergence 是宿主在 Init 飞行期间检测到插件回写配置后补发的收敛轮。
+		// 只应用最新配置并重建运行态（秒级监听/返回准确 Enabled 与动态 cron）；跳过一次性开关
+		// 消费、ConfigSave、任务取消/重排与迁移/租约清理等副作用，保证幂等且不误取消同轮任务。
+		p.startWatcherLoop()
+		pluginsdk.LogInfo("SubscribeAssistantEnhanced 配置收敛完成", map[string]any{
+			"enabled": nextCfg.Enabled, "only_once_pending": nextCfg.OnlyOnce, "reason": req.Reason,
+		})
+		return &pluginsdk.InitResponse{
+			OK:         true,
+			Enabled:    nextCfg.Enabled,
+			SidebarNav: p.Manifest().SidebarNav,
+			CronJobs:   nextCfg.BuildCronJobs(),
+		}, nil
+	}
 
 	if migrated := migrateSnapshotIdentitiesInStore(ctx, p.store); migrated > 0 {
 		p.recordAudit(ctx, "自动纠错", "完成快照迁移", fmt.Sprintf("已迁移 %d 条 V2 完成快照的媒体身份", migrated), "")
@@ -200,24 +233,13 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 	}
 
 	// Process one-shot switches (aligned with upstream init_plugin)
-	oneShotChanged := false
-	if nextCfg.ResetTask {
-		p.executeResetTasks(ctx, nextCfg)
-		nextCfg.ResetTask = false
-		oneShotChanged = true
-	}
-	if nextCfg.BackfillBestVersionNow {
-		if _, _, _, _, err := p.runBackfillNow(ctx, nextCfg); err != nil {
-			p.recordAudit(ctx, "订阅洗版", "启动触发存量回填", "失败", err.Error())
-		}
-		nextCfg.BackfillBestVersionNow = false
-		oneShotChanged = true
-	}
+	resetTask := nextCfg.ResetTask
+	backfillNow := nextCfg.BackfillBestVersionNow
 	runOnce := nextCfg.OnlyOnce
-	if runOnce {
-		nextCfg.OnlyOnce = false
-		oneShotChanged = true
-	}
+	oneShotChanged := resetTask || backfillNow || runOnce
+	nextCfg.ResetTask = false
+	nextCfg.BackfillBestVersionNow = false
+	nextCfg.OnlyOnce = false
 	if needSave || oneShotChanged {
 		p.mu.Lock()
 		p.cfg = nextCfg
@@ -226,6 +248,9 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 			_ = host.ConfigSave(ctx, nextCfg.ToMap())
 		}
 	}
+	// #569：一次性长动作（重置任务/存量回填）可能涉及大量宿主 RPC，严禁在 Init 内同步执行
+	// （否则会耗尽宿主 30s Init 预算）；统一交由后台串行执行，Init 立即返回。
+	oneShotDone := p.scheduleInitOneShots(ctx, nextCfg, resetTask, backfillNow)
 
 	if runOnce && nextCfg.Enabled {
 		delay := p.onlyOnceDelay
@@ -249,11 +274,20 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 			case <-bgCtx.Done():
 				return
 			}
+			// 若同轮还安排了重置/回填，等其完成后再执行全量巡检，保持与旧版一致的先后顺序。
+			if oneShotDone != nil {
+				select {
+				case <-oneShotDone:
+				case <-bgCtx.Done():
+					return
+				}
+			}
 			_, _ = p.runAllChecks(bgCtx)
 		}()
 	}
 	pluginsdk.LogInfo("SubscribeAssistantEnhanced 插件初始化完成", map[string]any{
 		"enabled": nextCfg.Enabled, "only_once": runOnce,
+		"reason":           req.Reason,
 		"site_total_probe": nextCfg.SiteTotalProbeEnabled,
 		"download_monitor": nextCfg.DownloadMonitorEnabled,
 		"pending_download": nextCfg.PendingDownloadEnabled,
@@ -893,44 +927,151 @@ func downloadHistoryMatchesSubscribe(row *DownloadHistoryRow, sub *SubscribeReco
 	return name != "" && strings.EqualFold(strings.TrimSpace(row.Title), name)
 }
 
+// downloadHistoryTitleCandidate 是 download.added 历史匹配的一个标题候选。
+// Fallback=true 表示该标题只是资源名/回退标题（#562 title_is_fallback），只能匹配
+// 下载历史的 TorrentName，不能当作干净媒体标题匹配 Title；Source 标注候选来源。
+type downloadHistoryTitleCandidate struct {
+	Title    string
+	Fallback bool
+	Source   string
+}
+
+// downloadHistoryCandidates 按优先级构造历史匹配候选：
+// 资源名（torrent_title）→ 干净媒体标题 → title_is_fallback 的回退资源名（仅按 TorrentName 匹配并标注来源）。
+func downloadHistoryCandidates(regTitle, cleanTitle, fallbackTitle string, titleIsFallback bool) []downloadHistoryTitleCandidate {
+	out := make([]downloadHistoryTitleCandidate, 0, 3)
+	add := func(title string, fallback bool, source string) {
+		t := strings.TrimSpace(title)
+		if t == "" {
+			return
+		}
+		for _, c := range out {
+			if strings.EqualFold(c.Title, t) {
+				return
+			}
+		}
+		out = append(out, downloadHistoryTitleCandidate{Title: t, Fallback: fallback, Source: source})
+	}
+	if titleIsFallback {
+		add(regTitle, true, "torrent_title")
+		add(cleanTitle, false, "clean_title")
+		add(fallbackTitle, true, "title_fallback")
+	} else {
+		add(regTitle, false, "torrent_title")
+		add(cleanTitle, false, "title")
+	}
+	return out
+}
+
+// titleBaseWithoutYear 去掉宿主 title_year 形如 "名称 (2026)" / "名称（2026）" 的年份后缀，
+// 供 #562 回退标题场景下仍能按干净媒体标题匹配下载历史。
+func titleBaseWithoutYear(titleYear string) string {
+	s := strings.TrimSpace(titleYear)
+	for _, suffix := range []string{")", "）"} {
+		if !strings.HasSuffix(s, suffix) {
+			continue
+		}
+		open := "("
+		if suffix == "）" {
+			open = "（"
+		}
+		idx := strings.LastIndex(s, open)
+		if idx <= 0 {
+			continue
+		}
+		year := strings.TrimSpace(s[idx+len(open) : len(s)-len(suffix)])
+		if len(year) == 4 {
+			allDigits := true
+			for _, r := range year {
+				if r < '0' || r > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits {
+				return strings.TrimSpace(s[:idx])
+			}
+		}
+	}
+	return s
+}
+
 // lookupDownloadHistoryForEvent 按下载哈希（若事件携带）或订阅+标题，从下载历史补齐
 // download.added 缺失的集数、描述与站点上下文。带 hash 但未命中时不回退，避免拿同标题旧记录污染本轮。
 func (p *Plugin) lookupDownloadHistoryForEvent(ctx context.Context, subID int64, hash, title string) *DownloadHistoryRow {
+	row, _ := p.lookupDownloadHistoryForEventMatch(ctx, subID, hash, downloadHistoryTitleCandidate{Title: title, Source: "title"})
+	return row
+}
+
+// lookupDownloadHistoryForEventMatch 是带候选优先级与来源标注的历史匹配实现。
+// 返回命中的历史行与匹配来源（download_hash / torrent_title / title / clean_title /
+// title_fallback / subscribe_id），供调用方记录与审计。
+func (p *Plugin) lookupDownloadHistoryForEventMatch(ctx context.Context, subID int64, hash string, candidates ...downloadHistoryTitleCandidate) (*DownloadHistoryRow, string) {
 	if p == nil || p.api == nil {
-		return nil
+		return nil, ""
 	}
 	rows, err := p.api.ListDownloadHistory(ctx, 100)
 	if err != nil || len(rows) == 0 {
-		return nil
+		return nil, ""
 	}
 	normHash := strings.ToLower(strings.TrimSpace(hash))
 	if normHash != "" {
 		for i := range rows {
 			if strings.EqualFold(strings.TrimSpace(rows[i].DownloadHash), normHash) {
 				cp := rows[i]
-				return &cp
+				return &cp, "download_hash"
 			}
 		}
-		return nil
+		return nil, ""
 	}
-	normTitle := strings.TrimSpace(title)
-	for i := range rows {
-		r := rows[i]
-		if subID > 0 && r.SubscribeID > 0 && r.SubscribeID != subID {
+	dedup := make([]downloadHistoryTitleCandidate, 0, len(candidates))
+	seen := map[string]bool{}
+	for _, c := range candidates {
+		t := strings.TrimSpace(c.Title)
+		if t == "" {
 			continue
 		}
-		if normTitle != "" {
-			if !strings.EqualFold(strings.TrimSpace(r.TorrentName), normTitle) &&
-				!strings.EqualFold(strings.TrimSpace(r.Title), normTitle) {
+		key := strings.ToLower(t)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		c.Title = t
+		dedup = append(dedup, c)
+	}
+	if len(dedup) == 0 {
+		// 旧语义：无标题候选时按 subscribe_id 取最新一条。
+		for i := range rows {
+			r := rows[i]
+			if subID <= 0 || r.SubscribeID != subID {
 				continue
 			}
-		} else if subID <= 0 || r.SubscribeID != subID {
-			continue
+			cp := r
+			return &cp, "subscribe_id"
 		}
-		cp := r
-		return &cp
+		return nil, ""
 	}
-	return nil
+	for _, c := range dedup {
+		for i := range rows {
+			r := rows[i]
+			if subID > 0 && r.SubscribeID > 0 && r.SubscribeID != subID {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(r.TorrentName), c.Title) {
+				cp := r
+				return &cp, c.Source
+			}
+			// 回退资源名不是干净媒体标题，只允许匹配 TorrentName，不得匹配 Title。
+			if c.Fallback {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(r.Title), c.Title) {
+				cp := r
+				return &cp, c.Source
+			}
+		}
+	}
+	return nil, ""
 }
 
 // resolveDownloadEventSubscribe 解析 download.added 事件所属订阅。
@@ -982,6 +1123,59 @@ func (p *Plugin) resolveDownloadEventSubscribe(ctx context.Context, subID int64,
 	return matched
 }
 
+// resolveTransferCompleteSubscribe 在 transfer.complete 缺少 subscribe_id 时按规范媒体身份
+// （#568 media_source/media_id）与 TMDBID 兜底解析唯一订阅；同时校验季号与剧集组，
+// 仅在唯一命中时返回，绝不猜测归属（同名/同媒体多订阅时保持原行为交由其他信号）。
+func (p *Plugin) resolveTransferCompleteSubscribe(ctx context.Context, ev transferCompleteContext, tmdbID int, mediaType string, season *int) int64 {
+	if p == nil || p.api == nil {
+		return 0
+	}
+	evSource := normalizeMediaSourceKey(ev.MediaSource)
+	evID := strings.TrimSpace(ev.MediaID)
+	if tmdbID <= 0 && (evSource == "" || evID == "") {
+		return 0
+	}
+	subs, err := p.api.ListAllSubscribes(ctx)
+	if err != nil {
+		return 0
+	}
+	wantType := normalizeMediaType(mediaType)
+	evGroup := strings.TrimSpace(ev.EpisodeGroup)
+	var matched []*SubscribeRecord
+	for _, s := range subs {
+		if s == nil {
+			continue
+		}
+		if wantType != MediaTypeUnknown && resolveSubscribeMediaType(s) != wantType {
+			continue
+		}
+		if season != nil && subscribeSeasonInt(s) != *season {
+			continue
+		}
+		identityOK := tmdbID > 0 && s.TMDBID == tmdbID
+		if !identityOK && evSource != "" && evID != "" {
+			subSource, subID := subscribeMediaIdentity(s)
+			if normalizeMediaSourceKey(subSource) == evSource && strings.TrimSpace(subID) == evID {
+				identityOK = true
+			}
+		}
+		if !identityOK {
+			continue
+		}
+		// 事件与订阅都明确剧集组时要求一致，避免同媒体/同季不同剧集组串订阅。
+		if evGroup != "" {
+			if subGroup := subscribeEpisodeGroup(s); subGroup != "" && subGroup != evGroup {
+				continue
+			}
+		}
+		matched = append(matched, s)
+	}
+	if len(matched) == 1 {
+		return matched[0].ID
+	}
+	return 0
+}
+
 // ==================== Events & Remote Commands ====================
 
 // payloadText returns the first non-empty string value for the given payload keys.
@@ -1014,8 +1208,21 @@ func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 		// 宿主 DTO（#537/#562）同时给出媒体标题 title 与种子名 torrent_title：
 		// 种子监控/清理沿用上游 torrent_info.title 语义（种子名），媒体标题仅作元数据/回退，
 		// 避免宿主 title 回退种子名或使用媒体名时把两者混用。
+		rawTitle := payloadText(ev.Payload, "title", "name")
+		torrentTitle := firstNonEmpty(payloadText(ev.Payload, "torrent_title", "original_name"), rawTitle)
+		titleYear := payloadText(ev.Payload, "title_year")
+		titleIsFallback := false
+		if v, ok := ev.Payload["title_is_fallback"]; ok && v != nil {
+			titleIsFallback = boolFromAny(v)
+		}
+		// 宿主 #562：title_is_fallback=true 时 title 只是回退资源名（metainfo 干净片名或种子名），
+		// 不能当作干净媒体标题参与历史匹配/展示；旧宿主无该字段时保持原语义。
 		mediaTitle := payloadText(ev.Payload, "title", "original_name", "torrent_title")
-		torrentTitle := payloadText(ev.Payload, "torrent_title", "original_name", "title")
+		fallbackTitle := ""
+		if titleIsFallback {
+			fallbackTitle = rawTitle
+			mediaTitle = firstNonEmpty(payloadText(ev.Payload, "original_name"), titleYear)
+		}
 		desc := payloadText(ev.Payload, "description", "torrent_description")
 		siteName := payloadText(ev.Payload, "site_name", "site", "torrent_site")
 		pageURL := payloadText(ev.Payload, "page_url")
@@ -1029,7 +1236,7 @@ func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 			evEps = parseTitleEpisodes(torrentTitle)
 		}
 		if len(evEps) == 0 {
-			evEps = parseTitleEpisodes(mediaTitle)
+			evEps = parseTitleEpisodes(firstNonEmpty(fallbackTitle, mediaTitle))
 		}
 		subID := toInt64Any(ev.Payload["subscribe_id"])
 		go func() {
@@ -1043,12 +1250,19 @@ func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 				eps := evEps
 				// Neo download.added DTO 不含 episodes/description/site（issue #393），
 				// 下载历史已落库时按 hash（无 hash 时按订阅+标题）补齐，避免清理覆盖校验与登记丢集数。
-				hist := p.lookupDownloadHistoryForEvent(bgCtx, sub.ID, hash, regTitle)
-				if hist == nil && hash == "" && mediaTitle != "" && mediaTitle != regTitle {
-					// #562：事件 title 可能是媒体名或回退的种子名；两个候选都尝试匹配历史记录。
-					hist = p.lookupDownloadHistoryForEvent(bgCtx, sub.ID, "", mediaTitle)
+				// #562：候选按优先级尝试；title_is_fallback 的回退资源名只按 TorrentName 匹配并标注来源。
+				cleanCandidate := mediaTitle
+				if titleIsFallback {
+					cleanCandidate = titleBaseWithoutYear(mediaTitle)
 				}
+				hist, matchedBy := p.lookupDownloadHistoryForEventMatch(bgCtx, sub.ID, hash,
+					downloadHistoryCandidates(regTitle, cleanCandidate, fallbackTitle, titleIsFallback)...)
 				if hist != nil {
+					if matchedBy != "" {
+						pluginsdk.LogInfo("SubscribeAssistantEnhanced download.added 历史匹配", map[string]any{
+							"subscribe_id": sub.ID, "matched_by": matchedBy, "title_is_fallback": titleIsFallback,
+						})
+					}
 					if len(eps) == 0 {
 						eps = parseHistoryEpisodes(hist.Episodes)
 					}
@@ -1064,7 +1278,7 @@ func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 					versionRuleID = hist.VersionRuleID
 				}
 				if len(eps) == 0 {
-					eps = parseTitleEpisodes(firstNonEmpty(regTitle, mediaTitle) + " " + regDesc)
+					eps = parseTitleEpisodes(firstNonEmpty(regTitle, fallbackTitle, mediaTitle) + " " + regDesc)
 				}
 				if cfg.PendingDownloadEnabled || cfg.DownloadMonitorEnabled {
 					p.registerDownloadAdded(bgCtx, cfg, sub, hash, dlName, regTitle, regDesc, enclosure, pageURL, regSite, eps, versionRuleID)
@@ -1136,12 +1350,19 @@ func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 		if len(eventEps) == 0 && destPath != "" {
 			eventEps = parsePathEpisodeNumbers(destPath)
 		}
+		// 宿主 main #568 (event.transfer_complete.context.v1)：规范媒体身份与剧集组。
+		// 旧宿主为空时，下方快照匹配/订阅归属回退到 TMDBID 兼容路径。
+		transferCtx := transferCompleteContext{
+			MediaSource:  payloadText(ev.Payload, "media_source"),
+			MediaID:      payloadText(ev.Payload, "media_id", "mediaid"),
+			EpisodeGroup: payloadText(ev.Payload, "episode_group"),
+		}
 		go func() {
 			defer func() { _ = recover() }()
 			bgCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
 			// Stage 2 cleanup of old library dest files
-			p.handleTransferStageHistoryCleanup(bgCtx, cfg, tmdbID, mediaType, seasonPtr, epPtr, destPath)
+			p.handleTransferStageHistoryCleanupWithContext(bgCtx, cfg, transferCtx, tmdbID, mediaType, seasonPtr, epPtr, destPath)
 
 			// Clear download_pending & check airing_gap / episode_to_full.
 			// Neo PR #406 已在 transfer.complete DTO 补齐 subscribe_id/download_hash/episodes/mode，
@@ -1152,22 +1373,13 @@ func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 					subID = tt.SubscribeID
 				}
 			}
+			if subID <= 0 {
+				// 仅在订阅归属唯一时兜底，避免同 TMDB/季多订阅时误触他人待定与转全集。
+				// #568：优先使用事件 media_source/media_id 规范身份，其次 TMDBID + 季号。
+				subID = p.resolveTransferCompleteSubscribe(bgCtx, transferCtx, tmdbID, mediaType, seasonPtr)
+			}
 			if subID > 0 && dlHash != "" {
 				p.clearDownloadPendingHash(bgCtx, cfg, subID, dlHash)
-			}
-			if subID <= 0 && tmdbID > 0 {
-				// 仅在订阅归属唯一时兜底，避免同 TMDB/季多订阅时误触他人待定与转全集。
-				if subs, err := p.api.ListAllSubscribes(bgCtx); err == nil {
-					var matched []*SubscribeRecord
-					for _, s := range subs {
-						if s.TMDBID == tmdbID && (seasonPtr == nil || subscribeSeasonInt(s) == *seasonPtr) {
-							matched = append(matched, s)
-						}
-					}
-					if len(matched) == 1 {
-						subID = matched[0].ID
-					}
-				}
 			}
 			if dlHash != "" && mode == "move" {
 				// 移动模式下下载源已转走，与上游 TransferComplete 一致：只同步清理插件任务记录，
@@ -1884,6 +2096,11 @@ func (p *Plugin) executeResetTasks(ctx context.Context, cfg Config) (string, err
 	// 与定时巡检串行，避免重置 9 个 KV 桶时后台巡检仍在校写任务状态。
 	p.runMu.Lock()
 	defer p.runMu.Unlock()
+	return p.executeResetTasksLocked(ctx, cfg)
+}
+
+// executeResetTasksLocked 在 p.runMu 已持有的前提下重置全部任务数据。
+func (p *Plugin) executeResetTasksLocked(ctx context.Context, cfg Config) (string, error) {
 	p.timers.StopAll()
 	pRestored, sRestored := p.restoreOwnedStatesBeforeReset(ctx, cfg)
 	resetErr := p.store.ResetAllDomainBuckets(ctx)
@@ -1897,6 +2114,39 @@ func (p *Plugin) executeResetTasks(ctx context.Context, cfg Config) (string, err
 	}
 	p.recordAudit(ctx, "维护", "重置任务数据", "已完成", msg)
 	return msg, nil
+}
+
+// scheduleInitOneShots 在后台执行 Init 触发的一次性长动作（重置任务/存量回填），不阻塞 Init。
+// #569：这些动作与在途巡检/秒级监听共享 p.runMu，且可能产生大量宿主 RPC；在 Init 内同步执行
+// 或等待 p.runMu 都可能导致热更新/收敛 Init 超出宿主 30s 预算。始终后台排队，按本次 Init 的
+// 配置快照执行；返回的 channel 在动作完成后关闭，供同轮一次性全量巡检等待先后顺序。
+func (p *Plugin) scheduleInitOneShots(ctx context.Context, cfg Config, resetTask, backfillNow bool) <-chan struct{} {
+	if !resetTask && !backfillNow {
+		return nil
+	}
+	run := func(runCtx context.Context) {
+		if resetTask {
+			if _, err := p.executeResetTasksLocked(runCtx, cfg); err != nil {
+				p.recordAudit(runCtx, "维护", "重置任务数据", "失败", err.Error())
+			}
+		}
+		if backfillNow {
+			if _, _, _, _, err := p.runBackfillNowLocked(runCtx, cfg); err != nil {
+				p.recordAudit(runCtx, "订阅洗版", "启动触发存量回填", "失败", err.Error())
+			}
+		}
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer func() { _ = recover() }()
+		bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		p.runMu.Lock()
+		defer p.runMu.Unlock()
+		run(bgCtx)
+	}()
+	return done
 }
 
 func (p *Plugin) resetAllPendingAction(ctx context.Context) (string, error) {

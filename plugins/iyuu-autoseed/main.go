@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	pluginVersion = "1.0.43"
+	pluginVersion = "1.0.44"
 	iyuuVersion   = "8.2.0"
 	kvHistoryKey  = "history"
 	kvLastRunKey  = "last_run_stats"
@@ -140,7 +140,10 @@ type Plugin struct {
 	recheckDirty bool
 	// hostFeatures 记录宿主 InitRequest.HostFeatures 宣告的能力特性，用于对新增宿主桥能力做兼容性门控。
 	hostFeatures map[string]bool
-	hostRate     *siteHostRateLimiter
+	// kvLoaded 标记本进程是否已成功加载启动态 KV（历史/缓存/统计/待校验队列）。
+	// 在途辅种/校验任务只在结束时落盘，热更新/收敛 Init 不得用 KV 旧快照覆盖内存中更新的状态。
+	kvLoaded bool
+	hostRate *siteHostRateLimiter
 	// hostRateBlocked 记录宿主明确返回 429/ErrRateLimited 后的站点冷却截止时间，
 	// 避免插件在宿主冷却期内经直连回退绕过限流。
 	hostRateBlocked map[int64]time.Time
@@ -392,6 +395,9 @@ func (p *Plugin) cronJobsLocked() []pluginsdk.CronJobSpec {
 	return jobs
 }
 
+// Init 实现宿主初始化契约：只做配置应用、能力/KV 读取、一次性开关消费与运行态计算。
+// 不获取 runMu/recheckMu（在途辅种与待校验任务的长动作锁）：一次性运行经 runOnceAsync 在后台
+// 排队获取 runMu，因此长任务执行期间到达的热更新/收敛 Init 可快速返回（宿主固定 30s 预算）。
 func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req pluginsdk.InitRequest) (*pluginsdk.InitResponse, error) {
 	p.mu.Lock()
 	p.host = host
@@ -422,9 +428,25 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 		}
 		cancel()
 	}
-	if host != nil {
+	// #569（宿主 main 94a9913）：Init 可能在在途辅种/校验任务期间到达。启动态 KV（历史、成功/失败
+	// 缓存、最近统计、待校验队列）每进程只在全部读取成功后加载一次：热更新/收敛 Init 与在途长任务
+	// 同进程到达时，内存状态可能比 KV 更新（runReseed/checkRecheck 结束才落盘），重载 KV 会吞掉
+	// 在途缓存与记录。首次读取部分失败时保持 kvLoaded=false，下一次 Init 继续重试，回退到旧行为。
+	p.mu.RLock()
+	kvLoaded := p.kvLoaded
+	p.mu.RUnlock()
+	if host != nil && !kvLoaded {
+		loadFailed := false
+		readKV := func(key string, dst any) (bool, error) {
+			found, err := host.KVGet(ctx, key, dst)
+			if err != nil {
+				loadFailed = true
+				pluginsdk.LogWarn("IYUUAutoSeed 读取启动态 KV 失败，保留内存状态", map[string]any{"key": key, "error": err.Error()})
+			}
+			return found, err
+		}
 		var saved []HistoryItem
-		if found, err := host.KVGet(ctx, kvHistoryKey, &saved); err == nil && found {
+		if found, err := readKV(kvHistoryKey, &saved); err == nil && found {
 			if len(saved) > maxHistory {
 				saved = saved[:maxHistory]
 			}
@@ -433,35 +455,35 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 			p.mu.Unlock()
 		}
 		var cache map[string]bool
-		if found, err := host.KVGet(ctx, kvCacheKey, &cache); err == nil && found && cache != nil {
+		if found, err := readKV(kvCacheKey, &cache); err == nil && found && cache != nil {
 			p.mu.Lock()
 			p.doneSet = cache
 			trimBoolSet(p.doneSet, maxDoneSet)
 			p.mu.Unlock()
 		}
 		var errCache map[string]bool
-		if found, err := host.KVGet(ctx, kvErrKey, &errCache); err == nil && found && errCache != nil {
+		if found, err := readKV(kvErrKey, &errCache); err == nil && found && errCache != nil {
 			p.mu.Lock()
 			p.errSet = errCache
 			trimBoolSet(p.errSet, maxErrCache)
 			p.mu.Unlock()
 		}
 		var permCache map[string]bool
-		if found, err := host.KVGet(ctx, kvPermErrKey, &permCache); err == nil && found && permCache != nil {
+		if found, err := readKV(kvPermErrKey, &permCache); err == nil && found && permCache != nil {
 			p.mu.Lock()
 			p.permErrSet = permCache
 			trimBoolSet(p.permErrSet, maxErrCache)
 			p.mu.Unlock()
 		}
 		var lr lastRunStats
-		if found, err := host.KVGet(ctx, kvLastRunKey, &lr); err == nil && found {
+		if found, err := readKV(kvLastRunKey, &lr); err == nil && found {
 			p.mu.Lock()
 			p.lastRun = lr.LastRun
 			p.runStats = lr.Stats
 			p.mu.Unlock()
 		}
 		var rq recheckState
-		if found, err := host.KVGet(ctx, kvRecheckKey, &rq); err == nil && found {
+		if found, err := readKV(kvRecheckKey, &rq); err == nil && found {
 			p.mu.Lock()
 			if p.recheckSet == nil {
 				p.recheckSet = map[string]bool{}
@@ -517,8 +539,19 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 			}
 			p.mu.Unlock()
 		}
+		if !loadFailed {
+			p.mu.Lock()
+			p.kvLoaded = true
+			p.mu.Unlock()
+		}
 	}
-	if runOnce, err := p.consumeOneShot(ctx); err != nil {
+	// #563（宿主 main 94a9913）：config_convergence 轮只应用最新配置并计算运行态，
+	// 跳过一次性开关消费（不清缓存、不 ConfigSave、不启动一次性运行），避免宿主补发收敛 Init 时
+	// 重复运行或重复回写；startup/user_save/reload 仍按原语义消费；旧宿主 reason 为空时保留原逻辑。
+	// 本插件不登记可被后续 Init 取消的 pending 定时器，收敛轮不会取消或重复启动异步一次性运行。
+	if strings.TrimSpace(req.Reason) == pluginsdk.InitReasonConfigConvergence {
+		pluginsdk.LogInfo("IYUUAutoSeed 收敛初始化：跳过一次性开关消费与配置回写", map[string]any{"reason": req.Reason})
+	} else if runOnce, err := p.consumeOneShot(ctx); err != nil {
 		pluginsdk.LogWarn("IYUUAutoSeed 一次性运行开关消费失败，本轮不启动", map[string]any{"error": err.Error()})
 	} else if runOnce {
 		p.runOnceAsync()
@@ -531,7 +564,7 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 	p.mu.RUnlock()
 	pluginsdk.LogInfo("IYUUAutoSeed 插件初始化完成", map[string]any{
 		"enabled": en, "cron": cronExpr, "token_configured": tokenSet,
-		"recheck_pending": pendRecheck, "history": histN,
+		"recheck_pending": pendRecheck, "history": histN, "reason": req.Reason,
 	})
 	if !en {
 		pluginsdk.LogInfo("IYUUAutoSeed 当前为禁用状态，定时任务不会执行", nil)

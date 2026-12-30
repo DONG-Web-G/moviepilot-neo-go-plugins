@@ -513,11 +513,11 @@ func pendingSubscriptionEpisodes(sub *SubscribeRecord) []int {
 	return pending
 }
 
-// normalizeSeasonToken 将 S1/S01/season 1/1 统一为 Sxx，便于下载/整理历史季号匹配。
-func normalizeSeasonToken(raw string) string {
+// parseSeasonNumberToken 解析单个季号（S1/S01/season 1/1），返回数字季号。
+func parseSeasonNumberToken(raw string) (int, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return ""
+		return 0, false
 	}
 	low := strings.ToLower(s)
 	low = strings.TrimPrefix(low, "season")
@@ -525,9 +525,43 @@ func normalizeSeasonToken(raw string) string {
 	low = strings.TrimSpace(strings.TrimLeft(low, " -_"))
 	n, err := strconv.Atoi(low)
 	if err != nil || n < 0 {
-		return ""
+		return 0, false
 	}
-	return fmt.Sprintf("S%02d", n)
+	return n, true
+}
+
+// normalizeSeasonToken 将 S1/S01/season 1/1 统一为 Sxx，便于下载/整理历史季号匹配。
+func normalizeSeasonToken(raw string) string {
+	if n, ok := parseSeasonNumberToken(raw); ok {
+		return fmt.Sprintf("S%02d", n)
+	}
+	return ""
+}
+
+// parseSeasonRangeToken 解析宿主整理历史的季范围文本（#568：DB t.seasons 可能是
+// "S01-S03" 这样的季范围）。支持 -、~、–、—、至 连接；非法/非连续返回 false。
+func parseSeasonRangeToken(raw string) (int, int, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, 0, false
+	}
+	parts := strings.FieldsFunc(s, func(r rune) bool {
+		switch r {
+		case '-', '~', '–', '—', '至':
+			return true
+		}
+		return false
+	})
+	// 只处理恰好两个端点的范围，避免把 "S01,S02" 等列表误当范围。
+	if len(parts) != 2 {
+		return 0, 0, false
+	}
+	lo, okLo := parseSeasonNumberToken(parts[0])
+	hi, okHi := parseSeasonNumberToken(parts[1])
+	if !okLo || !okHi || lo > hi {
+		return 0, 0, false
+	}
+	return lo, hi, true
 }
 
 // historySeasonIncludes 判断历史记录的季号文本是否包含目标季；空值表示未知，按匹配处理。
@@ -540,13 +574,61 @@ func historySeasonIncludes(raw, want string) bool {
 	if wantNorm == "" {
 		return strings.EqualFold(raw, strings.TrimSpace(want))
 	}
+	wantNum, wantOK := parseSeasonNumberToken(wantNorm)
 	replacer := strings.NewReplacer("，", ",", ";", ",", "|", ",", "/", ",")
 	for _, part := range strings.Split(replacer.Replace(raw), ",") {
+		part = strings.TrimSpace(part)
 		if normalizeSeasonToken(part) == wantNorm {
 			return true
 		}
+		if wantOK {
+			if lo, hi, ok := parseSeasonRangeToken(part); ok && wantNum >= lo && wantNum <= hi {
+				return true
+			}
+		}
 	}
 	return false
+}
+
+// transferHistoryIdentityMatchesSubscribe 比较整理历史行的规范媒体身份（#568 media_source/media_id）
+// 与订阅主身份。返回 (matched, decided)：decided=false 表示任一侧缺少身份信息，调用方回退
+// 旧的 TMDBID/标题匹配；decided=true 表示已按显式身份判定，不再用标题兜底，避免跨媒体误删。
+func transferHistoryIdentityMatchesSubscribe(h TransferHistoryEntry, sub *SubscribeRecord) (bool, bool) {
+	if sub == nil {
+		return false, false
+	}
+	subSrc, subID := subscribeMediaIdentity(sub)
+	subSrcKey := normalizeMediaSourceKey(subSrc)
+	subID = strings.TrimSpace(subID)
+	histSrc := normalizeMediaSourceKey(h.MediaSource)
+	histID := strings.TrimSpace(h.MediaID)
+	if subSrcKey == "" || subID == "" || histSrc == "" || histID == "" {
+		return false, false
+	}
+	if subSrcKey == histSrc {
+		return subID == histID, true
+	}
+	// 显式来源不同：仅当两侧能由 TMDBID 对齐时才确认是同一媒体。
+	// 订阅 TMDBID 在非 TMDB 主身份下仅作辅助桥接（不用于 TMDB API 查询），
+	// 与旧版 TMDBID 比较语义保持一致，绝不因标题相似跨媒体误删。
+	subTMDB := sub.TMDBID
+	if subTMDB <= 0 && subSrcKey == "tmdb" {
+		if n, err := strconv.Atoi(subID); err == nil {
+			subTMDB = n
+		}
+	}
+	if histSrc == "tmdb" {
+		hn, err := strconv.Atoi(histID)
+		return err == nil && subTMDB > 0 && hn == subTMDB, true
+	}
+	if subSrcKey == "tmdb" {
+		subNum, err := strconv.Atoi(subID)
+		return err == nil && h.TMDBID > 0 && subNum == h.TMDBID, true
+	}
+	if subTMDB > 0 && h.TMDBID > 0 {
+		return subTMDB == h.TMDBID, true
+	}
+	return false, true
 }
 
 func sameOptionalSeason(epSeason int, hasEpSeason bool, subSeason *int, episodeGroup string) bool {

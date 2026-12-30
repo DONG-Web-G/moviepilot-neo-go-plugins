@@ -477,13 +477,18 @@ type SiteEvidenceRow struct {
 
 // CleanupSnapshot is stored in KV bucket "subscription_cleanup_histories"[taskKey].
 type TransferHistoryEntry struct {
-	ID           int64  `json:"id"`
-	Src          string `json:"src,omitempty"`
-	Dest         string `json:"dest,omitempty"`
-	Type         string `json:"type,omitempty"`
-	Title        string `json:"title,omitempty"`
-	Year         string `json:"year,omitempty"`
-	TMDBID       int    `json:"tmdbid,omitempty"`
+	ID     int64  `json:"id"`
+	Src    string `json:"src,omitempty"`
+	Dest   string `json:"dest,omitempty"`
+	Type   string `json:"type,omitempty"`
+	Title  string `json:"title,omitempty"`
+	Year   string `json:"year,omitempty"`
+	TMDBID int    `json:"tmdbid,omitempty"`
+	// 宿主 main #568 (transfer.history_context.v1)：规范媒体身份与剧集组只读上下文。
+	// 旧宿主为空值，匹配回退到 TMDBID/标题旧逻辑。
+	MediaSource  string `json:"media_source,omitempty"`
+	MediaID      string `json:"media_id,omitempty"`
+	EpisodeGroup string `json:"episode_group,omitempty"`
 	Seasons      string `json:"seasons,omitempty"`
 	Episodes     string `json:"episodes,omitempty"`
 	DownloadHash string `json:"download_hash,omitempty"`
@@ -491,15 +496,22 @@ type TransferHistoryEntry struct {
 }
 
 type CleanupSnapshot struct {
-	SubscribeID    int64                  `json:"subscribe_id"`
-	LegacyTMDBID   any                    `json:"tmdbid,omitempty"`
-	SubscribeDesc  string                 `json:"subscribe_desc,omitempty"`
-	SubscribeImage string                 `json:"subscribe_image,omitempty"`
-	Username       string                 `json:"username,omitempty"`
-	MediaSource    string                 `json:"media_source"`
-	MediaID        string                 `json:"media_id"`
-	Type           string                 `json:"type"`
-	Season         string                 `json:"season,omitempty"`
+	SubscribeID    int64  `json:"subscribe_id"`
+	LegacyTMDBID   any    `json:"tmdbid,omitempty"`
+	SubscribeDesc  string `json:"subscribe_desc,omitempty"`
+	SubscribeImage string `json:"subscribe_image,omitempty"`
+	Username       string `json:"username,omitempty"`
+	MediaSource    string `json:"media_source"`
+	MediaID        string `json:"media_id"`
+	// 原始订阅主身份：供 transfer.complete 携带显式非 TMDB 主身份（#568 media_source/media_id）
+	// 时仍能匹配到已规范化为 themoviedb 的快照；旧快照为空走 TMDB 兼容路径。
+	OriginMediaSource string `json:"origin_media_source,omitempty"`
+	OriginMediaID     string `json:"origin_media_id,omitempty"`
+	Type              string `json:"type"`
+	Season            string `json:"season,omitempty"`
+	// EpisodeGroup 记录进入清理的同媒体/同季剧集组；transfer.complete 事件同时带剧集组时
+	// 仅消费匹配的快照，任一侧缺省（旧宿主/旧快照）时保留旧行为。
+	EpisodeGroup   string                 `json:"episode_group,omitempty"`
 	Scene          string                 `json:"scene"`
 	TargetEpisodes []int                  `json:"target_episodes,omitempty"`
 	ModeLabel      string                 `json:"mode_label,omitempty"`

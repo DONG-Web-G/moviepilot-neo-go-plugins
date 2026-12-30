@@ -14,8 +14,18 @@ import (
 
 const (
 	// upstream defaults from SubscribeReminder.__init__ / get_form().
-	defaultHour        = 9
-	defaultMsgTypeName = "Plugin"
+	defaultHour = 9
+	// defaultMsgTypeName 默认消息类型改为「订阅」(Subscribe)：
+	// 宿主通知分类「插件」(Plugin) 默认继承「系统」= 仅管理员（Fail-Closed），
+	// 不会广播 notice.message，导致 MeowMsg 等插件转发收不到订阅提醒。
+	// 保留 Plugin 选项供管理员显式选择；旧配置遗留的 Plugin/插件 由 Init 一次性迁移。
+	defaultMsgTypeName = "Subscribe"
+
+	// msgTypePluginName 是 V3 MessageType 中「插件」分类的名称。
+	msgTypePluginName = "Plugin"
+	// msgTypeMigratedKey 是记录默认消息类型迁移已完成/已评估的内部标记键。
+	// 存在该键后，用户显式选择 Plugin 不再被迁移覆盖。
+	msgTypeMigratedKey = "msgtype_migrated_v2"
 
 	mediaTypeMovie = "电影"
 	mediaTypeTV    = "电视剧"
@@ -137,6 +147,53 @@ func mergeConfigMap(current map[string]any, body map[string]any) map[string]any 
 		merged[k] = v
 	}
 	return merged
+}
+
+// cloneRawConfig 浅拷贝原始配置字典（保留未知键与内部标记键）。
+func cloneRawConfig(raw map[string]any) map[string]any {
+	if raw == nil {
+		return nil
+	}
+	out := make(map[string]any, len(raw))
+	for k, v := range raw {
+		out[k] = v
+	}
+	return out
+}
+
+// planMsgTypeMigration 读取遗留配置并规划「插件 → 订阅」一次性迁移：
+//   - 内部标记键存在：迁移已评估/已完成，尊重用户当前选择（包括显式 Plugin）；
+//   - 原始配置显式给出 msgtype 且解析为 Plugin（名称或显示值「插件」）：需要迁移并写标记；
+//   - 原始配置显式给出非 Plugin 的 msgtype：无需迁移，但写标记记录已评估；
+//   - 无显式 msgtype（含空配置/空值）：默认已是 Subscribe，不写配置（避免无意义回写）。
+//
+// 返回 migrate=true 表示应把 cfg.MsgType 改为 Subscribe；writeMarker=true 表示需要把标记写回宿主配置。
+func planMsgTypeMigration(raw map[string]any) (migrate bool, writeMarker bool) {
+	if pyTruthy(raw[msgTypeMigratedKey]) {
+		return false, false
+	}
+	value, ok := raw["msgtype"]
+	if !ok || !pyTruthy(value) {
+		return false, false
+	}
+	if resolveMessageType(value).Name == msgTypePluginName {
+		return true, true
+	}
+	return false, true
+}
+
+// buildInitConfigForSave 构造 Init 路径回写配置：保留原始配置的未知键与内部标记键，
+// 用规范化后的五键覆盖已知键（onlyonce 已复位），并写入迁移标记。
+func buildInitConfigForSave(raw map[string]any, cfg Config) map[string]any {
+	out := make(map[string]any, len(raw)+6)
+	for k, v := range raw {
+		out[k] = v
+	}
+	for k, v := range cfg.ToMap() {
+		out[k] = v
+	}
+	out[msgTypeMigratedKey] = true
+	return out
 }
 
 // pyTruthy mirrors Python bool() for JSON values.

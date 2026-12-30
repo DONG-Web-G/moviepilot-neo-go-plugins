@@ -316,6 +316,7 @@ func TestOnCronAppliesAPSchedulerFilter(t *testing.T) {
 		}))
 		p2.cancelTask(jobWebhookSync)
 		p2.signinJitterMax = 10 * time.Minute
+		p2.randFloat = func() float64 { return 0.5 }
 		p2.now = func() time.Time { return time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC) } // 周二且 1 日
 		if err := p2.OnCron(ctx, jobSigninCron); err != nil {
 			t.Fatal(err)
@@ -330,6 +331,7 @@ func TestOnCronAppliesAPSchedulerFilter(t *testing.T) {
 		}))
 		p3.cancelTask(jobWebhookSync)
 		p3.signinJitterMax = 10 * time.Minute
+		p3.randFloat = func() float64 { return 0.5 }
 		p3.now = func() time.Time { return time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC) }
 		if err := p3.OnCron(ctx, jobSigninCron); err != nil {
 			t.Fatal(err)
@@ -345,6 +347,7 @@ func TestOnCronAppliesAPSchedulerFilter(t *testing.T) {
 		}))
 		p.cancelTask(jobWebhookSync)
 		p.signinJitterMax = 10 * time.Minute
+		p.randFloat = func() float64 { return 0.5 }
 		p.now = func() time.Time { return time.Date(2026, 12, 30, 8, 0, 0, 0, time.UTC) }
 		if err := p.OnCron(ctx, jobSigninCron); err != nil {
 			t.Fatal(err)
@@ -366,6 +369,7 @@ func TestOnCronAppliesAPSchedulerFilter(t *testing.T) {
 		}))
 		p2.cancelTask(jobWebhookSync)
 		p2.signinJitterMax = 10 * time.Minute
+		p2.randFloat = func() float64 { return 0.5 }
 		p2.now = func() time.Time { return time.Date(2028, 2, 28, 8, 0, 0, 0, time.UTC) }
 		if err := p2.OnCron(ctx, jobSigninCron); err != nil {
 			t.Fatal(err)

@@ -13,7 +13,7 @@ import (
 
 const (
 	pluginID      = "HardDiskGuard"
-	pluginVersion = "0.4.4"
+	pluginVersion = "0.4.5"
 	jobID         = "HardDiskGuardJob"
 
 	kvStateKey         = "state_v1"

@@ -959,3 +959,148 @@ func TestHandleDownloadAddedDoesNotRewriteNormalMediaTitle(t *testing.T) {
 		t.Fatalf("非回退的正常媒体标题不应被改写，got=%+v", reqs)
 	}
 }
+
+// TestHandleDownloadAddedTitleFallbackUsesTorrentTitleAndYear covers #562:
+// title_is_fallback=true marks the event title as a fallback only. The media
+// tag and the RecognizeMedia fallback must use the clean name parsed from
+// torrent_title (not the fallback title), and title_year supplies the year hint.
+func TestHandleDownloadAddedTitleFallbackUsesTorrentTitleAndYear(t *testing.T) {
+	host := newFakeHost()
+	host.downloaders = []pluginsdk.DownloaderSnapshot{
+		snapshot("qb", "qbittorrent", torrentRow("abc", "正确剧名.S01E01.2024.1080p.WEB-DL", 100, 1, nil, "", "")),
+	}
+	host.recognizeHook = func(req pluginsdk.MediaRecognizeRequest) (*pluginsdk.MediaRecognizeResponse, error) {
+		if req.Title != "正确剧名" || req.Year != "2024" || req.MediaType != "电视剧" {
+			t.Errorf("回退标题应使用 torrent_title 解析片名与 title_year 年份提示: %+v", req)
+		}
+		return &pluginsdk.MediaRecognizeResponse{Recognized: true, Title: "正确剧名", GenreIDs: []int{16}}, nil
+	}
+	cfg := eventConfig()
+	cfg.EnabledTag = false
+	cfg.EnabledMediaTag = true
+	cfg.EnabledCategory = true
+	p := newTestPlugin(host, cfg)
+	p.handleDownloadAdded(context.Background(), map[string]any{
+		"downloader":        "qb",
+		"download_hash":     "abc",
+		"site_name":         "站点",
+		"title":             "错误回退名.2024.S01E01.2160p",
+		"title_is_fallback": true,
+		"title_year":        "正确剧名 (2024)",
+		"torrent_title":     "正确剧名.S01E01.2024.1080p.WEB-DL",
+		"media_type":        "电视剧",
+	})
+	reqs := setTagRequests(host)
+	if len(reqs) != 2 {
+		t.Fatalf("应写入剧名标签并设置动漫分类，got=%+v", reqs)
+	}
+	if !reflect.DeepEqual(reqs[0].Tags, []string{"正确剧名"}) {
+		t.Fatalf("title_is_fallback=true 时应使用 torrent_title 解析的干净剧名，got=%+v", reqs[0])
+	}
+	if reqs[1].Category == nil || *reqs[1].Category != "动漫" {
+		t.Fatalf("识别题材应使用干净剧名并得到动漫分类，got=%+v", reqs[1])
+	}
+	if len(host.recognizeCalls) != 1 {
+		t.Fatalf("应调用一次 RecognizeMedia，calls=%d", len(host.recognizeCalls))
+	}
+}
+
+// TestHandleDownloadAddedTitleFallbackKeepsFallbackWhenTorrentUnparseable
+// verifies the conservative fallback: when torrent_title yields no usable title,
+// keep the event title instead of dropping the media tag.
+func TestHandleDownloadAddedTitleFallbackKeepsFallbackWhenTorrentUnparseable(t *testing.T) {
+	host := newFakeHost()
+	host.downloaders = []pluginsdk.DownloaderSnapshot{
+		snapshot("qb", "qbittorrent", torrentRow("abc", "S01E01", 100, 1, nil, "", "")),
+	}
+	cfg := eventConfig()
+	cfg.EnabledTag = false
+	cfg.EnabledMediaTag = true
+	cfg.EnabledCategory = false
+	p := newTestPlugin(host, cfg)
+	p.handleDownloadAdded(context.Background(), map[string]any{
+		"downloader":        "qb",
+		"download_hash":     "abc",
+		"site_name":         "站点",
+		"title":             "正常剧名",
+		"title_is_fallback": true,
+		"torrent_title":     "S01E01",
+		"media_type":        "电视剧",
+	})
+	reqs := setTagRequests(host)
+	if len(reqs) != 1 || !reflect.DeepEqual(reqs[0].Tags, []string{"正常剧名"}) {
+		t.Fatalf("torrent_title 无可解析片名时应保留事件标题，got=%+v", reqs)
+	}
+}
+
+// TestHandleDownloadAddedTitleFallbackPrefersMediaIdentityForCategory verifies
+// that when title_is_fallback=true the category still comes from the media
+// identity (tmdbid), not from the fallback title.
+func TestHandleDownloadAddedTitleFallbackPrefersMediaIdentityForCategory(t *testing.T) {
+	host := newFakeHost()
+	host.tmdb[123] = pluginsdk.TMDBMetadataResponse{MediaType: "tv", TMDBID: 123, GenreIDs: []int{16}}
+	host.downloaders = []pluginsdk.DownloaderSnapshot{
+		snapshot("qb", "qbittorrent", torrentRow("abc", "正确剧名.S01E01.1080p.WEB-DL", 100, 1, nil, "", "")),
+	}
+	cfg := eventConfig()
+	cfg.EnabledTag = false
+	cfg.EnabledMediaTag = true
+	cfg.EnabledCategory = true
+	p := newTestPlugin(host, cfg)
+	p.handleDownloadAdded(context.Background(), map[string]any{
+		"downloader":        "qb",
+		"download_hash":     "abc",
+		"site_name":         "站点",
+		"title":             "错误回退名.S01E01.1080p",
+		"title_is_fallback": true,
+		"torrent_title":     "正确剧名.S01E01.1080p.WEB-DL",
+		"media_type":        "电视剧",
+		"tmdbid":            float64(123),
+		"media_source":      "tmdb",
+		"media_id":          "123",
+	})
+	reqs := setTagRequests(host)
+	if len(reqs) != 2 {
+		t.Fatalf("应写入剧名标签与分类，got=%+v", reqs)
+	}
+	if !reflect.DeepEqual(reqs[0].Tags, []string{"正确剧名"}) {
+		t.Fatalf("剧名标签应使用 torrent_title 解析片名，got=%+v", reqs[0])
+	}
+	if reqs[1].Category == nil || *reqs[1].Category != "动漫" {
+		t.Fatalf("分类应使用媒体身份 tmdbid=123 的题材，got=%+v", reqs[1])
+	}
+	if len(host.recognizeCalls) != 0 {
+		t.Fatalf("已有 tmdbid 题材时不应再走 RecognizeMedia: %+v", host.recognizeCalls)
+	}
+	if !reflect.DeepEqual(host.tmdbCalls, []int{123}) {
+		t.Fatalf("应查询 tmdbid=123 的题材: %v", host.tmdbCalls)
+	}
+}
+
+// TestHandleDownloadAddedTitleFallbackFalseKeepsEventTitle verifies the new
+// field with an explicit false value keeps the pre-#562 behavior: a real
+// metadata title is never replaced by the torrent name.
+func TestHandleDownloadAddedTitleFallbackFalseKeepsEventTitle(t *testing.T) {
+	host := newFakeHost()
+	host.downloaders = []pluginsdk.DownloaderSnapshot{
+		snapshot("qb", "qbittorrent", torrentRow("abc", "Other.S01E01.1080p.WEB-DL", 100, 1, nil, "", "")),
+	}
+	cfg := eventConfig()
+	cfg.EnabledTag = false
+	cfg.EnabledMediaTag = true
+	cfg.EnabledCategory = false
+	p := newTestPlugin(host, cfg)
+	p.handleDownloadAdded(context.Background(), map[string]any{
+		"downloader":        "qb",
+		"download_hash":     "abc",
+		"site_name":         "站点",
+		"title":             "正常剧名",
+		"title_is_fallback": false,
+		"torrent_title":     "Other.S01E01.1080p.WEB-DL",
+		"media_type":        "电视剧",
+	})
+	reqs := setTagRequests(host)
+	if len(reqs) != 1 || !reflect.DeepEqual(reqs[0].Tags, []string{"正常剧名"}) {
+		t.Fatalf("title_is_fallback=false 时不应改写正常媒体标题，got=%+v", reqs)
+	}
+}

@@ -253,7 +253,7 @@ func TestApiPushStatsFieldMappingAndOrder(t *testing.T) {
 	}
 	body := decodeMap(t, snap.Body)
 	if safeNonnegativeInt(body["schemaVersion"]) != 2 || body["instanceId"] != testInstanceID ||
-		body["pluginVersion"] != "1.1.1" || body["moviePilotVersion"] != "1.0.17" {
+		body["pluginVersion"] != pluginVersion || body["moviePilotVersion"] != "1.0.17" {
 		t.Errorf("快照元数据异常: %v", body)
 	}
 	if body["collectedAt"] != "2026-12-29T10:00:00+00:00" {

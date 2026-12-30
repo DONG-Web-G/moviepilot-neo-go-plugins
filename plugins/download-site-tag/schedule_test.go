@@ -630,3 +630,126 @@ func TestOnCronCleanupRunsUnusedTagsTask(t *testing.T) {
 		t.Fatalf("cron 发现删种后应清理未使用标签: %+v", host.deleteTags)
 	}
 }
+
+// TestInitReasonConfigConvergencePreservesPendingAndSkipsConfigSave covers #563:
+// an explicit config_convergence Init must keep the one-time task armed by the
+// user_save Init, must not persist config again, and must not reset the unused
+// tag cleanup cursor.
+func TestInitReasonConfigConvergencePreservesPendingAndSkipsConfigSave(t *testing.T) {
+	host := onlyOnceTestHost()
+	p := NewPlugin()
+	p.onlyOnceDelay = 120 * time.Millisecond
+	defer func() { _ = p.Stop(context.Background()) }()
+
+	if _, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{
+		Reason: pluginsdk.InitReasonUserSave,
+		Config: onlyOnceInitConfig(true),
+	}); err != nil {
+		t.Fatalf("user_save Init 失败: %v", err)
+	}
+	if got := len(host.configSaves); got != 1 {
+		t.Fatalf("user_save Init 应持久化一次 onlyonce 复位配置，实际 %d 次", got)
+	}
+	// 模拟宿主收敛到达时：游标已被旧值占用，收敛 Init 不应重置它。
+	p.delMu.Lock()
+	p.delCursors["qb"] = 7
+	p.delMu.Unlock()
+	time.Sleep(20 * time.Millisecond)
+
+	persisted := cloneConfigMap(host.configSaves[0])
+	if _, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{
+		Reason: pluginsdk.InitReasonConfigConvergence,
+		Config: persisted,
+	}); err != nil {
+		t.Fatalf("config_convergence Init 失败: %v", err)
+	}
+	if got := len(host.configSaves); got != 1 {
+		t.Fatalf("config_convergence Init 不应再次写配置，实际 %d 次", got)
+	}
+	p.onceMu.Lock()
+	armed := p.onceArmed
+	converged := armed != nil && armed.converged
+	p.onceMu.Unlock()
+	if !converged {
+		t.Fatal("config_convergence Init 应标记 armed pending 已收敛并保留")
+	}
+	p.delMu.Lock()
+	cursor := p.delCursors["qb"]
+	p.delMu.Unlock()
+	if cursor != 7 {
+		t.Fatalf("config_convergence Init 不应重置未使用标签游标，got=%d", cursor)
+	}
+	waitForCondition(t, 2*time.Second, func() bool {
+		return len(setTagRequests(host)) > 0
+	}, "config_convergence Init 不应取消 onlyonce，任务应在延迟后执行")
+	time.Sleep(160 * time.Millisecond)
+	if reqs := setTagRequests(host); len(reqs) != 1 || !reflect.DeepEqual(reqs[0].Tags, []string{"站点"}) {
+		t.Fatalf("收敛后 onlyonce 应只执行一次站点标签: %+v", reqs)
+	}
+}
+
+// TestInitReasonReloadCancelsPendingOnlyOnce verifies the non-convergence
+// reasons (e.g. reload) keep the original stop_service semantics: a pending
+// one-time task is cancelled even when the known config is unchanged.
+func TestInitReasonReloadCancelsPendingOnlyOnce(t *testing.T) {
+	host := onlyOnceTestHost()
+	p := NewPlugin()
+	p.onlyOnceDelay = 150 * time.Millisecond
+	defer func() { _ = p.Stop(context.Background()) }()
+
+	if _, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{
+		Reason: pluginsdk.InitReasonUserSave,
+		Config: onlyOnceInitConfig(true),
+	}); err != nil {
+		t.Fatalf("user_save Init 失败: %v", err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if _, err := p.initWithHost(context.Background(), host, pluginsdk.InitRequest{
+		Reason: pluginsdk.InitReasonReload,
+		Config: onlyOnceInitConfig(false),
+	}); err != nil {
+		t.Fatalf("reload Init 失败: %v", err)
+	}
+	time.Sleep(260 * time.Millisecond)
+	if reqs := setTagRequests(host); len(reqs) != 0 {
+		t.Fatalf("reload Init 应取消旧 pending onlyonce，不应执行: %+v", reqs)
+	}
+}
+
+// TestInitDoesNotWaitForHistoryRunLock covers #569: Init never acquires the
+// long-running history lock (runMu). Holding runMu must not delay an Init.
+func TestInitDoesNotWaitForHistoryRunLock(t *testing.T) {
+	cases := []struct {
+		name   string
+		reason string
+		config map[string]any
+	}{
+		{name: "config_convergence", reason: pluginsdk.InitReasonConfigConvergence, config: onlyOnceInitConfig(false)},
+		{name: "user_save_onlyonce", reason: pluginsdk.InitReasonUserSave, config: onlyOnceInitConfig(true)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			host := onlyOnceTestHost()
+			p := NewPlugin()
+			p.onlyOnceDelay = time.Hour
+			defer func() { _ = p.Stop(context.Background()) }()
+
+			p.runMu.Lock() // 模拟在途历史补全任务持有 runMu
+			done := make(chan struct{})
+			go func() {
+				_, _ = p.initWithHost(context.Background(), host, pluginsdk.InitRequest{
+					Reason: tc.reason,
+					Config: tc.config,
+				})
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				p.runMu.Unlock()
+				t.Fatal("Init 不应等待历史任务持有的 runMu")
+			}
+			p.runMu.Unlock()
+		})
+	}
+}

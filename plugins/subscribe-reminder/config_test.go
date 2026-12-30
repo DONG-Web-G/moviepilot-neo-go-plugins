@@ -21,8 +21,8 @@ func TestDefaultConfigMatchesUpstreamFormDefaults(t *testing.T) {
 	if !reflect.DeepEqual(cfg.Subtype, []string{"movie", "tv"}) {
 		t.Fatalf("subtype 默认应为 [movie tv]，实际 %#v", cfg.Subtype)
 	}
-	if cfg.MsgType != "Plugin" {
-		t.Fatalf("msgtype 默认应为 Plugin，实际 %#v", cfg.MsgType)
+	if cfg.MsgType != "Subscribe" {
+		t.Fatalf("msgtype 默认应为 Subscribe（订阅），实际 %#v", cfg.MsgType)
 	}
 	m := cfg.ToMap()
 	if len(m) != 5 {
@@ -87,8 +87,8 @@ func TestParseConfigMapReproducesPythonTruthinessAndFallbacks(t *testing.T) {
 		if !reflect.DeepEqual(cfg.Subtype, []string{"movie", "tv"}) {
 			t.Fatalf("空 subtype 应回退默认，实际 %#v", cfg.Subtype)
 		}
-		if cfg.MsgType != "Plugin" {
-			t.Fatalf("空 msgtype 应回退 Plugin，实际 %#v", cfg.MsgType)
+		if cfg.MsgType != "Subscribe" {
+			t.Fatalf("空 msgtype 应回退默认 Subscribe（订阅），实际 %#v", cfg.MsgType)
 		}
 	})
 	t.Run("zero time is preserved and valid", func(t *testing.T) {
@@ -109,6 +109,73 @@ func TestParseConfigMapReproducesPythonTruthinessAndFallbacks(t *testing.T) {
 			t.Fatalf("字符串 subtype 应按逗号解析，实际 %v", got)
 		}
 	})
+}
+
+// TestPlanMsgTypeMigration covers the one-time legacy → Subscribe migration
+// decision table. The internal marker key must prevent repeated overwrites and
+// preserve a user's explicit Plugin choice once the marker exists.
+func TestPlanMsgTypeMigration(t *testing.T) {
+	cases := []struct {
+		name        string
+		raw         map[string]any
+		wantMigrate bool
+		wantMarker  bool
+	}{
+		{name: "legacy Plugin name", raw: map[string]any{"msgtype": "Plugin"}, wantMigrate: true, wantMarker: true},
+		{name: "legacy Plugin display value", raw: map[string]any{"msgtype": "插件"}, wantMigrate: true, wantMarker: true},
+		{name: "legacy Plugin padded", raw: map[string]any{"msgtype": " Plugin "}, wantMigrate: true, wantMarker: true},
+		{name: "marker set respects explicit Plugin", raw: map[string]any{"msgtype": "Plugin", msgTypeMigratedKey: true}, wantMigrate: false, wantMarker: false},
+		{name: "marker set respects explicit Chinese Plugin", raw: map[string]any{"msgtype": "插件", msgTypeMigratedKey: true}, wantMigrate: false, wantMarker: false},
+		{name: "marker set keeps other type", raw: map[string]any{"msgtype": "Agent", msgTypeMigratedKey: true}, wantMigrate: false, wantMarker: false},
+		{name: "non-Plugin explicit type records marker only", raw: map[string]any{"msgtype": "Agent"}, wantMigrate: false, wantMarker: true},
+		{name: "Subscribe explicit type records marker only", raw: map[string]any{"msgtype": "Subscribe"}, wantMigrate: false, wantMarker: true},
+		{name: "false marker still migrates", raw: map[string]any{"msgtype": "Plugin", msgTypeMigratedKey: false}, wantMigrate: true, wantMarker: true},
+		{name: "missing msgtype does not write", raw: map[string]any{"enabled": true}, wantMigrate: false, wantMarker: false},
+		{name: "empty msgtype does not write", raw: map[string]any{"msgtype": ""}, wantMigrate: false, wantMarker: false},
+		{name: "nil config", raw: nil, wantMigrate: false, wantMarker: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			migrate, marker := planMsgTypeMigration(tc.raw)
+			if migrate != tc.wantMigrate || marker != tc.wantMarker {
+				t.Fatalf("planMsgTypeMigration(%#v) = (migrate=%v, marker=%v), want (%v, %v)",
+					tc.raw, migrate, marker, tc.wantMigrate, tc.wantMarker)
+			}
+		})
+	}
+}
+
+// TestBuildInitConfigForSavePreservesUnknownKeysAndWritesMarker verifies the
+// Init write path keeps unknown host keys, normalizes the five upstream keys,
+// and always records the migration marker.
+func TestBuildInitConfigForSavePreservesUnknownKeysAndWritesMarker(t *testing.T) {
+	raw := map[string]any{
+		"enabled":         true,
+		"onlyonce":        true,
+		"time":            9,
+		"subtype":         []any{"movie"},
+		"msgtype":         "Plugin",
+		"unknown_extra":   "keep-me",
+		"another_unknown": float64(7),
+	}
+	cfg := parseConfigMap(raw)
+	cfg.MsgType = defaultMsgTypeName
+	cfg.OnlyOnce = false
+	saved := buildInitConfigForSave(raw, cfg)
+	if saved["unknown_extra"] != "keep-me" || saved["another_unknown"] != float64(7) {
+		t.Fatalf("回写应保留未知键: %#v", saved)
+	}
+	if saved["msgtype"] != "Subscribe" || saved["onlyonce"] != false {
+		t.Fatalf("回写应覆盖 msgtype/onlyonce: %#v", saved)
+	}
+	if saved[msgTypeMigratedKey] != true {
+		t.Fatalf("回写应写入迁移标记: %#v", saved)
+	}
+	for _, key := range []string{"enabled", "onlyonce", "time", "subtype", "msgtype", msgTypeMigratedKey} {
+		if _, ok := saved[key]; !ok {
+			t.Fatalf("回写缺少键 %s: %#v", key, saved)
+		}
+	}
 }
 
 func TestParseHourValueMatchesUpstreamValidation(t *testing.T) {

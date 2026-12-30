@@ -240,7 +240,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14
                   "props": {
                     "type": "info",
                     "variant": "tonal",
-                    "text": "默认每天9点推送，需开启（订阅）通知类型。"
+                    "text": "默认每天9点推送，消息类型为「订阅」（需在通知渠道开启「订阅」）；旧版默认的「插件」会自动迁移为「订阅」。若坚持「插件」：宿主「插件」分类默认继承「系统」= 仅管理员（Fail-Closed），不会广播给 MeowMsg 等插件转发，需在通知场景开关/渠道中显式设为全部并开启对应渠道。"
                   }
                 }
               ]
@@ -251,12 +251,14 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14
     }
   ] /* UPSTREAM_FORM_TREE_END */;
 
-  /* 上游 get_form() 第二返回值（默认数据结构），逐项一致。 */
+  /* get_form() 第二返回值（默认数据结构）。除 msgtype 外与上游一致：
+     msgtype 默认由 Plugin 改为 Subscribe（订阅），旧配置遗留的 Plugin/插件 会在 Init 时一次性迁移；
+     宿主「插件」分类默认仅管理员（Fail-Closed），不会广播给 MeowMsg 等转发插件。 */
   var UPSTREAM_FORM_DEFAULTS = /* UPSTREAM_FORM_DEFAULTS_BEGIN */ {
     "enabled": false,
     "onlyonce": false,
     "subtype": ["movie", "tv"],
-    "msgtype": "Plugin",
+    "msgtype": "Subscribe",
     "time": 9
   } /* UPSTREAM_FORM_DEFAULTS_END */;
 

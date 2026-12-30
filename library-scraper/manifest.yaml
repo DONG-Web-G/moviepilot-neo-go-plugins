@@ -3,9 +3,9 @@ runtime: binary
 id: LibraryScraper
 storage_namespace: LibraryScraper
 name: 媒体库刮削
-version: 3.2.0
+version: 3.3.0
 min_core_version: "1.0.17"
-description: 定时对媒体库进行刮削，补齐缺失元数据和图片；支持动态 Vixie Cron 与立即运行一次、NFO 身份（TMDB/IMDb/TVDB 等）与宿主本地刮削接口；需 Neo 1.0.17+（使用动态 Cron、ConvertMediaIdentity 与本地刮削 REST）。
+description: 定时对媒体库进行刮削，补齐缺失元数据和图片。优先经宿主受控本地刮削桥执行（media.scrape.local.v1，复用 storage:write 权限，无需 API Token），支持请求级 missing_only/force_all、整理历史季级剧集组沿用、剧集/季/单集 NFO 与缩略图；旧宿主自动回退 REST + API Token。需 Neo 1.0.17+（动态 Cron、ConvertMediaIdentity）。
 author: DONG-Web-G
 author_url: https://github.com/DONG-Web-G/moviepilot-neo-go-plugins
 label: 媒体库,刮削
@@ -16,5 +16,7 @@ permissions:
   - kv:read
   - kv:write
   - metadata:read
+  - storage:write
+  - transfer:read
 ui:
   mode: json_schema

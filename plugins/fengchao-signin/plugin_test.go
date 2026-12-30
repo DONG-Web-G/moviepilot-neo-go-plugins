@@ -309,7 +309,7 @@ func TestHandleActionStateConfigAndPublicEndpoints(t *testing.T) {
 	if pageNodes, ok := data["page"].([]any); !ok || len(pageNodes) != 2 {
 		t.Errorf("state.page 异常: %v", data["page"])
 	}
-	if data["version"] != "1.1.1" {
+	if data["version"] != pluginVersion {
 		t.Errorf("version=%v", data["version"])
 	}
 

@@ -1017,7 +1017,8 @@ func (c *MPClient) fetchDoubanFallback(ctx context.Context, h *pluginsdk.HostCli
 }
 
 // fetchTMDBMediaInfo 读取并缓存 TMDB 元数据：优先直连 TMDB（可保留状态/下一集等完整字段），
-// 直连不可用或失败时回退宿主 GetTMDBMetadata（v1.0.17 起提供结构化 ReleaseDate）。
+// 直连不可用或失败时回退宿主 GetTMDBMetadata（v1.0.17 起提供结构化 ReleaseDate；
+// 宿主 main #570 起额外提供结构化 Status / NextEpisodeToAir / LastEpisodeToAir / EpisodeType）。
 func (c *MPClient) fetchTMDBMediaInfo(ctx context.Context, tmdbID int, mt string, sub *SubscribeRecord, h *pluginsdk.HostClient) (*MediaInfo, error) {
 	cacheKey := fmt.Sprintf("tmdb:%s:%d", mt, tmdbID)
 	c.cacheMu.RLock()
@@ -1284,7 +1285,7 @@ func (c *MPClient) FetchTMDBEpisodes(ctx context.Context, tmdbID int, season int
 		directErr = err
 	}
 	// 宿主回退：v1.0.16+ 提供 metadata.tmdb_episodes.v1；v1.0.17 起支持 episode_group。
-	// 宿主的逐集 DTO 不含 episode_type，因此只作为直连不可用时的降级来源。
+	// 宿主 main #570 起逐集 DTO 同样提供 episode_type；旧宿主该字段为空时由缺省信号兜底。
 	if h != nil {
 		eps, err := c.fetchTMDBEpisodesFromHost(ctx, h, tmdbID, season, epGroup)
 		if err == nil {
@@ -1405,6 +1406,7 @@ func (c *MPClient) fetchTMDBEpisodesFromHost(ctx context.Context, h *pluginsdk.H
 			SeasonNumber:  seasonNum,
 			EpisodeNumber: it.EpisodeNumber,
 			AirDate:       it.AirDate,
+			EpisodeType:   strings.TrimSpace(it.EpisodeType),
 			Name:          it.Name,
 		})
 	}
@@ -2099,13 +2101,32 @@ func mediaInfoFromHostTMDB(hm *pluginsdk.TMDBMetadataResponse, mt string) *Media
 		VoteAverage:   hm.VoteAverage,
 		TMDBFound:     true,
 	}
+	// 宿主 main #570：优先消费结构化 Status / NextEpisodeToAir / LastEpisodeToAir（含 EpisodeType），
+	// 无插件 TMDB Key 的 host-only 路径也能获得 E/I 完结信号；旧宿主空值回退 Raw。
+	if st := strings.TrimSpace(hm.Status); st != "" {
+		mi.Status = st
+	}
+	if hm.NextEpisodeToAir != nil {
+		mi.NextEpisodeToAir = tmdbEpisodeFromHostItem(hm.NextEpisodeToAir)
+	}
+	if hm.LastEpisodeToAir != nil {
+		mi.LastEpisodeToAir = tmdbEpisodeFromHostItem(hm.LastEpisodeToAir)
+	}
 	// v1.0.17 #534 (metadata.release_date.v1)：优先消费结构化规范日期（YYYY-MM-DD），
 	// 仅在旧宿主未投影时回退 Raw 中的原始字段。
 	if rd := strings.TrimSpace(hm.ReleaseDate); rd != "" {
 		mi.ReleaseDate = rd
 	}
 	if hm.Raw != nil {
-		mi.Status = webui.AsString(hm.Raw, "status", "")
+		if mi.Status == "" {
+			mi.Status = webui.AsString(hm.Raw, "status", "")
+		}
+		if mi.NextEpisodeToAir == nil {
+			mi.NextEpisodeToAir = tmdbEpisodeFromRawMap(hm.Raw, "next_episode_to_air")
+		}
+		if mi.LastEpisodeToAir == nil {
+			mi.LastEpisodeToAir = tmdbEpisodeFromRawMap(hm.Raw, "last_episode_to_air")
+		}
 		mi.FirstAirDate = webui.AsString(hm.Raw, "first_air_date", "")
 		if mi.ReleaseDate == "" {
 			mi.ReleaseDate = webui.AsString(hm.Raw, "release_date", "")
@@ -2132,6 +2153,47 @@ func mediaInfoFromHostTMDB(hm *pluginsdk.TMDBMetadataResponse, mt string) *Media
 		})
 	}
 	return mi
+}
+
+// tmdbEpisodeFromHostItem 将宿主结构化 TMDBEpisodeItem 映射为插件 TMDBEpisode（#570）。
+func tmdbEpisodeFromHostItem(it *pluginsdk.TMDBEpisodeItem) *TMDBEpisode {
+	if it == nil {
+		return nil
+	}
+	return &TMDBEpisode{
+		SeasonNumber:  it.SeasonNumber,
+		EpisodeNumber: it.EpisodeNumber,
+		AirDate:       strings.TrimSpace(it.AirDate),
+		EpisodeType:   strings.TrimSpace(it.EpisodeType),
+		Name:          strings.TrimSpace(it.Name),
+	}
+}
+
+// tmdbEpisodeFromRawMap 兼容旧宿主：结构化 Next/Last 缺失时从 Raw 原始对象提取；
+// 只有 EpisodeType 仍以结构化字段优先（旧宿主 Raw 通常不含 episode_type）。
+func tmdbEpisodeFromRawMap(raw map[string]any, key string) *TMDBEpisode {
+	if raw == nil {
+		return nil
+	}
+	v, ok := raw[key]
+	if !ok || v == nil {
+		return nil
+	}
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil
+	}
+	ep := &TMDBEpisode{
+		SeasonNumber:  webui.AsInt(m, "season_number", 0),
+		EpisodeNumber: webui.AsInt(m, "episode_number", 0),
+		AirDate:       webui.AsString(m, "air_date", ""),
+		EpisodeType:   webui.AsString(m, "episode_type", ""),
+		Name:          webui.AsString(m, "name", ""),
+	}
+	if ep.SeasonNumber == 0 && ep.EpisodeNumber == 0 && ep.AirDate == "" && ep.Name == "" && ep.EpisodeType == "" {
+		return nil
+	}
+	return ep
 }
 
 func formatTitleYearSimple(name, year string) string {

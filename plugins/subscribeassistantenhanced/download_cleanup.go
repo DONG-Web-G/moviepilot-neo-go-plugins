@@ -1227,13 +1227,20 @@ func (p *Plugin) handleDownloadStageHistoryCleanup(ctx context.Context, cfg Conf
 		if normalizeMediaType(h.Type) != mt {
 			continue
 		}
-		if sub.TMDBID > 0 && h.TMDBID > 0 {
-			if h.TMDBID != sub.TMDBID {
+		// #568：优先用整理历史暴露的规范媒体身份匹配；任一侧缺失身份时回退旧 TMDBID/标题逻辑。
+		if identityMatched, decided := transferHistoryIdentityMatchesSubscribe(h, sub); decided {
+			if !identityMatched {
 				continue
 			}
-		} else if !strings.EqualFold(strings.TrimSpace(h.Title), strings.TrimSpace(sub.Name)) {
-			// 缺 TMDBID 时至少要标题完全一致，不能用搜索返回的相似标题记录执行不可逆删除。
-			continue
+		} else {
+			if sub.TMDBID > 0 && h.TMDBID > 0 {
+				if h.TMDBID != sub.TMDBID {
+					continue
+				}
+			} else if !strings.EqualFold(strings.TrimSpace(h.Title), strings.TrimSpace(sub.Name)) {
+				// 缺 TMDBID 时至少要标题完全一致，不能用搜索返回的相似标题记录执行不可逆删除。
+				continue
+			}
 		}
 		if subYear != "" {
 			if hy := extractYearStr(h.Year); hy != "" && hy != subYear {
@@ -1241,6 +1248,10 @@ func (p *Plugin) handleDownloadStageHistoryCleanup(ctx context.Context, cfg Conf
 			}
 		}
 		if seasonStr != "" && !historySeasonIncludes(h.Seasons, seasonStr) {
+			continue
+		}
+		// #568：订阅带剧集组且历史行也带剧集组时要求一致；旧宿主/旧行为空值时不限制。
+		if subGroup := subscribeEpisodeGroup(sub); subGroup != "" && h.EpisodeGroup != "" && h.EpisodeGroup != subGroup {
 			continue
 		}
 		if len(targetEps) > 0 {
@@ -1273,19 +1284,22 @@ func (p *Plugin) handleDownloadStageHistoryCleanup(ctx context.Context, cfg Conf
 		snapMediaID = strconv.Itoa(sub.TMDBID)
 	}
 	snap := CleanupSnapshot{
-		SubscribeID:    sub.ID,
-		SubscribeDesc:  formatSubscribeDesc(sub),
-		SubscribeImage: getSubscribeImage(sub, nil),
-		Username:       sub.Username,
-		MediaSource:    snapSource,
-		MediaID:        snapMediaID,
-		Type:           mt,
-		Season:         seasonStr,
-		Scene:          scene,
-		TargetEpisodes: targetEps,
-		ModeLabel:      modeLabel,
-		Histories:      matched,
-		Time:           float64(p.now().Unix()),
+		SubscribeID:       sub.ID,
+		SubscribeDesc:     formatSubscribeDesc(sub),
+		SubscribeImage:    getSubscribeImage(sub, nil),
+		Username:          sub.Username,
+		MediaSource:       snapSource,
+		MediaID:           snapMediaID,
+		OriginMediaSource: src,
+		OriginMediaID:     mediaID,
+		Type:              mt,
+		Season:            seasonStr,
+		EpisodeGroup:      subscribeEpisodeGroup(sub),
+		Scene:             scene,
+		TargetEpisodes:    targetEps,
+		ModeLabel:         modeLabel,
+		Histories:         matched,
+		Time:              float64(p.now().Unix()),
 	}
 	_ = p.store.UpdateCleanupHistories(ctx, func(m map[string]CleanupSnapshot) bool {
 		m[taskKey] = snap
@@ -1308,9 +1322,81 @@ func (p *Plugin) handleDownloadStageHistoryCleanup(ctx context.Context, cfg Conf
 	}
 }
 
+// transferCompleteContext 是 transfer.complete 事件携带的规范媒体身份与剧集组（宿主 main #568
+// event.transfer_complete.context.v1）。旧宿主三个字段均为空，匹配回退到 TMDBID 兼容路径。
+type transferCompleteContext struct {
+	MediaSource  string
+	MediaID      string
+	EpisodeGroup string
+}
+
+// cleanupSnapshotMatchesTransfer 判断清理快照是否对应当前整理完成事件：
+//   - 身份：优先事件 media_source/media_id（可匹配快照规范化身份或订阅原始主身份），
+//     兼容旧宿主/旧快照的 themoviedb + tmdbID 匹配；
+//   - 剧集组：事件与快照两侧都带剧集组时必须一致；任一侧缺省时保留旧行为。
+func cleanupSnapshotMatchesTransfer(snap CleanupSnapshot, tmdbID int, ev transferCompleteContext, mt, seasonStr string) bool {
+	if snap.Type != "" && snap.Type != mt {
+		return false
+	}
+	evSource := normalizeMediaSourceKey(ev.MediaSource)
+	evID := strings.TrimSpace(ev.MediaID)
+	identityMatched := false
+	snapSource := normalizeMediaSourceKey(snap.MediaSource)
+	snapID := strings.TrimSpace(snap.MediaID)
+	originSource := normalizeMediaSourceKey(snap.OriginMediaSource)
+	originID := strings.TrimSpace(snap.OriginMediaID)
+	if evSource != "" && evID != "" {
+		// 事件带显式规范身份（#568）：优先按 canonical/原始主身份精确匹配。
+		if (snapSource == evSource && snapID == evID) || (originSource == evSource && originID == evID) {
+			identityMatched = true
+		} else {
+			// 同源显式身份冲突（例如 douban 不同 ID）视为不同媒体，直接拒绝，绝不借 TMDBID 误消费。
+			sameSourceConflict := (snapSource == evSource && snapID != "") || (originSource == evSource && originID != "")
+			if !sameSourceConflict {
+				// 跨来源仅当 TMDBID 能桥接时确认同一媒体（旧快照/仅 TMDB 派生身份场景）。
+				if tmdbID > 0 {
+					if snapSource == "tmdb" && snapID == strconv.Itoa(tmdbID) {
+						identityMatched = true
+					} else if originSource == "tmdb" && originID == strconv.Itoa(tmdbID) {
+						identityMatched = true
+					}
+				}
+			}
+		}
+	} else if tmdbID > 0 {
+		// 旧宿主事件（无 media_source/media_id）：回退 canonical themoviedb + tmdb_id 匹配。
+		if snapSource == "tmdb" && snapID == strconv.Itoa(tmdbID) {
+			identityMatched = true
+		} else if originSource == "tmdb" && originID == strconv.Itoa(tmdbID) {
+			identityMatched = true
+		}
+	}
+	if !identityMatched {
+		return false
+	}
+	if snap.Type == MediaTypeTV && snap.Season != "" && snap.Season != seasonStr {
+		return false
+	}
+	evGroup := strings.TrimSpace(ev.EpisodeGroup)
+	snapGroup := strings.TrimSpace(snap.EpisodeGroup)
+	if evGroup != "" && snapGroup != "" && evGroup != snapGroup {
+		return false
+	}
+	return true
+}
+
 // handleTransferStageHistoryCleanup implements Stage 2: consumes matching cleanup snapshot and removes old dest library files.
+// 保留旧调用签名（无事件上下文）供内部/历史测试复用；事件路径使用 WithContext 版本传入 #568 上下文。
 func (p *Plugin) handleTransferStageHistoryCleanup(ctx context.Context, cfg Config, tmdbID int, mediaType string, season *int, epNum *int, destPath string) {
-	if tmdbID <= 0 {
+	p.handleTransferStageHistoryCleanupWithContext(ctx, cfg, transferCompleteContext{}, tmdbID, mediaType, season, epNum, destPath)
+}
+
+// handleTransferStageHistoryCleanupWithContext 是 Stage 2 的实际实现：消费匹配的清理快照并删除旧媒体库目标文件。
+func (p *Plugin) handleTransferStageHistoryCleanupWithContext(ctx context.Context, cfg Config, ev transferCompleteContext, tmdbID int, mediaType string, season *int, epNum *int, destPath string) {
+	ev.MediaSource = strings.TrimSpace(ev.MediaSource)
+	ev.MediaID = strings.TrimSpace(ev.MediaID)
+	ev.EpisodeGroup = strings.TrimSpace(ev.EpisodeGroup)
+	if tmdbID <= 0 && (normalizeMediaSourceKey(ev.MediaSource) == "" || ev.MediaID == "") {
 		return
 	}
 	mt := normalizeMediaType(mediaType)
@@ -1328,7 +1414,6 @@ func (p *Plugin) handleTransferStageHistoryCleanup(ctx context.Context, cfg Conf
 		eventEps = parsePathEpisodeNumbers(destPath)
 	}
 	nowSec := float64(p.now().Unix())
-	mediaID := strconv.Itoa(tmdbID)
 
 	var claimedKey string
 	var claimed CleanupSnapshot
@@ -1336,13 +1421,7 @@ func (p *Plugin) handleTransferStageHistoryCleanup(ctx context.Context, cfg Conf
 
 	_ = p.store.UpdateCleanupHistories(ctx, func(m map[string]CleanupSnapshot) bool {
 		for k, snap := range m {
-			if snap.MediaSource != "themoviedb" || snap.MediaID != mediaID {
-				continue
-			}
-			if snap.Type != "" && snap.Type != mt {
-				continue
-			}
-			if snap.Type == MediaTypeTV && snap.Season != "" && snap.Season != seasonStr {
+			if !cleanupSnapshotMatchesTransfer(snap, tmdbID, ev, mt, seasonStr) {
 				continue
 			}
 			if snap.Type == MediaTypeTV && (snap.Scene == "normal" || snap.Scene == "best_version_episode") && len(eventEps) == 0 {

@@ -130,6 +130,8 @@ const (
 	// HostFeatureMediaRecognizeIdentity 表示宿主 /host/v1/media/recognize 响应显式区分「元数据识别成功」与「仅本地解析」，
 	// 提供 recognized、规范化 media_source / media_id，以及元数据查询瞬时异常降级信号 degraded / error_code。
 	HostFeatureMediaRecognizeIdentity = "media.recognize.identity.v1"
+	// HostFeatureMediaScrapeLocal 表示宿主支持 POST /host/v1/media/scrape/local 受控本地媒体刮削（复用高危权限 storage:write，支持请求级 mode 覆盖模式）。
+	HostFeatureMediaScrapeLocal     = "media.scrape.local.v1"
 	HostFeatureMediaServerRefresh   = "mediaserver.refresh.v1"
 	HostFeatureCrossPluginRPC       = "plugin.call.v1"
 	// HostFeatureActionMinRole 表示宿主支持 manifest.action_routes 动作级 min_role 白名单，
@@ -147,15 +149,34 @@ const (
 	// HostFeatureDownloaderDeleteGuard 表示宿主会按 DeleteTorrentRequest.AddedOn 执行删种代际校验（不匹配即拒绝删除）。
 	HostFeatureDownloaderDeleteGuard = "downloader.delete_guard.v1"
 	// HostFeatureDownloaderTrackers 表示下载器快照（及按需单种上下文）暴露严格脱敏的 trackers 列表（仅保留 scheme://host[:port]，去重保序，全量快照零 N+1 放大）。
+	// Transmission、rTorrent 及 qBittorrent >= 5.1（Web API >= 2.11.4，经 /api/v2/torrents/info?includeTrackers=true）快照返回全量脱敏 trackers；
+	// 旧版 qBittorrent 快照平稳回退单条 info.tracker；GetDownloadContext 仅对命中下载历史行的任务按需补查全量 trackers。
 	HostFeatureDownloaderTrackers = "downloader.trackers.v1"
 	// HostFeatureEventDownloadAddedContext 表示 download.added 事件携带脱敏站点名、媒体类型、题材 ID 及规范媒体身份上下文（零额外阻塞 IO）。
 	HostFeatureEventDownloadAddedContext = "event.download_added.context.v1"
+	// HostFeatureEventDownloadAddedTitleFallback 表示 download.added 事件支持 title_is_fallback 标记，
+	// 用于区分真实元数据标题（false/省略）与未识别回退标题（metainfo 干净片名或种子资源名，true）。
+	HostFeatureEventDownloadAddedTitleFallback = "event.download_added.title_fallback.v1"
 	// HostFeatureHistoryMediaIdentity 表示 DownloadHistoryItem 暴露只读规范媒体身份投影（media_source / media_id）。
 	HostFeatureHistoryMediaIdentity = "history.media_identity.v1"
+	// HostFeatureTransferHistoryContext 表示整理历史桥（GET /host/v1/transfer/history 游标与过滤模式）在 TransferHistoryEntry 中暴露只读规范媒体身份（media_source / media_id）与剧集组（episode_group）。
+	HostFeatureTransferHistoryContext = "transfer.history_context.v1"
+	// HostFeatureEventTransferCompleteContext 表示 transfer.complete 事件在 TransferCompleteEventData 中零额外 IO 透传规范媒体身份（media_source / media_id）与剧集组（episode_group）。
+	HostFeatureEventTransferCompleteContext = "event.transfer_complete.context.v1"
 	// HostFeatureDownloaderTagInventory 表示宿主支持受控下载器标签清册查询与标签定义删除（仅 qBittorrent 支持）。
 	HostFeatureDownloaderTagInventory = "downloader.tag_inventory.v1"
 	// HostFeatureDownloaderSyncChanges 表示宿主支持受控下载器删种/增量变更游标查询（仅 qBittorrent 支持，严格脱敏投影）。
 	HostFeatureDownloaderSyncChanges = "downloader.sync_changes.v1"
+)
+
+// InitRequest.Reason 触发原因枚举：用于区分宿主下发 /_internal/init 的来源，
+// 便于插件在 config_convergence 轮保持幂等，避免误取消同轮刚安排的一次性任务（onlyonce）。
+// 旧版宿主下发时该字段为空字符串 ""，插件应保持向后兼容。
+const (
+	InitReasonStartup           = "startup"            // 进程首次启动 / 手动启动 / 首次安装拉起 / 看门狗崩溃退避拉起
+	InitReasonUserSave          = "user_save"          // 管理员/API/MCP 通过宿主配置保存触发的热更新初始化
+	InitReasonConfigConvergence = "config_convergence" // Init 期间检测到 /host/v1/config 回写配置变化后，宿主为收敛运行态补发的二次 Init
+	InitReasonReload            = "reload"             // 管理员显式重载（ReloadPlugin）、重置重启（ResetPlugin）、升级/回滚重启或配置失败回滚恢复重启
 )
 
 // InitRequest 由宿主在握手后下发给插件，包含当前持久化配置与运行环境上下文。
@@ -168,6 +189,7 @@ type InitRequest struct {
 	TempDir          string         `json:"temp_dir,omitempty"`
 	Config           map[string]any `json:"config,omitempty"`
 	HostFeatures     []string       `json:"host_features,omitempty"`
+	Reason           string         `json:"reason,omitempty"`
 }
 
 // HasHostFeature 判断宿主在初始化阶段是否已宣告支持指定能力特性（大小写不敏感）。
@@ -393,7 +415,7 @@ type KVEntry struct {
 //     及未完成任务的通用 queued；做种排队 queuedUP/seed_pending 恒为 false）
 //   - save_path (string), content_path (string), tags ([]string), category (string)
 //   - added_on (int64), completion_on (int64), seeding_time (int64), upspeed (int64), dlspeed (int64)
-//   - tracker (string, 已脱敏仅保留协议与主机端口), trackers ([]string, 可选, 已脱敏去重保序仅保留协议与主机端口), tracker_msg (string), error_string (string)
+//   - tracker (string, 已脱敏仅保留协议与主机端口), trackers ([]string, 可选, 已脱敏去重保序仅保留协议与主机端口；Transmission/rTorrent 及 qBittorrent >= 5.1 返回全量，旧版 qB 回退单条 info.tracker), tracker_msg (string), error_string (string)
 //
 // BEP-52 Hybrid 跨下载器对账：建议使用 DownloaderTorrent.HashCandidates / MatchesHash / MatchesTorrent
 // 或 TorrentMapHashCandidates / TorrentMapMatchesHash 按全部候选（hash、infohash_v1、infohash_v2 及 64->40 截断）比对；
@@ -1237,24 +1259,85 @@ type MediaRecognizeResponse struct {
 	Extra           map[string]any   `json:"extra,omitempty"`
 }
 
+// 本地刮削请求级覆盖模式枚举（仅作用于当次请求，绝不修改宿主持久化 ScrapingSwitchs）。
+const (
+	LocalScrapeModeDefault     = ""             // 沿用宿主系统 ScrapingSwitchs 策略
+	LocalScrapeModeMissingOnly = "missing_only" // 仅补齐缺失 NFO/图片（保留已有文件）
+	LocalScrapeModeForceAll    = "force_all"    // 强制覆盖已有 NFO/图片（保留已禁用的 skip 项）
+)
+
+// LocalMediaScrapeRequest 请求宿主对受控本地媒体库/STRM 目录内的单个文件或目录执行受控本地刮削（需 storage:write 权限）。
+type LocalMediaScrapeRequest struct {
+	Path         string `json:"path"`
+	Type         string `json:"type,omitempty"`          // 可选：电影 | 电视剧 | movie | tv（兼容插件常用字段名）
+	TypeName     string `json:"type_name,omitempty"`     // 可选：与 REST /api/v1/media/scrape/local 对齐的类型提示（优先级高于 type）
+	MediaSource  string `json:"media_source,omitempty"`  // 可选：themoviedb/tmdb | douban | bangumi | anilist
+	MediaID      string `json:"media_id,omitempty"`      // 可选：配合 media_source 指定精确外部 ID
+	TMDBID       int    `json:"tmdbid,omitempty"`        // 可选：精确指定 TMDB ID
+	DoubanID     string `json:"doubanid,omitempty"`      // 可选：精确指定豆瓣 ID
+	BangumiID    int    `json:"bangumiid,omitempty"`     // 可选：精确指定 Bangumi ID
+	EpisodeGroup string `json:"episode_group,omitempty"` // 可选：剧集分组 ID
+	Title        string `json:"title,omitempty"`         // 可选：显式覆盖标题
+	Year         string `json:"year,omitempty"`          // 可选：显式覆盖年份
+	Season       *int   `json:"season,omitempty"`        // 可选：显式季号（支持 0 表示 Specials）
+	Episode      *int   `json:"episode,omitempty"`       // 可选：显式集号（支持 0 表示 E00）
+	Mode         string `json:"mode,omitempty"`          // 可选：""(沿用宿主系统策略) | "missing_only" | "force_all"
+}
+
+// LocalMediaScrapeMediaSummary 描述本地刮削命中的精简媒体摘要（不含任何上游凭据或私密字段）。
+type LocalMediaScrapeMediaSummary struct {
+	Title         string `json:"title,omitempty"`
+	OriginalTitle string `json:"original_title,omitempty"`
+	Year          string `json:"year,omitempty"`
+	Type          string `json:"type,omitempty"`
+	TMDBID        int    `json:"tmdbid,omitempty"`
+	IMDBID        string `json:"imdbid,omitempty"`
+	TVDBID        string `json:"tvdbid,omitempty"`
+	DoubanID      string `json:"doubanid,omitempty"`
+	BangumiID     int    `json:"bangumiid,omitempty"`
+}
+
+// LocalMediaScrapeResponse 返回受控本地刮削结果摘要。
+type LocalMediaScrapeResponse struct {
+	Success              bool                          `json:"success"`
+	Message              string                        `json:"message,omitempty"`
+	Path                 string                        `json:"path,omitempty"`
+	Mode                 string                        `json:"mode,omitempty"`
+	NFOPath              string                        `json:"nfo_path,omitempty"`
+	NFOFiles             []string                      `json:"nfo_files,omitempty"`
+	WrittenFiles         []string                      `json:"written_files,omitempty"`
+	SkippedFiles         []string                      `json:"skipped_files,omitempty"`
+	Warnings             []string                      `json:"warnings,omitempty"`
+	Errors               []string                      `json:"errors,omitempty"`
+	PosterPath           string                        `json:"poster_path,omitempty"`
+	PosterDownloaded     bool                          `json:"poster_downloaded,omitempty"`
+	PosterError          string                        `json:"poster_error,omitempty"`
+	MediaServerRefreshed bool                          `json:"media_server_refreshed,omitempty"`
+	RefreshedPaths       []string                      `json:"refreshed_paths,omitempty"`
+	Media                *LocalMediaScrapeMediaSummary `json:"media,omitempty"`
+}
+
 // TMDBMetadataResponse 返回复用宿主 TMDB 缓存与代理查得的元数据（严禁包含 API Key）。
 type TMDBMetadataResponse struct {
-	MediaType       string           `json:"media_type"` // movie | tv
-	TMDBID          int              `json:"tmdb_id"`
-	Title           string           `json:"title"`
-	OriginalTitle   string           `json:"original_title,omitempty"`
-	Year            string           `json:"year,omitempty"`
-	ReleaseDate     string           `json:"release_date,omitempty"`
-	Overview        string           `json:"overview,omitempty"`
-	PosterPath      string           `json:"poster_path,omitempty"`
-	BackdropPath    string           `json:"backdrop_path,omitempty"`
-	VoteAverage     float64          `json:"vote_average,omitempty"`
-	IMDBID          string           `json:"imdb_id,omitempty"`
-	Genres          []string         `json:"genres,omitempty"`
-	GenreIDs        []int            `json:"genre_ids,omitempty"`
-	NumberOfSeasons int              `json:"number_of_seasons,omitempty"`
-	Seasons         []map[string]any `json:"seasons,omitempty"`
-	Raw             map[string]any   `json:"raw,omitempty"`
+	MediaType        string           `json:"media_type"` // movie | tv
+	TMDBID           int              `json:"tmdb_id"`
+	Title            string           `json:"title"`
+	OriginalTitle    string           `json:"original_title,omitempty"`
+	Year             string           `json:"year,omitempty"`
+	ReleaseDate      string           `json:"release_date,omitempty"`
+	Status           string           `json:"status,omitempty"`
+	Overview         string           `json:"overview,omitempty"`
+	PosterPath       string           `json:"poster_path,omitempty"`
+	BackdropPath     string           `json:"backdrop_path,omitempty"`
+	VoteAverage      float64          `json:"vote_average,omitempty"`
+	IMDBID           string           `json:"imdb_id,omitempty"`
+	Genres           []string         `json:"genres,omitempty"`
+	GenreIDs         []int            `json:"genre_ids,omitempty"`
+	NumberOfSeasons  int              `json:"number_of_seasons,omitempty"`
+	Seasons          []map[string]any `json:"seasons,omitempty"`
+	NextEpisodeToAir *TMDBEpisodeItem `json:"next_episode_to_air,omitempty"`
+	LastEpisodeToAir *TMDBEpisodeItem `json:"last_episode_to_air,omitempty"`
+	Raw              map[string]any   `json:"raw,omitempty"`
 }
 
 // TMDBEpisodeItem 描述 TMDB TV 单集公开元数据（严禁包含 API Key 或代理凭据）。
@@ -1268,6 +1351,7 @@ type TMDBEpisodeItem struct {
 	Runtime       int     `json:"runtime,omitempty"`
 	StillPath     string  `json:"still_path,omitempty"`
 	VoteAverage   float64 `json:"vote_average,omitempty"`
+	EpisodeType   string  `json:"episode_type,omitempty"`
 }
 
 // TMDBSeasonEpisodes 描述 TMDB TV 单季摘要及其逐集列表。
@@ -1331,7 +1415,8 @@ type TMDBTVEpisodesResponse struct {
 }
 
 // DownloadContextResponse 是 GET /host/v1/download/context?hash=... 的严格脱敏只读下载上下文响应。
-// 仅白名单返回安全上下文，严禁暴露宿主机本地路径、下载器信息、私有站点域名/URL、种子下载链接及任何凭据明文。
+// 仅对命中宿主下载历史行的任务返回白名单安全上下文并按需补查全量脱敏 trackers（无下载历史行的辅种不经此接口返回）；
+// 严禁暴露宿主机本地路径、下载器信息、私有站点域名/URL、种子下载链接及任何凭据明文。
 type DownloadContextResponse struct {
 	DownloadHash       string   `json:"download_hash"`
 	Title              string   `json:"title,omitempty"`
@@ -1422,8 +1507,11 @@ type TransferHistoryEntry struct {
 	Year          string `json:"year,omitempty"`
 	TMDBID        int    `json:"tmdb_id,omitempty"`
 	IMDBID        string `json:"imdb_id,omitempty"`
+	MediaSource   string `json:"media_source,omitempty"`
+	MediaID       string `json:"media_id,omitempty"`
 	Season        string `json:"season,omitempty"`
 	Episode       string `json:"episode,omitempty"`
+	EpisodeGroup  string `json:"episode_group,omitempty"`
 	Status        bool   `json:"status"`
 	ErrMsg        string `json:"errmsg,omitempty"`
 	Date          string `json:"date,omitempty"`

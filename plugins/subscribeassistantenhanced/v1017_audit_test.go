@@ -1260,6 +1260,15 @@ func TestV1017InitConvergenceKeepsOneShotSemantics(t *testing.T) {
 			t.Fatalf("Init must persist %s=false, got %#v", key, saved[0][key])
 		}
 	}
+	// #569：重置/回填在后台执行，Init 不等待；等待后台动作完成后校验执行次数。
+	if !waitForCondition(t, 5*time.Second, func() bool {
+		mock.mu.Lock()
+		backfill := len(mock.hostBackfillCalls)
+		mock.mu.Unlock()
+		return backfill == 1 && host.emptySetCount("subscribes") == 1
+	}) {
+		t.Fatal("background one-shot reset/backfill did not run after first Init")
+	}
 	mock.mu.Lock()
 	backfillCalls := len(mock.hostBackfillCalls)
 	mock.mu.Unlock()

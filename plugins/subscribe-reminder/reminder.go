@@ -250,6 +250,9 @@ func (p *Plugin) sendReminder(ctx context.Context) error {
 
 	currentDate := p.currentDate()
 	messageType := resolveMessageType(p.currentConfig().MsgType)
+	// 解析到 Plugin 时给出 WARN：宿主「插件」分类默认仅管理员（Fail-Closed），
+	// 不会广播 notice.message，MeowMsg 等转发插件收不到。
+	p.warnIfPluginMessageType("send", messageType)
 	tvItems := make([]reminderItem, 0)
 	movieItems := make([]reminderItem, 0)
 	for i := range subscribes {

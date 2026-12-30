@@ -18,7 +18,7 @@ func TestManifestMatchesBuiltinAndRequirements(t *testing.T) {
 	if m.ID != "FengchaoSignin" || m.StorageNamespace != "FengchaoSignin" {
 		t.Errorf("ID/Namespace 异常: %s/%s", m.ID, m.StorageNamespace)
 	}
-	if m.Name != "蜂巢论坛签到" || m.Version != "1.1.1" || m.Binary != "fengchaosignin" {
+	if m.Name != "蜂巢论坛签到" || m.Version != pluginVersion || m.Binary != "fengchaosignin" {
 		t.Errorf("名称/版本/二进制异常: %s/%s/%s", m.Name, m.Version, m.Binary)
 	}
 	if m.MinCoreVersion != "1.0.17" || m.Author != "DONG-Web-G" {

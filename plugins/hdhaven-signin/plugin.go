@@ -23,7 +23,7 @@ import (
 const (
 	pluginID   = "HDHavenSignIn"
 	pluginName = "栖影自动签到"
-	pluginVer  = "1.2.11"
+	pluginVer  = "1.2.12"
 	// cookieMask is returned to the community iframe instead of the real session
 	// cookie.  The backend still accepts an omitted cookie field for partial saves.
 	cookieMask = "••••••••"
@@ -45,14 +45,6 @@ const (
 	retryCronExp    = "*/10 * * * *"
 	retryMaxOverdue = 24 * time.Hour
 )
-
-// onceConvergeGrace 是 Init 内复位 onlyonce 后等待宿主收敛 Init 的最长时间。
-// 宿主 SavePluginConfigWithCondition 在 Init 飞行期间检测到插件通过 /host/v1/config
-// 回写了不同配置（onlyonce true→false）后，会立即用最新配置再次调用 Init；该 Init
-// 调用默认超时 30s。一次性签到任务必须先让收敛 Init 拿到 runMu，否则第二次 Init 会
-// 阻塞在正在执行的签到上（签到 20s + 账号 20s + 通知 15s，叠加 KV 落盘最坏约 70s）
-// 并导致宿主保存报错。
-var onceConvergeGrace = 2 * time.Second
 
 // errConfigChanged 表示签到/刷新请求在途期间 Cookie 或站点已被更换，旧账号响应不得写回新配置。
 var errConfigChanged = errors.New("账号配置已变更（Cookie 或站点已更换），本次结果已丢弃")
@@ -136,19 +128,21 @@ type Plugin struct {
 	accountGen    uint64
 	serverFP      string
 	serverFPKnown bool
-	now           func() time.Time
+	// stateLoaded 标记本进程是否已成功从 KV 恢复过账号状态：首次 Init 读取 KV，
+	// 之后进程内热更新（user_save/reload）以内存状态为准（所有写入先更新内存再 flush），
+	// 因此 Init 无需在长动作在途时重读 KV。
+	stateLoaded bool
+	now         func() time.Time
 
-	// configMu 串行化配置保存；运行操作由 runMu 串行化。
+	// configMu 串行化配置保存与 Init 的配置应用；运行操作由 runMu 串行化。
 	configMu sync.Mutex
 	runMu    sync.Mutex
 	// ioMu 串行化插件状态持久化（flush / clearHistory），避免旧快照覆盖新记录。
 	ioMu sync.Mutex
-	// onceMu 保护一次性任务的待执行状态与「等待宿主收敛 Init」闸门。
-	// 宿主在 Init 飞行期间检测到插件回写配置后会立刻再次调用 Init 收敛运行态；
-	// 一次性任务必须先让收敛 Init 拿到 runMu，避免反向阻塞宿主 30s 的 Init 调用。
+	// onceMu 保护一次性任务的待执行/执行中标记：已有一次性任务排队或执行时不重复调度，
+	// 避免并发 Init/保存触发重复签到请求（#563/#569 后不再需要收敛闸门）。
 	onceMu      sync.Mutex
 	oncePending bool
-	onceGate    chan struct{}
 
 	manifestOnce sync.Once
 	manifest     pluginsdk.Manifest
@@ -237,14 +231,7 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 }
 
 func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.InitRequest) (*pluginsdk.InitResponse, error) {
-	p.configMu.Lock()
-	defer p.configMu.Unlock()
-	p.runMu.Lock()
-	defer p.runMu.Unlock()
-	// 若上一轮 Init 已安排一次性签到并正在等待宿主收敛 Init，在本次 Init 已持有
-	// runMu 后再放行该任务：它会在 runMu 上等待本次 Init 返回，不会抢先执行并
-	// 反向阻塞本次 Init。
-	p.releaseOnceGate()
+	convergence := req.Reason == pluginsdk.InitReasonConfigConvergence
 	cfg, warnings := parseConfigMap(req.Config)
 	for _, w := range warnings {
 		pluginsdk.LogWarn("HDHavenSignIn 配置项无效，已回退默认值", map[string]any{"warning": w})
@@ -269,6 +256,11 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 		}
 	}
 
+	// #569：Init 只持有配置状态锁（configMu）与短 p.mu，绝不获取/等待在途签到/刷新共享的
+	// runMu；在途长动作继续以配置快照 + 账号代际运行，返回后由代际校验丢弃旧账号结果。
+	p.configMu.Lock()
+	defer p.configMu.Unlock()
+
 	p.mu.Lock()
 	prevHost, prevCfg, prevFeatures := p.host, p.cfg, p.features
 	p.host = api
@@ -276,23 +268,52 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 	p.features = features
 	p.mu.Unlock()
 
-	loaded := p.loadKV(ctx)
-	// 宿主管理 API 热更新配置会再次调用 Init 而不经过 iframe saveConfig；
-	// 这里按 Cookie 指纹识别账号切换，确保旧账号缓存/历史/重试不会迁移到新配置。
-	if loaded {
+	// #563：config_convergence 是宿主在 Init 飞行期间检测到插件回写配置（onlyonce true→false）
+	// 或并发配置覆盖后补发的收敛轮。只应用最新配置并返回准确 Enabled/SidebarNav/CronJobs：
+	// 跳过 onlyonce 消费、ConfigSave 与一次性任务重排，也不重读 KV（避免覆盖在途签到已写入的内存状态）。
+	// 账号指纹仍按新配置校正：Cookie/站点变化时递增代际并丢弃旧账号在途结果。
+	if convergence {
 		p.bindAccountFingerprint(ctx, cfg.Cookie, cfg.Server, true)
 		p.dropStaleRetry(ctx)
-	} else if api != nil {
-		// KV 读取不完整时不能带着旧内存状态继续初始化：此时 cfg 已切换到新账号，
-		// 但旧账号的账号信息/历史/重试仍在内存中，后续 onlyonce、cron 或任何 flush
-		// 都可能把旧状态写到新配置下。回滚本次 Init，交由宿主重试/回滚配置。
-		p.mu.Lock()
-		p.host = prevHost
-		p.cfg = prevCfg
-		p.features = prevFeatures
-		p.mu.Unlock()
-		pluginsdk.LogWarn("HDHavenSignIn 初始化中止：读取插件状态失败，避免跨账号覆盖历史与缓存", nil)
-		return nil, errors.New("读取插件状态失败，已暂停初始化以避免覆盖签到记录；请稍后重试")
+		m := p.Manifest()
+		pluginsdk.LogInfo("HDHavenSignIn 配置收敛完成", map[string]any{
+			"enabled": cfg.Enabled, "cron": cfg.Cron, "only_once_pending": cfg.OnlyOnce,
+			"reason": req.Reason,
+		})
+		return &pluginsdk.InitResponse{OK: true, Enabled: cfg.Enabled, SidebarNav: m.SidebarNav, CronJobs: p.cronJobs()}, nil
+	}
+
+	// 非收敛 Init（startup/user_save/reload/旧宿主空 reason）：恢复 KV 状态。
+	// 仅本进程首次 Init 读取 KV；之后所有状态修改都先更新内存再 flush，内存状态始终不旧于 KV，
+	// 因此进程内热更新不重读 KV：既不会覆盖在途签到已更新的状态，也彻底避免 Init 获取 runMu。
+	p.mu.RLock()
+	stateLoaded := p.stateLoaded
+	p.mu.RUnlock()
+	if stateLoaded {
+		// 宿主管理 API 热更新配置会再次调用 Init 而不经过 iframe saveConfig；
+		// 这里按 Cookie 指纹识别账号切换，确保旧账号缓存/历史/重试不会迁移到新配置。
+		p.bindAccountFingerprint(ctx, cfg.Cookie, cfg.Server, true)
+		p.dropStaleRetry(ctx)
+	} else {
+		loaded := p.loadKV(ctx)
+		if loaded {
+			p.mu.Lock()
+			p.stateLoaded = true
+			p.mu.Unlock()
+			p.bindAccountFingerprint(ctx, cfg.Cookie, cfg.Server, true)
+			p.dropStaleRetry(ctx)
+		} else if api != nil {
+			// KV 读取不完整时不能带着旧内存状态继续初始化：此时 cfg 已切换到新账号，
+			// 但旧账号的账号信息/历史/重试仍在内存中，后续 onlyonce、cron 或任何 flush
+			// 都可能把旧状态写到新配置下。回滚本次 Init，交由宿主重试/回滚配置。
+			p.mu.Lock()
+			p.host = prevHost
+			p.cfg = prevCfg
+			p.features = prevFeatures
+			p.mu.Unlock()
+			pluginsdk.LogWarn("HDHavenSignIn 初始化中止：读取插件状态失败，避免跨账号覆盖历史与缓存", nil)
+			return nil, errors.New("读取插件状态失败，已暂停初始化以避免覆盖签到记录；请稍后重试")
+		}
 	}
 
 	onlyOnce := cfg.OnlyOnce
@@ -313,9 +334,9 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 			}
 		}
 		if startOnce {
-			// 有宿主时等待紧随其后的收敛 Init（最多 onceConvergeGrace）后再执行，
-			// 避免一次性签到占住 runMu 导致宿主收敛 Init 超过 30s 超时。
-			p.scheduleOnceRun("once", api != nil)
+			// #569：Init 不再等待 runMu 也不设收敛闸门；一次性签到立即在后台获取 runMu 执行。
+			// 宿主收敛 Init 不再获取 runMu，因此不会被在途签到阻塞。
+			p.scheduleOnceRun("once")
 		}
 	}
 
@@ -331,6 +352,7 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 		"enabled": enabled, "configured": configured, "cron": cronExpr,
 		"mode": normalizeMode(p.currentConfig().Mode), "history": historyCount,
 		"retry_pending": retryPending, "only_once": onlyOnce,
+		"reason":    req.Reason,
 		"net_fetch": p.hasFeature(pluginsdk.HostFeatureNetFetch),
 	})
 	if enabled && !configured {
@@ -853,50 +875,30 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 		"configured": strings.TrimSpace(cfg.Cookie) != "", "only_once": onlyOnce,
 	})
 	if onlyOnce {
-		// iframe 保存走 ConfigSave 桥（不会触发宿主再次 Init），无需等待收敛闸门。
-		p.scheduleOnceRun("once", false)
+		// iframe 保存走 ConfigSave 桥（不会触发宿主再次 Init），直接安排一次性任务。
+		p.scheduleOnceRun("once")
 	}
 	return nil
 }
 
-// releaseOnceGate 放行等待宿主收敛 Init 的一次性任务；首次 Init 尚无闸门时为空操作。
-func (p *Plugin) releaseOnceGate() {
-	p.onceMu.Lock()
-	gate := p.onceGate
-	p.onceGate = nil
-	p.onceMu.Unlock()
-	if gate != nil {
-		close(gate)
-	}
-}
-
-// scheduleOnceRun 安排一次后台签到任务；waitConverge=true 时先等待宿主收敛 Init 完成
-// （最多 onceConvergeGrace）。已有待执行任务时不重复排队，避免重复签到请求。
-func (p *Plugin) scheduleOnceRun(trigger string, waitConverge bool) {
+// scheduleOnceRun 安排一次后台签到任务。已有排队中/执行中的一次性任务时不重复调度，
+// 避免并发 Init/保存触发重复签到请求；任务完成后释放标记，允许后续显式再次触发。
+// #569 起 Init 不再等待 runMu，也不再设「等待宿主收敛 Init」闸门：一次性任务直接在后台
+// 获取 runMu 执行，而收敛 Init 已不获取 runMu，因此两者不会互相阻塞。
+func (p *Plugin) scheduleOnceRun(trigger string) {
 	p.onceMu.Lock()
 	if p.oncePending {
 		p.onceMu.Unlock()
 		return
 	}
 	p.oncePending = true
-	gate := make(chan struct{})
-	p.onceGate = gate
 	p.onceMu.Unlock()
 	go func() {
-		if waitConverge {
-			timer := time.NewTimer(onceConvergeGrace)
-			select {
-			case <-gate:
-				timer.Stop()
-			case <-timer.C:
-			}
-		}
-		p.onceMu.Lock()
-		if p.onceGate == gate {
-			p.onceGate = nil
-		}
-		p.oncePending = false
-		p.onceMu.Unlock()
+		defer func() {
+			p.onceMu.Lock()
+			p.oncePending = false
+			p.onceMu.Unlock()
+		}()
 		p.runOnceAsync(trigger)
 	}()
 }
@@ -1374,7 +1376,7 @@ func (p *Plugin) loadKV(ctx context.Context) bool {
 // bindCookieFingerprint 将当前 Cookie 与账号状态绑定：指纹变化时清空旧账号状态，
 // 首次升级（尚无指纹）时仅记录当前指纹、保留历史。仅在全部 KV 读取成功时落盘，
 // 避免读取失败后把空状态写回覆盖旧数据。
-func (p *Plugin) bindAccountFingerprint(ctx context.Context, cookie, server string, stateLoaded bool) bool {
+func (p *Plugin) bindAccountFingerprint(ctx context.Context, cookie, server string, stateAvailable bool) bool {
 	fp := cookieFingerprint(cookie)
 	sfp := serverFingerprint(server)
 	p.mu.Lock()
@@ -1393,15 +1395,15 @@ func (p *Plugin) bindAccountFingerprint(ctx context.Context, cookie, server stri
 	if changed {
 		pluginsdk.LogInfo("HDHavenSignIn 检测到会话 Cookie 变更，已清理旧账号缓存、记录与待重试任务", nil)
 	}
-	if changed || !wasKnown || !stateLoaded {
+	if changed || !wasKnown || !stateAvailable {
 		p.flush(ctx)
 	}
 	return changed
 }
 
 // bindCookieFingerprint 保留旧测试/调用方兼容，默认站点地址不参与旧式调用。
-func (p *Plugin) bindCookieFingerprint(ctx context.Context, cookie string, stateLoaded bool) bool {
-	return p.bindAccountFingerprint(ctx, cookie, DefaultServer, stateLoaded)
+func (p *Plugin) bindCookieFingerprint(ctx context.Context, cookie string, stateAvailable bool) bool {
+	return p.bindAccountFingerprint(ctx, cookie, DefaultServer, stateAvailable)
 }
 
 func (p *Plugin) flush(ctx context.Context) error {

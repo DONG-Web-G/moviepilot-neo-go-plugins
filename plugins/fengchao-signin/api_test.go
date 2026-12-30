@@ -171,9 +171,9 @@ func TestAPIRequestHeadersAndSuccess(t *testing.T) {
 		"Authorization":               "Bearer " + testAPIKey,
 		"Content-Type":                "application/json",
 		"Accept":                      "application/json",
-		"User-Agent":                  "MoviePilot-FengchaoSignin/1.1.1",
+		"User-Agent":                  "MoviePilot-FengchaoSignin/" + pluginVersion,
 		"X-MoviePilot-Instance-Id":    testInstanceID,
-		"X-MoviePilot-Plugin-Version": "1.1.1",
+		"X-MoviePilot-Plugin-Version": pluginVersion,
 		"X-MoviePilot-Version":        "1.0.17",
 	}
 	for k, v := range wantHeaders {
@@ -497,9 +497,9 @@ func TestAPIPutViaNetFetch(t *testing.T) {
 		"Authorization":               "Bearer " + testAPIKey,
 		"Content-Type":                "application/json",
 		"Accept":                      "application/json",
-		"User-Agent":                  "MoviePilot-FengchaoSignin/1.1.1",
+		"User-Agent":                  "MoviePilot-FengchaoSignin/" + pluginVersion,
 		"X-MoviePilot-Instance-Id":    testInstanceID,
-		"X-MoviePilot-Plugin-Version": "1.1.1",
+		"X-MoviePilot-Plugin-Version": pluginVersion,
 		"X-MoviePilot-Version":        "1.0.17",
 	}
 	for k, v := range wantHeaders {

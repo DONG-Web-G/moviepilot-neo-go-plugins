@@ -772,6 +772,11 @@ func (p *Plugin) runBackfillNow(ctx context.Context, cfg Config) (scanned, updat
 	// 与定时巡检串行，避免回填同时后台洗版/通用巡检并发写同一订阅优先级。
 	p.runMu.Lock()
 	defer p.runMu.Unlock()
+	return p.runBackfillNowLocked(ctx, cfg)
+}
+
+// runBackfillNowLocked 在 p.runMu 已持有的前提下执行存量回填。
+func (p *Plugin) runBackfillNowLocked(ctx context.Context, cfg Config) (scanned, updated, skipped, filled int, err error) {
 	subs, lerr := p.api.ListAllSubscribes(ctx)
 	if lerr != nil {
 		p.recordAudit(ctx, "订阅洗版", "存量回填", "读取订阅列表失败", lerr.Error())

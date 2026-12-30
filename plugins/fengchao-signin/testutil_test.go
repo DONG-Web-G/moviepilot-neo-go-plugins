@@ -43,6 +43,8 @@ type fakeHost struct {
 	capErr          error
 	kvErrors        map[string]error
 	messageCalls    int
+	kvGets          int
+	capsCalls       int
 }
 
 func newFakeHost() *fakeHost {
@@ -69,6 +71,7 @@ func newFakeHost() *fakeHost {
 func (f *fakeHost) KVGet(_ context.Context, key string, dst any) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.kvGets++
 	if err := f.kvErrors[key]; err != nil {
 		return false, err
 	}
@@ -168,6 +171,7 @@ func (f *fakeHost) SendMessage(_ context.Context, req pluginsdk.NotifyMessageReq
 func (f *fakeHost) GetHostCapabilities(_ context.Context) (*pluginsdk.HostCapabilitiesResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.capsCalls++
 	if f.capErr != nil {
 		return nil, f.capErr
 	}
@@ -251,6 +255,14 @@ func (f *fakeHost) configSavesCopy() []map[string]any {
 	out := make([]map[string]any, len(f.configSaves))
 	copy(out, f.configSaves)
 	return out
+}
+
+// hostCallCounts 返回 KV 读取、KV 写入、能力探测与配置回写次数快照，
+// 用于验证 #563 收敛 Init 不产生重复 IO/落盘。
+func (f *fakeHost) hostCallCounts() (kvGets, kvWrites, capsCalls, configSaves int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.kvGets, len(f.kvWrites), f.capsCalls, len(f.configSaves)
 }
 
 func jsonFetchResponse(status int, payload any) *pluginsdk.NetFetchResponse {

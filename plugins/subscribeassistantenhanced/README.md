@@ -1,6 +1,6 @@
 # 订阅助手（增强版）（SubscribeAssistantEnhanced）
 
-MoviePilot Neo binary 插件，版本 `0.9.30`。
+MoviePilot Neo binary 插件，版本 `0.9.31`。
 
 Go 移植自 `InfinityPacer/MoviePilot-Plugins` V3 0.8.2（原作者 InfinityPacer），在 Neo SDK 上实现订阅全生命周期管理。
 
@@ -90,3 +90,14 @@ plugins/subscribeassistantenhanced/
 - 0.9.25：修复设置页所有嵌入式下拉/多选（巡检周期、清理范围/场景、无下载策略、暂停补搜场景、补搜间隔、洗版类型、完结守卫模式、识别增强模式/通知/二次识别）的选项标签错误；现统一显示完整中文标签与已选摘要，不再出现单字符标签或原始英文值。
 - 0.9.26：适配宿主 v1.0.16 联动契约：清单新增 `net:fetch`（自定义 TMDB 代发）并将最低宿主提升到 `1.0.16`；`ListAllSubscribes` 优先通过宿主 `include_inactive=true` 获取暂停/待定订阅；整理历史 Stage 2 显式传 `delete_strm=true`；iframe 配置页支持宿主 `mp_bridge_nonce` 桥接握手。
 - 0.9.27：适配宿主 Bridge v2（#501 / PR #511）：`ui/index.html` 按 URL hash 的 `mp_bridge_nonce` 自动协商——有 nonce 时以 `version: 2` + `MessagePort` 专属端口握手并监听 `pagehide` 发送 `unload`，无 nonce 时保持 v1/window 通道，兼容 `v1.0.16` 与 main；无需提高 `min_core_version`。
+
+### 下一版本（宿主 main `94a9913`，v1.0.18 预期）审计与适配
+
+> 本轮保持 `min_core_version`、权限与依赖不变，发布版本升至 `0.9.31`；旧宿主（v1.0.17）下新字段缺失时保持原有行为。
+
+- **#570 宿主 TMDB 元数据（E/I 完结信号无需插件 TMDB Key）**：`mediaInfoFromHostTMDB` 优先读取结构化 `Status` / `NextEpisodeToAir` / `LastEpisodeToAir`（并映射 `EpisodeType` 到插件 `TMDBEpisode`）；旧宿主结构化字段为空时回退 `Raw["status"]` 与 `Raw` 中的 `next_episode_to_air`/`last_episode_to_air`；`fetchTMDBEpisodesFromHost` 同步映射逐集 `episode_type`，使 `E:ended`、`E:finale`、`I:last_ep_beyond` 等信号在 host-only 路径（未配置插件 TMDB Key 或直连失败）同样可得。直连 TMDB 仍优先，宿主为回退来源。
+- **#562 `download.added` 标题回退**：解析 `title_is_fallback`。为 `true` 时 `title` 仅作为回退资源名，不再当作干净媒体标题：种子任务标题/清理沿用 `torrent_title` 语义；下载历史匹配按候选优先级 `torrent_title` → 干净媒体标题（`title_year` 去括号年份/`original_name`）→ 回退资源名进行，其中回退资源名只匹配历史 `TorrentName` 并标注来源（日志 `matched_by=title_fallback`），不会按历史 `Title` 误配；旧宿主无该字段时完全保持旧逻辑。
+- **#568 整理历史与 `transfer.complete` 上下文**：`TransferHistoryEntry` 映射 `media_source`/`media_id`/`episode_group`；Stage 1 历史匹配优先按订阅/历史显式身份（跨来源仅在有 TMDBID 桥接时确认，冲突不做不可逆删除）并校验剧集组，同时支持宿主 `Season` 季范围文本（如 `S01-S03`）；清理快照新增原始订阅主身份与剧集组；Stage 2 优先按 `transfer.complete` 的 `media_source`/`media_id`/`episode_group` 匹配快照（同媒体不同剧集组不串消费），并支持 `tmdb_id` 缺失时按规范身份解析唯一订阅（同时校验季号/剧集组）。旧宿主空值回退原 TMDBID/标题路径。
+- **#563 Init `reason`**：`InitRequest.Reason == config_convergence` 时只应用配置、重建运行态并返回准确 `Enabled`/`CronJobs`：跳过一次性开关（`onlyonce`/`reset_task`/`backfill_best_version_now`）消费、`ConfigSave`、历史迁移、站点租约清理与定时器 `StopAll`，不取消同轮 `user_save` 已安排的一次性巡检；非收敛 reason 与旧宿主空 reason 保持原语义。
+- **#569 Init 锁/30s 预算审计**：`Init` 不获取长动作锁 `runMu`；`reset_task`/`backfill_best_version_now` 改为**始终后台执行**（不再在 Init 内同步执行或等待 `runMu`；同轮一次性全量巡检会等待其完成后再执行，保持先后顺序），Init 立即返回；空配置回退的 `host.ConfigGet` 移出 `p.mu` 并施加 10s 有界超时；`p.timers.StopAll()` 与 `startWatcherLoop()` 均为短内存锁/非阻塞启动。收敛 Init 仅剩配置解析 + ≤2s 能力探测（若触发）+ 短锁与秒级监听重建，预算远低于 30s。新增并发 Init 快速返回与后台补齐测试。
+- **测试**：新增 `v1018_audit_test.go`（宿主 TMDB 结构化字段/旧宿主 Raw 回退/直连失败回退、`title_is_fallback` 历史匹配语义、TransferHistory 上下文与 Stage1/Stage2/归属解析、reason-aware 收敛与一次性消费、Init 不等待 `runMu`）；既有 v1.0.17 回归测试保持通过。

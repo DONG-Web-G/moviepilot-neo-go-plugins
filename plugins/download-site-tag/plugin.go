@@ -235,29 +235,44 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 	}
 	// 与宿主收敛 Init 比较时只比较规范化已知配置；不比较未知键/原始 JSON 数字形态。
 	normalizedCfg := onlyOnceComparableConfig(cfg)
+	// #563：宿主显式 reason 优先。
+	//   - config_convergence：仅应用配置/运行态，保留一次性任务（标记已收敛），不取消/不重排、
+	//     不写配置，跳过未使用标签游标重置与清理任务触发；
+	//   - 其它非空 reason（startup/user_save/reload）：按原有语义处理一次性开关，不再使用收敛启发式；
+	//   - 空 reason（旧宿主 v1.0.17）：保留 tryPreserveConvergedOnlyOnce 启发式兜底。
+	reason := strings.TrimSpace(req.Reason)
+	convergence := reason == pluginsdk.InitReasonConfigConvergence
 	// 宿主配置 API 保存 onlyonce=true 时：
 	//   1) 第一次 Init（onlyonce=true）复位并持久化 false，安排 pending；
 	//   2) 宿主发现配置被回写后补发一次 Init（onlyonce=false，其余已知配置相同）——这是收敛，保留 pending；
 	//   3) 再下一次相同 no-op Init（或真实配置变化、Stop、saveConfig）才取消 pending。
 	// 仅 Init 路径记录 armed；saveConfig/iframe 路径不 arm，仍按“保存即取消旧任务/按新 onlyonce 安排”处理。
 	preserveOnlyOnce := false
-	if !onlyOnce {
-		preserveOnlyOnce = p.tryPreserveConvergedOnlyOnce(normalizedCfg)
-	}
-	if !preserveOnlyOnce {
-		// 新的初始化会替换旧调度：取消尚未触发的 onlyonce（对应上游 init_plugin 内的 stop_service）。
-		p.cancelOnlyOnceRun()
+	if convergence {
+		preserveOnlyOnce = p.markOnlyOnceConverged()
+	} else {
+		if !onlyOnce && reason == "" {
+			preserveOnlyOnce = p.tryPreserveConvergedOnlyOnce(normalizedCfg)
+		}
+		if !preserveOnlyOnce {
+			// 新的初始化会替换旧调度：取消尚未触发的 onlyonce（对应上游 init_plugin 内的 stop_service）。
+			p.cancelOnlyOnceRun()
+		}
 	}
 	// 初始化时重置未使用标签任务的 RID 游标（对应上游 init_plugin 重置 _del_tags_task_rid）。
-	p.resetUnusedTagCursors()
+	// 收敛 Init 不是真实重初始化，保留游标避免清理任务重扫。
+	if !convergence {
+		p.resetUnusedTagCursors()
+	}
 
+	prevRuntimeCfg := p.currentConfig()
 	p.mu.Lock()
 	p.host = api
 	p.cfg = cfg
 	p.rawCfg = cloneConfigMap(rawConfig)
 	p.mu.Unlock()
 
-	if api != nil && dirty {
+	if api != nil && dirty && !convergence {
 		// 与上游 update_config(config) 一致：在收到的原始配置字典上修改（保留未知键、原始 interval_* 形态），
 		// 不用仅含 18 个已知键的规范化表单 map 覆盖宿主配置。
 		rawToSave := cloneConfigMap(rawConfig)
@@ -282,8 +297,11 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 
 	// 停止旧固定间隔调度并按当前配置启动（上游 init_plugin 会先 stop_service 再重新登记任务）；
 	// onlyonce 的取消/保留已在上方决定，restartFixedIntervalScheduler 不再触碰它。
-	p.restartFixedIntervalScheduler()
-	if cfg.EnabledDelTags && api != nil {
+	// 收敛 Init 只在运行态相关配置确实变化时重挂，避免每次收敛都重置固定间隔定时器。
+	if !convergence || intervalRuntimeConfigChanged(prevRuntimeCfg, cfg) {
+		p.restartFixedIntervalScheduler()
+	}
+	if cfg.EnabledDelTags && api != nil && !convergence {
 		// 上游在 init_plugin 中会同步调用一次 _task_del_unused_tags；这里异步执行避免阻塞 Init 响应。
 		go func() {
 			runCtx, cancel := context.WithTimeout(p.lifecycleContext(), 2*time.Minute)
@@ -291,7 +309,7 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 			p.taskDelUnusedTags(runCtx)
 		}()
 	}
-	if onlyOnce {
+	if onlyOnce && !convergence {
 		// Init 路径的 pending 记录 armed 快照，供宿主补发第二次 Init 时识别收敛。
 		p.scheduleOnlyOnceRunArmed(normalizedCfg)
 	}
@@ -305,6 +323,7 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 		"enabled_del_tags": cfg.EnabledDelTags,
 		"only_once":        onlyOnce,
 		"only_once_kept":   preserveOnlyOnce,
+		"init_reason":      reason,
 	})
 	return &pluginsdk.InitResponse{
 		OK:         true,
@@ -442,6 +461,27 @@ func (p *Plugin) tryPreserveConvergedOnlyOnce(normalized map[string]any) bool {
 	}
 	p.onceArmed.converged = true
 	return true
+}
+
+// markOnlyOnceConverged 记录宿主显式 reason=config_convergence 的收敛 Init 已到达：
+// 保留尚未开始的 pending（若存在则标记 converged，供旧宿主启发式一致性使用），
+// 返回是否确实存在待执行的一次性任务。
+func (p *Plugin) markOnlyOnceConverged() bool {
+	p.onceMu.Lock()
+	defer p.onceMu.Unlock()
+	if p.onceCancel == nil || p.onceArmed == nil {
+		return false
+	}
+	p.onceArmed.converged = true
+	return true
+}
+
+// intervalRuntimeConfigChanged 判断影响固定间隔定时器的配置是否变化（收敛 Init 仅在变化时重挂定时器）。
+func intervalRuntimeConfigChanged(prev, next Config) bool {
+	return prev.Enabled != next.Enabled ||
+		prev.Interval != next.Interval ||
+		prev.IntervalTime != next.IntervalTime ||
+		prev.IntervalUnit != next.IntervalUnit
 }
 
 // cancelOnlyOnceRun 取消尚未触发的 onlyonce 任务（重复调用安全），并清理 armed 快照。
