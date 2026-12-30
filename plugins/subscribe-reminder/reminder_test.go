@@ -1303,3 +1303,81 @@ func TestSendReminderGuardsAndPerSubscriptionErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestSendBatchesHostNoChannelWithSubscribeLogsInfoNotUndelivered(t *testing.T) {
+	for _, reason := range []string{
+		"通知渠道未注册",
+		"没有匹配的可发送通知渠道（目标渠道未启用或未勾选对应消息分类开关）",
+	} {
+		t.Run(reason, func(t *testing.T) {
+			f := newFakeHost()
+			f.sendResult = &pluginsdk.NotifySendResponse{Success: false, Message: reason}
+			logs := capturePluginLogs(t)
+			p := newTestPlugin(f, testNow())
+			items := []reminderItem{{Name: "剧集1", Season: "S01", Episode: "E01"}}
+			if err := p.sendBatches(context.Background(), f, items, tvReminderTitle, tvPrefix, "订阅", true); err != nil {
+				t.Fatalf("宿主无内置渠道时不应返回错误: %v", err)
+			}
+			if len(f.sendAttempts()) != 1 || len(f.sentMessages()) != 0 {
+				t.Fatalf("应尝试发送 1 次且不计为内置渠道成功: attempts=%d sent=%d", len(f.sendAttempts()), len(f.sentMessages()))
+			}
+			if !logs.has("INFO", "宿主未配置内置通知渠道") || !logs.has("INFO", "notice.message") {
+				t.Fatalf("无内置渠道且消息类型为订阅时应记录说明性 INFO: %#v", logs.entries())
+			}
+			if logs.has("WARN", "未送达") {
+				t.Fatalf("默认订阅分类会广播 notice.message，不应误报未送达 WARN: %#v", logs.entries())
+			}
+		})
+	}
+}
+
+func TestSendBatchesNoChannelReasonKeepsWarnForNonSubscribeOrOtherFailures(t *testing.T) {
+	cases := []struct {
+		name   string
+		mtype  string
+		reason string
+	}{
+		{"plugin category not guaranteed to broadcast", "插件", "通知渠道未注册"},
+		{"site category defaults to admin", "站点", "通知渠道未注册"},
+		{"unrelated failure reason", "订阅", "网关异常"},
+		{"empty failure reason", "订阅", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeHost()
+			f.sendResult = &pluginsdk.NotifySendResponse{Success: false, Message: tc.reason}
+			logs := capturePluginLogs(t)
+			p := newTestPlugin(f, testNow())
+			items := []reminderItem{{Name: "剧集1", Season: "S01", Episode: "E01"}}
+			if err := p.sendBatches(context.Background(), f, items, tvReminderTitle, tvPrefix, tc.mtype, true); err != nil {
+				t.Fatalf("sendBatches 返回错误: %v", err)
+			}
+			if !logs.has("WARN", "未送达") {
+				t.Fatalf("mtype=%s reason=%q 仍应记录未送达 WARN: %#v", tc.mtype, tc.reason, logs.entries())
+			}
+		})
+	}
+}
+
+func TestHostNoChannelReasonAndForwardableMessageType(t *testing.T) {
+	for _, r := range []string{"通知渠道未注册", "通知渠道未注册: telegram", "没有匹配的可发送通知渠道（目标渠道未启用）"} {
+		if !hostNoChannelReason(r) {
+			t.Fatalf("应识别为宿主无可用渠道: %q", r)
+		}
+	}
+	for _, r := range []string{"", "网关异常", "请求超时"} {
+		if hostNoChannelReason(r) {
+			t.Fatalf("不应识别为宿主无可用渠道: %q", r)
+		}
+	}
+	for _, m := range []string{"订阅", "Subscribe", "资源下载", "Download", "整理入库", "Organize"} {
+		if !eventForwardableMessageType(m) {
+			t.Fatalf("默认范围 All 的分类应允许事件转发: %q", m)
+		}
+	}
+	for _, m := range []string{"插件", "Plugin", "站点", "媒体服务器", "手动处理", "智能体", "其它", ""} {
+		if eventForwardableMessageType(m) {
+			t.Fatalf("默认范围 Admin 的分类不应按事件转发处理: %q", m)
+		}
+	}
+}

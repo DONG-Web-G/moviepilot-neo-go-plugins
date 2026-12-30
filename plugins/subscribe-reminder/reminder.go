@@ -565,6 +565,32 @@ func (p *Plugin) movieReminder(ctx context.Context, host hostAPI, subscribe *plu
 	}, nil
 }
 
+// hostNoChannelReason reports whether the host rejected built-in delivery only
+// because no matching notification channel is configured/registered. Neo still
+// publishes notice.message for non-admin categories in that case, so forwarder
+// plugins (e.g. MeowMsg) can deliver the message even though the host reports
+// Success=false.
+func hostNoChannelReason(reason string) bool {
+	r := strings.TrimSpace(reason)
+	if r == "" {
+		return false
+	}
+	return strings.Contains(r, "通知渠道未注册") || strings.Contains(r, "没有匹配的可发送通知渠道")
+}
+
+// eventForwardableMessageType reports whether mtype maps to a host category
+// whose default global scope is All (下载/整理入库/订阅), so the host still
+// publishes notice.message when no built-in channel is registered. Categories
+// whose default scope is Admin (站点/媒体服务器/手动处理/插件/智能体等) are not
+// guaranteed to broadcast and keep the WARN path.
+func eventForwardableMessageType(mtype string) bool {
+	switch resolveMessageType(mtype).Name {
+	case "Download", "Organize", "Subscribe":
+		return true
+	}
+	return false
+}
+
 // sendBatches mirrors __send_batches: at most eight items per message, random
 // non-empty image from the current batch, TV lines carry SxxExx, movie lines do not.
 func (p *Plugin) sendBatches(ctx context.Context, host hostAPI, items []reminderItem, title, prefix, mtype string, includeEpisodes bool) error {
@@ -605,14 +631,23 @@ func (p *Plugin) sendBatches(ctx context.Context, host hostAPI, items []reminder
 			if reason == "" {
 				reason = "宿主未返回原因"
 			}
-			// Upstream post_message() does not return a delivery result and
-			// keeps sending subsequent batches; log the host-reported reason
-			// instead of claiming delivery, and keep the same flow.
-			logWarn(fmt.Sprintf("推送%s未送达：%s", title, reason), map[string]any{
+			fields := map[string]any{
 				"mtype": mtype,
 				"batch": offset/reminderBatchSize + 1,
 				"title": title,
-			})
+			}
+			// 宿主未配置任何内置通知渠道时会返回 Success=false（reason 为
+			// 「通知渠道未注册」/「没有匹配的可发送通知渠道…」），但宿主仍会
+			// 为该分类广播 notice.message 事件（默认「订阅」= 全部范围），
+			// MeoW 等转发插件实际可正常送达；此时不应误报为「未送达」。
+			if hostNoChannelReason(reason) && eventForwardableMessageType(mtype) {
+				logInfo(fmt.Sprintf("推送%s：宿主未配置内置通知渠道（%s），已通过 notice.message 事件广播，MeoW 等转发插件可正常送达；如需内置渠道请到 Neo「设置 → 通知渠道」添加", title, reason), fields)
+				continue
+			}
+			// Upstream post_message() does not return a delivery result and
+			// keeps sending subsequent batches; log the host-reported reason
+			// instead of claiming delivery, and keep the same flow.
+			logWarn(fmt.Sprintf("推送%s未送达：%s", title, reason), fields)
 			continue
 		}
 		logInfo(fmt.Sprintf("推送%s：%s", title, payload), nil)
