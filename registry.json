@@ -1,7 +1,7 @@
 {
     "schema_version":  1,
     "name":  "MoviePilot Neo Go 插件",
-    "updated_at":  "2026-12-30T06:13:00Z",
+    "updated_at":  "2026-12-30T07:12:59Z",
     "plugins":  [
                     {
                         "id":  "LibraryScraper",
@@ -296,6 +296,86 @@
                                             "subscribe:read",
                                             "metadata:read",
                                             "notify:send",
+                                            "ui:esm"
+                                        ],
+                        "min_core_version":  "1.0.17"
+                    },
+                    {
+                        "id":  "MediaServerRefresh",
+                        "name":  "媒体库服务器刷新",
+                        "version":  "1.0.0",
+                        "api_version":  1,
+                        "runtime":  "binary",
+                        "description":  "入库后自动刷新 Emby/Jellyfin/Plex 服务器海报墙；移植自 jxxghp/MoviePilot-Plugins 的 MediaServerRefresh v1.2（上游作者 jxxghp），刷新经宿主媒体服网关执行，API Key 留在宿主。",
+                        "author":  "DONG-Web-G",
+                        "author_url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins",
+                        "artifacts":  {
+                                          "linux/amd64":  {
+                                                              "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/media-server-refresh/media-server-refresh-linux-amd64.tar.gz",
+                                                              "size":  3229114,
+                                                              "sha256":  "d994d87c09462078ab52de6b072eaeedb31bde6add4b6629fa579024a8fad12e"
+                                                          }
+                                      },
+                        "permissions":  [
+                                            "config:read",
+                                            "config:write",
+                                            "mediaserver:read",
+                                            "mediaserver:write",
+                                            "ui:esm"
+                                        ],
+                        "min_core_version":  "1.0.17"
+                    },
+                    {
+                        "id":  "SiteDailyStatistic",
+                        "name":  "站点每日数据统计",
+                        "version":  "1.0.0",
+                        "api_version":  1,
+                        "runtime":  "binary",
+                        "description":  "自动统计和展示当天累计站点数据；移植自 xiangt920/MoviePilot-Plugins 的 SiteDailyStatistic v3.4（上游作者 Xiang），基于宿主站点用户快照与插件 KV 历史统计。",
+                        "author":  "DONG-Web-G",
+                        "author_url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins",
+                        "artifacts":  {
+                                          "linux/amd64":  {
+                                                              "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/site-daily-statistic/site-daily-statistic-linux-amd64.tar.gz",
+                                                              "size":  3453650,
+                                                              "sha256":  "e11bdbf805c30ddbbd954385179188aa3522d906e8b2063d1a731f3d672468a0"
+                                                          }
+                                      },
+                        "permissions":  [
+                                            "config:read",
+                                            "config:write",
+                                            "kv:read",
+                                            "kv:write",
+                                            "site:read",
+                                            "site:userdata:read",
+                                            "notify:send",
+                                            "ui:esm"
+                                        ],
+                        "min_core_version":  "1.0.17"
+                    },
+                    {
+                        "id":  "PTDepilerMp",
+                        "name":  "PT 站点保号状态",
+                        "version":  "1.0.0",
+                        "api_version":  1,
+                        "runtime":  "binary",
+                        "description":  "展示PT站点当前等级、保号等级和保号缺口（移植自 zyt0339/MoviePilot-Plugins PTDepilerMp 1.38.18）；只读取宿主站点用户统计快照，不访问 PT 站点。",
+                        "author":  "DONG-Web-G",
+                        "author_url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins",
+                        "artifacts":  {
+                                          "linux/amd64":  {
+                                                              "url":  "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/pt-depiler-mp/pt-depiler-mp-linux-amd64.tar.gz",
+                                                              "size":  3579571,
+                                                              "sha256":  "dbbe10e2809766a643949fdf84196b51692dcbc9d13d7be4e66425dff1cb48fe"
+                                                          }
+                                      },
+                        "permissions":  [
+                                            "config:read",
+                                            "config:write",
+                                            "kv:read",
+                                            "kv:write",
+                                            "site:read",
+                                            "site:userdata:read",
                                             "ui:esm"
                                         ],
                         "min_core_version":  "1.0.17"

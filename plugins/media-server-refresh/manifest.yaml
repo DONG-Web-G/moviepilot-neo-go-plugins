@@ -1,0 +1,32 @@
+api_version: 1
+runtime: binary
+id: MediaServerRefresh
+storage_namespace: MediaServerRefresh
+name: 媒体库服务器刷新
+version: 1.0.0
+min_core_version: "1.0.17"
+description: 入库后自动刷新 Emby/Jellyfin/Plex 服务器海报墙；移植自 jxxghp/MoviePilot-Plugins 的 MediaServerRefresh v1.2（上游作者 jxxghp），刷新经宿主媒体服网关执行，API Key 留在宿主。
+author: DONG-Web-G
+author_url: https://github.com/DONG-Web-G/moviepilot-neo-go-plugins
+label: 媒体库,刷新,Emby,Jellyfin,Plex
+order: 57
+auth_level: 1
+binary: mediaserverrefresh
+permissions:
+  - config:read
+  - config:write
+  - mediaserver:read
+  - mediaserver:write
+  - ui:esm
+events:
+  - transfer.complete
+resources:
+  max_memory_mb: 128
+http_proxy:
+  enabled: true
+  max_body_mb: 4
+  max_concurrency: 4
+ui:
+  mode: hybrid
+  iframe_entry: ui/index.html
+  mount_protocol: iframe

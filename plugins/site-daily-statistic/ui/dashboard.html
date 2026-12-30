@@ -1,0 +1,476 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>站点每日数据统计</title>
+<style>
+:root{
+  color-scheme:dark;
+  --bg:var(--bg-surface,#181a20);
+  --panel:var(--bg-elevated,#20232b);
+  --line:var(--border-hairline,rgba(255,255,255,.085));
+  --line-soft:var(--border-subtle,rgba(255,255,255,.06));
+  --line-strong:var(--border-strong,rgba(255,255,255,.16));
+  --text:var(--fg-primary,#f4f4f6);
+  --text2:var(--fg-secondary,#c3c7d1);
+  --muted:var(--fg-muted,#9aa0ab);
+  --accent:var(--accent-primary,#6c5ae0);
+  --accent-text:var(--accent-text,var(--accent-primary,#6c5ae0));
+  --accent-soft:var(--accent-soft,rgba(108,90,224,.14));
+  --font:var(--font-sans,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif);
+}
+@media (prefers-color-scheme:light){
+  html:not([data-theme]){
+    color-scheme:light;
+    --bg:#ffffff;--panel:#ffffff;
+    --line:rgba(15,23,42,.12);--line-soft:rgba(15,23,42,.07);--line-strong:rgba(15,23,42,.22);
+    --text:#16181f;--text2:#3d4352;--muted:#5e6679;
+    --accent:#6450c8;--accent-text:#5b47c2;--accent-soft:rgba(100,80,200,.11);
+  }
+}
+html[data-theme="light"]{
+  color-scheme:light;
+  --bg:var(--bg-surface,#ffffff);--panel:var(--bg-elevated,#ffffff);
+  --line:var(--border-hairline,rgba(15,23,42,.12));--line-soft:var(--border-subtle,rgba(15,23,42,.07));--line-strong:var(--border-strong,rgba(15,23,42,.22));
+  --text:var(--fg-primary,#16181f);--text2:var(--fg-secondary,#3d4352);--muted:var(--fg-muted,#5e6679);
+  --accent:var(--accent-primary,#6450c8);--accent-text:var(--accent-text,#5b47c2);--accent-soft:var(--accent-soft,rgba(100,80,200,.11));
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+html{background:var(--bg)}
+body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased}
+[hidden]{display:none!important}
+.wrap{width:100%;background:var(--bg);padding:8px 12px 6px}
+.v-row{display:flex;flex-wrap:wrap;margin:-12px}
+.v-row + .v-row{margin-top:12px}
+.v-col{flex:0 0 auto;width:100%;padding:12px;max-width:100%;min-width:0}
+.col-12{flex:0 0 100%;max-width:100%}
+.col-6{flex:0 0 50%;max-width:50%}
+@media (min-width:960px){
+  .col-md-3{flex:0 0 25%;max-width:25%}
+  .col-md-6{flex:0 0 50%;max-width:50%}
+}
+.d-flex{display:flex!important}
+.align-center{align-items:center!important}
+.flex-wrap{flex-wrap:wrap!important}
+.me-3{margin-right:12px!important}
+.text-caption{font-size:.75rem;line-height:1.25rem;letter-spacing:.0333333333em;color:var(--muted)}
+.text-h6{font-size:1.25rem;font-weight:500;line-height:2rem;letter-spacing:.0125em;color:var(--text)}
+.v-card{border-radius:4px;background:var(--panel);color:var(--text);box-shadow:0 2px 1px -1px rgba(0,0,0,.2),0 1px 1px 0 rgba(0,0,0,.14),0 1px 3px 0 rgba(0,0,0,.12)}
+.v-card--tonal{background:var(--accent-soft);border:1px solid color-mix(in srgb,var(--accent) 22%,transparent);box-shadow:none}
+.v-card-text{padding:16px}
+.v-avatar{width:40px;height:40px;display:inline-flex;align-items:center;justify-content:center;flex:none;background:transparent;color:var(--accent-text)}
+.v-avatar--rounded{border-radius:4px}
+.v-avatar svg{width:24px;height:24px;display:block}
+.chart-box{height:300px;display:flex;flex-direction:column;min-width:0}
+.chart-title{font-size:14px;color:var(--text);line-height:1.4;margin-bottom:4px;word-break:break-word}
+.chart-area{flex:1 1 auto;min-height:0;display:flex;align-items:center;justify-content:center}
+.chart-area svg{width:100%;height:100%;max-height:220px;display:block}
+.chart-nodata{color:var(--muted);font-size:13px}
+.chart-legend{display:flex;flex-wrap:wrap;gap:6px 14px;justify-content:center;padding-top:6px;max-height:54px;overflow:auto}
+.chart-legend-item{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text2);min-width:0}
+.chart-legend-dot{width:10px;height:10px;border-radius:50%;flex:none}
+.chart-legend-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:180px}
+</style>
+</head>
+<body>
+<div class="wrap" id="wrap">
+  <div class="v-row" id="cards-row" hidden>
+    <div class="v-col col-6 col-md-3">
+      <div class="v-card v-card--tonal">
+        <div class="v-card-text d-flex align-center">
+          <div class="v-avatar v-avatar--rounded me-3" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 20h16"/></svg>
+          </div>
+          <div>
+            <span class="text-caption">总上传量</span>
+            <div class="d-flex align-center flex-wrap"><span class="text-h6" id="total-upload">0B</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="v-col col-6 col-md-3">
+      <div class="v-card v-card--tonal">
+        <div class="v-card-text d-flex align-center">
+          <div class="v-avatar v-avatar--rounded me-3" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12"/><path d="m7 11 5 5 5-5"/><path d="M4 20h16"/></svg>
+          </div>
+          <div>
+            <span class="text-caption">总下载量</span>
+            <div class="d-flex align-center flex-wrap"><span class="text-h6" id="total-download">0B</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="v-col col-6 col-md-3">
+      <div class="v-card v-card--tonal">
+        <div class="v-card-text d-flex align-center">
+          <div class="v-avatar v-avatar--rounded me-3" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22c4-1.5 6-4.5 6-8V7l-6-3-6 3v7c0 3.5 2 6.5 6 8Z"/><path d="M9 12h6"/><path d="M9 15h4"/></svg>
+          </div>
+          <div>
+            <span class="text-caption">总做种数</span>
+            <div class="d-flex align-center flex-wrap"><span class="text-h6" id="total-seeding">0</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="v-col col-6 col-md-3">
+      <div class="v-card v-card--tonal">
+        <div class="v-card-text d-flex align-center">
+          <div class="v-avatar v-avatar--rounded me-3" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="7" ry="3"/><path d="M5 5v6c0 1.66 3.13 3 7 3s7-1.34 7-3V5"/><path d="M5 11v6c0 1.66 3.13 3 7 3s7-1.34 7-3v-6"/></svg>
+          </div>
+          <div>
+            <span class="text-caption">总做种体积</span>
+            <div class="d-flex align-center flex-wrap"><span class="text-h6" id="total-seeding-size">0B</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="v-row" id="charts-row" hidden>
+    <div class="v-col col-12 col-md-6">
+      <div class="chart-box" id="chart-upload" aria-label="今日上传">
+        <div class="chart-title" id="title-upload"></div>
+        <div class="chart-area" id="pie-upload"></div>
+        <div class="chart-legend" id="legend-upload"></div>
+      </div>
+    </div>
+    <div class="v-col col-12 col-md-6">
+      <div class="chart-box" id="chart-download" aria-label="今日下载">
+        <div class="chart-title" id="title-download"></div>
+        <div class="chart-area" id="pie-download"></div>
+        <div class="chart-legend" id="legend-download"></div>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+(function () {
+  'use strict';
+
+  /* ================= Bridge v2/v1（与宿主 iframe 沙箱协议） =================
+     v2：通过 MessageChannel 创建 MessagePort 对并在 ready 时移交 port2；v1 回退 window.postMessage。 */
+  var bridgeNonce = (function () {
+    try {
+      var raw = String(location.hash || '').replace(/^#/, '');
+      var m = /(?:^|&)mp_bridge_nonce=([^&]+)/.exec(raw);
+      return m && m[1] ? decodeURIComponent(m[1]).trim() : '';
+    } catch (e) { return ''; }
+  })();
+  function withBridgeNonce(msg) { if (bridgeNonce) msg.nonce = bridgeNonce; return msg; }
+  var isV2Bridge = !!bridgeNonce;
+  var bridgeProtocolVersion = isV2Bridge ? 2 : 1;
+  var bridgePort = null;
+  var pendingTransferPort = null;
+  var portHandshakeSent = false;
+  var readySent = false;
+  if (isV2Bridge && typeof MessageChannel === 'function') {
+    try {
+      var bridgeChannel = new MessageChannel();
+      if (bridgeChannel && bridgeChannel.port1 && bridgeChannel.port2) {
+        bridgePort = bridgeChannel.port1;
+        pendingTransferPort = bridgeChannel.port2;
+      }
+    } catch (e) { bridgePort = null; pendingTransferPort = null; }
+  }
+  function closeBridgePorts() {
+    portHandshakeSent = false;
+    if (bridgePort) {
+      try { bridgePort.onmessage = null; if (typeof bridgePort.close === 'function') bridgePort.close(); } catch (e) {}
+      bridgePort = null;
+    }
+    if (pendingTransferPort) {
+      try { if (typeof pendingTransferPort.close === 'function') pendingTransferPort.close(); } catch (e) {}
+      pendingTransferPort = null;
+    }
+  }
+  function postToHost(msg) {
+    var outbound = withBridgeNonce(msg);
+    if (isV2Bridge && bridgePort && portHandshakeSent) {
+      try { bridgePort.postMessage(outbound); return; } catch (e) {}
+    }
+    window.parent.postMessage(outbound, '*');
+  }
+  function sendReadyToHost() {
+    if (readySent) return;
+    var ready = withBridgeNonce({ channel: 'mp-plugin-bridge', version: bridgeProtocolVersion, type: 'ready' });
+    if (isV2Bridge && bridgePort && pendingTransferPort) {
+      var transfer = pendingTransferPort;
+      pendingTransferPort = null;
+      try {
+        bridgePort.onmessage = handlePortMessage;
+        if (typeof bridgePort.start === 'function') bridgePort.start();
+        window.parent.postMessage(ready, '*', [transfer]);
+        portHandshakeSent = true;
+        readySent = true;
+        lastSentHeight = 0;
+        lastSentAt = 0;
+        setTimeout(notifyResize, 0);
+        return;
+      } catch (e) {
+        pendingTransferPort = transfer;
+        closeBridgePorts();
+      }
+    }
+    window.parent.postMessage(ready, '*');
+    readySent = true;
+    lastSentHeight = 0;
+    lastSentAt = 0;
+    setTimeout(notifyResize, 0);
+  }
+  function handleHostMessage(d) {
+    if (!d || d.channel !== 'mp-plugin-bridge') return;
+    if (d.type === 'theme') { applyTheme(d); return; }
+    if (d.type === 'refresh') { loadState(); return; }
+    if (d.type === 'response' && d.id && pending.has(d.id)) {
+      var p = pending.get(d.id);
+      clearTimeout(p.timer);
+      pending.delete(d.id);
+      if (d.ok) p.resolve(d.data); else p.reject(new Error(d.error || 'Request failed'));
+    }
+  }
+  function handlePortMessage(ev) { if (ev) handleHostMessage(ev.data); }
+  window.addEventListener('message', function (e) {
+    if (e.source !== window.parent) return;
+    if (portHandshakeSent) return;
+    handleHostMessage(e.data);
+  });
+  window.addEventListener('pagehide', function () {
+    if (!isV2Bridge) return;
+    try { postToHost({ channel: 'mp-plugin-bridge', version: bridgeProtocolVersion, type: 'unload' }); } catch (e) {}
+    closeBridgePorts();
+  });
+
+  var pending = new Map();
+  var seq = 1;
+  function callBridge(method, payload, timeoutMs) {
+    var limit = typeof timeoutMs === 'number' ? timeoutMs : 60000;
+    return new Promise(function (resolve, reject) {
+      var id = 'req-' + (seq++);
+      var timer = setTimeout(function () { pending.delete(id); reject(new Error('Bridge timeout')); }, limit);
+      pending.set(id, { resolve: resolve, reject: reject, timer: timer });
+      postToHost({ channel: 'mp-plugin-bridge', version: bridgeProtocolVersion, type: 'request', id: id, method: method, payload: payload || {} });
+    });
+  }
+  function api(path, method, body, timeoutMs) {
+    var payload = { path: path, method: method || 'GET', headers: {} };
+    if (body !== undefined && body !== null) {
+      payload.headers['Content-Type'] = 'application/json';
+      payload.body = JSON.stringify(body);
+    }
+    return callBridge('fetch', payload, timeoutMs || 60000).then(function (res) {
+      var data = {};
+      try { data = JSON.parse((res && res.body) || '{}'); } catch (e) { data = { raw: res && res.body }; }
+      if (!res || !res.ok || data.success === false) {
+        throw new Error((data && data.message) || ('HTTP ' + (res ? res.status : '?')));
+      }
+      return data;
+    });
+  }
+
+  /* ================= 主题 / 高度 ================= */
+  var themeApplied = false;
+  function systemTheme() {
+    return (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
+  }
+  function applyTheme(d) {
+    if (!d) return;
+    var root = document.documentElement;
+    if (d.theme) {
+      var raw = String(d.theme).toLowerCase();
+      var t = raw === 'light' ? 'light' : raw === 'dark' ? 'dark' : systemTheme();
+      root.setAttribute('data-theme', t);
+      root.style.colorScheme = t;
+      root.setAttribute('data-host-theme', '1');
+      themeApplied = true;
+    }
+    if (d.tokens && typeof d.tokens === 'object') {
+      Object.keys(d.tokens).forEach(function (k) {
+        if (k.indexOf('--') === 0) { try { root.style.setProperty(k, String(d.tokens[k])); } catch (err) {} }
+      });
+      themeApplied = true;
+    }
+    setTimeout(notifyResize, 0);
+  }
+  var lastSentHeight = 0, lastSentAt = 0;
+  function measureContentHeight() {
+    var wrap = document.getElementById('wrap');
+    if (!wrap) return 0;
+    var top = wrap.getBoundingClientRect().top;
+    var bottom = 0;
+    for (var i = 0; i < wrap.children.length; i++) {
+      var el = wrap.children[i];
+      if (el.hidden) continue;
+      var cs = window.getComputedStyle(el);
+      if (cs.display === 'none') continue;
+      var r = el.getBoundingClientRect();
+      if (r.height > 0 && r.bottom > bottom) bottom = r.bottom;
+    }
+    if (bottom <= 0) return Math.ceil(wrap.scrollHeight + 2);
+    return Math.ceil(bottom - top + 8);
+  }
+  function notifyResize() {
+    if (!readySent) return;
+    var wrap = document.getElementById('wrap');
+    if (!wrap) return;
+    var h = Math.max(220, measureContentHeight());
+    if (h > 4096) h = 4096;
+    var applied = Math.round(window.innerHeight || 0);
+    var now = Date.now();
+    if (Math.abs(h - applied) < 2) return;
+    if (h === lastSentHeight && now - lastSentAt < 2000) return;
+    lastSentHeight = h;
+    lastSentAt = now;
+    postToHost({ channel: 'mp-plugin-bridge', version: bridgeProtocolVersion, type: 'resize', height: h });
+  }
+
+  /* ================= 仪表盘渲染（对应上游 get_dashboard） ================= */
+  var PIE_COLORS = ['#008FFB', '#00E396', '#FEB019', '#FF4560', '#775DD0', '#546E7A', '#26a69A', '#D10F7C', '#8D6E63', '#00B1F2'];
+  var state = { config: {}, totals: {}, today_upload: {}, today_download: {} };
+
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = String(text);
+    return e;
+  }
+  function polar(cx, cy, r, angleDeg) {
+    var rad = (angleDeg - 90) * Math.PI / 180;
+    return { x: cx + r * Math.cos(rad), y: cy + r * Math.sin(rad) };
+  }
+  function piePath(cx, cy, r, startDeg, endDeg) {
+    var start = polar(cx, cy, r, startDeg);
+    var end = polar(cx, cy, r, endDeg);
+    var largeArc = (endDeg - startDeg) > 180 ? 1 : 0;
+    return 'M ' + cx + ' ' + cy + ' L ' + start.x.toFixed(2) + ' ' + start.y.toFixed(2) +
+      ' A ' + r + ' ' + r + ' 0 ' + largeArc + ' 1 ' + end.x.toFixed(2) + ' ' + end.y.toFixed(2) + ' Z';
+  }
+  function renderPie(kind, pie) {
+    var titleEl = document.getElementById('title-' + kind);
+    var area = document.getElementById('pie-' + kind);
+    var legend = document.getElementById('legend-' + kind);
+    if (!titleEl || !area || !legend) return;
+    titleEl.textContent = (pie && pie.title) || '';
+    area.innerHTML = '';
+    legend.innerHTML = '';
+    var labels = (pie && pie.labels) || [];
+    var series = (pie && pie.series) || [];
+    if (!labels.length) {
+      area.appendChild(el('div', 'chart-nodata', '暂无数据'));
+      return;
+    }
+    var total = 0;
+    for (var i = 0; i < series.length; i++) total += Number(series[i]) || 0;
+    if (total <= 0) {
+      area.appendChild(el('div', 'chart-nodata', '暂无数据'));
+      return;
+    }
+    var svgNS = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(svgNS, 'svg');
+    svg.setAttribute('viewBox', '0 0 200 200');
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', (pie && pie.title) || '');
+    var cx = 100, cy = 100, r = 84;
+    if (labels.length === 1) {
+      var circle = document.createElementNS(svgNS, 'circle');
+      circle.setAttribute('cx', String(cx));
+      circle.setAttribute('cy', String(cy));
+      circle.setAttribute('r', String(r));
+      circle.setAttribute('fill', PIE_COLORS[0]);
+      svg.appendChild(circle);
+    } else {
+      var angle = 0;
+      for (var k = 0; k < labels.length; k++) {
+        var val = Number(series[k]) || 0;
+        if (val <= 0) continue;
+        var sweep = val / total * 360;
+        var path = document.createElementNS(svgNS, 'path');
+        path.setAttribute('d', piePath(cx, cy, r, angle, angle + sweep));
+        path.setAttribute('fill', PIE_COLORS[k % PIE_COLORS.length]);
+        path.setAttribute('stroke', 'var(--bg)');
+        path.setAttribute('stroke-width', '1.5');
+        svg.appendChild(path);
+        angle += sweep;
+      }
+    }
+    area.appendChild(svg);
+    for (var j = 0; j < labels.length; j++) {
+      var item = el('span', 'chart-legend-item');
+      var dot = el('span', 'chart-legend-dot');
+      dot.style.background = PIE_COLORS[j % PIE_COLORS.length];
+      item.appendChild(dot);
+      item.appendChild(el('span', 'chart-legend-label', labels[j]));
+      legend.appendChild(item);
+    }
+  }
+
+  function render() {
+    var type = (state.config && state.config.dashboard_type) || 'today';
+    var showCards = type === 'total' || type === 'all';
+    var showCharts = type === 'today' || type === 'all';
+    var cardsRow = document.getElementById('cards-row');
+    var chartsRow = document.getElementById('charts-row');
+    if (cardsRow) cardsRow.hidden = !showCards;
+    if (chartsRow) chartsRow.hidden = !showCharts;
+    if (showCards) {
+      var totals = state.totals || {};
+      document.getElementById('total-upload').textContent = totals.upload_text || '0B';
+      document.getElementById('total-download').textContent = totals.download_text || '0B';
+      document.getElementById('total-seeding').textContent = totals.seeding_text || '0';
+      document.getElementById('total-seeding-size').textContent = totals.seeding_size_text || '0B';
+    }
+    if (showCharts) {
+      renderPie('upload', state.today_upload || {});
+      renderPie('download', state.today_download || {});
+    }
+    notifyResize();
+  }
+
+  function loadState() {
+    return api('/state', 'GET').then(function (res) {
+      state = res && res.data ? res.data : res || {};
+      if (!state.config) state.config = {};
+      render();
+    }).catch(function () {
+      // 仪表盘保持上次数据；下次宿主刷新信号再重试。
+      notifyResize();
+    });
+  }
+
+  window.addEventListener('resize', function () { setTimeout(notifyResize, 60); });
+  window.addEventListener('pageshow', function () { setTimeout(notifyResize, 30); });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) setTimeout(notifyResize, 30); });
+  setInterval(function () { if (!document.hidden) notifyResize(); }, 1000);
+  if (typeof ResizeObserver === 'function') {
+    try { new ResizeObserver(function () { notifyResize(); }).observe(document.getElementById('wrap')); } catch (e) {}
+  }
+
+  sendReadyToHost();
+  callBridge('getTheme', {}, 4000).then(function (r) { if (r) applyTheme(r); }).catch(function () {});
+  var themeTries = 0;
+  (function handshake() {
+    if (themeApplied) return;
+    if (themeTries >= 6) return;
+    themeTries++;
+    setTimeout(function () {
+      callBridge('getTheme', {}, 4000).then(function (r) {
+        if (r) applyTheme(r);
+        if (!themeApplied) handshake();
+      }).catch(function () { handshake(); });
+    }, 500);
+  })();
+
+  render();
+  loadState();
+  if (!themeApplied) {
+    var root = document.documentElement;
+    if (!root.hasAttribute('data-host-theme')) root.setAttribute('data-theme', systemTheme());
+  }
+})();
+</script>
+</body>
+</html>

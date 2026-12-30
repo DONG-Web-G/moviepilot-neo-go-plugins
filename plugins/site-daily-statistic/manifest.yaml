@@ -1,0 +1,70 @@
+api_version: 1
+runtime: binary
+id: SiteDailyStatistic
+storage_namespace: SiteDailyStatistic
+name: 站点每日数据统计
+version: 1.0.0
+min_core_version: "1.0.17"
+description: 自动统计和展示当天累计站点数据；移植自 xiangt920/MoviePilot-Plugins 的 SiteDailyStatistic v3.4（上游作者 Xiang），基于宿主站点用户快照与插件 KV 历史统计。
+author: DONG-Web-G
+author_url: https://github.com/DONG-Web-G/moviepilot-neo-go-plugins
+label: 站点,统计,数据,PT,图表
+order: 58
+auth_level: 2
+binary: sitedailystatistic
+permissions:
+  - config:read
+  - config:write
+  - kv:read
+  - kv:write
+  - site:read
+  - site:userdata:read
+  - notify:send
+  - ui:esm
+resources:
+  max_memory_mb: 128
+http_proxy:
+  enabled: true
+  max_body_mb: 4
+  max_concurrency: 4
+action_routes:
+  - prefix: /refresh
+    min_role: admin
+    timeout_seconds: 300
+  - prefix: /save
+    min_role: admin
+    timeout_seconds: 300
+cron_jobs:
+  - id: SiteDailyStatistic
+    name: 站点每日数据统计服务
+    expr: "5 1 * * *"
+    action: /refresh
+    description: 按配置周期读取宿主站点快照并保存当日统计数据
+  - id: SiteDailyStatistic00
+    name: 站点每日数据统计服务
+    expr: "59 23 * * *"
+    action: /save
+    description: 每日 23:59 保存当日站点数据并推进增量基线
+sidebar_nav:
+  - nav_key: main
+    title: 站点每日数据统计
+    icon: bar-chart-3
+    section: automation
+    permission: manage
+    order: 58
+ui:
+  mode: hybrid
+  iframe_entry: ui/index.html
+  mount_protocol: iframe
+  dashboard_widget:
+    id: overview
+    title: 站点每日数据统计
+    description: 当天累计站点数据与汇总
+    icon: BarChart3
+    mode: esm
+    iframe_entry: ui/dashboard.html
+    mount_protocol: iframe
+    refresh_interval_sec: 60
+    size: full
+    cols: 12
+    order: 58

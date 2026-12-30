@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PT 站点保号状态仪表盘</title>
+<!--
+  PT 站点保号状态仪表盘（Neo 自定义 iframe 仪表盘组件）。
+  逐项复刻上游 get_dashboard()（__init__.py:1470-1785）：
+  4 个过滤卡 + 8 列 1250px 网格表格 + 行内展开完整等级规则。
+  Neo 社区沙箱 iframe 禁止访问父 DOM，主题改由宿主 Bridge token 同步；
+  高度由本页在 ready 握手完成后通过 resize 上报（min 420 / max 760，内部滚动，模拟上游 clamp(420,72vh,760)）。
+-->
+<style>
+:root {
+  color-scheme: dark;
+  --v-theme-primary: 33, 150, 243;
+  --v-theme-success: 83, 194, 139;
+  --v-theme-warning: 230, 180, 85;
+  --v-theme-error: 239, 107, 115;
+  --v-theme-info: 103, 157, 220;
+  --v-theme-on-surface: 220, 228, 240;
+  --v-theme-surface: 24, 34, 53;
+  --v-theme-background: 11, 19, 34;
+  --v-border-color: 135, 146, 166;
+  --v-border-opacity: 0.24;
+}
+html[data-theme="light"] {
+  color-scheme: light;
+  --v-theme-on-surface: 24, 24, 27;
+  --v-theme-surface: 255, 255, 255;
+  --v-theme-background: 242, 242, 247;
+  --v-border-color: currentColor;
+  --v-border-opacity: 0.16;
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  min-block-size: 100%;
+  overflow: auto;
+}
+html {
+  background-color: rgb(var(--v-theme-background));
+  background-image: linear-gradient(135deg, rgba(var(--v-theme-on-surface), .06), transparent 70%),
+    linear-gradient(135deg, rgb(var(--v-theme-surface)), rgb(var(--v-theme-background)));
+  background-size: cover;
+  color: rgb(var(--v-theme-on-surface));
+  font-family: Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+body {
+  min-block-size: 100%;
+  margin: 0;
+  background: transparent;
+  color: inherit;
+  overflow: auto;
+  font-family: inherit;
+  font-size: 14px;
+}
+#ptd-dashboard { min-block-size: 100%; padding: 1px; }
+.ptd-filter-cards {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.ptd-filter-card {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  border: 0;
+  font-family: inherit;
+  cursor: pointer;
+  min-inline-size: 0;
+  padding: 16px 4px;
+  border-radius: 12px;
+  cursor: pointer;
+  text-align: center;
+  white-space: nowrap;
+  font-size: 1rem;
+  font-weight: 500;
+  transition: filter .2s ease, box-shadow .2s ease;
+}
+.ptd-filter-card:hover { filter: brightness(1.18); }
+.ptd-filter-card.is-selected { filter: brightness(1.18); box-shadow: 0 8px 20px rgba(0, 0, 0, .38); font-weight: 700; }
+.ptd-filter-check { display: none; margin-inline-end: 4px; }
+.ptd-filter-card.is-selected .ptd-filter-check { display: inline; }
+.ptd-filter-primary { color: rgb(var(--v-theme-primary)); background: rgba(var(--v-theme-primary), .16); }
+.ptd-filter-success { color: rgb(var(--v-theme-success)); background: rgba(var(--v-theme-success), .16); }
+.ptd-filter-warning { color: rgb(var(--v-theme-warning)); background: rgba(var(--v-theme-warning), .16); }
+.ptd-filter-grey { color: rgb(var(--v-theme-on-surface)); background: rgba(var(--v-theme-on-surface), .12); }
+.ptd-filter-error { color: rgb(var(--v-theme-error)); background: rgba(var(--v-theme-error), .16); }
+.ptd-filter-table { margin-block-start: 12px; overflow-x: auto; }
+.ptd-table-head, .ptd-data-row {
+  display: grid;
+  grid-template-columns: 5fr 6fr 10fr 10fr 16fr 16fr 20fr 12fr;
+  min-inline-size: 1250px;
+  align-items: center;
+}
+.ptd-table-head { background: transparent; }
+.ptd-row-group { min-inline-size: 1250px; }
+.ptd-row-toggle { position: absolute; inline-size: 1px; block-size: 1px; opacity: 0; pointer-events: none; }
+.ptd-data-row {
+  border-block-start: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+}
+.ptd-data-row:hover { background: rgba(var(--v-theme-on-surface), .05); }
+.ptd-table-cell { min-inline-size: 0; padding: 12px 8px; font-size: .875rem; line-height: 1.45; }
+.ptd-table-header { padding-block: 14px; font-weight: 700; white-space: nowrap; }
+.ptd-column-1 { text-align: center; }
+.ptd-column-0, .ptd-column-4, .ptd-column-5, .ptd-column-7 { white-space: nowrap; }
+.ptd-column-2, .ptd-column-3, .ptd-column-6 { overflow-wrap: anywhere; }
+.ptd-status-chip {
+  display: inline-flex;
+  padding: 4px 10px;
+  border-radius: 999px;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+.ptd-chip-retained { color: rgb(var(--v-theme-success)); background: rgba(var(--v-theme-success), .16); }
+.ptd-chip-unretained { color: rgb(var(--v-theme-warning)); background: rgba(var(--v-theme-warning), .16); }
+.ptd-chip-unknown { color: rgb(var(--v-theme-on-surface)); background: rgba(var(--v-theme-on-surface), .12); }
+.ptd-rule-detail {
+  display: none;
+  padding: 12px 24px 18px;
+  border-block-start: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+  background: rgba(var(--v-theme-on-surface), .025);
+}
+.ptd-row-toggle:checked + .ptd-data-row + .ptd-rule-detail { display: block; }
+.ptd-current-data { display: flex; flex-wrap: wrap; gap: 0 6px; margin-block-end: 8px; font-size: .875rem; }
+.ptd-current-metric { white-space: nowrap; }
+.ptd-current-metric.text-success { color: rgb(var(--v-theme-success)); }
+.ptd-current-metric.text-warning { color: rgb(var(--v-theme-warning)); }
+.ptd-rule-level { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 8px; padding: 7px 8px; }
+.ptd-rule-icon { font-size: 1.35rem; line-height: 1.35; }
+.ptd-rule-name { font-size: .95rem; }
+.ptd-rule-requirements { font-size: .875rem; color: rgba(var(--v-theme-on-surface), .7); overflow-wrap: anywhere; }
+.ptd-rule-success, .ptd-rule-success .ptd-rule-requirements { color: rgb(var(--v-theme-success)); }
+.ptd-rule-warning { color: rgb(var(--v-theme-warning)); }
+.ptd-rule-info, .ptd-rule-info .ptd-rule-requirements { color: rgb(var(--v-theme-info)); }
+.ptd-rule-empty { padding: 10px 8px; color: rgba(var(--v-theme-on-surface), .7); }
+.ptd-site-link { text-decoration: underline; text-decoration-color: currentColor; }
+.ptd-site-default { color: inherit; }
+.ptd-site-warning { color: rgb(var(--v-theme-warning)); }
+.ptd-site-grey { color: rgb(var(--v-theme-on-surface)); }
+.ptd-dashboard-error { margin: 0 0 10px; padding: 10px 12px; border-radius: 8px; background: rgba(var(--v-theme-error), .16); color: rgb(var(--v-theme-error)); }
+.ptd-dashboard-empty { padding: 18px 8px; color: rgba(var(--v-theme-on-surface), .7); }
+@media (max-width: 600px) {
+  .ptd-filter-cards { gap: 4px; }
+  .ptd-filter-card { padding: 10px 1px; font-size: .625rem; }
+  .ptd-filter-check { margin-inline-end: 1px; }
+  .ptd-rule-detail { padding-inline: 8px; }
+}
+</style>
+</head>
+<body>
+<div id="ptd-dashboard" class="ptd-dashboard-filter"></div>
+<script>
+(function () {
+  'use strict';
+
+  // ==================== Bridge v2/v1（与插件页一致；v2：MessagePort 专属端口，v1：window.postMessage 回退） ====================
+  var bridgeNonce = (function () {
+    try {
+      var raw = String(location.hash || '').replace(/^#/, '');
+      var m = /(?:^|&)mp_bridge_nonce=([^&]+)/.exec(raw);
+      return m && m[1] ? decodeURIComponent(m[1]).trim() : '';
+    } catch (e) { return ''; }
+  })();
+  function withBridgeNonce(msg) { if (bridgeNonce) msg.nonce = bridgeNonce; return msg; }
+  var isV2Bridge = !!bridgeNonce;
+  var bridgeProtocolVersion = isV2Bridge ? 2 : 1;
+  var bridgePort = null;
+  var pendingTransferPort = null;
+  var portHandshakeSent = false;
+  var readySent = false;
+  var pending = new Map();
+  var seq = 1;
+  var lastSentHeight = 0;
+  var lastSentAt = 0;
+  var resizeTimer = null;
+
+  function closeBridgePorts() {
+    portHandshakeSent = false;
+    if (bridgePort) { try { bridgePort.onmessage = null; if (bridgePort.close) bridgePort.close(); } catch (e) {} bridgePort = null; }
+    if (pendingTransferPort) { try { if (pendingTransferPort.close) pendingTransferPort.close(); } catch (e) {} pendingTransferPort = null; }
+  }
+  function postToHost(msg) {
+    var outbound = withBridgeNonce(msg);
+    if (isV2Bridge && bridgePort && portHandshakeSent) {
+      try { bridgePort.postMessage(outbound); return; } catch (e) {}
+    }
+    window.parent.postMessage(outbound, '*');
+  }
+  function handleHostMessage(d) {
+    if (!d || d.channel !== 'mp-plugin-bridge') return;
+    if (d.type === 'theme') { applyTheme(d); return; }
+    if (d.type === 'refresh') { loadState().catch(function () {}); return; }
+    if (d.type === 'response' && d.id && pending.has(d.id)) {
+      var p = pending.get(d.id);
+      clearTimeout(p.timer);
+      pending.delete(d.id);
+      if (d.ok) p.resolve(d.data); else p.reject(new Error(d.error || 'Request failed'));
+    }
+  }
+  function handlePortMessage(ev) { if (ev) handleHostMessage(ev.data); }
+  window.addEventListener('message', function (e) {
+    if (e.source !== window.parent) return;
+    if (portHandshakeSent) return;
+    handleHostMessage(e.data);
+  });
+  window.addEventListener('pagehide', function () {
+    if (!isV2Bridge) return;
+    try { postToHost({ channel: 'mp-plugin-bridge', version: bridgeProtocolVersion, type: 'unload' }); } catch (e) {}
+    closeBridgePorts();
+  });
+  function sendReadyToHost() {
+    if (readySent) return;
+    var ready = withBridgeNonce({ channel: 'mp-plugin-bridge', version: bridgeProtocolVersion, type: 'ready' });
+    if (isV2Bridge && typeof MessageChannel === 'function') {
+      try {
+        var channel = new MessageChannel();
+        bridgePort = channel.port1;
+        pendingTransferPort = channel.port2;
+        bridgePort.onmessage = handlePortMessage;
+        if (bridgePort.start) bridgePort.start();
+        window.parent.postMessage(ready, '*', [pendingTransferPort]);
+        pendingTransferPort = null;
+        portHandshakeSent = true;
+        readySent = true;
+        lastSentHeight = 0;
+        lastSentAt = 0;
+        setTimeout(notifyResize, 0);
+        return;
+      } catch (e) { closeBridgePorts(); }
+    }
+    window.parent.postMessage(ready, '*');
+    readySent = true;
+    lastSentHeight = 0;
+    lastSentAt = 0;
+    setTimeout(notifyResize, 0);
+  }
+  function callBridge(method, payload, timeoutMs) {
+    var limit = typeof timeoutMs === 'number' ? timeoutMs : 60000;
+    return new Promise(function (resolve, reject) {
+      if (!readySent) sendReadyToHost();
+      var id = 'req-' + (seq++);
+      var timer = setTimeout(function () { pending.delete(id); reject(new Error('Bridge timeout')); }, limit);
+      pending.set(id, { resolve: resolve, reject: reject, timer: timer });
+      postToHost({ channel: 'mp-plugin-bridge', version: bridgeProtocolVersion, type: 'request', id: id, method: method, payload: payload || {} });
+    });
+  }
+  function api(path, method, body, timeoutMs) {
+    var payload = { path: path, method: method || 'GET', headers: {} };
+    if (body !== undefined && body !== null) {
+      payload.headers['Content-Type'] = 'application/json';
+      payload.body = JSON.stringify(body);
+    }
+    return callBridge('fetch', payload, timeoutMs || 60000).then(function (res) {
+      var data = {};
+      try { data = JSON.parse((res && res.body) || '{}'); } catch (e) { data = { raw: res && res.body }; }
+      if (!res || !res.ok || data.success === false) throw new Error((data && data.message) || ('HTTP ' + (res ? res.status : '?')));
+      return data.data;
+    });
+  }
+
+  // ==================== 主题 token（宿主 Bridge → Vuetify 调色板） ====================
+  function hexToRgbTriplet(value) {
+    var v = String(value || '').trim();
+    if (v.charAt(0) === '#') v = v.slice(1);
+    if (v.length === 3) v = v.charAt(0) + v.charAt(0) + v.charAt(1) + v.charAt(1) + v.charAt(2) + v.charAt(2);
+    if (!/^[0-9a-fA-F]{6}$/.test(v)) return null;
+    return parseInt(v.slice(0, 2), 16) + ', ' + parseInt(v.slice(2, 4), 16) + ', ' + parseInt(v.slice(4, 6), 16);
+  }
+  var HOST_THEME_TOKEN_MAP = [
+    ['--v-theme-surface', '--bg-surface'],
+    ['--v-theme-on-surface', '--fg-primary'],
+    ['--v-theme-background', '--bg-canvas'],
+    ['--v-theme-primary', '--accent-primary'],
+    ['--v-theme-success', '--status-ok'],
+    ['--v-theme-info', '--status-info'],
+    ['--v-theme-warning', '--status-warn'],
+    ['--v-theme-error', '--status-err']
+  ];
+  function applyTheme(d) {
+    if (!d) return;
+    var raw = String(d.theme || d.colorScheme || '').toLowerCase();
+    if (raw === 'light' || raw === 'dark') {
+      document.documentElement.setAttribute('data-theme', raw);
+      document.documentElement.style.colorScheme = raw;
+    }
+    if (d.tokens && typeof d.tokens === 'object') {
+      Object.keys(d.tokens).forEach(function (k) {
+        if (k.indexOf('--') === 0) { try { document.documentElement.style.setProperty(k, String(d.tokens[k])); } catch (e) {} }
+      });
+      HOST_THEME_TOKEN_MAP.forEach(function (pair) {
+        var rawValue = d.tokens[pair[1]];
+        if (!rawValue) return;
+        var triplet = hexToRgbTriplet(rawValue);
+        if (triplet) { try { document.documentElement.style.setProperty(pair[0], triplet); } catch (e) {} }
+      });
+    }
+    scheduleResize();
+  }
+
+  // ==================== 高度上报（ready 前不上报） ====================
+  function contentHeight() {
+    var root = document.getElementById('ptd-dashboard');
+    if (!root) return 0;
+    var rect = root.getBoundingClientRect();
+    return Math.ceil(rect.height + rect.top + 2);
+  }
+  function notifyResize() {
+    if (!readySent) return;
+    var h = contentHeight();
+    // 上游 iframe 高度：clamp(420px, 72vh, 760px)。Neo 中父视口不可见，
+    // 用内容高度钳制到同一 420~760 区间，超出时 iframe 内部滚动。
+    if (h < 420) h = 420;
+    if (h > 760) h = 760;
+    var applied = Math.round(window.innerHeight || 0);
+    var now = Date.now();
+    if (Math.abs(h - applied) < 2) return;
+    if (h === lastSentHeight && now - lastSentAt < 1500) return;
+    lastSentHeight = h;
+    lastSentAt = now;
+    postToHost({ channel: 'mp-plugin-bridge', version: bridgeProtocolVersion, type: 'resize', height: h });
+  }
+  function scheduleResize() {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(notifyResize, 30);
+  }
+
+  // ==================== 渲染 ====================
+  var currentFilter = 'all';
+  var lastRows = [];
+  var lastSummary = {};
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = String(text);
+    return e;
+  }
+  function filterCard(key, label, color, count) {
+    var card = el('button', 'ptd-filter-card ptd-filter-' + color);
+    card.type = 'button';
+    card.setAttribute('data-filter', key);
+    card.setAttribute('aria-pressed', key === currentFilter ? 'true' : 'false');
+    if (key === currentFilter) card.classList.add('is-selected');
+    card.appendChild(el('span', 'ptd-filter-check', '✓'));
+    card.appendChild(el('span', '', label + ' ' + count));
+    card.addEventListener('click', function () {
+      currentFilter = key;
+      document.querySelectorAll('.ptd-filter-card').forEach(function (c) {
+        var on = c.getAttribute('data-filter') === key;
+        c.classList.toggle('is-selected', on);
+        c.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      // 上游点击过滤卡时同时收起所有行展开。
+      document.querySelectorAll('.ptd-row-toggle').forEach(function (cb) { cb.checked = false; });
+      applyFilter();
+      scheduleResize();
+    });
+    return card;
+  }
+  function applyFilter() {
+    document.querySelectorAll('.ptd-row-group').forEach(function (group) {
+      var show = currentFilter === 'all' || group.classList.contains('ptd-status-' + currentFilter);
+      group.style.display = show ? '' : 'none';
+    });
+  }
+  function render(state) {
+    lastRows = (state && state.rows) || [];
+    lastSummary = (state && state.summary) || {};
+    var root = document.getElementById('ptd-dashboard');
+    root.textContent = '';
+    if (state && state.error) root.appendChild(el('div', 'ptd-dashboard-error', '数据读取异常：' + state.error));
+    var cards = el('div', 'ptd-filter-cards');
+    cards.appendChild(filterCard('all', '全部', 'primary', lastSummary.all || 0));
+    cards.appendChild(filterCard('retained', '已保号', 'success', lastSummary.retained || 0));
+    cards.appendChild(filterCard('unretained', '未保号', 'warning', lastSummary.unretained || 0));
+    cards.appendChild(filterCard('unknown', '无法判断', 'grey', lastSummary.unknown || 0));
+    root.appendChild(cards);
+
+    var tableWrap = el('div', 'ptd-filter-table');
+    var head = el('div', 'ptd-table-head');
+    ['站点', '状态', '当前等级', '保号等级', '上传/下载/分享率', '保号上传/下载/分享率', '总结', '数据时间'].forEach(function (name, index) {
+      head.appendChild(el('div', 'ptd-table-cell ptd-table-header ptd-column-' + index, name));
+    });
+    tableWrap.appendChild(head);
+
+    lastRows.forEach(function (row, rowIndex) {
+      var classes = 'ptd-row-group ptd-status-' + row.status_key;
+      if (row.stale) {
+        classes += ' ptd-status-stale';
+        if (row.status_key !== 'unknown') classes += ' ptd-status-unknown';
+      }
+      var group = el('div', classes);
+      var toggleId = 'ptd-dashboard-row-' + rowIndex;
+      var checkbox = el('input', 'ptd-row-toggle');
+      checkbox.type = 'checkbox';
+      checkbox.id = toggleId;
+      group.appendChild(checkbox);
+
+      var dataRow = el('div', 'ptd-data-row');
+      // 站点
+      var siteCell = el('div', 'ptd-table-cell ptd-column-0');
+      if (row.site_url) {
+        var link = el('a', 'ptd-site-link ptd-site-' + (row.site_link_style || 'default'), row.site_name);
+        link.href = row.site_url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        siteCell.appendChild(link);
+      } else {
+        siteCell.textContent = row.site_name || '未知站点';
+      }
+      dataRow.appendChild(siteCell);
+      // 状态 chip（点击展开/收起）
+      var statusCell = el('div', 'ptd-table-cell ptd-column-1');
+      var chip = el('label', 'ptd-status-chip ptd-chip-' + row.status_key, row.status_text);
+      chip.setAttribute('for', toggleId);
+      chip.title = '展开或收起完整等级规则';
+      statusCell.appendChild(chip);
+      dataRow.appendChild(statusCell);
+      dataRow.appendChild(el('div', 'ptd-table-cell ptd-column-2', row.current_name));
+      dataRow.appendChild(el('div', 'ptd-table-cell ptd-column-3', row.retained_name));
+      dataRow.appendChild(el('div', 'ptd-table-cell ptd-column-4', row.current_upload + ' / ' + row.current_download + ' / ' + row.current_ratio));
+      dataRow.appendChild(el('div', 'ptd-table-cell ptd-column-5', row.retained_upload + ' / ' + row.retained_download + ' / ' + row.retained_ratio));
+      dataRow.appendChild(el('div', 'ptd-table-cell ptd-column-6', row.summary));
+      dataRow.appendChild(el('div', 'ptd-table-cell ptd-column-7', row.update_text));
+      group.appendChild(dataRow);
+
+      // 行内展开详情
+      var detail = el('div', 'ptd-rule-detail');
+      var current = el('div', 'ptd-current-data');
+      current.appendChild(el('strong', '', '当前：'));
+      (row.current_metrics || []).forEach(function (metric, idx) {
+        var span = el('span', 'ptd-current-metric' + (metric.class ? ' ' + metric.class : ''), metric.label + ' ' + metric.value);
+        current.appendChild(span);
+        if (idx < row.current_metrics.length - 1) current.appendChild(el('span', '', '；'));
+      });
+      detail.appendChild(current);
+      var levels = el('div', 'ptd-rule-levels');
+      if (!row.levels || !row.levels.length) {
+        levels.appendChild(el('div', 'ptd-rule-empty', row.rule_reason || '无可用规则'));
+      } else {
+        row.levels.forEach(function (level) {
+          var item = el('div', 'ptd-rule-level' + (level.color === 'success' ? ' ptd-rule-success' : level.color === 'info' ? ' ptd-rule-info' : ''));
+          item.appendChild(el('span', 'ptd-rule-icon', level.reached ? '✓' : '○'));
+          var box = el('div');
+          box.appendChild(el('div', 'ptd-rule-name', level.name));
+          box.appendChild(el('div', 'ptd-rule-requirements', level.requirement_text));
+          item.appendChild(box);
+          levels.appendChild(item);
+        });
+      }
+      detail.appendChild(levels);
+      group.appendChild(detail);
+      tableWrap.appendChild(group);
+    });
+    root.appendChild(tableWrap);
+    applyFilter();
+    scheduleResize();
+  }
+
+  function loadState() {
+    return api('state', 'GET', null, 60000).then(function (data) {
+      render(data || {});
+      return data;
+    }).catch(function (err) {
+      var root = document.getElementById('ptd-dashboard');
+      root.textContent = '';
+      root.appendChild(el('div', 'ptd-dashboard-error', '加载失败：' + (err && err.message ? err.message : String(err))));
+      scheduleResize();
+      throw err;
+    });
+  }
+
+  function boot() {
+    document.documentElement.style.colorScheme = 'dark';
+    if (window.matchMedia) {
+      try {
+        var mq = window.matchMedia('(prefers-color-scheme: light)');
+        var onChange = function () { /* 等待宿主 theme token 决定；无 token 时保持上游深色 */ };
+        if (mq.addEventListener) mq.addEventListener('change', onChange);
+      } catch (e) {}
+    }
+    window.addEventListener('resize', scheduleResize);
+    window.addEventListener('pageshow', scheduleResize);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) scheduleResize(); });
+    if (typeof ResizeObserver === 'function') {
+      try { new ResizeObserver(function () { scheduleResize(); }).observe(document.getElementById('ptd-dashboard')); } catch (e) {}
+    }
+    sendReadyToHost();
+    callBridge('getTheme', {}, 4000).then(function (r) { if (r) applyTheme(r); }).catch(function () {});
+    loadState().catch(function () {});
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+})();
+</script>
+</body>
+</html>
