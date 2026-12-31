@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	pluginVersion     = "1.0.45"
+	pluginVersion     = "1.0.46"
 	kvHistoryKey      = "history"
 	kvPendingRemovals = "pending_removals"
 	kvHashAliases     = "hash_aliases"
@@ -1025,6 +1025,9 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 		return "", mapErr
 	}
 	useHostTransfer := host != nil && cfg.FromDownloader != "" && cfg.ToDownloader != ""
+	// 宿主 #632（downloader.file_selection.v1）起 TransferTorrent 默认继承源端未勾选文件状态，
+	// 快照同步暴露 total_size/selected_size/has_unwanted_files/all_files_complete。每次运行仅探测一次能力位。
+	inheritUnwantedFiles := useHostTransfer && host.HasHostFeature(ctx, pluginsdk.HostFeatureDownloaderFileSelection)
 
 	transferred, dupRemoved, skippedExists, failed, skippedPartial := 0, 0, 0, 0, 0
 	var detailRows [][]string
@@ -1104,11 +1107,13 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 			continue
 		}
 
-		// 部分勾选种子包防护：qB 的 progress/completed 仅统计已勾选文件，file_priority=0 的未勾选文件
-		// 可能完全未下载。宿主桥 TransferTorrent/AddTorrent/ControlTorrents 暂不支持透传文件勾选（宿主 #631），
-		// 转入目标后所有文件会被默认置为 wanted=true，目标端重下未选文件导致永不到达做种完成、源任务也无法安全删除。
-		// 此处仅拦截新的转移；目标已存在的种子仍走上方去重/等待逻辑，不受影响。
-		if isQBitType(cfg.FromType) && strings.TrimSpace(cfg.FromTorrentPath) != "" {
+		// 部分勾选种子包防护（仅对未支持文件勾选继承的宿主/直连转种启用）：
+		// qB 的 progress/completed 仅统计已勾选文件，file_priority=0 的未勾选文件可能完全未下载。
+		// 宿主支持 downloader.file_selection.v1（#632）时，TransferTorrent 已默认继承源端未勾选文件，
+		// 目标端保持未选文件不下载并在选中文件校验完整后正常做种，此时放行按上游语义转种。
+		// 不支持该能力的宿主（或直连模式不经过宿主转种）仍跳过新的转移，避免目标端重下未选文件卡死删源；
+		// 目标已存在的种子始终走上方去重/等待逻辑，不受影响。
+		if !inheritUnwantedFiles && isQBitType(cfg.FromType) && strings.TrimSpace(cfg.FromTorrentPath) != "" {
 			if zeroN, totalN, partial := sourceUnselectedFileCount(cfg.FromTorrentPath, hashKey); partial {
 				skippedPartial++
 				fp := fmt.Sprintf("%d/%d", zeroN, totalN)

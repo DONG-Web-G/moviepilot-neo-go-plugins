@@ -9,6 +9,7 @@ import (
 )
 
 // sourceUnselectedFileCount 读取 qBittorrent .fastresume 中的 file_priority，识别未勾选（优先级为 0）的文件。
+// 仅在宿主不支持 downloader.file_selection.v1（TransferTorrent 不继承未勾选文件）或直连转种时作为兜底防护调用。
 // 返回 ok=true 表示确实检测到至少一个未勾选文件；文件不存在、未挂载、读取/解析失败或优先级字段缺失时
 // 一律返回 ok=false（fail-open，仅在没有正面证据时不拦截），避免未挂载 BT_backup 的环境无法转移任何任务。
 func sourceUnselectedFileCount(fromTorrentPath, hash string) (zeroCount, totalFiles int, ok bool) {

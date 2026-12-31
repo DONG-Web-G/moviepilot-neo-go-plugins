@@ -191,3 +191,54 @@ func TestRunTransferPartialSelectionDoesNotBlockExistingTargetDedup(t *testing.T
 		}
 	}
 }
+
+func TestRunTransferInheritsPartialSelectionWhenHostSupportsFileSelection(t *testing.T) {
+	dir := t.TempDir()
+	host, mock := newTTMockHost(t)
+	mock.extraFeatures = []string{pluginsdk.HostFeatureDownloaderFileSelection}
+	h := ttHash(705)
+	src := ttSeedState(h, "stalledUP", 100, true)
+	src["save_path"] = "/data"
+	mock.snaps = []pluginsdk.DownloaderSnapshot{
+		{Name: "src", Type: "qbittorrent", Torrents: []map[string]any{src}},
+		{Name: "tr", Type: "transmission"},
+	}
+	// 即使本地 .fastresume 标记存在未勾选文件，支持 downloader.file_selection.v1 的宿主也会原子透传文件勾选。
+	writeFastResumeForTest(t, dir, h, map[string]any{"file_priority": []any{int64(0), int64(1)}})
+
+	p := NewPlugin()
+	p.host = host
+	p.cfg = Config{
+		Enabled: true, FromDownloader: "src", ToDownloader: "tr",
+		FromTorrentPath: dir, TransferEmptyLabel: true, DeleteSource: true, AddTorrentTags: "转移做种",
+	}
+	msg, err := p.runTransfer(context.Background())
+	if err != nil {
+		t.Fatalf("runTransfer failed: %v", err)
+	}
+	if !strings.Contains(msg, "成功 1 个") || strings.Contains(msg, "部分勾选跳过") {
+		t.Fatalf("file_selection.v1 host must inherit unwanted files and transfer partial pack, got %q", msg)
+	}
+	mock.mu.Lock()
+	transfers := len(mock.transferReqs)
+	deletes := len(mock.deleteReqs)
+	mock.mu.Unlock()
+	if transfers != 1 {
+		t.Fatalf("expected one TransferTorrent request, got %d", transfers)
+	}
+	if deletes != 0 {
+		t.Fatalf("source must not be deleted before target verified seeding on inherited partial pack, got %d deletes", deletes)
+	}
+	p.mu.RLock()
+	pending := len(p.pendingRemovals)
+	notedRows := 0
+	for _, item := range p.history {
+		if item.Status == "部分勾选跳过" {
+			notedRows++
+		}
+	}
+	p.mu.RUnlock()
+	if pending != 1 || notedRows != 0 {
+		t.Fatalf("expected pending-removal tracking entry and no skip history: pending=%d skipRows=%d", pending, notedRows)
+	}
+}

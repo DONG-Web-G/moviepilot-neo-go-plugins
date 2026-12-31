@@ -32,16 +32,17 @@ type ttMockHost struct {
 	snaps   []pluginsdk.DownloaderSnapshot
 	listCnt int
 
-	addReqs      []pluginsdk.AddTorrentRequest
-	controlReqs  []pluginsdk.ControlTorrentsRequest
-	deleteReqs   []pluginsdk.DeleteTorrentRequest
-	transferReqs []pluginsdk.TransferTorrentRequest
-	configSaves  []map[string]any
-	failConfigN  int // 接下来前 N 次 ConfigSave 返回 500
-	configRev    int
-	storedConfig map[string]any
-	notifyReqs   []pluginsdk.NotifyMessageRequest
-	notifyFail   bool
+	addReqs       []pluginsdk.AddTorrentRequest
+	controlReqs   []pluginsdk.ControlTorrentsRequest
+	deleteReqs    []pluginsdk.DeleteTorrentRequest
+	transferReqs  []pluginsdk.TransferTorrentRequest
+	configSaves   []map[string]any
+	failConfigN   int // 接下来前 N 次 ConfigSave 返回 500
+	configRev     int
+	storedConfig  map[string]any
+	notifyReqs    []pluginsdk.NotifyMessageRequest
+	notifyFail    bool
+	extraFeatures []string
 
 	onControl  func(req pluginsdk.ControlTorrentsRequest) (int, any)
 	onAdd      func(req pluginsdk.AddTorrentRequest) (int, any)
@@ -132,7 +133,8 @@ func (m *ttMockHost) handler() http.Handler {
 			writeJSON(w, 200, map[string]any{"downloaders": snaps})
 			return
 		case r.URL.Path == "/host/v1/capabilities" && r.Method == http.MethodGet:
-			writeJSON(w, 200, pluginsdk.HostCapabilitiesResponse{Features: []string{pluginsdk.HostFeatureDownloaderDeleteGuard}})
+			feats := append([]string{pluginsdk.HostFeatureDownloaderDeleteGuard}, m.extraFeatures...)
+			writeJSON(w, 200, pluginsdk.HostCapabilitiesResponse{Features: feats})
 			return
 		case r.URL.Path == "/host/v1/downloaders/add" && r.Method == http.MethodPost:
 			var req pluginsdk.AddTorrentRequest

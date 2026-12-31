@@ -1,6 +1,6 @@
 # 自动转移做种（TorrentTransfer）
 
-MoviePilot Neo binary 插件，版本 `1.0.45`。
+MoviePilot Neo binary 插件，版本 `1.0.46`。
 
 将源下载器（qBittorrent）中已完成做种的种子，转移到宿主已配置的其他下载器（支持 Transmission / rTorrent 等），并复用宿主下载器与通知能力。
 
@@ -11,6 +11,14 @@ MoviePilot Neo binary 插件，版本 `1.0.45`。
 - 兼容上游配置键 `fromdownloader`/`todownloader`（与 Neo `from_downloader`/`to_downloader` 同步）；路径映射规范化反斜杠、支持根目录 `/` 与空保存目录回退目标根路径。
 - 已存在目标但未开启 `deleteduplicate` 或未就绪跳过的任务统一计入 `skipped_exists`；保留上游标签合并（`remainoldtag`）与分类保留（`remainoldcat`）语义、qB 专属 `skipverify` 与源种子 `announce` 缺失时的 `.fastresume` tracker 恢复。
 - 保留的 Neo 宿主安全适配（与上游 1.10.5 差异）：目标经宿主 `TransferTorrent` 导出（避免原始种子离开宿主进程），本地 `.torrent` 仅作回退；源删种（含 `deleteduplicate`）延后到目标校验完成且具备 `added_on` 代际保护后执行（上游在入种成功后立即按 hash 删源）；路径匹配使用目录边界而非裸字符串前缀；不硬编码限制目录前缀但保留宿主源 qB 导出约束。
+
+### 1.0.46 本轮更新（接入宿主 #632 文件勾选继承与文件选择能力位）
+
+- **同步 `pluginsdk` vendor 至宿主 `c89204b`（PR #632，Issue #631 修复）**：宿主 `TransferTorrent` 现默认继承源下载器未勾选文件状态（纯 v1 非 `.pad` 的 Transmission 目标在 `torrent-add` 时原子透传 `files-unwanted`；qB/rTorrent/Hybrid 走临时暂停入种 + 路径优先对齐护栏），快照新增 `total_size`/`selected_size`/`has_unwanted_files`/`all_files_complete` 并宣告 `downloader.file_selection.v1` 能力位。
+- **按 `downloader.file_selection.v1` 能力位自适应**（`min_core_version` 保持 `1.0.19-0`）：
+  - 宿主支持 `downloader.file_selection.v1`：部分勾选种子包**正常转种**，由宿主在入种阶段原子继承未勾选文件，目标端保持未选文件不下载，选中文件校验完整后按原安全队列自动开始与删源（同步修正了宿主 TR `Completed` 字节统计口径，目标 `readyToSeed` 判定准确）。
+  - 宿主不支持该能力位（如旧版宿主）或处于直连转种模式：继续保留 1.0.45 的 `.fastresume` `file_priority` 防护跳过，防止目标端重下未选文件导致做种队列卡死。
+- 新增 `file_selection.v1` 宿主下部分勾选包正常转种且不提前删源的集成测试，全仓库 14 个模块 `go vet`/`go test` 全部通过。
 
 ### 1.0.45 本轮更新（部分勾选种子包防护 / 宿主 #631）
 
