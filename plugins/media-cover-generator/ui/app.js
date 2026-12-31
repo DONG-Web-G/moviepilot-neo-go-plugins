@@ -3,7 +3,7 @@
 
   /* =========================================================================
    * MediaCoverGenerator iframe UI
-   * - One iframe, two tabs: 配置 / 数据统计（Neo 容器适配）
+   * - One iframe, two views: 配置（运行设置/封面样式/动态封面/缓存与历史分页） / 数据统计（全屏）（Neo 容器适配）
    * - Transport: official window.mpPluginBridge (Bridge v2 / v1 auto negotiation)
    * - All proxy paths are relative to the plugin proxy root (no leading API prefix)
    * ========================================================================= */
@@ -129,6 +129,7 @@
     generatingStartedAt: 0,
     generatingTimer: 0,
     tab: 'config',
+    subTab: 'run',
     disposed: false,
     previewRendering: false,
     previewError: '',
@@ -2271,13 +2272,31 @@
     if (el.scrollHeight - el.scrollTop - el.clientHeight < HISTORY_SCROLL_THRESHOLD) moreHistory();
   }
 
+  var SUB_TABS = ['run', 'style', 'animation', 'storage'];
+
+  function showSubTab(sub, silent) {
+    var next = SUB_TABS.indexOf(sub) >= 0 ? sub : 'run';
+    state.subTab = next;
+    dom.subTabs.forEach(function (tab) {
+      var active = tab.getAttribute('data-subtab') === next;
+      tab.classList.toggle('is-active', active);
+      tab.setAttribute('aria-selected', active ? 'true' : 'false');
+      tab.tabIndex = active ? 0 : -1;
+    });
+    dom.subPanels.forEach(function (panel) {
+      panel.hidden = panel.getAttribute('data-subpanel') !== next;
+    });
+    if (dom.configForm) dom.configForm.scrollTop = 0;
+    closeTargetMenu();
+    if (!silent) scheduleHeight();
+  }
+
   function showTab(tab) {
     var next = tab === 'data' ? 'data' : 'config';
     state.tab = next;
     dom.app.classList.toggle('is-data', next === 'data');
     dom.panelConfig.hidden = next !== 'config';
     dom.panelData.hidden = next !== 'data';
-    updateTabs();
     closeTargetMenu();
     closeCardMenu();
     if (next === 'data') {
@@ -2290,18 +2309,9 @@
         history.observer.disconnect();
         history.observer = null;
       }
+      showSubTab(state.subTab, true);
       scheduleHeight();
     }
-  }
-
-  function updateTabs() {
-    var tabs = [dom.tabConfig, dom.tabData];
-    tabs.forEach(function (tab) {
-      var active = tab.getAttribute('data-tab') === state.tab;
-      tab.classList.toggle('is-active', active);
-      tab.setAttribute('aria-selected', active ? 'true' : 'false');
-      tab.tabIndex = active ? 0 : -1;
-    });
   }
 
   /* ============================ event wiring ============================ */
@@ -2437,17 +2447,24 @@
     dom.dataBtn.addEventListener('click', function () { showTab('data'); });
     dom.configRetry.addEventListener('click', function () { loadConfig(); });
 
-    dom.tabConfig.addEventListener('click', function () { showTab('config'); });
-    dom.tabData.addEventListener('click', function () { showTab('data'); });
-    dom.tabs.addEventListener('keydown', function (ev) {
+    dom.subTabs.forEach(function (tab) {
+      tab.addEventListener('click', function () {
+        var sub = tab.getAttribute('data-subtab');
+        if (sub !== state.subTab) showSubTab(sub);
+      });
+    });
+    dom.configTabs.addEventListener('keydown', function (ev) {
       if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight' && ev.key !== 'Home' && ev.key !== 'End') return;
       ev.preventDefault();
-      var next = state.tab;
-      if (ev.key === 'Home') next = 'config';
-      else if (ev.key === 'End') next = 'data';
-      else next = state.tab === 'config' ? 'data' : 'config';
-      if (next !== state.tab) showTab(next);
-      (next === 'config' ? dom.tabConfig : dom.tabData).focus();
+      var idx = SUB_TABS.indexOf(state.subTab);
+      var nextIdx = idx;
+      if (ev.key === 'ArrowRight') nextIdx = (idx + 1) % SUB_TABS.length;
+      else if (ev.key === 'ArrowLeft') nextIdx = (idx - 1 + SUB_TABS.length) % SUB_TABS.length;
+      else if (ev.key === 'Home') nextIdx = 0;
+      else if (ev.key === 'End') nextIdx = SUB_TABS.length - 1;
+      if (nextIdx !== idx) showSubTab(SUB_TABS[nextIdx]);
+      var activeTab = dom.subTabs.filter(function (tab) { return tab.getAttribute('data-subtab') === SUB_TABS[nextIdx]; })[0];
+      if (activeTab) activeTab.focus();
     });
 
     dom.targetSelector.addEventListener('click', onTargetClick);
@@ -2558,8 +2575,7 @@
     var ids = {
       app: 'app',
       appInner: 'app-inner',
-      tabConfig: 'tab-config',
-      tabData: 'tab-data',
+      configTabs: 'config-tabs',
       panelConfig: 'panel-config',
       panelData: 'panel-data',
       configLoading: 'config-loading',
@@ -2657,13 +2673,15 @@
     Object.keys(ids).forEach(function (key) {
       dom[key] = document.getElementById(ids[key]);
     });
-    dom.tabs = document.querySelector('.tabs');
+    dom.subTabs = Array.prototype.slice.call(document.querySelectorAll('[data-subtab]'));
+    dom.subPanels = Array.prototype.slice.call(document.querySelectorAll('[data-subpanel]'));
     dom.controls = Array.prototype.slice.call(document.querySelectorAll('[data-model]'));
     dom.condFields = Array.prototype.slice.call(document.querySelectorAll('[data-cond]'));
   }
 
   function boot() {
     cacheDom();
+    showSubTab(state.subTab, true);
     state.model = modelFromConfig({});
     state.config = {};
     state.baseline = JSON.stringify(buildConfig());

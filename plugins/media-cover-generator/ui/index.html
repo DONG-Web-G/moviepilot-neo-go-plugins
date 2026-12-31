@@ -16,16 +16,33 @@
   <symbol id="icon-check" viewBox="0 0 24 24"><path d="M21,7L9,19L3.5,13.5L4.91,12.09L9,16.17L19.59,5.59L21,7Z"/></symbol>
   <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="M7.41,8.58L12,13.17L16.59,8.58L18,10L12,16L6,10L7.41,8.58Z"/></symbol>
   <symbol id="icon-alert" viewBox="0 0 24 24"><path d="M11,15H13V17H11V15M11,7H13V13H11V7M12,2C6.47,2 2,6.5 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M12,20A8,8 0 0,1 4,12A8,8 0 0,1 12,4A8,8 0 0,1 20,12A8,8 0 0,1 12,20Z"/></symbol>
+  <symbol id="icon-run" viewBox="0 0 24 24"><path d="M10,16.5L16,12L10,7.5V16.5M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M12,20C7.59,20 4,16.41 4,12C4,7.59 7.59,4 12,4C16.41,4 20,7.59 20,12C20,16.41 16.41,20 12,20Z"/></symbol>
+  <symbol id="icon-palette" viewBox="0 0 24 24"><path d="M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22C12.55,22 13,21.55 13,21C13,20.72 12.88,20.47 12.7,20.29C12.52,20.1 12.43,19.86 12.43,19.6C12.43,19.05 12.88,18.6 13.43,18.6H15.5C18.75,18.6 21.4,15.95 21.4,12.7C21.4,6.9 17.2,2 12,2M6.5,13A1.5,1.5 0 0,1 5,11.5A1.5,1.5 0 0,1 6.5,10A1.5,1.5 0 0,1 8,11.5A1.5,1.5 0 0,1 6.5,13M9.5,8A1.5,1.5 0 0,1 8,6.5A1.5,1.5 0 0,1 9.5,5A1.5,1.5 0 0,1 11,6.5A1.5,1.5 0 0,1 9.5,8M14.5,8A1.5,1.5 0 0,1 13,6.5A1.5,1.5 0 0,1 14.5,5A1.5,1.5 0 0,1 16,6.5A1.5,1.5 0 0,1 14.5,8M17.5,13A1.5,1.5 0 0,1 16,11.5A1.5,1.5 0 0,1 17.5,10A1.5,1.5 0 0,1 19,11.5A1.5,1.5 0 0,1 17.5,13Z"/></symbol>
+  <symbol id="icon-motion" viewBox="0 0 24 24"><path d="M18,4L20,8H17L15,4H13L15,8H12L10,4H8L10,8H7L5,4H4A2,2 0 0,0 2,6V18A2,2 0 0,0 4,20H20A2,2 0 0,0 22,18V4H18M20,18H4V10H20V18Z"/></symbol>
+  <symbol id="icon-storage" viewBox="0 0 24 24"><path d="M12,2C7.58,2 4,3.79 4,6V18C4,20.21 7.58,22 12,22C16.42,22 20,20.21 20,18V6C20,3.79 16.42,2 12,2M12,4C15.87,4 18,5.5 18,6C18,6.5 15.87,8 12,8C8.13,8 6,6.5 6,6C6,5.5 8.13,4 12,4M18,18C18,18.5 15.87,20 12,20C8.13,20 6,18.5 6,18V15.87C7.87,16.58 10.05,17 12,17C13.95,17 16.13,16.58 18,15.87V18M18,12C18,12.5 15.87,14 12,14C8.13,14 6,12.5 6,12V9.87C7.87,10.58 10.05,11 12,11C13.95,11 16.13,10.58 18,9.87V12Z"/></symbol>
 </svg>
 
 <div class="app" id="app">
   <div class="app-inner" id="app-inner">
-    <div class="tabs" role="tablist" aria-label="媒体库视觉封面">
-      <button type="button" class="tab is-active" id="tab-config" role="tab" aria-selected="true" aria-controls="panel-config" tabindex="0" data-tab="config">配置</button>
-      <button type="button" class="tab" id="tab-data" role="tab" aria-selected="false" aria-controls="panel-data" tabindex="-1" data-tab="data">数据统计</button>
-    </div>
-
-    <div class="tab-panel config-panel" id="panel-config" role="tabpanel" aria-labelledby="tab-config">
+    <div class="tab-panel config-panel" id="panel-config" role="tabpanel" aria-labelledby="config-title">
+      <section class="config-shell" id="config-shell" aria-labelledby="config-title">
+        <header class="page-header config-header">
+          <h2 id="config-title">媒体库视觉封面 · 配置</h2>
+        </header>
+        <div class="subtabs" id="config-tabs" role="tablist" aria-label="配置分类">
+          <button type="button" class="subtab is-active" id="subtab-run" role="tab" aria-selected="true" aria-controls="section-run" tabindex="0" data-subtab="run">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-run"></use></svg><span>运行设置</span>
+          </button>
+          <button type="button" class="subtab" id="subtab-style" role="tab" aria-selected="false" aria-controls="section-style" tabindex="-1" data-subtab="style">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-palette"></use></svg><span>封面样式</span>
+          </button>
+          <button type="button" class="subtab" id="subtab-animation" role="tab" aria-selected="false" aria-controls="section-animation" tabindex="-1" data-subtab="animation">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-motion"></use></svg><span>动态封面</span>
+          </button>
+          <button type="button" class="subtab" id="subtab-storage" role="tab" aria-selected="false" aria-controls="section-storage" tabindex="-1" data-subtab="storage">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-storage"></use></svg><span>缓存与历史</span>
+          </button>
+        </div>
       <div class="load-banner" id="config-loading" role="status">
         <span class="spinner" aria-hidden="true"></span>
         <span>正在读取配置…</span>
@@ -37,7 +54,7 @@
       </div>
 
       <form class="config-form" id="config-form" novalidate>
-        <section class="config-section" id="section-run" aria-labelledby="section-run-title">
+        <section class="config-section subtab-panel" id="section-run" role="tabpanel" aria-labelledby="subtab-run" data-subpanel="run">
           <h2 class="section-title" id="section-run-title">运行设置</h2>
           <div class="form-grid">
             <label class="switch-field" data-field="enabled">
@@ -102,7 +119,7 @@
           </div>
         </section>
 
-        <section class="config-section" id="section-style" aria-labelledby="section-style-title">
+        <section class="config-section subtab-panel" id="section-style" role="tabpanel" aria-labelledby="subtab-style" data-subpanel="style" hidden>
           <h2 class="section-title" id="section-style-title">封面样式</h2>
           <div class="style-editor">
             <section class="style-selection" aria-labelledby="style-composition-title">
@@ -301,7 +318,7 @@
           </div>
         </section>
 
-        <section class="config-section" id="section-animation" aria-labelledby="section-animation-title">
+        <section class="config-section subtab-panel" id="section-animation" role="tabpanel" aria-labelledby="subtab-animation" data-subpanel="animation" hidden>
           <h2 class="section-title" id="section-animation-title">动态封面</h2>
           <div class="form-grid">
             <div class="field select-field" data-field="animation_format">
@@ -348,7 +365,7 @@
           </div>
         </section>
 
-        <section class="config-section" id="section-storage" aria-labelledby="section-storage-title">
+        <section class="config-section subtab-panel" id="section-storage" role="tabpanel" aria-labelledby="subtab-storage" data-subpanel="storage" hidden>
           <h2 class="section-title" id="section-storage-title">缓存与历史</h2>
           <div class="form-grid">
             <label class="switch-field" data-field="clean_images">
@@ -395,15 +412,16 @@
           <div class="generate-result" id="generate-result" role="status" aria-live="polite" hidden></div>
         </div>
         <div class="action-buttons">
-          <button type="button" class="btn primary" id="save-btn">保存</button>
           <button type="button" class="btn ghost" id="reset-btn">取消/重置</button>
           <button type="button" class="btn ghost" id="generate-btn">立即生成</button>
           <button type="button" class="btn ghost" id="data-btn">数据统计</button>
+          <button type="button" class="btn primary" id="save-btn">保存</button>
         </div>
       </div>
+      </section>
     </div>
 
-    <div class="tab-panel data-panel" id="panel-data" role="tabpanel" aria-labelledby="tab-data" hidden>
+    <div class="tab-panel data-panel" id="panel-data" role="tabpanel" aria-label="媒体库视觉封面 · 数据统计" hidden>
       <section class="cover-history" id="cover-history" aria-label="媒体库视觉封面 · 数据统计">
         <header class="history-header">
           <h2>媒体库视觉封面 · 数据统计</h2>
