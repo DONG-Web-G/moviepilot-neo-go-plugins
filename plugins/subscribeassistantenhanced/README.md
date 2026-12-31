@@ -1,8 +1,15 @@
 # 订阅助手（增强版）（SubscribeAssistantEnhanced）
 
-MoviePilot Neo binary 插件，版本 `0.9.32`。
+MoviePilot Neo binary 插件，版本 `0.9.35`。
 
 Go 移植自 `InfinityPacer/MoviePilot-Plugins` V3 0.8.2（原作者 InfinityPacer），在 Neo SDK 上实现订阅全生命周期管理。
+
+### 0.9.35 第三轮终极联动审查更新（宿主 main c89204b）
+
+- **对齐最新宿主 `SubscribeItem.Season` 语义**：宿主已通过 `EffectiveSubscribeSeasonPtr` 输出有效季号（显式 S00/特别篇为 `&0`，未显式指定季号为 `&1`，电影为 `nil`）；插件原样保留 `&0`，不再把显式特别篇错误归一为 S1。
+- **删种全路径接入代际校验（`downloader.delete_guard.v1`）**：`HostAPI.DeleteTorrent` 增加 `addedOn` 参数；`TorrentTask` 新增 `AddedOn`，删种优先使用调用方快照 `added_on` / 任务记录，缺失时实时重查下载器快照，仍缺失正数 `added_on` 时拒绝 hash-only 删除并 WARN（覆盖超时巡检、下载清理、跳过删除等全部路径），测试桩与回归用例同步。
+- **Init 配置回写迁移 CAS**：一次性开关复位/配置规范化回写由无条件 `ConfigSave` 改为 `persistConfigMap`（`ConfigGetWithRevision` + `ConfigSaveIfMatch`，合并宿主最新配置、保留未知键、412 重试），测试宿主桥补齐修订头与 `If-Match` 校验。
+- 复核 NetFetch、事件/钩子、通知回执、前端 Bridge v2 与后端路由/配置字段一致；上游核心逻辑未改动。
 
 ### 上游核心逻辑对齐与 Neo Phase 3 同步钩子（版本仍为 0.9.32）
 

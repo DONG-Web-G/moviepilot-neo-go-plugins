@@ -22,6 +22,7 @@ type fakeHost struct {
 	kvGetErrs        map[string]error
 	kvSets           int
 	savedConfig      map[string]any
+	configRev        int
 	snaps            []pluginsdk.DownloaderSnapshot
 	caps             pluginsdk.HostCapabilitiesResponse
 	capsErr          error
@@ -171,14 +172,33 @@ func (f *fakeHost) KVGet(_ context.Context, key string, dst any) (bool, error) {
 	return true, nil
 }
 
-func (f *fakeHost) ConfigSave(_ context.Context, cfg map[string]any) error {
+func (f *fakeHost) ConfigGetWithRevision(context.Context) (map[string]any, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make(map[string]any, len(f.savedConfig))
+	for k, v := range f.savedConfig {
+		out[k] = v
+	}
+	rev := f.configRev
+	if rev <= 0 {
+		rev = 1
+	}
+	return out, fmt.Sprintf("rev-%d", rev), nil
+}
+
+func (f *fakeHost) ConfigSaveIfMatch(_ context.Context, cfg map[string]any, ifMatch string) (string, error) {
+	if strings.TrimSpace(ifMatch) == "" {
+		return "", errors.New("ifMatch 不能为空")
+	}
 	raw, _ := json.Marshal(cfg)
 	var copyMap map[string]any
 	_ = json.Unmarshal(raw, &copyMap)
 	f.mu.Lock()
 	f.savedConfig = copyMap
+	f.configRev++
+	rev := f.configRev
 	f.mu.Unlock()
-	return nil
+	return fmt.Sprintf("rev-%d", rev), nil
 }
 
 func (f *fakeHost) ListDownloaders(context.Context) ([]pluginsdk.DownloaderSnapshot, error) {

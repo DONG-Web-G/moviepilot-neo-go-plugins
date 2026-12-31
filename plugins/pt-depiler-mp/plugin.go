@@ -18,7 +18,7 @@ import (
 const (
 	pluginID    = "PTDepilerMp"
 	pluginName  = "PT 站点保号状态"
-	pluginVer   = "1.0.3"
+	pluginVer   = "1.0.4"
 	pluginOrder = 59
 
 	jobRecalcID      = "PTDepilerMpRecalc"
@@ -30,7 +30,8 @@ const (
 type hostAPI interface {
 	ListSites(ctx context.Context) ([]pluginsdk.SiteSummary, error)
 	ListSiteUserData(ctx context.Context) (*pluginsdk.SiteUserDataResponse, error)
-	ConfigSave(ctx context.Context, cfg map[string]any) error
+	ConfigGetWithRevision(ctx context.Context) (map[string]any, string, error)
+	ConfigSaveIfMatch(ctx context.Context, cfg map[string]any, ifMatch string) (string, error)
 	KVGet(ctx context.Context, key string, dst any) (bool, error)
 	KVSet(ctx context.Context, key string, value any) error
 	KVDelete(ctx context.Context, key string) error
@@ -218,17 +219,39 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 	if onlyOnce {
 		// 消费一次性开关：先重算（上方 refresh），再回写 onlyonce=false。
 		// 上游回写会触发插件重载；Neo 中宿主会补发 config_convergence Init，上面的分支已跳过重复消费。
+		// 回写经宿主配置 CAS（ConfigGetWithRevision + ConfigSaveIfMatch）：以最新落盘配置为准，
+		// 保留未知/扩展键，仅把 onlyonce 复位为 false；412 冲突时重新读取合并重试。
 		p.mu.Lock()
 		p.cfg.OnlyOnce = false
-		saved := mergeExtraConfigKeys(req.Config, p.cfg.ToMap())
+		base := req.Config
+		cfgToSave := p.cfg
 		p.mu.Unlock()
 		if api != nil {
-			if err := api.ConfigSave(ctx, saved); err != nil {
+			_, saveErr := saveConfigCAS(ctx, api, func(live map[string]any) (map[string]any, error) {
+				out := make(map[string]any, len(live)+len(base)+8)
+				for k, v := range live {
+					out[k] = v
+				}
+				// 宿主尚未落盘（或缺少部分键）时以本次 Init 收到的配置补齐；已存在的键以宿主最新落盘为准。
+				for k, v := range base {
+					if _, exists := out[k]; !exists {
+						out[k] = v
+					}
+				}
+				for k, v := range cfgToSave.ToMap() {
+					if _, exists := out[k]; !exists {
+						out[k] = v
+					}
+				}
+				out["onlyonce"] = false
+				return out, nil
+			})
+			if saveErr != nil {
 				// 回写失败则保持持久化 true，等待下一次 Init 重试消费。
 				p.mu.Lock()
 				p.cfg.OnlyOnce = true
 				p.mu.Unlock()
-				pluginsdk.LogWarn("PTDepilerMp 复位一次性开关失败", map[string]any{"error": err.Error()})
+				pluginsdk.LogWarn("PTDepilerMp 复位一次性开关失败", map[string]any{"error": saveErr.Error()})
 			}
 		}
 	}
@@ -561,57 +584,107 @@ func mergeExtraConfigKeys(base, overlay map[string]any) map[string]any {
 	return out
 }
 
+// saveConfigCAS 通过宿主配置 CAS（ConfigGetWithRevision + ConfigSaveIfMatch）保存配置：
+//   - 读取宿主最新落盘配置与修订版本，由 build 基于最新配置生成完整待保存字典；
+//   - 以 If-Match 条件写入，宿主返回 412（ErrConfigConflict）时重新读取合并后重试，最多 4 次；
+//   - 仅面向支持配置 CAS 的最新宿主：读取失败、缺失修订版本或条件写入失败均直接报错，
+//     绝不回退无条件整表 ConfigSave 覆盖并发写入的配置。
+func saveConfigCAS(ctx context.Context, api hostAPI, build func(live map[string]any) (map[string]any, error)) (map[string]any, error) {
+	if api == nil {
+		return nil, errors.New("宿主能力不可用")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var lastErr error
+	for attempt := 0; attempt < 4; attempt++ {
+		getCtx, cancelGet := context.WithTimeout(ctx, 15*time.Second)
+		live, rev, err := api.ConfigGetWithRevision(getCtx)
+		cancelGet()
+		if err != nil {
+			return nil, err
+		}
+		rev = strings.TrimSpace(rev)
+		if rev == "" {
+			return nil, errors.New("宿主配置接口未返回修订版本号，拒绝执行非 CAS 覆盖保存")
+		}
+		out, buildErr := build(live)
+		if buildErr != nil {
+			return nil, buildErr
+		}
+		saveCtx, cancelSave := context.WithTimeout(ctx, 15*time.Second)
+		_, saveErr := api.ConfigSaveIfMatch(saveCtx, out, rev)
+		cancelSave()
+		if saveErr == nil {
+			return out, nil
+		}
+		lastErr = saveErr
+		if errors.Is(saveErr, pluginsdk.ErrConfigConflict) {
+			continue
+		}
+		return nil, saveErr
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, pluginsdk.ErrConfigConflict
+}
+
 func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	p.configMu.Lock()
 	old := p.currentConfig()
-	merged := old.ToMap()
-	merged["onlyonce"] = false
-	for key, value := range body {
-		if key == "onlyonce" {
-			continue
-		}
-		merged[key] = value
-	}
-	if _, ok := body["cron"]; ok {
-		merged["cron"] = strings.TrimSpace(mapString(body, "cron", ""))
-	}
-	cfg, _ := parseConfigMap(merged)
-	cfg.OnlyOnce = false
-	if _, ok := body["donor_sites"]; ok {
-		cfg.DonorSites = normalizeDonorSites(parseDonorSites(body["donor_sites"]))
-	}
-	if err := validateConfig(cfg); err != nil {
-		p.configMu.Unlock()
-		return err
-	}
-	onlyOnce := mapBool(body, "onlyonce", false)
 	host := p.currentHost()
-	if host != nil {
-		// 宿主 PUT /host/v1/config 为整表替换：保留宿主当前已存配置中的未知/扩展键与请求体携带的扩展键，
-		// 避免 iframe 只提交 3 个表单键时把宿主配置中的其它键冲掉。
-		saveMap := mergeExtraConfigKeys(body, cfg.ToMap())
-		if cg, ok := host.(interface {
-			ConfigGet(context.Context) (map[string]any, error)
-		}); ok {
-			if live, err := cg.ConfigGet(ctx); err == nil && live != nil {
-				saveMap = mergeExtraConfigKeys(mergeExtraConfigKeys(live, body), cfg.ToMap())
-			}
+	onlyOnce := mapBool(body, "onlyonce", false)
+	var savedCfg Config
+	// build 基于宿主最新落盘配置生成待保存字典：内存快照兜底 → 宿主最新落盘 → 本次请求体 → 强类型配置。
+	build := func(live map[string]any) (map[string]any, error) {
+		merged := old.ToMap()
+		for k, v := range live {
+			merged[k] = v
 		}
-		if err := host.ConfigSave(ctx, saveMap); err != nil {
+		for key, value := range body {
+			if key == "onlyonce" {
+				continue
+			}
+			merged[key] = value
+		}
+		if _, ok := body["cron"]; ok {
+			merged["cron"] = strings.TrimSpace(mapString(body, "cron", ""))
+		}
+		cfg, _ := parseConfigMap(merged)
+		cfg.OnlyOnce = false
+		if _, ok := body["donor_sites"]; ok {
+			cfg.DonorSites = normalizeDonorSites(parseDonorSites(body["donor_sites"]))
+		}
+		if err := validateConfig(cfg); err != nil {
+			return nil, err
+		}
+		savedCfg = cfg
+		// 保留宿主当前已存配置中的未知/扩展键与请求体携带的扩展键，避免 iframe 只提交 3 个表单键时
+		// 把宿主配置中的其它键冲掉；强类型配置键以本次校验后的值为准。
+		out := mergeExtraConfigKeys(live, body)
+		out = mergeExtraConfigKeys(out, cfg.ToMap())
+		return out, nil
+	}
+	if host != nil {
+		if _, err := saveConfigCAS(ctx, host, build); err != nil {
 			p.configMu.Unlock()
 			return err
 		}
+	} else if _, err := build(nil); err != nil {
+		p.configMu.Unlock()
+		return err
 	}
 	p.mu.Lock()
-	p.cfg = cfg
+	p.cfg = savedCfg
 	p.mu.Unlock()
 	p.configMu.Unlock()
 
 	pluginsdk.LogInfo("PTDepilerMp 配置已保存", map[string]any{
-		"cron": cfg.Cron, "donor_sites": len(cfg.DonorSites), "only_once": onlyOnce,
+		"cron": savedCfg.Cron, "donor_sites": len(savedCfg.DonorSites), "only_once": onlyOnce,
 	})
 	if onlyOnce {
-		// iframe 保存走 ConfigSave 桥；此处直接重算消费一次性动作。
+		// iframe 保存走配置 CAS 桥；此处直接重算消费一次性动作。
 		if _, err := p.refresh(ctx); err != nil {
 			pluginsdk.LogWarn("PTDepilerMp 立即重算失败", map[string]any{"error": err.Error()})
 		}

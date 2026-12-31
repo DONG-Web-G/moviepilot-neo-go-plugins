@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -19,10 +21,15 @@ type tmdbEpisodeCall struct {
 type fakeHost struct {
 	mu sync.Mutex
 
-	// config
+	// config（宿主 /host/v1/config：ETag + If-Match CAS 语义，与最新宿主 c89204b 一致）
+	hostCfg      map[string]any
+	rev          int
 	saveErr      error
 	saveAttempts int
 	saved        []map[string]any
+	// 冲突注入：为 true 时下一次 ConfigSaveIfMatch 以 412 拒绝并模拟宿主管理员并发写入。
+	conflictOnce bool
+	readErr      error
 
 	// subscriptions
 	listErr   error
@@ -54,19 +61,55 @@ func newFakeHost() *fakeHost {
 	return &fakeHost{}
 }
 
-func (f *fakeHost) ConfigSave(_ context.Context, cfg map[string]any) error {
+// ConfigGetWithRevision 模拟宿主 GET /host/v1/config 返回当前配置与 ETag 修订号。
+func (f *fakeHost) ConfigGetWithRevision(_ context.Context) (map[string]any, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.readErr != nil {
+		return nil, "", f.readErr
+	}
+	if f.rev == 0 {
+		f.rev = 1
+	}
+	out := make(map[string]any, len(f.hostCfg))
+	for k, v := range f.hostCfg {
+		out[k] = v
+	}
+	return out, `"` + strconv.Itoa(f.rev) + `"`, nil
+}
+
+// ConfigSaveIfMatch 模拟宿主 PUT /host/v1/config 的 If-Match 乐观锁：
+// 修订号不匹配返回 412 ConfigConflictError；成功后记录被写入的完整配置（overlay 结果）。
+func (f *fakeHost) ConfigSaveIfMatch(_ context.Context, cfg map[string]any, ifMatch string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.saveAttempts++
+	if f.rev == 0 {
+		f.rev = 1
+	}
+	if f.conflictOnce {
+		f.conflictOnce = false
+		if f.hostCfg == nil {
+			f.hostCfg = map[string]any{}
+		}
+		f.hostCfg["concurrent_admin_key"] = "kept"
+		f.rev++
+		return "", &pluginsdk.ConfigConflictError{StatusCode: http.StatusPreconditionFailed}
+	}
+	if strings.Trim(ifMatch, `"`) != strconv.Itoa(f.rev) {
+		return "", &pluginsdk.ConfigConflictError{StatusCode: http.StatusPreconditionFailed}
+	}
 	if f.saveErr != nil {
-		return f.saveErr
+		return "", f.saveErr
 	}
 	copied := make(map[string]any, len(cfg))
 	for k, v := range cfg {
 		copied[k] = v
 	}
 	f.saved = append(f.saved, copied)
-	return nil
+	f.hostCfg = copied
+	f.rev++
+	return `"` + strconv.Itoa(f.rev) + `"`, nil
 }
 
 func (f *fakeHost) ListAllSubscribes(_ context.Context, _ string) ([]pluginsdk.SubscribeItem, error) {

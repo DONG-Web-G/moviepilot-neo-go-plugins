@@ -17,7 +17,8 @@ import (
 
 // hostAPI 是本插件实际使用的宿主能力子集；*pluginsdk.HostClient 天然实现该接口。
 type hostAPI interface {
-	ConfigSave(ctx context.Context, cfg map[string]any) error
+	ConfigGetWithRevision(ctx context.Context) (map[string]any, string, error)
+	ConfigSaveIfMatch(ctx context.Context, cfg map[string]any, ifMatch string) (string, error)
 	KVGet(ctx context.Context, key string, dst any) (bool, error)
 	KVSet(ctx context.Context, key string, value any) error
 	KVDelete(ctx context.Context, key string) error
@@ -127,7 +128,7 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 		p.mu.Unlock()
 		startOnce := true
 		if api != nil {
-			if err := api.ConfigSave(ctx, saved); err != nil {
+			if err := saveConfigPreserving(ctx, api, saved); err != nil {
 				p.mu.Lock()
 				p.cfg.OnlyOnce = true
 				p.mu.Unlock()
@@ -344,7 +345,7 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	cfg.OnlyOnce = false
 
 	if host := p.hostClient(); host != nil {
-		if err := host.ConfigSave(ctx, cfg.ToMap()); err != nil {
+		if err := saveConfigPreserving(ctx, host, cfg.ToMap()); err != nil {
 			return err
 		}
 	}

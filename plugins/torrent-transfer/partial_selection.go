@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/DONG-Web-G/moviepilot-neo-go-plugins/torrent-transfer/internal/bencode"
+	"github.com/DONG-Web-G/moviepilot-neo-go-plugins/torrent-transfer/internal/downloader"
 )
 
 // sourceUnselectedFileCount 读取 qBittorrent .fastresume 中的 file_priority，识别未勾选（优先级为 0）的文件。
@@ -36,6 +37,22 @@ func sourceUnselectedFileCount(fromTorrentPath, hash string) (zeroCount, totalFi
 		return 0, 0, false
 	}
 	return unselectedFromFilePriority(resume["file_priority"])
+}
+
+// sourcePartialSelection 判断源任务是否为部分勾选（存在未勾选文件）的种子包。
+// 优先采用宿主 #632 快照暴露的 has_unwanted_files（downloader.file_selection.v1，无需挂载 BT_backup）；
+// 快照未提供该字段时（旧宿主/直连模式）回退读取本地 .fastresume 的 file_priority，读取失败按 fail-open 不拦截。
+func sourcePartialSelection(cfg Config, t downloader.Torrent, hashKey string) (zeroN, totalN int, partial bool) {
+	if t.HasUnwantedFilesKnown {
+		if t.HasUnwantedFiles {
+			return 0, 0, true
+		}
+		return 0, 0, false
+	}
+	if isQBitType(cfg.FromType) && strings.TrimSpace(cfg.FromTorrentPath) != "" {
+		return sourceUnselectedFileCount(cfg.FromTorrentPath, hashKey)
+	}
+	return 0, 0, false
 }
 
 func unselectedFromFilePriority(raw any) (zeroCount, totalFiles int, ok bool) {

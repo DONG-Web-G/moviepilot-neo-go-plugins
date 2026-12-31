@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	pluginVersion     = "1.0.46"
+	pluginVersion     = "1.0.47"
 	kvHistoryKey      = "history"
 	kvPendingRemovals = "pending_removals"
 	kvHashAliases     = "hash_aliases"
@@ -1216,6 +1216,18 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 			if useHostTransfer && strings.TrimSpace(cfg.FromTorrentPath) != "" && isHostExportFailure(origErrText) {
 				// 旧版 qBittorrent（<4.5）没有 /torrents/export 或宿主导出失败时，回退读取源种子备份
 				// （缺少 announce 时按 .fastresume 恢复 tracker）并通过宿主受控加种写入目标。
+				// 宿主 #632：本地种子回退走 AddTorrent（不支持文件勾选），无法继承源端未勾选文件；
+				// 源为部分勾选包时必须放弃回退并保留源任务，否则目标端会按整包全选重新下载未选文件。
+				if zeroN, totalN, partial := sourcePartialSelection(cfg, t, hashKey); partial {
+					failed++
+					detailErr := "宿主导出失败且源种子为部分勾选包（含未勾选文件），本地种子回退无法继承文件勾选，已保留源任务避免目标端重下未选文件: " + redactErrorText(origErrText)
+					if zeroN > 0 && totalN > 0 {
+						detailErr = fmt.Sprintf("宿主导出失败且源种子含 %d/%d 个未勾选文件，本地种子回退无法继承文件勾选，已保留源任务避免目标端重下未选文件: %s", zeroN, totalN, redactErrorText(origErrText))
+					}
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "转移失败", Detail: detailErr})
+					detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "❌ 转移失败", webui.MDCell(detailErr, 24)})
+					continue
+				}
 				fbAlready, fbHash, fbErr := p.transferViaLocalTorrent(ctx, host, cfg, hash, downloader.AddOptions{
 					FileName:     hash + ".torrent",
 					SavePath:     savePath,
@@ -1280,7 +1292,11 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 			}
 			// 未启用删除重复种子：保留源任务，按已存在跳过。
 			skippedExists++
-			p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "目标已存在", Detail: "宿主回执已存在，跳过转移"})
+			existsDetail := "宿主回执已存在，跳过转移"
+			if transferWarning != "" {
+				existsDetail += "（" + transferWarning + "）"
+			}
+			p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "目标已存在", Detail: existsDetail})
 			detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "♻️ 已存在", "目标下载器已存在"})
 			continue
 		}
@@ -1301,12 +1317,16 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 		}
 		dstSeedStates[targetHash] = dstSeedStates[hashKey]
 		transferred++
+		// 宿主 #632：非原子排除路径（qB/rTorrent/含 .pad 的 Hybrid 目标）在目标文件勾选对齐失败时
+		// 仍返回成功回执与目标 hash，但目标保持暂停且跳过 recheck；此时目标端文件勾选状态未知，
+		// 不得纳入自动开始/删源队列，避免 skipverify 等场景下误判就绪后自动开始并删除源任务。
+		selectionUncertain := isHostSelectionGuardWarning(transferWarning)
 		detail := "已转移至目标下载器"
 		if transferWarning != "" {
 			detail = "已转移（" + transferWarning + "）"
 		}
 		// V3 queue(): auto_start 与 remove_source 相互独立，任一需要后续处理都必须纳入跟踪队列。
-		if cfg.DeleteSource || cfg.AutoStart {
+		if (cfg.DeleteSource || cfg.AutoStart) && !selectionUncertain {
 			p.addPendingRemoval(ctx, pendingRemoval{
 				Schema:           3,
 				Hash:             hash,
@@ -1330,6 +1350,11 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 			if transferWarning != "" {
 				detail = "已转移（" + transferWarning + "），等待校验完成后处理"
 			}
+		} else if selectionUncertain {
+			detail = "已转移但目标文件勾选继承失败，已保留源任务且不自动开始/删源，请人工检查目标下载器（" + transferWarning + "）"
+		}
+		if inheritUnwantedFiles && t.HasUnwantedFilesKnown && t.HasUnwantedFiles && !selectionUncertain {
+			detail += "（已继承源端未勾选文件）"
 		}
 		p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "转移成功", Detail: detail})
 		detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "✅ 转移成功", webui.MDCell(detail, 24)})
@@ -1547,18 +1572,21 @@ func torrentsFromSnapshot(snap pluginsdk.DownloaderSnapshot) []downloader.Torren
 		}
 		lowState := strings.ToLower(strings.TrimSpace(state))
 		errored := boolAny(m["errored"]) || strings.Contains(lowState, "error") || strings.Contains(lowState, "missing")
+		hasUnwanted, hasUnwantedKnown := m["has_unwanted_files"].(bool)
 		out = append(out, downloader.Torrent{
-			Hash:       strings.ToLower(strings.TrimSpace(toStringAny(m["hash"]))),
-			AltHashes:  snapshotAltHashes(m),
-			AddedOn:    int64(floatAny(m["added_on"])),
-			Name:       toStringAny(m["name"]),
-			SavePath:   firstString(m, "save_path", "savePath", "download_dir"),
-			State:      state,
-			Progress:   percentAny(m["progress"]),
-			Category:   toStringAny(m["category"]),
-			Tags:       tagsAny(m["tags"]),
-			AmountLeft: amountLeft,
-			Errored:    errored,
+			Hash:                  strings.ToLower(strings.TrimSpace(toStringAny(m["hash"]))),
+			AltHashes:             snapshotAltHashes(m),
+			AddedOn:               int64(floatAny(m["added_on"])),
+			Name:                  toStringAny(m["name"]),
+			SavePath:              firstString(m, "save_path", "savePath", "download_dir"),
+			State:                 state,
+			Progress:              percentAny(m["progress"]),
+			Category:              toStringAny(m["category"]),
+			Tags:                  tagsAny(m["tags"]),
+			AmountLeft:            amountLeft,
+			Errored:               errored,
+			HasUnwantedFiles:      hasUnwanted,
+			HasUnwantedFilesKnown: hasUnwantedKnown,
 		})
 	}
 	return out
@@ -2357,6 +2385,9 @@ func (p *Plugin) transferViaHostOrClient(ctx context.Context, hash string, host 
 //   - Message 为驱动不支持显式 recheck：属正常驱动能力降级，返回成功交由队列按种子实际状态跟踪；
 //   - 其它 Rechecked:false：对目标 hash 有界补发一次 ControlTorrents(recheck)；补发仍失败则返回
 //     transferWarning（err 仍为 nil），由上层记录部分成功告警并保留 fail-closed 待跟踪队列（绝不删未就绪源）。
+//   - #632 非原子排除路径（qB/rTorrent/含 .pad Hybrid 目标）文件勾选对齐失败：宿主保持目标暂停、未启动且跳过
+//     recheck，此处不补发重检，原样透传告警，由上层跳过自动开始/删源队列并保留源任务。
+//   - 其余宿主告警（如目标已存在未覆盖勾选、加种告警）脱敏后作为 transferWarning 透传记录。
 func (p *Plugin) transferViaHostDetailed(ctx context.Context, hash string, host *pluginsdk.HostClient, cfg Config, fallback interface {
 	AddTorrent(context.Context, downloader.AddOptions) error
 }, opts downloader.AddOptions) (alreadyExists bool, targetHash, transferWarning string, err error) {
@@ -2395,8 +2426,15 @@ func (p *Plugin) transferViaHostDetailed(ctx context.Context, hash string, host 
 	if h := strings.ToLower(strings.TrimSpace(resp.Hash)); validTorrentHash(h) {
 		actualHash = h
 	}
+	// 宿主回执 Message 为 "ok"/空 表示无告警；其余告警（如 #632 目标文件勾选对齐失败、已存在未覆盖勾选、
+	// 驱动能力降级等）必须脱敏后透传给上层记录，不能因重检成功而被丢弃。
+	// "不支持显式 recheck" 属正常驱动能力降级，不作为告警刷历史。
+	hostWarn := ""
+	if msg := strings.TrimSpace(resp.Message); msg != "" && !strings.EqualFold(msg, "ok") && !isExplicitRecheckUnsupported(msg) {
+		hostWarn = redactErrorText(msg)
+	}
 	if resp.AlreadyExists {
-		return true, actualHash, "", nil
+		return true, actualHash, hostWarn, nil
 	}
 	if !resp.Success {
 		msg := resp.Message
@@ -2405,8 +2443,13 @@ func (p *Plugin) transferViaHostDetailed(ctx context.Context, hash string, host 
 		}
 		return false, "", "", fmt.Errorf("宿主转种失败: %s", msg)
 	}
+	// 宿主 #632 非原子排除路径的文件勾选对齐失败：目标保持暂停、未启动且未触发 recheck。
+	// 此时不得补发 recheck（宿主刻意跳过），交由上层记录告警并跳过自动开始/删源。
+	if isHostSelectionGuardWarning(resp.Message) {
+		return false, actualHash, hostWarn, nil
+	}
 	if !req.Recheck || resp.Rechecked || isExplicitRecheckUnsupported(resp.Message) {
-		return false, actualHash, "", nil
+		return false, actualHash, hostWarn, nil
 	}
 	// 入种已成功（Success:true），仅显式重检触发失败：有界补发一次重检，绝不重复 TransferTorrent/AddTorrent。
 	recheckHash := actualHash
@@ -2419,17 +2462,24 @@ func (p *Plugin) transferViaHostDetailed(ctx context.Context, hash string, host 
 	})
 	cancel()
 	if ctrlErr == nil {
+		// 补发重检成功：宿主原告警（recheck 触发失败）已被补偿闭环，按干净成功处理，避免每次补偿都刷告警。
 		return false, actualHash, "", nil
 	}
 	warn := "入种成功但重检未完成，补发重检仍失败: " + redactErrorText(ctrlErr.Error())
-	if msg := strings.TrimSpace(resp.Message); msg != "" && !strings.EqualFold(msg, "ok") {
-		warn += "（宿主告警: " + redactErrorText(msg) + "）"
+	if hostWarn != "" {
+		warn += "（宿主告警: " + hostWarn + "）"
 	}
 	return false, actualHash, warn, nil
 }
 
 func isExplicitRecheckUnsupported(msg string) bool {
 	return strings.Contains(strings.ToLower(msg), "不支持显式 recheck")
+}
+
+// isHostSelectionGuardWarning 判断宿主 TransferTorrent 成功回执告警是否为 #632 非原子排除路径
+// （qB/rTorrent/含 .pad 的 Hybrid 目标）的文件勾选对齐失败：宿主已保持目标暂停、未启动且未触发 recheck。
+func isHostSelectionGuardWarning(msg string) bool {
+	return strings.Contains(msg, "保持暂停、未自动启动")
 }
 
 // isHostExportFailure 判断 TransferTorrent 失败是否源于源种子无法由宿主导出（旧版 qBittorrent 无

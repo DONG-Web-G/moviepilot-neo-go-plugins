@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -256,24 +257,35 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 	p.mu.Unlock()
 
 	if api != nil && dirty && !convergence {
-		// 与上游 update_config(config) 一致：在收到的原始配置字典上修改（保留未知键、原始 interval_* 形态），
-		// 不用仅含已知配置键的规范化表单 map 覆盖宿主配置。
-		rawToSave := cloneConfigMap(rawConfig)
-		if rawToSave == nil {
-			rawToSave = configToMap(cfg)
-		}
-		if len(rawConfig) > 0 && !trackerMappingsPresent {
-			rawToSave["tracker_mappings_str"] = trackerMappingsDefault
-		}
-		if onlyOnce {
-			rawToSave["onlyonce"] = false
-		}
-		if err := api.ConfigSave(ctx, rawToSave); err != nil {
+		// 与上游 update_config(config) 一致：在宿主最新落盘配置上只应用本次必要的键变化（保留未知键、
+		// 原始 interval_* 形态与其它入口并发写入的键），经宿主配置 CAS（ConfigGetWithRevision +
+		// ConfigSaveIfMatch）条件写回；不用仅含已知配置键的规范化表单 map 覆盖宿主配置。
+		saved, saveErr := saveConfigCAS(ctx, api, func(live map[string]any) (map[string]any, error) {
+			out := cloneConfigMap(live)
+			if len(out) == 0 {
+				// 宿主尚未落盘（极端兜底）时以本次 Init 收到的原始配置字典为基底。
+				if raw := cloneConfigMap(rawConfig); raw != nil {
+					out = raw
+				} else {
+					out = configToMap(cfg)
+				}
+			}
+			if len(rawConfig) > 0 && !trackerMappingsPresent {
+				if _, exists := out["tracker_mappings_str"]; !exists || out["tracker_mappings_str"] == nil {
+					out["tracker_mappings_str"] = trackerMappingsDefault
+				}
+			}
+			if onlyOnce {
+				out["onlyonce"] = false
+			}
+			return out, nil
+		})
+		if saveErr != nil {
 			// 上游 update_config 不抛出；这里记录告警，不阻塞插件启动。
-			pluginsdk.LogWarn(logTag+"初始化时保存配置失败: "+err.Error(), nil)
+			pluginsdk.LogWarn(logTag+"初始化时保存配置失败: "+saveErr.Error(), nil)
 		} else {
 			p.mu.Lock()
-			p.rawCfg = cloneConfigMap(rawToSave)
+			p.rawCfg = cloneConfigMap(saved)
 			p.mu.Unlock()
 		}
 	}
@@ -662,34 +674,40 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	// 持久化时尽量保留收到的原始配置字典：未知键、原始 interval_time/unit/cron 形态与未出现的键都不丢；
 	// 只覆盖 body 中出现的键，并把 onlyonce 复位为 false。响应/表单返回已知键规范化配置（见 README）。
 	// 先以内存快照兜底，再合入宿主当前最新配置（宿主 ConfigSave 为整表覆盖，降低旧快照冲掉外部刚写入键的风险）。
-	newRaw := cloneConfigMap(oldRaw)
-	if newRaw == nil {
-		newRaw = configToMap(oldCfg)
-	}
-	if api != nil {
-		if fresh, ferr := api.ConfigGet(ctx); ferr == nil && fresh != nil {
-			for k, v := range fresh {
-				newRaw[k] = v
+	build := func(live map[string]any) (map[string]any, error) {
+		merged := cloneConfigMap(live)
+		if len(merged) == 0 {
+			// 宿主尚未落盘任何配置时以本进程收到的原始配置字典/内存快照兜底。
+			if snap := cloneConfigMap(oldRaw); snap != nil {
+				merged = snap
+			} else {
+				merged = configToMap(oldCfg)
 			}
 		}
+		for k, v := range body {
+			merged[k] = v
+		}
+		merged["onlyonce"] = false
+		return merged, nil
 	}
-	for k, v := range body {
-		newRaw[k] = v
-	}
-	newRaw["onlyonce"] = false
 
 	// 先更新内存配置再持久化：宿主在 /host/v1/config 返回后可能立即拉取 /_internal/health，
 	// 必须在同步运行态之前让 RuntimeStatus/cronJobs 看到新配置；失败则回滚。
 	p.mu.Lock()
 	p.cfg = newCfg
 	p.mu.Unlock()
+	var newRaw map[string]any
 	if api != nil {
-		if err := api.ConfigSave(ctx, newRaw); err != nil {
+		saved, saveErr := saveConfigCAS(ctx, api, build)
+		if saveErr != nil {
 			p.mu.Lock()
 			p.cfg = oldCfg
 			p.mu.Unlock()
-			return err
+			return saveErr
 		}
+		newRaw = saved
+	} else {
+		newRaw, _ = build(nil)
 	}
 	p.mu.Lock()
 	p.rawCfg = cloneConfigMap(newRaw)
@@ -723,6 +741,52 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 		"only_once":        onlyOnce,
 	})
 	return nil
+}
+
+// saveConfigCAS 通过宿主配置 CAS（ConfigGetWithRevision + ConfigSaveIfMatch）执行配置保存：
+//   - 读取宿主最新落盘配置与修订版本，由 build 基于最新配置生成待保存字典；
+//   - 以 If-Match 条件写入，宿主返回 412（ErrConfigConflict）时重新读取合并重试，最多 4 次；
+//   - 仅面向支持配置 CAS 的最新宿主：读取失败、缺失修订版本或条件写入失败均直接报错，
+//     绝不回退无条件整表 ConfigSave 冲掉并发写入的键。
+func saveConfigCAS(ctx context.Context, api hostAPI, build func(live map[string]any) (map[string]any, error)) (map[string]any, error) {
+	if api == nil {
+		return nil, errors.New("宿主能力不可用")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var lastErr error
+	for attempt := 0; attempt < 4; attempt++ {
+		getCtx, cancelGet := context.WithTimeout(ctx, 15*time.Second)
+		live, rev, err := api.ConfigGetWithRevision(getCtx)
+		cancelGet()
+		if err != nil {
+			return nil, err
+		}
+		rev = strings.TrimSpace(rev)
+		if rev == "" {
+			return nil, errors.New("宿主配置接口未返回修订版本号，拒绝执行非 CAS 覆盖保存")
+		}
+		out, buildErr := build(live)
+		if buildErr != nil {
+			return nil, buildErr
+		}
+		saveCtx, cancelSave := context.WithTimeout(ctx, 15*time.Second)
+		_, saveErr := api.ConfigSaveIfMatch(saveCtx, out, rev)
+		cancelSave()
+		if saveErr == nil {
+			return out, nil
+		}
+		lastErr = saveErr
+		if errors.Is(saveErr, pluginsdk.ErrConfigConflict) {
+			continue
+		}
+		return nil, saveErr
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, pluginsdk.ErrConfigConflict
 }
 
 // ==================== iframe / 动作接口 ====================

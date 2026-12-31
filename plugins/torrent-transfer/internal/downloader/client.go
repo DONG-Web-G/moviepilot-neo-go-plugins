@@ -46,6 +46,11 @@ type Torrent struct {
 	SeedingSec int64    `json:"seeding_sec"`
 	AmountLeft int64    `json:"amount_left"`
 	Errored    bool     `json:"errored"`
+	// HasUnwantedFiles/HasUnwantedFilesKnown 来自宿主 #632 快照（downloader.file_selection.v1）：
+	// 源任务存在未勾选（优先级 0）的非零字节文件。宿主 TransferTorrent 会继承该勾选，
+	// 但本地种子回退（AddTorrent）无法继承，需据此保留源任务避免目标端重下未选文件。
+	HasUnwantedFiles      bool `json:"has_unwanted_files,omitempty"`
+	HasUnwantedFilesKnown bool `json:"-"`
 }
 
 // AddOptions specifies how to add a torrent to a downloader.

@@ -382,6 +382,8 @@ type TorrentTask struct {
 	PostCheckEvaluated bool     `json:"post_check_evaluated,omitempty"`
 	// VersionRuleID 来自宿主下载历史的版本规则 ID（多版本订阅用于受控回退精确定位版本）。
 	VersionRuleID string `json:"version_rule_id,omitempty"`
+	// AddedOn 为登记任务时下载器快照中的 added_on（Unix 秒）；删种必须携带它走宿主代际校验，缺失时拒绝 hash-only 删除。
+	AddedOn int64 `json:"added_on,omitempty"`
 }
 
 // DeleteRecord is stored in KV bucket "deletes"[hash].

@@ -147,6 +147,11 @@ func shrinkJPEGForUploadLimit(data []byte, limitBytes int64, maxCount int) [][]b
 	if len(pool) <= maxCount {
 		return pool
 	}
+	if maxCount == 1 {
+		// 只有一档重试预算时无法同时保留首档与末档：直接选最强缩档（末档），
+		// 避免按 maxCount-1==0 做除法产生非有限索引（越界 panic）。
+		return [][]byte{pool[len(pool)-1]}
+	}
 	// 均匀抽样：始终保留首档（index 0）与末档（最强缩放 index len(pool)-1）。
 	out := make([][]byte, 0, maxCount)
 	prevPicked := len(data)

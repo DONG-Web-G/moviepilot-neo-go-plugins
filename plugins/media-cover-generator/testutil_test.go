@@ -9,6 +9,8 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"net/http"
+	"strings"
 	"sync"
 	"testing"
 
@@ -23,21 +25,31 @@ type uploadCall struct {
 }
 
 type fakeHost struct {
-	mu             sync.Mutex
-	servers        []pluginsdk.MediaServerSummary
-	libraries      map[string][]pluginsdk.MediaServerLibrary
-	items          map[string]*pluginsdk.MediaServerLibraryItemsResponse
-	images         map[string][]byte
-	imageCalls     []string
-	uploadCalls    []uploadCall
-	listServersErr error
-	libraryErr     map[string]error
-	itemsErr       error
-	imageErr       map[string]error
-	uploadErr      error
-	config         map[string]any
-	configSaveErr  error
-	configSaved    map[string]any
+	mu               sync.Mutex
+	servers          []pluginsdk.MediaServerSummary
+	libraries        map[string][]pluginsdk.MediaServerLibrary
+	items            map[string]*pluginsdk.MediaServerLibraryItemsResponse
+	images           map[string][]byte
+	imageCalls       []string
+	uploadCalls      []uploadCall
+	listServersErr   error
+	libraryErr       map[string]error
+	itemsErr         error
+	imageErr         map[string]error
+	uploadErr        error
+	config           map[string]any
+	configRev        string
+	configRevMissing bool // true 时 ConfigGetWithRevision 返回空修订版本（模拟缺失 CAS 能力）
+	configSaveErr    error
+	configGetErr     error
+	configConflict   bool // true 时 ConfigSaveIfMatch 始终返回 412 版本冲突
+	// configConflictsLeft > 0 时前 N 次 ConfigSaveIfMatch 返回 412 冲突，并在冲突时调用 configConflictHook
+	// （在 fake 锁内执行，用于模拟其它入口并发推进修订版本与配置内容）。
+	configConflictsLeft int
+	configConflictHook  func()
+	configSaved         map[string]any
+	configSaveCalls     int
+	configIfMatches     []string
 
 	// media/exists 媒体库定位（#592 / PR #601）测试替身。
 	existsFn    func(req pluginsdk.MediaExistsRequest) (*pluginsdk.MediaExistsResponse, error)
@@ -55,23 +67,68 @@ func newFakeHost() *fakeHost {
 	}
 }
 
-func (f *fakeHost) ConfigGet(context.Context) (map[string]any, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.config == nil {
-		return nil, nil
-	}
-	return cloneMap(f.config), nil
+func (f *fakeHost) ConfigGet(ctx context.Context) (map[string]any, error) {
+	cfg, _, err := f.ConfigGetWithRevision(ctx)
+	return cfg, err
 }
 
-func (f *fakeHost) ConfigSave(_ context.Context, cfg map[string]any) error {
+// ConfigGetWithRevision 模拟宿主 GET /host/v1/config：返回持久化配置与当前修订版本（X-Config-Revision）。
+func (f *fakeHost) ConfigGetWithRevision(context.Context) (map[string]any, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.configGetErr != nil {
+		return nil, "", f.configGetErr
+	}
+	rev := ""
+	if !f.configRevMissing {
+		rev = f.configRev
+		if rev == "" {
+			rev = "1"
+		}
+	}
+	return cloneMap(f.config), rev, nil
+}
+
+// ConfigSaveIfMatch 模拟宿主 PUT /host/v1/config 的 If-Match CAS：修订版本不匹配时返回 412 冲突，
+// 与真实宿主一样绝不退化为无条件覆盖；成功时推进修订版本并持久化整表。
+func (f *fakeHost) ConfigSaveIfMatch(_ context.Context, cfg map[string]any, ifMatch string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.configSaveCalls++
+	f.configIfMatches = append(f.configIfMatches, ifMatch)
 	if f.configSaveErr != nil {
-		return f.configSaveErr
+		return "", f.configSaveErr
+	}
+	rev := f.configRev
+	if rev == "" {
+		rev = "1"
+	}
+	if f.configConflict || f.configConflictsLeft > 0 {
+		if f.configConflictsLeft > 0 {
+			f.configConflictsLeft--
+		}
+		if f.configConflictHook != nil {
+			f.configConflictHook()
+		}
+		return "", &pluginsdk.ConfigConflictError{
+			StatusCode:      http.StatusPreconditionFailed,
+			CurrentRevision: "moved",
+			CurrentETag:     `"moved"`,
+			Message:         "插件配置版本冲突，请重新读取最新配置后再保存",
+		}
+	}
+	if strings.TrimSpace(ifMatch) != rev {
+		return "", &pluginsdk.ConfigConflictError{
+			StatusCode:      http.StatusPreconditionFailed,
+			CurrentRevision: rev,
+			CurrentETag:     `"` + rev + `"`,
+			Message:         "插件配置版本冲突，请重新读取最新配置后再保存",
+		}
 	}
 	f.configSaved = cloneMap(cfg)
-	return nil
+	f.config = cloneMap(cfg)
+	f.configRev = rev + ".next"
+	return f.configRev, nil
 }
 
 func (f *fakeHost) ListMediaServers(context.Context) ([]pluginsdk.MediaServerSummary, error) {
@@ -203,6 +260,19 @@ func initTestPlugin(t *testing.T, host *fakeHost, cfg map[string]any) *Plugin {
 
 func initTestPluginWithFeatures(t *testing.T, host *fakeHost, cfg map[string]any, features []string) *Plugin {
 	t.Helper()
+	if host != nil {
+		// 真实宿主下 InitRequest.Config 即宿主持久化的配置；假宿主同步该基线以支持配置 CAS 读取。
+		host.mu.Lock()
+		if cfg != nil {
+			host.config = cloneMap(cfg)
+		} else {
+			host.config = map[string]any{}
+		}
+		if host.configRev == "" {
+			host.configRev = "1"
+		}
+		host.mu.Unlock()
+	}
 	p := NewPlugin()
 	req := pluginsdk.InitRequest{
 		DataDir:      t.TempDir(),

@@ -84,9 +84,7 @@ func TestMSRRefreshContractOnFixed611Host(t *testing.T) {
 		Enabled:      true,
 		MediaServers: []string{"Emby-A", "Jellyfin-B", "Plex-C"},
 	})
-	if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
-		t.Fatalf("OnEvent: %v", err)
-	}
+	fireEvent(t, p, transferEvent(basePayload()))
 	calls := host.callsSnapshot()
 	// 3 个目标各 1 次刷新：Emby/Plex 各一次 by_path，Jellyfin 一次 library（空 library_id 走 RefreshRoot）。
 	// 没有额外全库刷新、没有 library_id 传值、server 全部按 Name 传。
@@ -119,9 +117,7 @@ func TestMSRRefreshContractOnFixed611Host(t *testing.T) {
 		}
 		beforeCalls := len(host.callsSnapshot())
 		beforeRoot := host.rootCalls
-		if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
-			t.Fatalf("second OnEvent: %v", err)
-		}
+		fireEvent(t, p, transferEvent(basePayload()))
 		if host.rootCalls-beforeRoot != 1 {
 			t.Fatalf("Jellyfin 根刷新失败不应重试或多刷全库: root delta=%d", host.rootCalls-beforeRoot)
 		}

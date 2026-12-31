@@ -80,7 +80,9 @@ func historyIdentityKey(src, id string) string {
 	return s + ":" + id
 }
 
-// lookupTMDBConverted 把 NFO/历史中的非 TMDB 身份转换为 TMDB ID（带缓存，失败缓存 0 避免重复请求）。
+// lookupTMDBConverted 把 NFO/历史中的非 TMDB 身份转换为 TMDB ID（带缓存）：
+// 成功结果与“确认未命中”（候选为空）写入缓存；调用/网络等瞬时错误不写负缓存，
+// 保证后续目标与后续轮次仍可重试转换，不因一次抖动永久降级为路径识别。
 func (p *Plugin) lookupTMDBConverted(ctx context.Context, src, mediaID, mtype string, season *int) int {
 	s := normalizeMediaSourceKey(src)
 	id := strings.TrimSpace(mediaID)
@@ -110,6 +112,9 @@ func (p *Plugin) lookupTMDBConverted(ctx context.Context, src, mediaID, mtype st
 	if h == nil {
 		return 0
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	cctx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	req := pluginsdk.MediaIdentityConvertRequest{Source: s, MediaID: id, Type: mtype}
 	if season != nil {
@@ -118,8 +123,11 @@ func (p *Plugin) lookupTMDBConverted(ctx context.Context, src, mediaID, mtype st
 	}
 	cand, err := h.ConvertMediaIdentity(cctx, req)
 	cancel()
+	if err != nil {
+		return 0
+	}
 	tmdb := 0
-	if err == nil && cand != nil && cand.TMDBID > 0 {
+	if cand != nil && cand.TMDBID > 0 {
 		tmdb = cand.TMDBID
 	}
 	p.convMu.Lock()

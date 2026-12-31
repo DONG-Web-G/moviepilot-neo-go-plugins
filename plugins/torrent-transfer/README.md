@@ -1,8 +1,15 @@
 # 自动转移做种（TorrentTransfer）
 
-MoviePilot Neo binary 插件，版本 `1.0.46`。
+MoviePilot Neo binary 插件，版本 `1.0.47`。
 
 将源下载器（qBittorrent）中已完成做种的种子，转移到宿主已配置的其他下载器（支持 Transmission / rTorrent 等），并复用宿主下载器与通知能力。
+
+### 1.0.47 第三轮终极联动审查更新（宿主 main c89204b / #632 细查）
+
+- **#632 非原子排除路径护栏告警识别**：qB/rTorrent/含 `.pad` Hybrid 目标在文件勾选对齐失败时宿主返回成功回执但保持目标暂停且跳过 recheck；插件不再将其误判为 recheck 失败去补发重检或纳入自动开始/删源队列，改为脱敏透传告警并保留源任务，避免目标重下未选文件后误删源。
+- **本地种子回退防护**：宿主导出失败回退本地 `.torrent` + `AddTorrent`（无法继承文件勾选）前，先用 `sourcePartialSelection`（优先快照 `has_unwanted_files`，回退 `.fastresume` `file_priority`）判定部分勾选包，命中则放弃回退并保留源任务。
+- **告警透传**：宿主普通告警（目标已存在未覆盖勾选状态、加种告警）脱敏后写入运行记录；继承未勾选文件成功转种时历史详情追加提示；补发重检成功仍按干净成功处理。
+- 复核 #632 下部分勾选目标 `readyToSeed()`（`all_files_complete=false` 但 `seeding`/`progress=100` 仍就绪）、`HasHostFeature` 单次探测失败安全降级、直连模式 `.fastresume` 防护与安全删源队列；上游核心逻辑未改动。
 
 ### 上游 `plugins.v2` 1.10.5 核心对齐说明
 

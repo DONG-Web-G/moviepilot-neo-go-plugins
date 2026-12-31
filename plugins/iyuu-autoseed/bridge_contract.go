@@ -286,7 +286,15 @@ func (t *iyuuAPINetFetchTransport) RoundTrip(req *http.Request) (*http.Response,
 		if req.Context().Err() != nil {
 			return nil, err
 		}
-		// 桥本身权限被拒（外层 403 ErrForbidden）或能力未装配：关闭本进程后续 NetFetch 尝试并回退直连。
+		// 宿主安全策略拒绝（403 + X-MP-Host-Reject-Reason: policy，如 SSRF/DNS 校验拦截）：
+		// 属单次请求被策略拦截，不是插件未授权/宿主缺能力，不能永久关闭 NetFetch（否则后续请求即使可代发也永不恢复）；
+		// 按瞬时失败节流记录并回退直连一次。
+		// 注：宿主 #615 合入前 UseProxy=true 仍先做本地 DNS 预解析，代理场景下解析失败也会落到该分支。
+		if errors.Is(err, pluginsdk.ErrPolicyBlocked) {
+			t.logFallbackThrottled("宿主 NetFetch 安全策略拒绝本次请求，回退直连 HTTP 重试: " + err.Error())
+			return fallback.RoundTrip(cloneReqWithBufferedBody(req, raw))
+		}
+		// 桥本身权限被拒（外层 403 ErrForbidden，无 policy 拒绝原因）或能力未装配：关闭本进程后续 NetFetch 尝试并回退直连。
 		// 注意：目标站 HTTP 403 在最新宿主外层 HTTP 200 中以 nfResp.StatusCode=403 返回（err=nil），不会走到这里。
 		if errors.Is(err, pluginsdk.ErrForbidden) || errors.Is(err, pluginsdk.ErrUnsupportedCapability) {
 			t.disableNetFetch(err.Error())

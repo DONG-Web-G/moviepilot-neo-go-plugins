@@ -119,7 +119,7 @@ func configFormFields(serverOptions, libraryOptions []pluginsdk.UIOption) []plug
 		{Key: "cron", Label: "执行周期", Type: "cron", Placeholder: "5位cron表达式，留空自动", Default: ""},
 		{Key: "trigger_event", Label: "触发事件", Type: "select", Default: "", Options: chooseOptions(
 			"不启用", "", "整理完成", "organizer.completed", "同步完成", "sync.completed", "刮削完成", "metadata.scrape.completed",
-		), Help: "同步完成事件宿主 v1.0.18 暂不支持；整理/刮削事件按已选媒体库降级触发。"},
+		), Help: "同步完成事件宿主暂不提供；整理完成与刮削完成会按事件中的受影响媒体定位对应媒体库精准触发。"},
 		{Key: "delay", Label: "触发后延迟执行（秒）", Type: "number", Default: 60, Min: uif(0), Max: uif(3600)},
 		{Key: "dry_run", Label: "预览模式（不上传）", Type: "boolean", Default: false},
 		{Key: "max_libraries", Label: "单次处理媒体库上限", Type: "number", Default: 10, Min: uif(1), Max: uif(50)},

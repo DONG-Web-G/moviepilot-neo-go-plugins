@@ -340,11 +340,17 @@ func TestAuditSkipDeletionWorksWithoutDownloadMonitor(t *testing.T) {
 	saveDeleteFingerprint(ctx, p.store, TorrentTask{Hash: hash, SubscribeID: sub.ID, Title: "Bad", Enclosure: "https://pt.example/dl?id=12345"}, "timeout", now)
 	task := TorrentTask{Hash: hash, SubscribeID: sub.ID, Downloader: "qb", Title: "Bad", Enclosure: "https://pt.example/dl?id=12345"}
 	_ = p.store.UpdateTorrents(ctx, func(m map[string]TorrentTask) bool { m[hash] = task; return true })
+	// 删种必须经宿主 added_on 代际校验：下载器快照给出当前任务 added_on。
+	const skipAddedOn = int64(1700000100)
+	mock.downloaders["qb"] = []NormalizedTorrent{{Downloader: "qb", Hash: hash, AddOn: skipAddedOn}}
 	if !p.postCheckNewDownload(ctx, p.cfg, sub, task) {
 		t.Fatal("skip_deletion must intercept independently of download_monitor_enabled")
 	}
 	if len(mock.deletedTorrents) != 1 || !strings.HasSuffix(mock.deletedTorrents[0], ":"+hash) {
 		t.Fatalf("expected torrent deleted via skip_deletion, got %v", mock.deletedTorrents)
+	}
+	if len(mock.deletedTorrentAddOns) != 1 || mock.deletedTorrentAddOns[0] != skipAddedOn {
+		t.Fatalf("deleted torrent must carry snapshot added_on=%d, got %v", skipAddedOn, mock.deletedTorrentAddOns)
 	}
 	// 删除指纹在下载监控关闭时也应由删除事件写入
 	const hash2 = "9999999999999999999999999999999999999999"

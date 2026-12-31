@@ -67,7 +67,7 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 
 // initWithHost 不获取 runMu（清理/扫描/移动长动作锁），也不消费 run_once：该一次性开关只在
 // saveConfig（/config 动作或 iframe 保存）路径复位并持久化后触发一次运行。Init 唯一可能写回配置的
-// 路径是“宿主配置被清空但插件 KV 有备份”的恢复分支（复位 enabled/run_once 后 ConfigSave 一次）；
+// 路径是“宿主配置被清空但插件 KV 有备份”的恢复分支（复位 enabled/run_once 后经配置 CAS 写回一次）；
 // 宿主随后补发的 config_convergence Init 携带恢复后的配置，只会更新备份并 flush 私有 KV，不再写回，
 // 因此收敛轮无需额外 reason 分支，也不会误消费/重复回写。
 //
@@ -233,7 +233,7 @@ func (p *Plugin) OnCron(ctx context.Context, id string) error {
 // applyConfigOnInit 实现上游的“配置备份/恢复”保护：
 //   - 当前配置有用户数据 -> 更新备份；
 //   - 当前配置为空/被重装清空且有备份 -> 自动恢复（强制保持未启用，避免意外自动运行）；
-//   - 备份只写插件自己的 KV，恢复后通过 ConfigSave 写回插件配置。
+//   - 备份只写插件自己的 KV，恢复后通过宿主配置 CAS（ConfigGetWithRevision + ConfigSaveIfMatch）写回插件配置。
 func (p *Plugin) applyConfigOnInit(ctx context.Context, cfg Config) {
 	if cfg.Meaningful() {
 		p.saveConfigBackup(ctx, cfg)
@@ -257,7 +257,9 @@ func (p *Plugin) applyConfigOnInit(ctx context.Context, cfg Config) {
 	p.configBackup.RestoredAt = nowText()
 	p.mu.Unlock()
 	if h := p.getHost(); h != nil {
-		_ = h.ConfigSave(ctx, overlayConfigMap(backup.Config, restored.ToMap()))
+		if err := saveConfigPreserving(ctx, h, overlayConfigMap(backup.Config, restored.ToMap())); err != nil {
+			pluginsdk.LogWarn("HardDiskGuard 恢复配置写回失败", map[string]any{"error": err.Error()})
+		}
 	}
 	p.flush(ctx)
 }
@@ -612,13 +614,8 @@ func (p *Plugin) restoreConfigAction(ctx context.Context) *pluginsdk.ActionRespo
 	p.configBackup.RestoredAt = nowText()
 	p.mu.Unlock()
 	if h := p.getHost(); h != nil {
-		base := overlayConfigMap(backup.Config, nil)
-		if cg, ok := h.(hostConfigGetter); ok {
-			if live, gErr := cg.ConfigGet(ctx); gErr == nil && live != nil {
-				base = overlayConfigMap(live, base)
-			}
-		}
-		if err := h.ConfigSave(ctx, overlayConfigMap(base, restored.ToMap())); err != nil {
+		// 备份中的扩展键与本次恢复的类型化配置一起经 CAS 叠加到宿主最新配置上。
+		if err := saveConfigPreserving(ctx, h, overlayConfigMap(backup.Config, restored.ToMap())); err != nil {
 			p.mu.Lock()
 			p.cfg = old
 			p.configBackup.RestoredAt = prevRestoredAt
@@ -648,11 +645,6 @@ func overlayConfigMap(base, overlay map[string]any) map[string]any {
 		out[k] = v
 	}
 	return out
-}
-
-// hostConfigGetter 可选能力：*pluginsdk.HostClient 天然实现，测试假宿主未实现时自动跳过。
-type hostConfigGetter interface {
-	ConfigGet(ctx context.Context) (map[string]any, error)
 }
 
 func (p *Plugin) saveConfig(ctx context.Context, m map[string]any) error {
@@ -686,20 +678,10 @@ func (p *Plugin) saveConfig(ctx context.Context, m map[string]any) error {
 	p.mu.Unlock()
 	h := p.getHost()
 	if h != nil {
-		// 宿主 PUT /host/v1/config 为整表替换：扩展键优先保留宿主最新已存配置 + 本次请求携带的扩展键，
-		// 避免 UI 快照中的 config（仅含已知键）把宿主里其它扩展键冲掉。
-		unknownBase := map[string]any{}
-		if cg, ok := h.(hostConfigGetter); ok {
-			if live, gErr := cg.ConfigGet(ctx); gErr == nil && live != nil {
-				for k, v := range live {
-					unknownBase[k] = v
-				}
-			}
-		}
-		for k, v := range m {
-			unknownBase[k] = v
-		}
-		if err := h.ConfigSave(ctx, overlayConfigMap(unknownBase, c.ToMap())); err != nil {
+		// 宿主 PUT /host/v1/config 为整表替换，且可能被其它入口并发修改：
+		// 经 CAS 把「本次请求携带的键（含扩展键）+ 类型化配置」叠加到宿主最新已存配置上，
+		// 既保留 live 中的其它扩展键，也不覆盖并发写入；冲突重试耗尽时回滚内存配置。
+		if err := saveConfigPreserving(ctx, h, overlayConfigMap(m, c.ToMap())); err != nil {
 			p.mu.Lock()
 			p.cfg = old
 			p.mu.Unlock()
@@ -997,12 +979,16 @@ func (p *Plugin) run(ctx context.Context, trigger string, forceDry bool) (RunSum
 	live := map[string]bool{}
 	mediaCache := map[string]string{}
 	mediaTried := map[string]bool{}
+	// scanInterrupted 标记本轮回调上下文被取消/超时中断：部分下载器任务尚未遍历，
+	// 不能据此做状态 GC 或自动清理，也不推进 lastScheduled，交由下次巡检继续。
+	scanInterrupted := false
 
 downloaderLoop:
 	for _, snap := range snaps {
 		if ctx.Err() != nil {
 			// 外层预算（如 10m cron/action ctx）已耗尽时立即停止，避免用已取消的 ctx
 			// 把尚未尝试移动的任务批量误标为 stageFailed。
+			scanInterrupted = true
 			break
 		}
 		if !selectedDownloader(c, snap.Name) {
@@ -1023,6 +1009,7 @@ downloaderLoop:
 		readable[strings.ToLower(snap.Name)] = true
 		for _, task := range snap.Torrents {
 			if ctx.Err() != nil {
+				scanInterrupted = true
 				break downloaderLoop
 			}
 			hash := strings.ToLower(strings.TrimSpace(anyString(task["hash"])))
@@ -1195,7 +1182,7 @@ downloaderLoop:
 						}
 						base.Detail += "（宿主 dry_run 校验通过）"
 					case dryRes != nil:
-						base.Detail += "；宿主预检: " + moveFailureDetail(dryRes)
+						base.Detail += "；宿主预检: " + moveResultDetail(dryRes)
 					}
 				} else {
 					base.Detail += "（宿主受控移动未就绪，仅本地路径预演，未校验源是否真实存在及目标冲突）"
@@ -1304,10 +1291,7 @@ downloaderLoop:
 				}
 			default:
 				base.Stage = stageSkipped
-				base.Detail = moveFailureDetail(res)
-				if strings.TrimSpace(base.Detail) == "" || base.Detail == "移动完成" {
-					base.Detail = "宿主跳过移动（可能目标已存在）"
-				}
+				base.Detail = moveResultDetail(res)
 				sum.Skipped++
 			}
 			p.storeState(base)
@@ -1317,7 +1301,7 @@ downloaderLoop:
 
 	// 自动联动清理：仅真实模式且显式启用；清理失败不会影响本次移动结果，但会记录在
 	// RunSummary.Cleanup 中，任务保持 pending 供下次重试。
-	if c.CleanupHistoryEnabled && !dry {
+	if c.CleanupHistoryEnabled && !dry && !scanInterrupted {
 		clRes, clErr := p.cleanupMovedHistories(ctx, false)
 		clCopy := clRes
 		sum.Cleanup = &clCopy
@@ -1327,17 +1311,28 @@ downloaderLoop:
 	}
 	// 上游会在每次真实巡检后回收此前已移动任务遗留的空文件夹；新移动已由
 	// storage.move.cleanup_empty_parents 原生处理，这里只补旧状态（ParentChecked=false）。
-	if !dry && c.CleanupEmptyParents {
+	if !dry && !scanInterrupted && c.CleanupEmptyParents {
 		legacyRemoved, legacyWarnings := p.cleanupLegacyEmptyParents(ctx, h, c, dirs, caps)
 		sum.EmptyDirsRemoved += legacyRemoved
 		sum.ParentWarnings += legacyWarnings
 	}
 
-	// 清理已从下载器消失的任务状态，仅针对本次成功读取的下载器。
-	if !dry && len(readable) > 0 {
+	// 清理已从下载器消失的任务状态，仅针对本次完整读取的下载器；扫描被中断时
+	// live 只包含已遍历任务，GC 会误删尚未访问任务的状态，因此整轮跳过。
+	if !dry && !scanInterrupted && len(readable) > 0 {
 		p.mu.Lock()
 		sum.StaleTasksRemoved = gcTaskStates(p.states, readable, live)
 		p.mu.Unlock()
+	}
+
+	if scanInterrupted {
+		// 中断轮不标记 scheduled 完成，下一次巡检立即重试；已落盘的移动/等待状态保留。
+		sum.Message = strings.TrimSpace(strings.Join([]string{sum.Message, "本次扫描被取消或超时中断，未遍历的任务状态已保留，等待下次巡检继续"}, "；"))
+		p.recordRunFailure(ctx, sum)
+		if err := ctx.Err(); err != nil {
+			return sum, err
+		}
+		return sum, fmt.Errorf("扫描被中断")
 	}
 
 	if len(sum.Records) > 50 {
@@ -1400,6 +1395,33 @@ func moveFailureDetail(res *pluginsdk.StorageMoveResponse) string {
 		return res.Message
 	}
 	return "移动失败"
+}
+
+// moveSkippedOnly 判断宿主移动响应是否只是 on_conflict=skip 下“目标已存在，跳过”：
+// 没有任何实际移动/计划、冲突或错误，只存在无 error 的 skipped 条目。
+func moveSkippedOnly(res *pluginsdk.StorageMoveResponse) bool {
+	if res == nil {
+		return false
+	}
+	if res.MovedCount > 0 || res.SourceRemainingCount > 0 || res.ConflictCount > 0 || res.ErrorCount > 0 || res.PlannedCount > 0 || res.SkippedCount <= 0 {
+		return false
+	}
+	for _, r := range res.Items {
+		if strings.TrimSpace(r.Error) != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// moveResultDetail 返回移动/预演结果详情；宿主仅跳过既有目标时对齐上游「目标已存在，跳过」
+// 文案，避免把跳过误报为“移动失败”。
+func moveResultDetail(res *pluginsdk.StorageMoveResponse) string {
+	detail := moveFailureDetail(res)
+	if moveSkippedOnly(res) && strings.TrimSpace(res.Message) == "" {
+		return "目标已存在，跳过"
+	}
+	return detail
 }
 
 func isMoveConflict(err error) bool {

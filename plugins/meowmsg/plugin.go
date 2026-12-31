@@ -22,7 +22,7 @@ import (
 const (
 	manifestID  = "MeowMsg"
 	pluginTitle = "MeoW消息通知"
-	pluginVer   = "1.0.39"
+	pluginVer   = "1.0.40"
 )
 
 // hostAPI 是本插件实际使用的 HostClient 能力子集；*pluginsdk.HostClient 天然实现该接口。
@@ -32,7 +32,8 @@ type hostAPI interface {
 	KVGet(ctx context.Context, key string, dst any) (bool, error)
 	KVSet(ctx context.Context, key string, value any) error
 	KVDelete(ctx context.Context, key string) error
-	ConfigSave(ctx context.Context, cfg map[string]any) error
+	ConfigGetWithRevision(ctx context.Context) (map[string]any, string, error)
+	ConfigSaveIfMatch(ctx context.Context, cfg map[string]any, ifMatch string) (string, error)
 	NetFetch(ctx context.Context, req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error)
 	GetTMDBMetadata(ctx context.Context, mediaType string, tmdbID int, language string) (*pluginsdk.TMDBMetadataResponse, error)
 	GetHostCapabilities(ctx context.Context) (*pluginsdk.HostCapabilitiesResponse, error)
@@ -586,7 +587,8 @@ func (p *Plugin) saveConfig(ctx context.Context, body []byte) *pluginsdk.ActionR
 	if host == nil {
 		return pluginsdk.Fail("保存配置失败：宿主未初始化")
 	}
-	if err := host.ConfigSave(ctx, cfg.ToMap()); err != nil {
+	cfg, err = p.saveConfigCAS(ctx, host, raw)
+	if err != nil {
 		return pluginsdk.Fail("保存配置失败: " + err.Error())
 	}
 	p.setConfig(cfg)
@@ -614,6 +616,71 @@ func (p *Plugin) saveConfig(ctx context.Context, body []byte) *pluginsdk.ActionR
 		}
 	}
 	return pluginsdk.OK(cfg.ToMap(), msg)
+}
+
+// saveConfigCAS 通过宿主配置 CAS（ConfigGetWithRevision + ConfigSaveIfMatch）保存配置：
+//   - 读取宿主最新落盘配置与修订版本，保留宿主侧未知扩展键（仅覆盖本次请求体显式提交的键与强类型配置键）；
+//   - 以 If-Match 条件写入，宿主返回 412（ErrConfigConflict）时重新读取最新配置合并后重试，最多 4 次；
+//   - 仅面向支持配置 CAS 的最新宿主：读取失败、缺失 revision 或条件写入失败一律直接报错，
+//     绝不回退无条件整表 ConfigSave 覆盖并发写入的配置。
+func (p *Plugin) saveConfigCAS(ctx context.Context, host hostAPI, raw map[string]any) (Config, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var lastErr error
+	for attempt := 0; attempt < 4; attempt++ {
+		getCtx, cancelGet := context.WithTimeout(ctx, 15*time.Second)
+		live, rev, err := host.ConfigGetWithRevision(getCtx)
+		cancelGet()
+		if err != nil {
+			return Config{}, err
+		}
+		rev = strings.TrimSpace(rev)
+		if rev == "" {
+			return Config{}, errors.New("宿主配置接口未返回修订版本号，拒绝执行非 CAS 覆盖保存")
+		}
+		// 以当前内存配置为底（保留 iframe 未展示的隐藏字段），叠加宿主最新落盘配置与本次提交的字段。
+		merged := p.config().ToMap()
+		for k, v := range live {
+			merged[k] = v
+		}
+		for k, v := range raw {
+			merged[k] = v
+		}
+		cfg, cfgErr := configFromMap(merged)
+		if cfgErr != nil {
+			return Config{}, cfgErr
+		}
+		// test_on_save 是一次性开关，持久化前恒复位为 false（避免重启后再次触发测试）。
+		cfg.TestOnSave = false
+		out := make(map[string]any, len(live)+len(raw)+len(merged))
+		for k, v := range live {
+			out[k] = v
+		}
+		for k, v := range cfg.ToMap() {
+			out[k] = v
+		}
+		for k, v := range raw {
+			if _, known := out[k]; !known {
+				out[k] = v
+			}
+		}
+		saveCtx, cancelSave := context.WithTimeout(ctx, 15*time.Second)
+		_, saveErr := host.ConfigSaveIfMatch(saveCtx, out, rev)
+		cancelSave()
+		if saveErr == nil {
+			return cfg, nil
+		}
+		lastErr = saveErr
+		if errors.Is(saveErr, pluginsdk.ErrConfigConflict) {
+			continue
+		}
+		return Config{}, saveErr
+	}
+	if lastErr != nil {
+		return Config{}, lastErr
+	}
+	return Config{}, pluginsdk.ErrConfigConflict
 }
 
 // testInput 构造测试卡片：字段表格 + 折叠详情 + 纯文本回退，用于验证锁屏摘要、表格与降级。

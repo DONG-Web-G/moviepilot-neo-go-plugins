@@ -61,9 +61,7 @@ func TestMSRListMediaServersPreferredAvoidsAnnualUsersCalls(t *testing.T) {
 	p := newTestPlugin(host, Config{Enabled: true, MediaServers: []string{"Emby-A"}})
 
 	for i := 0; i < 2; i++ {
-		if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
-			t.Fatalf("OnEvent: %v", err)
-		}
+		fireEvent(t, p, transferEvent(basePayload()))
 	}
 	if host.listCallCount() != 0 {
 		t.Fatalf("所选 Emby 已由 ListMediaServers 覆盖时，不应调用会请求 /Users 的 ListAnnualMediaServers: %d", host.listCallCount())
@@ -94,9 +92,7 @@ func TestMSRListMediaServersSupplementsPlexFromAnnual(t *testing.T) {
 		},
 	}
 	p := newTestPlugin(host, Config{Enabled: true, MediaServers: []string{"Emby-A", "Plex-C"}})
-	if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
-		t.Fatalf("OnEvent: %v", err)
-	}
+	fireEvent(t, p, transferEvent(basePayload()))
 	if host.listCallCount() != 1 {
 		t.Fatalf("所选 Plex 不在 ListMediaServers 中时应合并一次 ListAnnualMediaServers，calls=%d", host.listCallCount())
 	}
@@ -125,9 +121,7 @@ func TestMSRServerUIOptionsCompletesPlexAfterRefreshCachedSubset(t *testing.T) {
 		},
 	}
 	p := newTestPlugin(host, Config{Enabled: true, MediaServers: []string{"Emby-A"}})
-	if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
-		t.Fatalf("OnEvent: %v", err)
-	}
+	fireEvent(t, p, transferEvent(basePayload()))
 	if host.listCallCount() != 0 {
 		t.Fatalf("刷新路径不应触发 annual: %d", host.listCallCount())
 	}
@@ -145,9 +139,7 @@ func TestMSRListMediaServersErrorFallbackAndNoCacheSkip(t *testing.T) {
 		summaryErr:      errors.New("503 媒体服务器能力网关未配置"),
 	}
 	p := newTestPlugin(host, Config{Enabled: true, MediaServers: []string{"Emby-A"}})
-	if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
-		t.Fatalf("OnEvent: %v", err)
-	}
+	fireEvent(t, p, transferEvent(basePayload()))
 	if host.listCallCount() != 1 || len(host.callsSnapshot()) != 1 {
 		t.Fatalf("ListMediaServers 失败应改用 annual 并正常刷新: listCalls=%d refresh=%+v", host.listCallCount(), host.callsSnapshot())
 	}

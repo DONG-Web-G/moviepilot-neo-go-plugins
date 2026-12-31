@@ -14,7 +14,7 @@ const (
 	pluginID      = "MediaCoverGenerator"
 	pluginName    = "媒体库视觉封面"
 	pluginBinary  = "mediacovergenerator"
-	pluginVersion = "1.0.4"
+	pluginVersion = "1.0.5"
 	minCoreVer    = "1.0.19-0"
 	pluginAuthor  = "DONG-Web-G"
 	authorURL     = "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins"
@@ -241,7 +241,6 @@ func configToMap(c Config) map[string]any {
 		"max_libraries":                    c.MaxLibraries,
 		"dry_run":                          c.DryRun,
 		"selected_servers":                 c.SelectedServers,
-		"library_targets":                  c.LibraryTargets,
 		"include_libraries":                c.IncludeLibraries,
 		"cover_style_base":                 c.CoverStyleBase,
 		"cover_style_variant":              c.CoverStyleVariant,
@@ -285,6 +284,12 @@ func configToMap(c Config) map[string]any {
 		"include_types":                    c.IncludeTypes,
 		"title_map":                        c.TitleMap,
 		"show_count":                       c.ShowCount,
+	}
+	// library_targets 采用“键存在即新选择器模式”的语义（见 parseConfig 与 SelectedTargets/chooseLibraries）：
+	// 旧版 include_libraries/library_ids 配置在保存时必须保持该键缺省，否则下次 Init 会被误切到新的
+	// library_targets 选择器模式（LibraryTargets 为空 => 变为更新所选服务器全部媒体库）。
+	if c.libraryTargetsPresent {
+		out["library_targets"] = c.LibraryTargets
 	}
 	for k, v := range c.extra {
 		if _, exists := out[k]; !exists {

@@ -49,9 +49,7 @@ func TestEmptyMediaServersSelectionSkipsAllRefresh(t *testing.T) {
 	host := newFakeRefreshHost(pluginsdk.AnnualMediaServerOverview{Name: "Emby-A", Type: "emby", Enabled: true})
 	for _, delay := range []float64{0, 0.05} {
 		p := newTestPlugin(host, Config{Enabled: true, Delay: delay, MediaServers: []string{}})
-		if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
-			t.Fatalf("OnEvent: %v", err)
-		}
+		fireEvent(t, p, transferEvent(basePayload()))
 	}
 	time.Sleep(100 * time.Millisecond)
 	if n := len(host.callsSnapshot()); n != 0 {
@@ -72,9 +70,7 @@ func TestMediaServersFilterBySelectedNamesAndEnabled(t *testing.T) {
 	)
 	cfg := Config{Enabled: true, MediaServers: []string{"Emby-B", "Plex-C", "Emby-Off", "NotConfigured"}}
 	p := newTestPlugin(host, cfg)
-	if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
-		t.Fatalf("OnEvent: %v", err)
-	}
+	fireEvent(t, p, transferEvent(basePayload()))
 	calls := host.callsSnapshot()
 	if len(calls) != 2 {
 		t.Fatalf("只应刷新选中的 Emby-B 与 Plex-C，实际 %+v", calls)
@@ -102,9 +98,7 @@ func TestDebounceSlidingWindowAggregatesAndFlushesBatchOnce(t *testing.T) {
 
 	p1, p2 := "/media/电影/A/A.mkv", "/media/电视剧/B/B.mkv"
 	for _, dest := range []string{p1, p2, p1} { // 第 3 个事件重复 p1
-		if err := p.OnEvent(context.Background(), transferEvent(payloadWithDest(dest))); err != nil {
-			t.Fatalf("OnEvent: %v", err)
-		}
+		fireEvent(t, p, transferEvent(payloadWithDest(dest)))
 	}
 	if n := len(host.callsSnapshot()); n != 0 {
 		t.Fatalf("防抖窗口未到期不应刷新: %d", n)
@@ -163,9 +157,9 @@ func TestDebounceRealTimerBatchFlush(t *testing.T) {
 		pluginsdk.AnnualMediaServerOverview{Name: "Jellyfin-B", Type: "jellyfin", Enabled: true},
 	)
 	p := newTestPlugin(host, Config{Enabled: true, Delay: 0.12, MediaServers: []string{"Emby-A", "Jellyfin-B"}})
-	_ = p.OnEvent(context.Background(), transferEvent(payloadWithDest("/media/a.mkv")))
+	fireEvent(t, p, transferEvent(payloadWithDest("/media/a.mkv")))
 	time.Sleep(40 * time.Millisecond)
-	_ = p.OnEvent(context.Background(), transferEvent(payloadWithDest("/media/b.mkv")))
+	fireEvent(t, p, transferEvent(payloadWithDest("/media/b.mkv")))
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -197,9 +191,7 @@ func TestDebouncePreCheckDropsEventWhenSelectedServerInactive(t *testing.T) {
 	)
 	p := newTestPlugin(host, Config{Enabled: true, Delay: 10, MediaServers: []string{"Emby-Off"}})
 	handles := installFakeAfterFunc(p)
-	if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
-		t.Fatalf("OnEvent: %v", err)
-	}
+	fireEvent(t, p, transferEvent(basePayload()))
 	p.mu.RLock()
 	pendingLen := len(p.pendingItems)
 	p.mu.RUnlock()
@@ -214,7 +206,7 @@ func TestReinitDropsOldGenerationPendingDebounce(t *testing.T) {
 	p.host = host
 	p.cfg = Config{Enabled: true, Delay: 10, MediaServers: []string{"Emby-A"}}
 	handles := installFakeAfterFunc(p)
-	_ = p.OnEvent(context.Background(), transferEvent(basePayload()))
+	fireEvent(t, p, transferEvent(basePayload()))
 	if len(*handles) != 1 {
 		t.Fatalf("预期 1 个防抖定时器，实际 %d", len(*handles))
 	}

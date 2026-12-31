@@ -244,7 +244,13 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 		p.cfg = nextCfg
 		p.mu.Unlock()
 		if host != nil {
-			_ = host.ConfigSave(ctx, nextCfg.ToMap())
+			// 一次性开关复位与配置规范化回写同样走宿主配置 CAS（ConfigGetWithRevision + ConfigSaveIfMatch），
+			// 以宿主最新落盘配置为基线合并并保留未知键，绝不使用无 If-Match 的整表覆盖写。
+			if _, perr := p.persistConfigMap(ctx, host, nil, nextCfg); perr != nil {
+				pluginsdk.LogWarn("SubscribeAssistantEnhanced Init 持久化配置失败", map[string]any{
+					"error": RedactAuditText(perr.Error()),
+				})
+			}
 		}
 	}
 	// #569：一次性长动作（重置任务/存量回填）可能涉及大量宿主 RPC，严禁在 Init 内同步执行
@@ -925,6 +931,11 @@ func (p *Plugin) syncRecentDownloads(ctx context.Context, cfg Config, activeSubs
 				}
 			}
 			if !existing.PostCheckEvaluated {
+				// 记录快照 added_on 供受控删种代际校验（缺失时删种会被拒绝，见 deleteTorrentWithGuard）。
+				if t.AddOn > 0 && existing.AddedOn != t.AddOn {
+					p.rememberTorrentAddedOn(ctx, t.Hash, t.AddOn)
+					existing.AddedOn = t.AddOn
+				}
 				p.postCheckNewDownload(ctx, cfg, matchedSub, existing)
 			}
 		}

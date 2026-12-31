@@ -17,7 +17,7 @@ import (
 const (
 	pluginID      = "LibraryScraper"
 	pluginName    = "媒体库刮削"
-	pluginVersion = "3.3.2"
+	pluginVersion = "3.3.3"
 	defaultCron   = "0 0 */7 * *"
 	cronJobID     = "LibraryScraperJob"
 	// defaultRunTimeout 与宿主对 /run 动作及定时任务的 10 分钟预算保持一致。
@@ -41,8 +41,10 @@ type Config struct {
 }
 
 // hostAPI 抽象插件对宿主的最小依赖，便于测试注入。
+// 配置保存只走最新宿主的乐观锁接口（ConfigGetWithRevision + ConfigSaveIfMatch）。
 type hostAPI interface {
-	ConfigSave(ctx context.Context, cfg map[string]any) error
+	ConfigGetWithRevision(ctx context.Context) (map[string]any, string, error)
+	ConfigSaveIfMatch(ctx context.Context, cfg map[string]any, ifMatch string) (string, error)
 	ConvertMediaIdentity(ctx context.Context, req pluginsdk.MediaIdentityConvertRequest) (*pluginsdk.MediaCandidate, error)
 	ScrapeLocalMedia(ctx context.Context, req pluginsdk.LocalMediaScrapeRequest) (*pluginsdk.LocalMediaScrapeResponse, error)
 	ListTransferHistory(ctx context.Context, req pluginsdk.ListTransferHistoryRequest) (*pluginsdk.TransferHistoryPage, error)
@@ -61,7 +63,7 @@ type Plugin struct {
 	runCancel context.CancelFunc
 	stopped   bool
 
-	// convMu/convCache 缓存 NFO/历史非 TMDB 身份到 TMDB 的转换结果（0 表示失败，同样缓存）。
+	// convMu/convCache 缓存 NFO/历史非 TMDB 身份到 TMDB 的转换结果（确认未命中缓存 0；瞬时错误不缓存以便重试）。
 	convMu    sync.Mutex
 	convCache map[string]int
 }
@@ -159,8 +161,8 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 		next.OnlyOnce = false
 		saved := true
 		if api != nil {
-			saveCtx, cancel := ensureDeadline(ctx, 10*time.Second)
-			err := api.ConfigSave(saveCtx, next.toMap())
+			saveCtx, cancel := ensureDeadline(ctx, configSaveTimeout)
+			_, err := saveConfigCAS(saveCtx, api, next.toMap())
 			cancel()
 			if err != nil {
 				// 开关仍以持久化的 true 为准；不启动一次性任务，等待下次 Init 重试消费。
@@ -305,8 +307,8 @@ func (p *Plugin) HandleAction(ctx context.Context, r *pluginsdk.ActionRequest) *
 		next.OnlyOnce = false
 		host := p.currentHost()
 		if host != nil {
-			saveCtx, cancel := ensureDeadline(ctx, 10*time.Second)
-			err := host.ConfigSave(saveCtx, next.toMap())
+			saveCtx, cancel := ensureDeadline(ctx, configSaveTimeout)
+			_, err := saveConfigCAS(saveCtx, host, next.toMap())
 			cancel()
 			if err != nil {
 				pluginsdk.LogError("LibraryScraper 保存配置失败", map[string]any{"error": err.Error()})

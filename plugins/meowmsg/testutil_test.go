@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -25,6 +27,18 @@ type fakeHost struct {
 	savedConfig map[string]any
 	saveCount   int
 	saveErr     error
+
+	// 配置 CAS（ConfigGetWithRevision / ConfigSaveIfMatch）模拟：
+	// configLive 为宿主最新落盘配置（为空时等价于尚未保存过任何键）；
+	// configRev 为当前修订版本（每次成功保存递增）；configConflicts 为接下来要模拟的 412 冲突次数；
+	// configGetErr 注入读取失败；configGetCalls 记录读取次数；configOmitRev 模拟宿主未返回修订版本。
+	configLive      map[string]any
+	configRev       int
+	configGetErr    error
+	configGetCalls  int
+	configConflicts int
+	configOmitRev   bool
+	configSaveMatch []string
 
 	fetchFn   func(req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error)
 	tmdbFn    func(mediaType string, tmdbID int, language string) (*pluginsdk.TMDBMetadataResponse, error)
@@ -102,15 +116,47 @@ func (f *fakeHost) KVDelete(_ context.Context, key string) error {
 	return nil
 }
 
-func (f *fakeHost) ConfigSave(_ context.Context, cfg map[string]any) error {
+func (f *fakeHost) ConfigGetWithRevision(_ context.Context) (map[string]any, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.configGetCalls++
+	if f.configGetErr != nil {
+		return nil, "", f.configGetErr
+	}
+	out := make(map[string]any, len(f.configLive))
+	for k, v := range f.configLive {
+		out[k] = v
+	}
+	if f.configOmitRev {
+		return out, "", nil
+	}
+	if f.configConflicts > 0 {
+		// 模拟读取后、写入前被并发修改：返回过期修订版本，写入时宿主以 412 拒绝。
+		f.configConflicts--
+		return out, "stale-rev", nil
+	}
+	return out, fmt.Sprintf("rev-%d", f.configRev), nil
+}
+
+func (f *fakeHost) ConfigSaveIfMatch(_ context.Context, cfg map[string]any, ifMatch string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.saveErr != nil {
-		return f.saveErr
+		return "", f.saveErr
+	}
+	if strings.TrimSpace(ifMatch) != fmt.Sprintf("rev-%d", f.configRev) {
+		return "", fmt.Errorf("config revision conflict: %w", pluginsdk.ErrConfigConflict)
+	}
+	clone := make(map[string]any, len(cfg))
+	for k, v := range cfg {
+		clone[k] = v
 	}
 	f.saveCount++
-	f.savedConfig = cfg
-	return nil
+	f.savedConfig = clone
+	f.configLive = clone
+	f.configRev++
+	f.configSaveMatch = append(f.configSaveMatch, ifMatch)
+	return fmt.Sprintf("rev-%d", f.configRev), nil
 }
 
 func (f *fakeHost) NetFetch(_ context.Context, req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error) {

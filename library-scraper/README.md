@@ -1,6 +1,6 @@
 # 媒体库刮削（LibraryScraper）
 
-MoviePilot Neo binary 插件。仅面向最新宿主原生契约（`media.scrape.local.v1` 本地刮削桥、`transfer.history_context.v1` 整理历史上下文），不再兼容或回退旧宿主 REST。最低安装版本由 `manifest.yaml` 的 `min_core_version` 约束。
+MoviePilot Neo binary 插件（版本 `3.3.3`）。仅面向最新宿主原生契约（`media.scrape.local.v1` 本地刮削桥、`transfer.history_context.v1` 整理历史上下文），不再兼容或回退旧宿主 REST。最低安装版本由 `manifest.yaml` 的 `min_core_version` 约束。
 
 - 来源：基于 `jxxghp/MoviePilot-Plugins` V3 `libraryscraper` 功能移植
 - 插件 ID：`LibraryScraper`
@@ -11,6 +11,12 @@ MoviePilot Neo binary 插件。仅面向最新宿主原生契约（`media.scrape
   - v1.0.17 `HostClient.ConvertMediaIdentity`（IMDb/TVDB 等 NFO 身份 → TMDB）
   - **受控本地刮削桥（Issue [#567](https://github.com/4Nest/moviepilot-neo-go/issues/567)）** `HostClient.ScrapeLocalMedia`（`POST /host/v1/media/scrape/local`，能力位 `media.scrape.local.v1`，复用 `storage:write` 权限；支持请求级 `mode`、`season`/`episode`、`episode_group`）
   - **Issue [#568](https://github.com/4Nest/moviepilot-neo-go/issues/568) 整理历史上下文**：`GET /host/v1/transfer/history` 暴露 `media_source`/`media_id`/`episode_group`（能力位 `transfer.history_context.v1`）
+
+### 3.3.3 第三轮终极联动审查更新（宿主 main c89204b）
+
+- **配置保存迁移宿主 CAS**：新增 `config_cas.go`，`Init` 一次性开关复位与 `/config` 保存统一改用 `ConfigGetWithRevision` + `ConfigSaveIfMatch`（412 冲突重试 3 次、缺失修订版本拒绝写入、绝不回退无条件 `ConfigSave`），合并时保留宿主未知键并清理退役键 `api_url` / `api_token` / `clear_api_token`，避免与宿主配置页并发保存互相覆盖及旧凭据残留。
+- **TMDB 身份转换缓存修正**：`lookupTMDBConverted` 仅对成功结果与确认未命中（0）写缓存，网络/调用等瞬时错误不再负缓存，避免一次元数据抖动导致进程生命周期内永久降级路径识别；同时防御 nil ctx。
+- 复核最新宿主 `ScrapeLocalMedia` / `ConvertMediaIdentity` / `ListTransferHistory` 等桥契约、权限与 UISchema 均匹配；#604/#614/#630/#632/#628/#629 对 LibraryScraper 不适用；上游核心逻辑未改动。
 
 ## 功能
 

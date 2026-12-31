@@ -1,6 +1,13 @@
 # 媒体库视觉封面（MediaCoverGenerator）
 
-MoviePilot Neo binary 插件，版本 `1.0.4`。移植自 **misthanl/cinecircuit-plugins** 的 **`media_cover_generator` v1.0.10**（上游作者 misthanl，上游项目 GPL-3.0），在 Neo 上保留上游的 14 个样式选项（含多图拼贴 4 种变体与 3 种动态样式，共 17 种构图）、文字/背景效果、动态封面、预览、历史与事件触发语义；媒体库素材读取与主封面上传由宿主受控桥接执行，媒体服务器凭据始终留在宿主；并接入 `media.scraped` 扩展字段与 `media/exists` 媒体库定位，事件触发按受影响媒体库精准刷新。
+MoviePilot Neo binary 插件，版本 `1.0.5`。移植自 **misthanl/cinecircuit-plugins** 的 **`media_cover_generator` v1.0.10**（上游作者 misthanl，上游项目 GPL-3.0），在 Neo 上保留上游的 14 个样式选项（含多图拼贴 4 种变体与 3 种动态样式，共 17 种构图）、文字/背景效果、动态封面、预览、历史与事件触发语义；媒体库素材读取与主封面上传由宿主受控桥接执行，媒体服务器凭据始终留在宿主；并接入 `media.scraped` 扩展字段与 `media/exists` 媒体库定位，事件触发按受影响媒体库精准刷新。
+
+### 1.0.5 第三轮终极联动审查更新（宿主 main c89204b）
+
+- **边界 panic 修复**：`shrinkJPEGForUploadLimit` 在 `maxCount==1` 且候选池 `>1` 时 `(maxCount-1)` 除零导致越界 panic；改为 `maxCount==1` 时直接取最强缩档末档，新增边界回归测试。
+- **配置保存迁移宿主 CAS**：改为以宿主最新配置为基线叠加本次提交并经 `ConfigGetWithRevision` + `ConfigSaveIfMatch` 保存（412 冲突重读重放最多 4 轮、缺 revision 拒绝），修复旧内存快照整表覆盖宿主配置页并发保存的问题。
+- **旧版 `include_libraries` 配置语义漂移修复**：`configToMap` 仅在 `libraryTargetsPresent` 时输出 `library_targets` 键，避免旧配置保存一次后重启被误判为新选择器模式而变为刷新全部媒体库。
+- 同步过期注释/Help 文案；复核 #627/#628 的 413 重试语义、媒体服桥与 4 个前端文件一致，上游核心逻辑未改动。
 
 ## 1.0.4 上传 413 重试适配（宿主 #627 / PR #628）
 

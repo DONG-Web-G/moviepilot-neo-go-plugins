@@ -20,9 +20,7 @@ func TestRefreshEnumeratesServersWithoutFeatureGate(t *testing.T) {
 	}
 	p.host = host
 
-	if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
-		t.Fatalf("OnEvent: %v", err)
-	}
+	fireEvent(t, p, transferEvent(basePayload()))
 	if got := host.listCallCount(); got != 1 {
 		t.Fatalf("应直接调用媒体服清单接口枚举服务器，实际 %d 次", got)
 	}
@@ -43,9 +41,7 @@ func TestMediaServerListCacheAndExpiry(t *testing.T) {
 	p.now = func() time.Time { return now }
 
 	for i := 0; i < 3; i++ {
-		if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
-			t.Fatalf("OnEvent #%d: %v", i, err)
-		}
+		fireEvent(t, p, transferEvent(basePayload()))
 	}
 	if got := host.listCallCount(); got != 1 {
 		t.Fatalf("TTL 内应只枚举一次媒体服，实际 %d", got)
@@ -60,9 +56,7 @@ func TestMediaServerListCacheAndExpiry(t *testing.T) {
 	}
 
 	now = now.Add(serverListCacheTTL + time.Second)
-	if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
-		t.Fatalf("OnEvent after TTL: %v", err)
-	}
+	fireEvent(t, p, transferEvent(basePayload()))
 	if got := host.listCallCount(); got != 2 {
 		t.Fatalf("TTL 过期后应重新枚举媒体服，实际 %d", got)
 	}
@@ -77,33 +71,25 @@ func TestMediaServerListReusesStaleCacheOnError(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	p.now = func() time.Time { return now }
 
-	if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
-		t.Fatalf("OnEvent: %v", err)
-	}
+	fireEvent(t, p, transferEvent(basePayload()))
 	if got := host.listCallCount(); got != 1 {
 		t.Fatalf("首次应枚举媒体服，实际 %d", got)
 	}
 	// 让缓存过期，再制造列表读取失败：必须沿用旧缓存并保留 Jellyfin 根库语义。
 	now = now.Add(serverListCacheTTL + time.Second)
 	host.listErr = context.DeadlineExceeded
-	if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
-		t.Fatalf("OnEvent stale: %v", err)
-	}
+	fireEvent(t, p, transferEvent(basePayload()))
 	if got := host.listCallCount(); got != 2 {
 		t.Fatalf("缓存过期后应尝试重新枚举，实际 %d", got)
 	}
 	// 重试间隔内不再请求媒体服，继续使用旧缓存。
-	if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
-		t.Fatalf("OnEvent backoff: %v", err)
-	}
+	fireEvent(t, p, transferEvent(basePayload()))
 	if got := host.listCallCount(); got != 2 {
 		t.Fatalf("重试间隔内不应重复枚举，实际 %d", got)
 	}
 	// 间隔过后再重试（仍失败，继续沿用旧缓存）。
 	now = now.Add(serverListRetryBackoff + time.Second)
-	if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
-		t.Fatalf("OnEvent retry: %v", err)
-	}
+	fireEvent(t, p, transferEvent(basePayload()))
 	if got := host.listCallCount(); got != 3 {
 		t.Fatalf("重试间隔后应再次枚举，实际 %d", got)
 	}
@@ -126,23 +112,17 @@ func TestMediaServerListNoCacheFailureSkipsAndRateLimits(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	p.now = func() time.Time { return now }
 
-	if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
-		t.Fatalf("OnEvent: %v", err)
-	}
+	fireEvent(t, p, transferEvent(basePayload()))
 	if got := host.listCallCount(); got != 1 {
 		t.Fatalf("首次失败应尝试枚举一次，实际 %d", got)
 	}
 	// 无缓存且仍在限频窗口内：不重复枚举，也不盲刷路径。
-	if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
-		t.Fatalf("OnEvent backoff: %v", err)
-	}
+	fireEvent(t, p, transferEvent(basePayload()))
 	if got := host.listCallCount(); got != 1 {
 		t.Fatalf("失败限频窗口内不应重复枚举，实际 %d", got)
 	}
 	now = now.Add(serverListRetryBackoff + time.Second)
-	if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
-		t.Fatalf("OnEvent retry: %v", err)
-	}
+	fireEvent(t, p, transferEvent(basePayload()))
 	if got := host.listCallCount(); got != 2 {
 		t.Fatalf("失败限频窗口后应重新枚举，实际 %d", got)
 	}
@@ -153,9 +133,7 @@ func TestMediaServerListNoCacheFailureSkipsAndRateLimits(t *testing.T) {
 	// 枚举恢复后按真实服务器清单正常刷新。
 	now = now.Add(serverListRetryBackoff + time.Second)
 	host.listErr = nil
-	if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
-		t.Fatalf("OnEvent recovered: %v", err)
-	}
+	fireEvent(t, p, transferEvent(basePayload()))
 	calls := host.callsSnapshot()
 	if len(calls) != 1 || calls[0].err != nil || calls[0].req.Server != "Emby-A" ||
 		calls[0].req.Mode != pluginsdk.RefreshModeByPath || calls[0].req.Path == "" {
@@ -171,9 +149,7 @@ func TestMediaServerListDoesNotCacheEmptyResults(t *testing.T) {
 	p := newTestPlugin(host, Config{Enabled: true})
 
 	for i := 0; i < 2; i++ {
-		if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
-			t.Fatalf("OnEvent #%d: %v", i, err)
-		}
+		fireEvent(t, p, transferEvent(basePayload()))
 	}
 	if got := host.listCallCount(); got != 2 {
 		t.Fatalf("没有可刷新实例时不应缓存空结果，两次事件应各枚举一次，实际 %d", got)
@@ -221,6 +197,8 @@ func TestMediaServerListCoalescesConcurrentEvents(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("并发事件未在超时内完成")
 	}
+	// OnEvent 立即返回，刷新在插件进程内异步执行：等待全部刷新任务结束后再核对结果。
+	waitRefreshIdle(t, p)
 
 	if got := host.listCallCount(); got != 1 {
 		t.Fatalf("并发事件应合并为一次媒体服枚举，实际 %d", got)
@@ -249,10 +227,40 @@ func TestMediaServerListTimeoutSkipsWithoutBlindByPath(t *testing.T) {
 	if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
 		t.Fatalf("OnEvent: %v", err)
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("媒体服枚举超时后应及时返回，实际耗时 %s", elapsed)
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("OnEvent 不应阻塞在媒体服枚举上（宿主事件投递硬超时 2s），实际耗时 %s", elapsed)
 	}
+	waitRefreshIdle(t, p)
 	if calls := base.callsSnapshot(); len(calls) != 0 {
 		t.Fatalf("枚举超时且无缓存时不应盲刷已选服务器: %+v", calls)
+	}
+}
+
+// TestOnEventDoesNotBlockOnSlowRefresh 固化宿主事件投递契约：/_internal/event 硬超时 2s
+// （pluginhost.EventDeliveryTimeout），媒体服清单枚举（Plex 需 ListAnnualMediaServers）与 Jellyfin
+// 根库刷新都可能很慢；OnEvent 必须立即返回，刷新结果在后台异步完成。
+func TestOnEventDoesNotBlockOnSlowRefresh(t *testing.T) {
+	host := newFakeRefreshHost(pluginsdk.AnnualMediaServerOverview{Name: "Plex-C", Type: "plex", Enabled: true})
+	host.listStarted = make(chan struct{}, 1)
+	host.listRelease = make(chan struct{})
+	p := newTestPlugin(host, Config{Enabled: true, MediaServers: []string{"Plex-C"}})
+	start := time.Now()
+	if err := p.OnEvent(context.Background(), transferEvent(basePayload())); err != nil {
+		t.Fatalf("OnEvent: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("OnEvent 被慢刷新阻塞 %s，超过宿主事件投递 2s 预算的安全余量", elapsed)
+	}
+	select {
+	case <-host.listStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("异步刷新未启动媒体服枚举")
+	}
+	// 释放被阻塞的枚举（模拟缓慢的 ListAnnualMediaServers），后台刷新应正常完成并把 Plex 按路径刷新。
+	close(host.listRelease)
+	waitRefreshIdle(t, p)
+	calls := host.callsSnapshot()
+	if len(calls) != 1 || calls[0].req.Server != "Plex-C" || calls[0].req.Mode != pluginsdk.RefreshModeByPath {
+		t.Fatalf("释放后应完成 Plex 按路径刷新: %+v", calls)
 	}
 }

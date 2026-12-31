@@ -171,12 +171,22 @@ func TestAudit7WatchTickKeepsExternallyPausedSubscription(t *testing.T) {
 	}
 }
 
-func TestAudit7HostItemSeasonZeroNormalizedToS1(t *testing.T) {
+// 最新宿主 SubscribeItem.Season 由 EffectiveSubscribeSeasonPtr 输出有效季号：
+// 显式 S00/特别篇为 &0（非显式默认季已由宿主归一为 &1），插件必须原样保留 &0，
+// 否则 S00 订阅会被误当 S1 订阅（错误读取 S01 集数、错误归档季号）。
+func TestAudit7HostItemExplicitSpecialSeasonZeroPreserved(t *testing.T) {
 	zero := 0
-	item := pluginsdk.SubscribeItem{ID: 41, Name: "默认季剧", Type: MediaTypeTV, State: "R", TMDBID: 410, Season: &zero}
+	item := pluginsdk.SubscribeItem{ID: 41, Name: "特别篇剧", Type: MediaTypeTV, State: "R", TMDBID: 410, Season: &zero}
 	rec := subscribeRecordFromHostItem(item)
-	if rec == nil || rec.Season == nil || *rec.Season != 1 {
-		t.Fatalf("host TV season 0 must normalize to S1, got %#v", rec)
+	if rec == nil || rec.Season == nil || *rec.Season != 0 {
+		t.Fatalf("host TV explicit S00 season must stay 0, got %#v", rec)
+	}
+	// 宿主已把非显式默认季归一为 &1：插件直接保留，常规剧集仍是 S1。
+	one := 1
+	itemRegular := pluginsdk.SubscribeItem{ID: 42, Name: "常规季剧", Type: MediaTypeTV, State: "R", TMDBID: 420, Season: &one}
+	recRegular := subscribeRecordFromHostItem(itemRegular)
+	if recRegular == nil || recRegular.Season == nil || *recRegular.Season != 1 {
+		t.Fatalf("host TV default season must stay S1, got %#v", recRegular)
 	}
 }
 

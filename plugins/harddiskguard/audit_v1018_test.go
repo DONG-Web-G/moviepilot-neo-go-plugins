@@ -13,12 +13,13 @@ import (
 // hdgCountingHost 在 fakeHost 之上统计 ConfigSave 与 ListDownloaders 调用，用于断言 Init 的副作用。
 type hdgCountingHost struct {
 	*fakeHost
-	statMu      sync.Mutex
-	configSaves []map[string]any
-	listCalls   int
+	statMu                   sync.Mutex
+	configSaves              []map[string]any
+	unconditionalConfigSaves int
+	listCalls                int
 }
 
-func (h *hdgCountingHost) ConfigSave(ctx context.Context, cfg map[string]any) error {
+func (h *hdgCountingHost) ConfigSaveIfMatch(ctx context.Context, cfg map[string]any, ifMatch string) (string, error) {
 	cp := make(map[string]any, len(cfg))
 	for k, v := range cfg {
 		cp[k] = v
@@ -26,7 +27,21 @@ func (h *hdgCountingHost) ConfigSave(ctx context.Context, cfg map[string]any) er
 	h.statMu.Lock()
 	h.configSaves = append(h.configSaves, cp)
 	h.statMu.Unlock()
-	return h.fakeHost.ConfigSave(ctx, cfg)
+	return h.fakeHost.ConfigSaveIfMatch(ctx, cfg, ifMatch)
+}
+
+// ConfigSave 不应再被任何生产路径调用（配置保存只走 CAS）；保留计数用于断言未回退旧接口。
+func (h *hdgCountingHost) ConfigSave(_ context.Context, _ map[string]any) error {
+	h.statMu.Lock()
+	h.unconditionalConfigSaves++
+	h.statMu.Unlock()
+	return errors.New("unexpected unconditional ConfigSave call")
+}
+
+func (h *hdgCountingHost) unconditionalSaves() int {
+	h.statMu.Lock()
+	defer h.statMu.Unlock()
+	return h.unconditionalConfigSaves
 }
 
 func (h *hdgCountingHost) ListDownloaders(ctx context.Context) ([]pluginsdk.DownloaderSnapshot, error) {

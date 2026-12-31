@@ -1,11 +1,18 @@
 # 硬盘守卫（HardDiskGuard）
 
 - 插件 ID：`HardDiskGuard`
-- 版本：`0.4.6`
+- 版本：`0.4.9`
 - 类型：Neo binary 插件，`ui.mode: hybrid`（自定义 iframe 配置页与数据统计页，需 `ui:esm` 权限与插件 `http_proxy`；`ui:esm` 未授权时宿主回退原生声明式 UI）
 - 来源：迁移自 CineCircuit `seed-upload-after-seed` 1.7.3（保种到期移到 115 上传目录）
-- 最低宿主：Neo `1.0.16+`（需包含 `storage.move.v1`、`transfer.history_delete_guard.v1` 等能力；`v1.0.15` 及更早不支持本版本）
+- 最低宿主：Neo `1.0.19+`（需包含 `storage.move.v1`、`transfer.history_delete_guard.v1` 等能力；`v1.0.15` 及更早不支持本版本）
 - 作者：`DONG-Web-G`
+
+### 0.4.9 第三轮终极联动审查更新（宿主 main c89204b）
+
+- **配置保存迁移宿主 CAS**：新增 `config_cas.go`，`saveConfig`、`restoreConfigAction`、`applyConfigOnInit` 全部改用 `ConfigGetWithRevision` + `ConfigSaveIfMatch`（保留 live 扩展键、412/409 冲突退避重试 3 次、缺 revision 拒绝、失败回滚内存），`hostAPI` 移除 `ConfigSave`。
+- **扫描中断安全**：巡检被 ctx 取消/超时中断时跳过自动联动清理、遗留空目录清理与 `gcTaskStates`，避免基于不完整快照误删尚未遍历任务的等待/跳过状态；中断轮不推进 `lastScheduled`，返回 ctx 错误由下次巡检立即重试。
+- **冲突跳过文案修正**：宿主 `on_conflict=skip` 纯跳过响应（`SkippedCount>0`、无 Error/Message）不再显示为“移动失败”，改为上游语义「目标已存在，跳过」。
+- 复核存储/下载器桥契约与上游逻辑；#632 新快照字段不影响既有解析，部分勾选任务仍按上游整包 `content_path` 语义处理。
 
 ### 0.4.6 本轮更新（宿主 main 94a9913 / 下一版本预适配）
 

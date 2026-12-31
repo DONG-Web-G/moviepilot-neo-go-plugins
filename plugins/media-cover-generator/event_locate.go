@@ -18,7 +18,7 @@ const (
 
 // locateEventTargetLibraries 通过宿主 media/exists 的库定位字段，将事件中的受影响媒体映射到
 // 已选媒体服务器/已选媒体库范围内的去重目标集合。
-// 仅在宿主宣告 mediaserver.exists.libraries.v1 时调用；未命中或单条失败不会退回全量刷新。
+// 最新宿主原生返回 locations 库定位字段；单条失败只记录并跳过失败条目，未命中库时由调用方跳过本次事件刷新（不回退全量刷新）。
 func (p *Plugin) locateEventTargetLibraries(ctx context.Context, cfg Config, items []eventMediaTarget) (map[string]map[string]bool, error) {
 	api := p.hostAPI()
 	if api == nil {

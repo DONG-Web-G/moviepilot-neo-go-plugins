@@ -570,11 +570,13 @@ func (p *Plugin) movieReminder(ctx context.Context, host hostAPI, subscribe *plu
 	}, nil
 }
 
-// hostNoChannelReason reports whether the host rejected built-in delivery only
-// because no matching notification channel is configured/registered. Neo still
-// publishes notice.message for non-admin categories in that case, so forwarder
-// plugins (e.g. MeowMsg) can deliver the message even though the host reports
-// Success=false.
+// hostNoChannelReason reports whether the host rejected delivery because no
+// matching notification channel is configured/registered. 最新宿主（c89204b）
+// 只在 delivered==0 且不存在运行中的 notice.message 外部转发插件时才返回
+// Success=false + 该文案（host_bridge.go withExternalNoticeForwarder 仅在存在
+// 订阅 notice.message 的运行中插件时下传；存在转发插件时宿主返回
+// Success=true、Delivered=0）。因此该文案只用于给「未送达」WARN 补充排障提示，
+// 绝不能据此认为消息已被广播给转发插件。
 func hostNoChannelReason(reason string) bool {
 	r := strings.TrimSpace(reason)
 	if r == "" {
@@ -584,10 +586,11 @@ func hostNoChannelReason(reason string) bool {
 }
 
 // eventForwardableMessageType reports whether mtype maps to a host category
-// whose default global scope is All (下载/整理入库/订阅), so the host still
-// publishes notice.message when no built-in channel is registered. Categories
-// whose default scope is Admin (站点/媒体服务器/手动处理/插件/智能体等) are not
-// guaranteed to broadcast and keep the WARN path.
+// whose default global scope is All (下载/整理入库/订阅): such categories can be
+// handed to a running notice.message forwarder (MeowMsg 等) instead of built-in
+// channels, so the undelivered hint points at enabling a forwarder as well.
+// Categories whose default scope is Admin (站点/媒体服务器/手动处理/插件/智能体等)
+// must be explicitly enabled/allowed in the host notification settings.
 func eventForwardableMessageType(mtype string) bool {
 	switch resolveMessageType(mtype).Name {
 	case "Download", "Organize", "Subscribe":
@@ -641,20 +644,24 @@ func (p *Plugin) sendBatches(ctx context.Context, host hostAPI, items []reminder
 				"batch": offset/reminderBatchSize + 1,
 				"title": title,
 			}
-			// 宿主未配置任何内置通知渠道时会返回 Success=false（reason 为
-			// 「通知渠道未注册」/「没有匹配的可发送通知渠道…」），但宿主仍会
-			// 为该分类广播 notice.message 事件（默认「订阅」= 全部范围），
-			// MeoW 等转发插件实际可正常送达；此时不应误报为「未送达」。
-			if hostNoChannelReason(reason) && eventForwardableMessageType(mtype) {
-				logInfo(fmt.Sprintf("推送%s：宿主未配置内置通知渠道（%s），已通过 notice.message 事件广播，MeoW 等转发插件可正常送达；如需内置渠道请到 Neo「设置 → 通知渠道」添加", title, reason), fields)
-				continue
+			// 宿主 c89204b 语义：delivered==0 时只有不存在运行中的 notice.message
+			// 外部转发插件才会返回 Success=false（存在转发插件时返回 Success=true、
+			// Delivered=0）。因此 Success=false 代表本次确实未送达、也没有转发插件接管：
+			// 记录 WARN（并给出排障提示），继续发送后续批次以保持上游 post_message
+			// 不因单批失败中断的语义。
+			hint := ""
+			if hostNoChannelReason(reason) {
+				if eventForwardableMessageType(mtype) {
+					hint = "；请到 Neo「设置 → 通知渠道」添加/启用通知渠道并勾选对应消息分类，或启用订阅 notice.message 的转发插件（如 MeowMsg）"
+				} else {
+					hint = fmt.Sprintf("；消息分类「%s」默认仅管理员范围（Fail-Closed），请确认通知渠道已启用并勾选该分类且已配置管理员目标", mtype)
+				}
 			}
-			// Upstream post_message() does not return a delivery result and
-			// keeps sending subsequent batches; log the host-reported reason
-			// instead of claiming delivery, and keep the same flow.
-			logWarn(fmt.Sprintf("推送%s未送达：%s", title, reason), fields)
+			logWarn(fmt.Sprintf("推送%s未送达：%s%s", title, reason, hint), fields)
 			continue
 		}
+		// Success=true：已由内置渠道送达（Delivered>0），或宿主在存在 notice.message
+		// 外部转发插件时直接放行（Delivered=0，实际由转发插件投递）。
 		logInfo(fmt.Sprintf("推送%s：%s", title, payload), nil)
 	}
 	return nil

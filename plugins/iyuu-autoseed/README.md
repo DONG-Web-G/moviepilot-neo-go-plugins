@@ -1,8 +1,14 @@
 # IYUU自动辅种（IYUUAutoSeed）
 
-MoviePilot Neo binary 插件，版本 `1.0.45`。
+MoviePilot Neo binary 插件，版本 `1.0.48`。
 
 对接 `2025.iyuu.cn` API，自动查询下载器中已完成种子的可辅站点并执行跨站辅种。
+
+### 1.0.48 第三轮终极联动审查更新（宿主 main c89204b）
+
+- **接入宿主 #632 文件选择快照**：解析 `selected_size` / `has_unwanted_files`（缺失时按 `selected_size < total_size` 推断），在 qB 源扫描中排除存在未勾选文件的部分勾选/拆包种子，还原上游 2.47 `auto_seed` 的 `total_size != completed` 过滤语义（TR 源不受影响）。
+- **NetFetch 策略拒绝误判修复**：宿主 `UseProxy=true` 在 #615/PR #629 合入前仍先本地 DNS 校验，代理场景 DNS/SSRF 拦截返回 403 + policy 头（同时满足 `ErrPolicyBlocked` 与 `ErrForbidden`）；改为优先识别 `ErrPolicyBlocked`，仅节流记录并当次回退直连一次，不再永久禁用后续 NetFetch；真实权限 403/能力缺失仍禁用。
+- 复核下载器/站点/通知/UI 契约与上游核心逻辑；`all_files_complete` 因 qB 含 `.pad` Hybrid 种子存在宿主快照误报（已提宿主 Issue #633）未用于就绪判定。
 
 ### 上游 `plugins.v2` 2.47 核心对齐说明
 

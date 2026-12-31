@@ -1,12 +1,18 @@
 # 媒体库服务器刷新（MediaServerRefresh）
 
-MoviePilot Neo binary 插件，版本 `1.0.1`。移植自 **jxxghp/MoviePilot-Plugins** 的 **MediaServerRefresh v1.3.3**（上游作者 `jxxghp`，`plugins.v2/mediaserverrefresh` 为上游最新维护分支），在 Neo 上保留上游的事件触发、指定媒体服务器选择、延迟防抖聚合与 Emby/Jellyfin/Plex 刷新语义，刷新动作改由宿主媒体服务器网关执行，API Key 等凭据始终留在宿主。
+MoviePilot Neo binary 插件，版本 `1.0.4`。移植自 **jxxghp/MoviePilot-Plugins** 的 **MediaServerRefresh v1.3.3**（上游作者 `jxxghp`，`plugins.v2/mediaserverrefresh` 为上游最新维护分支），在 Neo 上保留上游的事件触发、指定媒体服务器选择、延迟防抖聚合与 Emby/Jellyfin/Plex 刷新语义，刷新动作改由宿主媒体服务器网关执行，API Key 等凭据始终留在宿主。
 
 - 上游来源：`jxxghp/MoviePilot-Plugins` commit `f346efeefb24010af03bd1fd25f3a9eafa7203b6`，`plugins.v2/mediaserverrefresh/__init__.py`（`plugin_version = "1.3.3"`）
 - 宿主基线：仅面向最新宿主 `6549ec6` 及之后（含 #591 `ListMediaServers` 轻量清单、#611 `RefreshMediaServer` `library_id`/`server` 契约修复；`min_core_version` 由发布方统一设为 `1.0.19-0`），不再保留旧宿主能力门控与盲 `by_path` 回退
 - 作者：`DONG-Web-G`
 - 类型：Neo binary 插件（hybrid iframe 配置页）
 - 图标：上游 `icons/refresh2.png`（`jxxghp/MoviePilot-Plugins`，GPL-3.0，作者 `jxxghp`），本地化为 `icon.png`
+
+### 1.0.4 第三轮终极联动审查更新（宿主 main c89204b）
+
+- **事件刷新改为异步执行**：`OnEvent` 在 `Delay=0` 时同步执行 `refreshBatch`（最长 45s 预算，含媒体服务器枚举与 Jellyfin 根库刷新）会超过宿主 `EventDeliveryTimeout=2s` 导致投递失败并阻塞事件队列；改为 `dispatchAsyncRefresh` 异步入队（立即返回，预检使用 `context.WithoutCancel`），新增 `TestOnEventDoesNotBlockOnSlowRefresh` 回归测试。
+- **配置保存迁移宿主 CAS**：`saveConfig` 改用 `ConfigGetWithRevision` + `ConfigSaveIfMatch`（412 重读重放、缺 revision 拒绝、绝不回退无条件覆盖），新增 `config_cas_test.go` 覆盖冲突重试/耗尽/缺失修订版本。
+- 复核 `RefreshMediaServer`（#611 `mode=library` + `library_id`）、`ListMediaServers`/`ListAnnualMediaServers` 与权限契约；上游核心逻辑未改动。
 
 ## 功能
 

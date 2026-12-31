@@ -23,7 +23,7 @@ import (
 const (
 	pluginID   = "HDHavenSignIn"
 	pluginName = "栖影自动签到"
-	pluginVer  = "1.2.16"
+	pluginVer  = "1.2.17"
 	// cookieMask is returned to the community iframe instead of the real session
 	// cookie.  The backend still accepts an omitted cookie field for partial saves.
 	cookieMask = "••••••••"
@@ -50,10 +50,11 @@ const (
 var errConfigChanged = errors.New("账号配置已变更（Cookie 或站点已更换），本次结果已丢弃")
 
 // hostAPI 是本插件实际使用的宿主能力子集；*pluginsdk.HostClient 天然实现该接口。
+// 配置持久化统一经 configCASHost（ConfigGetWithRevision + ConfigSaveIfMatch）完成，
+// 刻意不暴露无条件整表覆盖的 ConfigSave，避免回退盲写覆盖并发修改或冲掉宿主未知键。
 type hostAPI interface {
 	KVGet(ctx context.Context, key string, dst any) (bool, error)
 	KVSet(ctx context.Context, key string, value any) error
-	ConfigSave(ctx context.Context, cfg map[string]any) error
 	NetFetch(ctx context.Context, req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error)
 	SendMessage(ctx context.Context, req pluginsdk.NotifyMessageRequest) (*pluginsdk.NotifySendResponse, error)
 	GetHostCapabilities(ctx context.Context) (*pluginsdk.HostCapabilitiesResponse, error)
@@ -883,7 +884,8 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 		"configured": strings.TrimSpace(cfg.Cookie) != "", "only_once": onlyOnce,
 	})
 	if onlyOnce {
-		// iframe 保存走 ConfigSave 桥（不会触发宿主再次 Init），直接安排一次性任务。
+		// iframe 保存经 ServeProxyHTTP /config 走 saveConfigPreserving 的 CAS 桥
+		//（不会触发宿主再次 Init），保存成功后直接安排一次性任务。
 		p.scheduleOnceRun("once")
 	}
 	return nil

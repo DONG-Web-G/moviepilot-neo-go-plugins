@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -172,28 +173,37 @@ func TestR2CapabilitiesProbeFailureFailsClosedWithoutHandshakeFallback(t *testin
 	}
 }
 
-// r2ConfigHost 包装 fakeHost 提供最新宿主 ConfigGet + 可控失败/延迟的 ConfigSave，用于测试配置互斥与合并。
+// r2ConfigHost 包装 fakeHost 提供最新宿主配置 CAS 接口（ConfigGetWithRevision +
+// ConfigSaveIfMatch）与可控失败/延迟，用于测试配置互斥、CAS 合并与回滚。
 type r2ConfigHost struct {
 	hostAPI
 	mu          sync.Mutex
 	live        map[string]any
+	rev         int
 	saves       []map[string]any
 	saveErr     error
 	saveStarted chan struct{}
 	saveRelease chan struct{}
 }
 
-func (h *r2ConfigHost) ConfigGet(context.Context) (map[string]any, error) {
+func (h *r2ConfigHost) ConfigGetWithRevision(context.Context) (map[string]any, string, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	out := make(map[string]any, len(h.live))
 	for k, v := range h.live {
 		out[k] = v
 	}
-	return out, nil
+	rev := h.rev
+	if rev <= 0 {
+		rev = 1
+	}
+	return out, "rev-" + strconv.Itoa(rev), nil
 }
 
-func (h *r2ConfigHost) ConfigSave(ctx context.Context, cfg map[string]any) error {
+func (h *r2ConfigHost) ConfigSaveIfMatch(ctx context.Context, cfg map[string]any, ifMatch string) (string, error) {
+	if strings.TrimSpace(ifMatch) == "" {
+		return "", errors.New("ifMatch 不能为空")
+	}
 	h.mu.Lock()
 	started := h.saveStarted
 	release := h.saveRelease
@@ -207,12 +217,12 @@ func (h *r2ConfigHost) ConfigSave(ctx context.Context, cfg map[string]any) error
 			select {
 			case <-release:
 			case <-ctx.Done():
-				return ctx.Err()
+				return "", ctx.Err()
 			}
 		}
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -222,7 +232,8 @@ func (h *r2ConfigHost) ConfigSave(ctx context.Context, cfg map[string]any) error
 	}
 	h.saves = append(h.saves, cp)
 	h.live = cp
-	return nil
+	h.rev++
+	return "rev-" + strconv.Itoa(h.rev), nil
 }
 
 func TestR2SaveConfigPartialOverlayAndLiveExtraKeys(t *testing.T) {

@@ -7,15 +7,20 @@ MoviePilot Neo Go binary 插件，移植自 MoviePilot V3 插件「下载任务�
 | 插件 ID | `DownloadSiteTag` |
 | 显示名 | 下载任务分类与标签 |
 | 存储命名空间 | `DownloadSiteTag` |
-| 插件版本 | `1.1.3` |
+| 插件版本 | `1.1.6` |
 | 二进制 | `downloadsitetag`（Linux amd64，静态） |
-| 最低宿主版本 | `1.0.17` |
+| 最低宿主版本 | `1.0.19+` |
 
 > **第二轮当前基线（宿主 `6549ec6` 及之后）**：本插件只面向最新宿主原生契约，不再兼容 v1.0.17 等旧宿主；最低宿主版本由发布方统一提升为 `1.0.19-0`（`manifest.yaml` 的 `version`/`min_core_version` 本次未手改）。已删除的旧宿主兼容包括：非 qB 标签预拆逗号/小写折叠与读回探测降级、`SyncDownloaderChanges` 能力不支持时的 TTL 全量降级、`ListDownloaderTags` 的 501 特殊降级、空 `InitRequest.Reason` 的 `tryPreserveConvergedOnlyOnce` 启发式。下文早期版本段落中涉及“旧宿主回退/字段缺失降级”的表述均以本基线为准。
 | 插件作者（移植） | `DONG-Web-G` |
 | 上游 | `jxxghp/MoviePilot-Plugins` main `bce555afa531fb39dfa8949e0a31bc8619e69a7d`，`plugins.v3/downloadsitetag/__init__.py`，`plugin_version=3.4.0`，上游作者「叮叮当」（`https://github.com/cikezhu`） |
 
 上游插件描述：自动给下载任务分类与打站点标签、剧集名称标签。
+
+### 1.1.6 第三轮终极联动审查更新（宿主 main c89204b）
+
+- **配置保存迁移宿主 CAS**：`hostAPI` 移除 `ConfigSave`/旧 `ConfigGet`，`initWithHost` 初始化脏写与 `/config` 保存改用 `saveConfigCAS`（`ConfigGetWithRevision` + `ConfigSaveIfMatch`，以宿主最新配置为基线保留未知键与原始 `interval_*` 形态、412 冲突重试 4 次、缺 revision 拒绝，绝不回退整表覆盖）。
+- 新增 CAS 回归测试（冲突重读合并与未知键保留、缺失修订版本拒绝、非冲突错误不重试不改内存）；复核 `SetTorrentTags`/`SyncDownloaderChanges`/`ListDownloaderTags`/`DeleteDownloaderTags` 与 `config_convergence` 收敛语义、前端路由与字段一致。
 
 ## 功能概览
 

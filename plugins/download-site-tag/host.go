@@ -10,8 +10,8 @@ import (
 // hostAPI 是插件实际使用的宿主能力面（*pluginsdk.HostClient 全部实现）。
 // 独立接口便于单测注入假宿主；不得伪造任何宿主没有的数据。
 type hostAPI interface {
-	ConfigGet(ctx context.Context) (map[string]any, error)
-	ConfigSave(ctx context.Context, cfg map[string]any) error
+	ConfigGetWithRevision(ctx context.Context) (map[string]any, string, error)
+	ConfigSaveIfMatch(ctx context.Context, cfg map[string]any, ifMatch string) (string, error)
 	KVGet(ctx context.Context, key string, dst any) (bool, error)
 	KVSet(ctx context.Context, key string, value any) error
 	ListDownloaders(ctx context.Context) ([]pluginsdk.DownloaderSnapshot, error)

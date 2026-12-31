@@ -807,7 +807,7 @@ func (p *Plugin) runDownloadTimeoutCheck(ctx context.Context, cfg Config) (check
 					if searchAllowed {
 						searchedSubs[sub.ID] = true
 					}
-					p.handleTorrentDeleted(ctx, cfg, sub, normHash, action, detail, liveInfo.Downloader, true, searchAllowed)
+					p.handleTorrentDeletedWithGuard(ctx, cfg, sub, normHash, action, detail, liveInfo.Downloader, liveInfo.AddOn, true, searchAllowed)
 					deleted++
 				}
 			case "manual_review":
@@ -966,11 +966,29 @@ func (p *Plugin) rollbackDeletedDownloadEpisodes(ctx context.Context, sub *Subsc
 	p.recordAudit(ctx, "下载清理", formatSubscribe(sub), "回退已完成集数(宿主受控回退)", msg)
 	return true
 }
+
+// handleTorrentDeleted 在调用方未持有下载器快照 added_on 时使用：
+// 内部会按需重新读取下载器快照解析代际 added_on，解析不到正数 added_on 时放弃删种（绝不 hash-only 删除）。
 func (p *Plugin) handleTorrentDeleted(
 	ctx context.Context,
 	cfg Config,
 	sub *SubscribeRecord,
 	torrentHash, reason, reasonDetail, downloader string,
+	deleteFromDownloader bool,
+	searchEnabled bool,
+) {
+	p.handleTorrentDeletedWithGuard(ctx, cfg, sub, torrentHash, reason, reasonDetail, downloader, 0, deleteFromDownloader, searchEnabled)
+}
+
+// handleTorrentDeletedWithGuard 同 handleTorrentDeleted，并携带调用方已持有的下载器快照 added_on
+// （如超时巡检刚采集的快照值）。宿主 downloader.delete_guard.v1 会用该值做删种代际校验，
+// 避免扫描后同 hash 任务被删除重加时误删新任务。
+func (p *Plugin) handleTorrentDeletedWithGuard(
+	ctx context.Context,
+	cfg Config,
+	sub *SubscribeRecord,
+	torrentHash, reason, reasonDetail, downloader string,
+	addedOn int64,
 	deleteFromDownloader bool,
 	searchEnabled bool,
 ) {
@@ -1004,9 +1022,13 @@ func (p *Plugin) handleTorrentDeleted(
 		}
 	}
 
-	// 3. Delete torrent + downloaded files from downloader
+	// 3. Delete torrent + downloaded files from downloader（必须携带 added_on 代际校验）
 	if deleteFromDownloader && downloader != "" && torrentHash != "" {
-		_, _ = p.api.DeleteTorrent(ctx, downloader, torrentHash, true)
+		expected := addedOn
+		if expected <= 0 {
+			expected = task.AddedOn
+		}
+		p.deleteTorrentWithGuard(ctx, downloader, torrentHash, expected)
 	}
 
 	// 4. Rollback best-version priority if applicable (已由步骤 2 受控回滚则跳过，且仅回滚本次删除涉及集)
@@ -1029,6 +1051,79 @@ func (p *Plugin) handleTorrentDeleted(
 	if cfg.Notify {
 		p.notifyDownloadEvent(ctx, sub, &task, reason, reasonDetail, delaySec, 0)
 	}
+}
+
+// deleteTorrentWithGuard 经宿主 downloader.delete_guard.v1 代际校验删除下载任务（含文件）：
+//   - 优先使用调用方已持有的快照 added_on；缺失时重新读取下载器快照解析任务当前 added_on；
+//   - 解析不到正数 added_on（下载器不可达/任务已不存在/快照缺失 added_on）时放弃删除，
+//     绝不退回 hash-only 删除，避免扫描后同 hash 任务被删除重加时误删新任务。
+func (p *Plugin) deleteTorrentWithGuard(ctx context.Context, downloader, hash string, addedOn int64) {
+	downloader = strings.TrimSpace(downloader)
+	hash = strings.ToLower(strings.TrimSpace(hash))
+	if downloader == "" || hash == "" {
+		return
+	}
+	expected := addedOn
+	if expected <= 0 {
+		expected = p.lookupTorrentAddedOn(ctx, downloader, hash)
+	}
+	if expected <= 0 {
+		pluginsdk.LogWarn("SubscribeAssistantEnhanced 跳过删种：缺少 added_on 代际校验", map[string]any{
+			"downloader": downloader, "hash": hash,
+		})
+		return
+	}
+	ok, err := p.api.DeleteTorrent(ctx, downloader, hash, expected, true)
+	if err != nil {
+		pluginsdk.LogWarn("SubscribeAssistantEnhanced 删种失败或被代际校验拒绝", map[string]any{
+			"downloader": downloader, "hash": hash, "added_on": expected, "error": RedactAuditText(err.Error()),
+		})
+		return
+	}
+	if !ok {
+		pluginsdk.LogWarn("SubscribeAssistantEnhanced 宿主未删除种子", map[string]any{
+			"downloader": downloader, "hash": hash, "added_on": expected,
+		})
+	}
+}
+
+// rememberTorrentAddedOn 记录下载器快照中的 added_on，供后续受控删种代际校验使用。
+func (p *Plugin) rememberTorrentAddedOn(ctx context.Context, hash string, addedOn int64) {
+	hash = strings.ToLower(strings.TrimSpace(hash))
+	if hash == "" || addedOn <= 0 {
+		return
+	}
+	_ = p.store.UpdateTorrents(ctx, func(m map[string]TorrentTask) bool {
+		t, ok := m[hash]
+		if !ok || t.AddedOn == addedOn {
+			return false
+		}
+		t.AddedOn = addedOn
+		m[hash] = t
+		return true
+	})
+}
+
+// lookupTorrentAddedOn 从当前下载器快照解析指定任务的正数 added_on；下载器不可达或任务不存在返回 0。
+func (p *Plugin) lookupTorrentAddedOn(ctx context.Context, downloader, hash string) int64 {
+	if p.api == nil {
+		return 0
+	}
+	snaps, errs := p.api.ListDownloadersSnapshot(ctx)
+	if errs != nil {
+		if errs["*"] != nil {
+			return 0
+		}
+		if _, bad := errs[downloader]; bad {
+			return 0
+		}
+	}
+	for _, t := range snaps[downloader] {
+		if strings.EqualFold(strings.TrimSpace(t.Hash), hash) && t.AddOn > 0 {
+			return t.AddOn
+		}
+	}
+	return 0
 }
 
 // ==================== 4. Post-Download Seconds-Level Interception (MP-Go Adaptation) ====================

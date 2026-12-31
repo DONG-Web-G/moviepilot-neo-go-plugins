@@ -15,8 +15,11 @@ import (
 )
 
 // hostAPI 是插件用到的宿主能力子集，便于单元测试注入内存实现。
+// 配置保存只走 ConfigGetWithRevision + ConfigSaveIfMatch（If-Match 乐观锁 CAS），
+// 不再使用无条件整表覆盖的 ConfigSave。
 type hostAPI interface {
-	ConfigSave(ctx context.Context, cfg map[string]any) error
+	ConfigGetWithRevision(ctx context.Context) (map[string]any, string, error)
+	ConfigSaveIfMatch(ctx context.Context, cfg map[string]any, ifMatch string) (string, error)
 	RefreshMediaServer(ctx context.Context, req pluginsdk.MediaServerRefreshRequest) (*pluginsdk.MediaServerRefreshResponse, error)
 	ListAnnualMediaServers(ctx context.Context) ([]pluginsdk.AnnualMediaServerOverview, error)
 }
@@ -38,6 +41,11 @@ const (
 	serverListTimeout = 10 * time.Second
 	// serverSummaryTimeout 是轻量 ListMediaServers（本地 DB 配置 + 内存客户端清单，无外网请求）的超时。
 	serverSummaryTimeout = 5 * time.Second
+
+	// configSaveCASAttempts 是配置 CAS 保存遇到 412 版本冲突时重新读取最新配置并重试的最大轮数。
+	configSaveCASAttempts = 4
+	// refreshBatchTimeout 是单批刷新（媒体服清单枚举 + 逐服务器提交刷新）的总预算。
+	refreshBatchTimeout = 45 * time.Second
 )
 
 // mediaServerRef 是媒体服概览的最小只读投影：插件只关心名称/类型/启用态，
@@ -78,11 +86,12 @@ type Plugin struct {
 	afterFunc     func(time.Duration, func()) *time.Timer // 测试可注入；nil 时使用 time.AfterFunc
 
 	serverCache         []mediaServerRef
-	serverCacheComplete bool       // 缓存是否已合并 annual（覆盖 Plex 等 ListMediaServers 不返回的实例）
-	serverCacheUntil    time.Time  // 缓存新鲜截止时间；失败后表示下次重试时间
-	serverListRetryAt   time.Time  // 无缓存且枚举失败后的限频重试时间
-	serverListErr       error      // 无缓存枚举失败时在重试窗口内复用的错误
-	serverListMu        sync.Mutex // 串行化枚举，合并并发事件对同一份媒体服清单的重复读取
+	serverCacheComplete bool           // 缓存是否已合并 annual（覆盖 Plex 等 ListMediaServers 不返回的实例）
+	serverCacheUntil    time.Time      // 缓存新鲜截止时间；失败后表示下次重试时间
+	serverListRetryAt   time.Time      // 无缓存且枚举失败后的限频重试时间
+	serverListErr       error          // 无缓存枚举失败时在重试窗口内复用的错误
+	serverListMu        sync.Mutex     // 串行化枚举，合并并发事件对同一份媒体服清单的重复读取
+	refreshWG           sync.WaitGroup // 追踪由事件/配置变更/停止派发的异步刷新任务（测试与关停观测用）
 	serverCacheTTL      time.Duration
 	serverCacheTimeout  time.Duration
 	now                 func() time.Time
@@ -195,9 +204,24 @@ func (p *Plugin) Stop(context.Context) error {
 	p.mu.Unlock()
 
 	if cfg.Enabled && host != nil && len(pending) > 0 {
-		go p.refreshBatch(host, cfg, pending)
+		p.dispatchAsyncRefresh(func() { p.refreshBatch(host, cfg, pending) })
 	}
 	return nil
+}
+
+// dispatchAsyncRefresh 在独立 goroutine 中执行刷新任务并登记到 refreshWG。
+// 宿主向插件投递事件（/_internal/event）有 2s 硬超时（pluginhost.EventDeliveryTimeout），而媒体服清单枚举
+// （Plex 需要 ListAnnualMediaServers）、Jellyfin 根库刷新都可能超过该预算；刷新工作统一移出事件投递临界区，
+// OnEvent 立即返回，不再让宿主把正常的长刷新记为事件投递失败。
+func (p *Plugin) dispatchAsyncRefresh(fn func()) {
+	if fn == nil {
+		return
+	}
+	p.refreshWG.Add(1)
+	go func() {
+		defer p.refreshWG.Done()
+		fn()
+	}()
 }
 
 func (p *Plugin) RuntimeStatus(context.Context) (bool, []pluginsdk.SidebarNavItem, []pluginsdk.CronJobSpec) {
@@ -252,30 +276,38 @@ func (p *Plugin) OnEvent(ctx context.Context, ev pluginsdk.PluginEvent) error {
 		return nil
 	}
 
-	// 上游 refresh() 在入队前先检查一次 service_infos：无已连接选中服务器时直接丢弃本次事件。
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if cfg.Delay > 0 {
-		if servers, lerr := p.mediaServerList(ctx, host); lerr == nil && len(selectedActiveServers(servers, cfg.MediaServers)) == 0 {
-			pluginsdk.LogWarn(logTag+"没有已连接的已选媒体服务器，跳过本次刷新", map[string]any{"title": data.Title})
-			return nil
-		}
-	}
-
 	item := refreshMediaItem{
 		Title:      data.Title,
 		Year:       data.Year,
 		MediaType:  data.MediaType,
 		TargetPath: target,
 	}
+	// 宿主事件投递硬超时 2s（pluginhost.EventDeliveryTimeout）：把清单预检、防抖入队与立即刷新都移出事件回调，
+	// 避免媒体服清单枚举（Plex 走 ListAnnualMediaServers）或 Jellyfin 根库刷新超过 2s 时被宿主记为事件投递失败。
+	// 刷新语义与上游 1.3.3 refresh() 保持一致；入队前预检使用脱离投递取消的上下文，不会因宿主 2s 取消被误判。
+	baseCtx := ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	detached := context.WithoutCancel(baseCtx)
 	if cfg.Delay > 0 {
 		d := time.Duration(cfg.Delay * float64(time.Second))
-		pluginsdk.LogInfo(logTag+fmt.Sprintf("延迟 %.1f 秒后刷新媒体库", cfg.Delay), map[string]any{"title": data.Title, "transfer_id": data.TransferID})
-		p.enqueueDebounced(d, item)
+		title, transferID := data.Title, data.TransferID
+		p.dispatchAsyncRefresh(func() {
+			// 上游 refresh() 在入队前先检查一次 service_infos：无已连接选中服务器时直接丢弃本次事件。
+			checkCtx, checkCancel := context.WithTimeout(detached, serverListTimeout)
+			servers, lerr := p.mediaServerList(checkCtx, host)
+			checkCancel()
+			if lerr == nil && len(selectedActiveServers(servers, cfg.MediaServers)) == 0 {
+				pluginsdk.LogWarn(logTag+"没有已连接的已选媒体服务器，跳过本次刷新", map[string]any{"title": title})
+				return
+			}
+			pluginsdk.LogInfo(logTag+fmt.Sprintf("延迟 %.1f 秒后刷新媒体库", cfg.Delay), map[string]any{"title": title, "transfer_id": transferID})
+			p.enqueueDebounced(d, item)
+		})
 		return nil
 	}
-	p.refreshBatch(host, cfg, []refreshMediaItem{item})
+	p.dispatchAsyncRefresh(func() { p.refreshBatch(host, cfg, []refreshMediaItem{item}) })
 	return nil
 }
 
@@ -353,7 +385,7 @@ func (p *Plugin) reconcileDebounceAfterSave(oldCfg, newCfg Config) {
 		cfg, host := p.cfg, p.host
 		p.mu.Unlock()
 		if len(items) > 0 && host != nil {
-			go p.refreshBatch(host, cfg, items)
+			p.dispatchAsyncRefresh(func() { p.refreshBatch(host, cfg, items) })
 		}
 		return
 	}
@@ -648,7 +680,7 @@ func (p *Plugin) refreshBatch(host hostAPI, cfg Config, items []refreshMediaItem
 	if host == nil || len(items) == 0 || len(cfg.MediaServers) == 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), refreshBatchTimeout)
 	defer cancel()
 
 	targets := batchPathTargets(items)
@@ -752,16 +784,11 @@ func refreshTargetPath(data pluginsdk.TransferCompleteEventData) string {
 	return ""
 }
 
+// saveConfig 使用宿主配置 CAS（ConfigGetWithRevision + ConfigSaveIfMatch）保存配置：
+//   - 以宿主当前最新配置为基线合并本次提交（支持部分字段提交，与上游表单提交全量兼容）；
+//   - 遇到 412 版本冲突时重新读取最新配置并重放本次提交（最多 configSaveCASAttempts 轮）；
+//   - 仅面向最新宿主：读取失败或缺失 revision 直接报错且不改内存配置，绝不回退无条件整表覆盖的 ConfigSave。
 func (p *Plugin) saveConfig(ctx context.Context, raw map[string]any) error {
-	// 合并当前配置，支持部分字段提交（与上游表单提交全量兼容）。
-	base := p.configMap()
-	for k, v := range raw {
-		base[k] = v
-	}
-	cfg, err := parseConfig(base)
-	if err != nil {
-		return err
-	}
 	p.mu.RLock()
 	host := p.host
 	oldCfg := p.cfg
@@ -769,14 +796,43 @@ func (p *Plugin) saveConfig(ctx context.Context, raw map[string]any) error {
 	if host == nil {
 		return errors.New("宿主尚未就绪")
 	}
-	if err := host.ConfigSave(ctx, cfg.ToMap()); err != nil {
-		return fmt.Errorf("保存配置失败: %w", err)
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	p.mu.Lock()
-	p.cfg = cfg
-	p.mu.Unlock()
-	p.reconcileDebounceAfterSave(oldCfg, cfg)
-	return nil
+	for attempt := 0; attempt < configSaveCASAttempts; attempt++ {
+		latest, rev, err := host.ConfigGetWithRevision(ctx)
+		if err != nil {
+			return fmt.Errorf("读取最新配置失败: %w", err)
+		}
+		rev = strings.TrimSpace(rev)
+		if rev == "" {
+			return errors.New("宿主配置接口未返回修订版本号，拒绝非 CAS 覆盖保存")
+		}
+		base := latest
+		if base == nil {
+			base = p.configMap()
+		}
+		for k, v := range raw {
+			base[k] = v
+		}
+		cfg, err := parseConfig(base)
+		if err != nil {
+			return err
+		}
+		if _, err := host.ConfigSaveIfMatch(ctx, cfg.ToMap(), rev); err != nil {
+			if pluginsdk.IsConfigConflict(err) {
+				// 宿主侧其它入口已推进修订版本：重新读取最新配置作为基线再合并本次提交。
+				continue
+			}
+			return fmt.Errorf("保存配置失败: %w", err)
+		}
+		p.mu.Lock()
+		p.cfg = cfg
+		p.mu.Unlock()
+		p.reconcileDebounceAfterSave(oldCfg, cfg)
+		return nil
+	}
+	return errors.New("配置已被其他会话频繁修改，请重新加载页面后再保存")
 }
 
 func (p *Plugin) HandleAction(ctx context.Context, req *pluginsdk.ActionRequest) *pluginsdk.ActionResponse {

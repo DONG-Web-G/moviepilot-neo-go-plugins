@@ -17,7 +17,7 @@ import (
 const (
 	pluginID        = "FengchaoSignin"
 	pluginName      = "蜂巢论坛签到"
-	pluginVersion   = "1.1.5"
+	pluginVersion   = "1.1.6"
 	pluginBinary    = "fengchaosignin"
 	pluginOrder     = 24
 	pluginAuthLevel = 2
@@ -70,10 +70,11 @@ const (
 )
 
 // hostAPI 是本插件实际使用的宿主能力桥子集；*pluginsdk.HostClient 天然实现。
+// 配置持久化统一经 configCASHost（ConfigGetWithRevision + ConfigSaveIfMatch）完成，
+// 刻意不暴露无条件整表覆盖的 ConfigSave，避免回退盲写覆盖并发修改或冲掉宿主未知键。
 type hostAPI interface {
 	KVGet(ctx context.Context, key string, dst any) (bool, error)
 	KVSet(ctx context.Context, key string, value any) error
-	ConfigSave(ctx context.Context, cfg map[string]any) error
 	NetFetch(ctx context.Context, req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error)
 	SendMessage(ctx context.Context, req pluginsdk.NotifyMessageRequest) (*pluginsdk.NotifySendResponse, error)
 	GetHostCapabilities(ctx context.Context) (*pluginsdk.HostCapabilitiesResponse, error)

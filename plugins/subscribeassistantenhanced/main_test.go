@@ -16,21 +16,22 @@ import (
 // ==================== Mock HostAPI for Deterministic Offline Tests ====================
 
 type mockHostAPI struct {
-	mu               sync.Mutex
-	subs             map[int64]*SubscribeRecord
-	nextSubID        int64
-	subHistory       []*SubscribeRecord
-	mediaInfos       map[int64]*MediaInfo
-	tmdbEpisodes     map[string][]TMDBEpisode // key: "tmdbID:season:group"
-	mediaExists      map[int64][]int          // existing episodes per subID
-	recognizeFn      func(title, subtitle, mt string) (*MediaInfo, error)
-	downloaders      map[string][]NormalizedTorrent
-	listOverride     []*SubscribeRecord
-	downloaderErrs   map[string]error
-	deletedTorrents  []string
-	downloadHistory  []DownloadHistoryRow
-	transferHistory  []TransferHistoryEntry
-	deletedTransfers []struct {
+	mu                   sync.Mutex
+	subs                 map[int64]*SubscribeRecord
+	nextSubID            int64
+	subHistory           []*SubscribeRecord
+	mediaInfos           map[int64]*MediaInfo
+	tmdbEpisodes         map[string][]TMDBEpisode // key: "tmdbID:season:group"
+	mediaExists          map[int64][]int          // existing episodes per subID
+	recognizeFn          func(title, subtitle, mt string) (*MediaInfo, error)
+	downloaders          map[string][]NormalizedTorrent
+	listOverride         []*SubscribeRecord
+	downloaderErrs       map[string]error
+	deletedTorrents      []string
+	deletedTorrentAddOns []int64
+	downloadHistory      []DownloadHistoryRow
+	transferHistory      []TransferHistoryEntry
+	deletedTransfers     []struct {
 		ID   int64
 		Src  bool
 		Dest bool
@@ -349,10 +350,14 @@ func (m *mockHostAPI) ListDownloadersSnapshot(_ context.Context) (map[string][]N
 	return res, errs
 }
 
-func (m *mockHostAPI) DeleteTorrent(_ context.Context, dl, hash string, _ bool) (bool, error) {
+func (m *mockHostAPI) DeleteTorrent(_ context.Context, dl, hash string, addedOn int64, _ bool) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if addedOn <= 0 {
+		return false, fmt.Errorf("缺少 added_on，拒绝 hash-only 删除")
+	}
 	m.deletedTorrents = append(m.deletedTorrents, dl+":"+hash)
+	m.deletedTorrentAddOns = append(m.deletedTorrentAddOns, addedOn)
 	if list, ok := m.downloaders[dl]; ok {
 		var kept []NormalizedTorrent
 		for _, t := range list {
@@ -932,11 +937,17 @@ func TestPostDownloadInterceptionAndLegacyTakeoverAndNoDownloadReset(t *testing.
 
 	reAdded := TorrentTask{Hash: oldHash, SubscribeID: 70, Downloader: "qb", Title: "BadSeed", Enclosure: "https://pt.me/dl?id=777&passkey=2"}
 	_ = p.store.UpdateTorrents(ctx, func(m map[string]TorrentTask) bool { m[oldHash] = reAdded; return true })
+	// 删种必须经宿主 added_on 代际校验：下载器快照给出当前任务 added_on。
+	const reAddedOn = int64(1700000000)
+	mock.downloaders["qb"] = []NormalizedTorrent{{Downloader: "qb", Hash: oldHash, AddOn: reAddedOn}}
 	if !p.postCheckNewDownload(ctx, p.cfg, sub, reAdded) {
 		t.Fatal("expected postCheckNewDownload to intercept recently deleted fingerprint")
 	}
 	if len(mock.deletedTorrents) != 1 {
 		t.Fatalf("expected 1 deleted torrent via skip_deletion, got %v", mock.deletedTorrents)
+	}
+	if len(mock.deletedTorrentAddOns) != 1 || mock.deletedTorrentAddOns[0] != reAddedOn {
+		t.Fatalf("deleted torrent must carry snapshot added_on=%d, got %v", reAddedOn, mock.deletedTorrentAddOns)
 	}
 
 	// 2. Post-download interception: recognition_guard audit mode observes only; balanced mode deletes

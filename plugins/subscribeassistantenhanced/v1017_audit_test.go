@@ -31,6 +31,7 @@ type saeV1017Host struct {
 	kv          map[string]json.RawMessage
 	emptySets   map[string]int
 	config      map[string]any
+	configRev   int
 	configSaves []map[string]any
 
 	searchFn    func(pluginsdk.MediaSearchRequest) (int, any)
@@ -189,14 +190,22 @@ func (s *saeV1017Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeErr(http.StatusMethodNotAllowed, "method not allowed")
 		}
 	case path == "/host/v1/config":
+		// 模拟最新宿主配置 CAS 契约：GET 返回 X-Config-Revision/ETag，PUT 必须携带匹配的 If-Match，
+		// 否则返回 412 + 当前修订版本；成功写入后修订版本递增。
 		switch r.Method {
 		case http.MethodGet:
 			s.mu.Lock()
 			cfg := cloneAnyMap(s.config)
+			if s.configRev <= 0 {
+				s.configRev = 1
+			}
+			rev := s.configRev
 			s.mu.Unlock()
 			if cfg == nil {
 				cfg = map[string]any{}
 			}
+			w.Header().Set("X-Config-Revision", fmt.Sprintf("%d", rev))
+			w.Header().Set("ETag", fmt.Sprintf("\"cfg-rev-%d\"", rev))
 			writeJSON(http.StatusOK, cfg)
 		case http.MethodPut:
 			var cfg map[string]any
@@ -205,9 +214,26 @@ func (s *saeV1017Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			s.mu.Lock()
+			if s.configRev <= 0 {
+				s.configRev = 1
+			}
+			rev := s.configRev
+			cond := strings.TrimSpace(r.Header.Get("If-Match"))
+			valid := cond == fmt.Sprintf("%d", rev) || cond == fmt.Sprintf("\"cfg-rev-%d\"", rev)
+			if !valid {
+				s.mu.Unlock()
+				w.Header().Set("X-Config-Revision", fmt.Sprintf("%d", rev))
+				w.Header().Set("ETag", fmt.Sprintf("\"cfg-rev-%d\"", rev))
+				writeErr(http.StatusPreconditionFailed, "config revision conflict")
+				return
+			}
 			s.config = cloneAnyMap(cfg)
 			s.configSaves = append(s.configSaves, cloneAnyMap(cfg))
+			s.configRev = rev + 1
+			next := s.configRev
 			s.mu.Unlock()
+			w.Header().Set("X-Config-Revision", fmt.Sprintf("%d", next))
+			w.Header().Set("ETag", fmt.Sprintf("\"cfg-rev-%d\"", next))
 			writeJSON(http.StatusOK, map[string]any{"success": true})
 		default:
 			writeErr(http.StatusMethodNotAllowed, "method not allowed")

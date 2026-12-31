@@ -148,25 +148,12 @@ func TestR2SiteUserDataRefreshedExactSanitizeAndUDSContract(t *testing.T) {
 	}
 }
 
-type ptConfigGetHost struct {
-	hostAPI
-	live map[string]any
-}
-
-func (h *ptConfigGetHost) ConfigGet(context.Context) (map[string]any, error) {
-	out := make(map[string]any, len(h.live))
-	for k, v := range h.live {
-		out[k] = v
-	}
-	return out, nil
-}
-
 func TestR2PTSaveConfigMergesLiveHostExtraKeys(t *testing.T) {
 	base := newFakeHost()
-	wrapped := &ptConfigGetHost{hostAPI: base, live: map[string]any{
+	base.configLive = map[string]any{
 		"ext_live_key": "keep-live", "ext_override": "live-val", "cron": "0 1 * * *",
-	}}
-	p := newTestPlugin(wrapped)
+	}
+	p := newTestPlugin(base)
 	if err := p.saveConfig(context.Background(), map[string]any{
 		"cron": "0 4 * * *", "donor_sites": []string{"SiteA"}, "onlyonce": false, "ext_override": "body-val",
 	}); err != nil {

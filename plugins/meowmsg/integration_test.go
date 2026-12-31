@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +24,7 @@ type mockBridge struct {
 	token     string
 	kv        map[string]json.RawMessage
 	config    map[string]any
+	configRev int
 	fetches   []pluginsdk.NetFetchRequest
 	caps      *pluginsdk.HostCapabilitiesResponse
 	fetchResp []*pluginsdk.NetFetchResponse
@@ -100,6 +103,17 @@ func startMockBridge(t *testing.T, token string) (*mockBridge, string, func()) {
 			default:
 				w.WriteHeader(http.StatusMethodNotAllowed)
 			}
+		case r.URL.Path == "/host/v1/config" && r.Method == http.MethodGet:
+			b.mu.Lock()
+			cfg := make(map[string]any, len(b.config))
+			for k, v := range b.config {
+				cfg[k] = v
+			}
+			rev := b.configRev
+			b.mu.Unlock()
+			w.Header().Set("X-Config-Revision", strconv.Itoa(rev))
+			w.Header().Set("ETag", fmt.Sprintf(`"cfg-rev-%d"`, rev))
+			writeBridgeJSON(w, cfg)
 		case r.URL.Path == "/host/v1/config" && r.Method == http.MethodPut:
 			var cfg map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
@@ -107,8 +121,23 @@ func startMockBridge(t *testing.T, token string) (*mockBridge, string, func()) {
 				return
 			}
 			b.mu.Lock()
+			cur := b.configRev
+			cond := strings.TrimSpace(r.Header.Get("If-Match"))
+			etag := fmt.Sprintf(`"cfg-rev-%d"`, cur)
+			if cond != "" && cond != etag && cond != strconv.Itoa(cur) {
+				b.mu.Unlock()
+				w.Header().Set("X-Config-Revision", strconv.Itoa(cur))
+				w.Header().Set("ETag", etag)
+				w.WriteHeader(http.StatusPreconditionFailed)
+				writeBridgeJSON(w, map[string]any{"success": false, "message": "config revision conflict", "current_revision": strconv.Itoa(cur)})
+				return
+			}
 			b.config = cfg
+			b.configRev++
+			next := b.configRev
 			b.mu.Unlock()
+			w.Header().Set("X-Config-Revision", strconv.Itoa(next))
+			w.Header().Set("ETag", fmt.Sprintf(`"cfg-rev-%d"`, next))
 			writeBridgeJSON(w, map[string]any{"success": true})
 		case r.URL.Path == "/host/v1/net/fetch":
 			var req pluginsdk.NetFetchRequest

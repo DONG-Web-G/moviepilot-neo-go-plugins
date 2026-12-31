@@ -66,7 +66,9 @@ type HostAPI interface {
 	RecognizeTitle(ctx context.Context, title, subtitle, mediaType string) (*MediaInfo, error)
 
 	ListDownloadersSnapshot(ctx context.Context) (map[string][]NormalizedTorrent, map[string]error)
-	DeleteTorrent(ctx context.Context, downloader, hash string, deleteFiles bool) (bool, error)
+	// addedOn 必须为快照 added_on 原值（>0）：宿主 downloader.delete_guard.v1 按 added_on 做删种代际校验，
+	// 避免扫描后同 hash 任务被删除重加时误删新任务；自动化删种不得退化为 hash-only 删除。
+	DeleteTorrent(ctx context.Context, downloader, hash string, addedOn int64, deleteFiles bool) (bool, error)
 	ListDownloadHistory(ctx context.Context, count int) ([]DownloadHistoryRow, error)
 	ListTransferHistory(ctx context.Context, title string, count int) ([]TransferHistoryEntry, error)
 	DeleteTransferHistory(ctx context.Context, id int64, deleteSrc, deleteDest, deleteSTRM bool) error
@@ -1278,14 +1280,21 @@ func (c *MPClient) ListDownloadersSnapshot(ctx context.Context) (map[string][]No
 	return res, errs
 }
 
-func (c *MPClient) DeleteTorrent(ctx context.Context, downloader, hash string, deleteFiles bool) (bool, error) {
+func (c *MPClient) DeleteTorrent(ctx context.Context, downloader, hash string, addedOn int64, deleteFiles bool) (bool, error) {
 	h := c.hostClient()
 	if h == nil {
 		return false, errors.New("宿主客户端不可用，无法删除种子")
 	}
+	// 自动化删种必须携带正数 added_on 走宿主 downloader.delete_guard.v1 代际校验；
+	// 缺少 added_on 时拒绝删除（绝不降级为 hash-only 删除，避免误删被重新添加的新任务）。
+	if addedOn <= 0 {
+		return false, errors.New("缺少下载任务 added_on（正整数 Unix 秒），拒绝无代际校验的删种")
+	}
+	expected := addedOn
 	ok, msg, err := h.DeleteTorrent(ctx, pluginsdk.DeleteTorrentRequest{
 		Downloader:  downloader,
 		Hash:        hash,
+		AddedOn:     &expected,
 		DeleteFiles: deleteFiles,
 	})
 	if err != nil {
@@ -1294,7 +1303,10 @@ func (c *MPClient) DeleteTorrent(ctx context.Context, downloader, hash string, d
 		}
 		return false, err
 	}
-	return ok, nil
+	if !ok {
+		return false, fmt.Errorf("宿主拒绝删除种子: %s", nonEmptyOr(strings.TrimSpace(msg), "未知原因"))
+	}
+	return true, nil
 }
 
 func (c *MPClient) ListDownloadHistory(ctx context.Context, count int) ([]DownloadHistoryRow, error) {

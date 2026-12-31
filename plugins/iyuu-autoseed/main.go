@@ -29,7 +29,7 @@ import (
 )
 
 const (
-	pluginVersion = "1.0.47"
+	pluginVersion = "1.0.48"
 	iyuuVersion   = "8.2.0"
 	kvHistoryKey  = "history"
 	kvLastRunKey  = "last_run_stats"
@@ -1740,6 +1740,18 @@ func hostTorrentFromMap(m map[string]any) (downloader.Torrent, bool) {
 	if ts := anyToInt64(m["total_size"]); ts > 0 {
 		t.TotalSizeBytes = ts
 	}
+	if _, ok := m["selected_size"]; ok {
+		t.SelectedSizeBytes = anyToInt64(m["selected_size"])
+		t.HasSelectedSize = true
+	}
+	// #632 文件勾选快照：has_unwanted_files 直接给出“存在未勾选文件”，缺失时用 selected_size < total_size 推断。
+	if hu, ok := m["has_unwanted_files"].(bool); ok {
+		t.HasUnwantedFiles = hu
+		t.HasUnwantedFilesKnown = true
+	} else if t.HasSelectedSize && t.TotalSizeBytes > 0 {
+		t.HasUnwantedFiles = t.SelectedSizeBytes < t.TotalSizeBytes
+		t.HasUnwantedFilesKnown = true
+	}
 	switch tv := m["tags"].(type) {
 	case []any:
 		for _, x := range tv {
@@ -2302,8 +2314,11 @@ func (p *Plugin) runReseed(ctx context.Context) (string, error) {
 				continue
 			}
 			// 上游 2.47：qB 拆包/部分文件未完成（total_size != completed / amount_left>0）不作为完整来源。
+			// 宿主 #632 起快照提供 has_unwanted_files/selected_size：存在未勾选文件（部分勾选包）的 qB 源与上游
+			// total_size != completed 判定一致，直接排除，避免把只下了一部分文件的种子送去跨站辅种。
 			if downloader.IsQBit(target.Type) &&
-				((tr.HasCompletedBool && !tr.CompletedBool) || (tr.HasAmountLeft && tr.AmountLeft > 0)) {
+				((tr.HasCompletedBool && !tr.CompletedBool) || (tr.HasAmountLeft && tr.AmountLeft > 0) ||
+					(tr.HasUnwantedFilesKnown && tr.HasUnwantedFiles)) {
 				continue
 			}
 			skip := false

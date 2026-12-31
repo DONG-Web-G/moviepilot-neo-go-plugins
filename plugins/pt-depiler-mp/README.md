@@ -1,12 +1,17 @@
 # PT 站点保号状态（PTDepilerMp）
 
-MoviePilot Neo binary 插件，版本 `1.0.1`。移植自 **zyt0339/MoviePilot-Plugins** 的 **PTDepilerMp**（`plugins.v2/ptdepilermp`，`plugin_version = "1.38.18"`，上游作者 `zyt0339`）：完全离线地读取宿主已保存的站点用户统计快照，用内置站点等级规则计算当前等级、保号等级与保号缺口。
+MoviePilot Neo binary 插件，版本 `1.0.4`。移植自 **zyt0339/MoviePilot-Plugins** 的 **PTDepilerMp**（`plugins.v2/ptdepilermp`，`plugin_version = "1.38.18"`，上游作者 `zyt0339`）：完全离线地读取宿主已保存的站点用户统计快照，用内置站点等级规则计算当前等级、保号等级与保号缺口。
 
 - 上游来源：`zyt0339/MoviePilot-Plugins` main `e318e5b25dc32398458117d1a7ba657ee11e127c`，`plugins.v2/ptdepilermp`（`__init__.py` 1796 行、`rules.py` 533 行、`site_rules/*.json` 258 个）
-- 最低宿主：Neo `1.0.17+`（需 `site.userdata.v1`、`site:read`、`site:userdata:read`、`ui.dashboard_widgets.v1` 用于仪表盘）
+- 最低宿主：Neo `1.0.19+`（需 `site.userdata.v1`、`site:read`、`site:userdata:read`、`ui.dashboard_widgets.v1` 用于仪表盘）
 - 作者：`DONG-Web-G`
 - 类型：Neo binary 插件（hybrid iframe 配置/数据页 + 自定义 iframe 仪表盘）
 - 图标：沿用上游 `database.png`
+
+### 1.0.4 第三轮终极联动审查更新（宿主 main c89204b）
+
+- **配置保存与 Init 回写迁移宿主 CAS**：`hostAPI` 移除 `ConfigSave`，`saveConfig` 与 `Init` 的 `onlyonce=false` 回写改用 `saveConfigCAS`（`ConfigGetWithRevision` + `ConfigSaveIfMatch`，保留宿主落盘未知/扩展键、412 冲突重读合并重试 4 次、缺 revision 拒绝，绝不回退整表覆盖）。
+- 新增 CAS 回归测试（冲突重试与未知键保留、Init 回写冲突重试、缺修订版本拒绝与冲突耗尽）；同步注释（与 `OnEvent` 消费 `site.userdata.refreshed` 互补）；复核站点用户数据桥、仪表盘、前端 Bridge v2 与上游逻辑。
 
 ## 功能
 

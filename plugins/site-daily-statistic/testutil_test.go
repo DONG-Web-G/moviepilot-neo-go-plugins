@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -68,14 +70,30 @@ func (f *fakeHost) KVDelete(_ context.Context, key string) error {
 	return nil
 }
 
-func (f *fakeHost) ConfigSave(_ context.Context, cfg map[string]any) error {
+func (f *fakeHost) ConfigGetWithRevision(context.Context) (map[string]any, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := map[string]any{}
+	if n := len(f.savedConfigs); n > 0 {
+		for k, v := range f.savedConfigs[n-1] {
+			out[k] = v
+		}
+	}
+	return out, fmt.Sprintf("rev-%d", len(f.savedConfigs)+1), nil
+}
+
+func (f *fakeHost) ConfigSaveIfMatch(_ context.Context, cfg map[string]any, ifMatch string) (string, error) {
+	if strings.TrimSpace(ifMatch) == "" {
+		return "", errors.New("ifMatch 不能为空")
+	}
 	raw, _ := json.Marshal(cfg)
 	var copied map[string]any
 	_ = json.Unmarshal(raw, &copied)
 	f.mu.Lock()
 	f.savedConfigs = append(f.savedConfigs, copied)
+	rev := fmt.Sprintf("rev-%d", len(f.savedConfigs)+1)
 	f.mu.Unlock()
-	return nil
+	return rev, nil
 }
 
 func (f *fakeHost) ListSites(context.Context) ([]pluginsdk.SiteSummary, error) {

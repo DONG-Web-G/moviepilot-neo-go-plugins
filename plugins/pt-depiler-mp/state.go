@@ -103,8 +103,8 @@ func (p *Plugin) consumePageState(ctx context.Context) (string, string) {
 	return activeFilter, activeSort
 }
 
-// buildState 在每次页面/仪表盘取数时读取最新宿主快照并重算（Neo 无 SiteRefreshed 事件，
-// 用取数时重算替代“站点刷新后自动重算”；纯本地只读，不访问 PT 站点）。
+// buildState 在每次页面/仪表盘取数时读取最新宿主快照并重算（与 OnEvent 消费 site.userdata.refreshed
+// 后刷新缓存互补：取数时总是重算以保证最新；纯本地只读，不访问 PT 站点）。
 func (p *Plugin) buildState(ctx context.Context) (*StatePayload, error) {
 	now := p.nowTime()
 	_, refreshErr := p.refresh(ctx)
@@ -174,7 +174,7 @@ type DashboardPayload struct {
 	Error       string    `json:"error,omitempty"`
 }
 
-// buildDashboard 在每次仪表盘取数时按最新快照重算（Neo 无 SiteRefreshed 的替代策略）。
+// buildDashboard 在每次仪表盘取数时按最新快照重算（与 OnEvent 消费 site.userdata.refreshed 后刷新缓存互补）。
 func (p *Plugin) buildDashboard(ctx context.Context) *DashboardPayload {
 	now := p.nowTime()
 	_, refreshErr := p.refresh(ctx)

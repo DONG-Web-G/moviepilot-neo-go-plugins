@@ -18,6 +18,8 @@ import (
 const (
 	defaultCronExpr = "0 0 * * *"
 	jobGenerateID   = "MediaCoverGenerator"
+	// configSaveCASAttempts 是配置 CAS 保存遇到 412 版本冲突时重新读取最新配置并重试的最大轮数。
+	configSaveCASAttempts = 4
 )
 
 // Plugin 实现媒体库视觉封面插件。
@@ -252,11 +254,57 @@ func (p *Plugin) dataPaths() (dataDir, tempDir string) {
 	return p.dataDir, p.tempDir
 }
 
+// saveConfig 使用宿主配置 CAS（ConfigGetWithRevision + ConfigSaveIfMatch）保存配置：
+//   - 以宿主当前最新配置为基线合并本次提交（部分提交只覆盖显式给出的非 nil 键，保留
+//     image_sources/include_types/title_map/style/extra 等未出现在表单里的字段）；
+//   - 遇到 412 版本冲突时重新读取最新配置并重放本次提交（最多 configSaveCASAttempts 轮）；
+//   - 仅面向最新宿主：绝不回退无条件整表覆盖的 ConfigSave，读取失败或缺少 revision 直接报错且不改内存配置。
 func (p *Plugin) saveConfig(ctx context.Context, raw map[string]any) error {
-	// 部分提交（如声明式 UISchema 表单只包含 configFormFields 字段）只覆盖显式给出的非 nil 键，
-	// 保留当前配置中的 image_sources/include_types/title_map/style/extra(library_names) 等字段，
-	// 避免宿主 ConfigSave 整表覆盖时把未出现在表单里的配置重置为默认值。
-	merged := p.configMap()
+	api := p.hostAPI()
+	if api == nil {
+		return errors.New("宿主尚未就绪")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for attempt := 0; attempt < configSaveCASAttempts; attempt++ {
+		cfg, rev, err := p.prepareConfigSave(ctx, api, raw)
+		if err != nil {
+			return err
+		}
+		if _, err := api.ConfigSaveIfMatch(ctx, cfg.ToMap(), rev); err != nil {
+			if pluginsdk.IsConfigConflict(err) {
+				// 宿主侧其它入口（配置页/并发保存）已推进修订版本：重新读取最新配置作为基线再合并。
+				continue
+			}
+			return fmt.Errorf("保存配置失败: %w", err)
+		}
+		p.mu.Lock()
+		p.cfg = cfg
+		p.rawCfg = cfg.ToMap()
+		p.mu.Unlock()
+		pluginsdk.LogInfo(logTag+"配置已保存", map[string]any{
+			"enabled": cfg.Enabled, "cron": cfg.Cron, "trigger_event": cfg.TriggerEvent,
+		})
+		return nil
+	}
+	return errors.New("配置已被其他会话频繁修改，请重新加载页面后再保存")
+}
+
+// prepareConfigSave 读取宿主最新配置与配置修订版本，把本次提交叠加到最新配置后解析校验。
+func (p *Plugin) prepareConfigSave(ctx context.Context, api hostAPI, raw map[string]any) (Config, string, error) {
+	latest, rev, err := api.ConfigGetWithRevision(ctx)
+	if err != nil {
+		return Config{}, "", fmt.Errorf("读取最新配置失败: %w", err)
+	}
+	rev = strings.TrimSpace(rev)
+	if rev == "" {
+		return Config{}, "", errors.New("宿主配置接口未返回修订版本号，拒绝非 CAS 覆盖保存")
+	}
+	merged := cloneMap(latest)
+	if merged == nil {
+		merged = p.configMap()
+	}
 	for k, v := range raw {
 		if v == nil {
 			continue
@@ -264,7 +312,9 @@ func (p *Plugin) saveConfig(ctx context.Context, raw map[string]any) error {
 		merged[k] = v
 	}
 	cfg, warnings := parseConfig(merged)
-	if v, ok := raw["library_targets"]; !ok || v == nil {
+	if _, present := merged["library_targets"]; !present {
+		// 配置中尚无 library_targets 键（旧版 include_libraries/library_ids 配置）：沿用当前运行态标记，
+		// 不把历史配置误切到新的 library_targets 选择器模式。
 		p.mu.RLock()
 		cfg.libraryTargetsPresent = p.cfg.libraryTargetsPresent
 		p.mu.RUnlock()
@@ -273,23 +323,9 @@ func (p *Plugin) saveConfig(ctx context.Context, raw map[string]any) error {
 		pluginsdk.LogWarn(logTag+"配置解析告警", map[string]any{"warning": w})
 	}
 	if err := cfg.ValidateForSave(); err != nil {
-		return err
+		return Config{}, "", err
 	}
-	api := p.hostAPI()
-	if api == nil {
-		return errors.New("宿主尚未就绪")
-	}
-	if err := api.ConfigSave(ctx, cfg.ToMap()); err != nil {
-		return fmt.Errorf("保存配置失败: %w", err)
-	}
-	p.mu.Lock()
-	p.cfg = cfg
-	p.rawCfg = cfg.ToMap()
-	p.mu.Unlock()
-	pluginsdk.LogInfo(logTag+"配置已保存", map[string]any{
-		"enabled": cfg.Enabled, "cron": cfg.Cron, "trigger_event": cfg.TriggerEvent,
-	})
-	return nil
+	return cfg, rev, nil
 }
 
 // cronJobs 返回动态定时任务；enabled=false 时返回非 nil 空切片清空宿主调度。

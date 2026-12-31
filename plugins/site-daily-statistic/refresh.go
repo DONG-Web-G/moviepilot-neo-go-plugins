@@ -437,7 +437,7 @@ func (p *Plugin) persistSelection(ctx context.Context, kept []int64) Config {
 	saved := cfg.ToMap()
 	p.mu.Unlock()
 	if host := p.hostClient(); host != nil {
-		if err := host.ConfigSave(ctx, saved); err != nil {
+		if err := saveConfigPreserving(ctx, host, saved); err != nil {
 			pluginsdk.LogWarn(logTag+"写回清理后的统计站点失败", map[string]any{"error": err.Error()})
 		}
 	}
@@ -457,7 +457,7 @@ func (p *Plugin) persistSelectionDisabled(ctx context.Context) Config {
 	saved := cfg.ToMap()
 	p.mu.Unlock()
 	if host := p.hostClient(); host != nil {
-		if err := host.ConfigSave(ctx, saved); err != nil {
+		if err := saveConfigPreserving(ctx, host, saved); err != nil {
 			pluginsdk.LogWarn(logTag+"写回自动禁用配置失败", map[string]any{"error": err.Error()})
 		}
 	}

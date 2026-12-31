@@ -3,7 +3,7 @@ runtime: binary
 id: LibraryScraper
 storage_namespace: LibraryScraper
 name: 媒体库刮削
-version: "3.3.2"
+version: "3.3.3"
 min_core_version: "1.0.19-0"
 description: 定时对媒体库进行刮削，补齐缺失元数据和图片。通过宿主受控本地刮削桥执行（media.scrape.local.v1，复用 storage:write 权限，无需 API Token），支持请求级 missing_only/force_all、整理历史季级剧集组沿用、剧集/季/单集 NFO 与缩略图。
 author: DONG-Web-G

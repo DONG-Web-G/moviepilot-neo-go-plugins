@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -19,7 +20,12 @@ type fakeHost struct {
 	mu      sync.Mutex
 	saved   []map[string]any
 	saveErr error
-	convert func(ctx context.Context, req pluginsdk.MediaIdentityConvertRequest) (*pluginsdk.MediaCandidate, error)
+	// cfg/rev 模拟宿主持久化配置与单调修订版本；conflicts 模拟前 N 次 CAS 写入遭遇 412 冲突。
+	cfg       map[string]any
+	rev       string
+	conflicts int
+	casWrites int
+	convert   func(ctx context.Context, req pluginsdk.MediaIdentityConvertRequest) (*pluginsdk.MediaCandidate, error)
 
 	bridgeFn   func(ctx context.Context, req pluginsdk.LocalMediaScrapeRequest) (*pluginsdk.LocalMediaScrapeResponse, error)
 	bridgeReqs []pluginsdk.LocalMediaScrapeRequest
@@ -28,18 +34,45 @@ type fakeHost struct {
 	histCalls  int
 }
 
-func (f *fakeHost) ConfigSave(_ context.Context, cfg map[string]any) error {
+func (f *fakeHost) bumpRevLocked() string {
+	n, _ := strconv.Atoi(f.rev)
+	n++
+	f.rev = strconv.Itoa(n)
+	return f.rev
+}
+
+func (f *fakeHost) ConfigGetWithRevision(_ context.Context) (map[string]any, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.rev == "" {
+		f.rev = "1"
+	}
+	return cloneConfigMap(f.cfg), f.rev, nil
+}
+
+func (f *fakeHost) ConfigSaveIfMatch(_ context.Context, cfg map[string]any, ifMatch string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.casWrites++
+	if f.rev == "" {
+		f.rev = "1"
+	}
 	if f.saveErr != nil {
-		return f.saveErr
+		return "", f.saveErr
 	}
-	cp := make(map[string]any, len(cfg))
-	for k, v := range cfg {
-		cp[k] = v
+	if f.conflicts > 0 {
+		f.conflicts--
+		f.bumpRevLocked()
+		return "", &pluginsdk.ConfigConflictError{StatusCode: http.StatusPreconditionFailed, CurrentRevision: f.rev, Message: "配置版本冲突"}
 	}
-	f.saved = append(f.saved, cp)
-	return nil
+	if strings.TrimSpace(ifMatch) == "" || ifMatch != f.rev {
+		f.bumpRevLocked()
+		return "", &pluginsdk.ConfigConflictError{StatusCode: http.StatusPreconditionFailed, CurrentRevision: f.rev, Message: "配置版本冲突"}
+	}
+	cp := cloneConfigMap(cfg)
+	f.cfg = cp
+	f.saved = append(f.saved, cloneConfigMap(cfg))
+	return f.bumpRevLocked(), nil
 }
 
 func (f *fakeHost) ConvertMediaIdentity(ctx context.Context, req pluginsdk.MediaIdentityConvertRequest) (*pluginsdk.MediaCandidate, error) {

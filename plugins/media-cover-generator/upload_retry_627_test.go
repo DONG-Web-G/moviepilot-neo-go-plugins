@@ -110,3 +110,81 @@ func jpegConfigOf(b []byte) (cfg struct{ Width, Height int }, err error) {
 	c, e := jpeg.DecodeConfig(bytes.NewReader(b))
 	return struct{ Width, Height int }{c.Width, c.Height}, e
 }
+
+// TestShrinkJPEGForUploadLimitBoundaries 覆盖 8 档梯度池抽样与极小 limit 的边界：
+//   - maxCount==1 时不得因除以 (maxCount-1)==0 产生越界（直接给出最强缩档末档）；
+//   - maxCount<=0 或极小 limit（无候选可满足）返回 nil 而不是空切片 panic；
+//   - limit 大于原图、首档降质量已小于 limit 时仍必须全部严格小于原图且严格递减。
+func TestShrinkJPEGForUploadLimitBoundaries(t *testing.T) {
+	raw := noisyJPEG(t, 640, 360)
+
+	// maxCount==1：池大小 >1 时不能 panic，应返回单个最强缩档候选。
+	single := shrinkJPEGForUploadLimit(raw, int64(len(raw))*2, 1)
+	if len(single) != 1 {
+		t.Fatalf("maxCount=1 应返回 1 个候选: %d", len(single))
+	}
+	full := shrinkJPEGForUploadLimit(raw, int64(len(raw))*2, 8)
+	if len(full) < 2 {
+		t.Fatalf("宽松 limit 下应生成多个候选: %d", len(full))
+	}
+	if len(single[0]) != len(full[len(full)-1]) {
+		t.Fatalf("maxCount=1 应取最强缩档末档: single=%d last=%d", len(single[0]), len(full[len(full)-1]))
+	}
+
+	// 极小 limit / 非正 maxCount：无候选时应返回 nil。
+	if got := shrinkJPEGForUploadLimit(raw, 1, 4); len(got) != 0 {
+		t.Fatalf("极小 limit 不应生成候选: %d", len(got))
+	}
+	if got := shrinkJPEGForUploadLimit(raw, int64(len(raw)), 0); got != nil {
+		t.Fatalf("maxCount<=0 应返回 nil: %d", len(got))
+	}
+	if got := shrinkJPEGForUploadLimit(raw, int64(len(raw)), -3); got != nil {
+		t.Fatalf("maxCount<0 应返回 nil: %d", len(got))
+	}
+
+	// 宽松 limit：首档降质量已小于 limit，候选仍需严格小于原图且严格递减、不超过 maxCount。
+	out := shrinkJPEGForUploadLimit(raw, int64(len(raw))*2, 4)
+	if len(out) == 0 || len(out) > 4 {
+		t.Fatalf("候选数量异常: %d", len(out))
+	}
+	prev := len(raw)
+	for i, b := range out {
+		if len(b) >= prev {
+			t.Fatalf("候选 %d 未严格递减: %d >= %d", i, len(b), prev)
+		}
+		if _, err := jpeg.DecodeConfig(bytes.NewReader(b)); err != nil {
+			t.Fatalf("候选 %d 不是有效 JPEG: %v", i, err)
+		}
+		prev = len(b)
+	}
+	// 候选池跨过纯降质量与等比缩尺寸：末档宽度应小于首档。
+	firstCfg, err1 := jpegConfigOf(out[0])
+	lastCfg, err2 := jpegConfigOf(out[len(out)-1])
+	if err1 != nil || err2 != nil {
+		t.Fatalf("解码候选尺寸失败: %v %v", err1, err2)
+	}
+	if lastCfg.Width >= firstCfg.Width {
+		t.Fatalf("末档应已等比缩尺寸: first=%dx%d last=%dx%d", firstCfg.Width, firstCfg.Height, lastCfg.Width, lastCfg.Height)
+	}
+}
+
+// TestUploadPrimaryImage413ZeroCandidateNoLoop 验证 JPEG 解码失败或没有可用候选时收到 413 只尝试一次，
+// 不会空转或无限重试。
+func TestUploadPrimaryImage413ZeroCandidateNoLoop(t *testing.T) {
+	calls := 0
+	sock := startPrimaryImageUDSMock(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		_, _ = w.Write([]byte(`{"success":false,"message":"封面图片超过大小上限（本地或媒体服务器拒绝）"}`))
+	}))
+	// 声明为 image/jpeg 但内容不是可解码 JPEG：无法重编码 -> 无候选 -> 只尝试一次后原样返回 413。
+	_, err := uploadPrimaryImageWithFallback(context.Background(), pluginsdk.NewHostClient(sock, "tok"), "s1", "l1", []byte("not-a-real-jpeg"), "image/jpeg")
+	if err == nil || !pluginsdk.IsHostStatus(err, http.StatusRequestEntityTooLarge) {
+		t.Fatalf("应原样返回 413: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("无候选时不应重试，实际请求 %d 次", calls)
+	}
+}

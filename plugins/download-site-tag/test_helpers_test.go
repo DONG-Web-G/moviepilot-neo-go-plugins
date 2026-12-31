@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 
@@ -17,6 +18,14 @@ type fakeHost struct {
 	cfg           map[string]any
 	configSaves   []map[string]any
 	configSaveErr error
+	// 配置 CAS（ConfigGetWithRevision / ConfigSaveIfMatch）模拟状态：
+	// configRev 每次成功保存递增；configConflicts 为接下来要模拟的 412 冲突次数；
+	// configGetErr 注入读取失败；configOmitRev 模拟宿主未返回修订版本。
+	configRev       int
+	configConflicts int
+	configGetErr    error
+	configGetCalls  int
+	configOmitRev   bool
 
 	kv       map[string][]byte
 	kvGetErr error
@@ -85,21 +94,35 @@ func newFakeHost() *fakeHost {
 	}
 }
 
-func (f *fakeHost) ConfigGet(context.Context) (map[string]any, error) {
+func (f *fakeHost) ConfigGetWithRevision(context.Context) (map[string]any, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.configGetCalls++
+	if f.configGetErr != nil {
+		return nil, "", f.configGetErr
+	}
 	out := map[string]any{}
 	for k, v := range f.cfg {
 		out[k] = v
 	}
-	return out, nil
+	if f.configOmitRev {
+		return out, "", nil
+	}
+	if f.configConflicts > 0 {
+		f.configConflicts--
+		return out, "stale-rev", nil
+	}
+	return out, fmt.Sprintf("rev-%d", f.configRev), nil
 }
 
-func (f *fakeHost) ConfigSave(_ context.Context, cfg map[string]any) error {
+func (f *fakeHost) ConfigSaveIfMatch(_ context.Context, cfg map[string]any, ifMatch string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.configSaveErr != nil {
-		return f.configSaveErr
+		return "", f.configSaveErr
+	}
+	if strings.TrimSpace(ifMatch) != fmt.Sprintf("rev-%d", f.configRev) {
+		return "", fmt.Errorf("config revision conflict: %w", pluginsdk.ErrConfigConflict)
 	}
 	cp := map[string]any{}
 	for k, v := range cfg {
@@ -107,7 +130,8 @@ func (f *fakeHost) ConfigSave(_ context.Context, cfg map[string]any) error {
 	}
 	f.configSaves = append(f.configSaves, cp)
 	f.cfg = cp
-	return nil
+	f.configRev++
+	return fmt.Sprintf("rev-%d", f.configRev), nil
 }
 
 func (f *fakeHost) KVGet(_ context.Context, key string, dst any) (bool, error) {

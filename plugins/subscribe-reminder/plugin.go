@@ -19,7 +19,7 @@ import (
 const (
 	pluginID        = "SubscribeReminder"
 	pluginName      = "订阅提醒"
-	pluginVersion   = "1.1.6"
+	pluginVersion   = "1.1.7"
 	pluginBinary    = "subscribereminder"
 	pluginOrder     = 33
 	pluginAuthLevel = 1
@@ -39,8 +39,9 @@ const (
 )
 
 // hostAPI is the subset of HostClient used by this plugin.
+// 配置持久化统一经 configCASHost（ConfigGetWithRevision + ConfigSaveIfMatch）完成，
+// 不暴露无条件整表覆盖的 ConfigSave，避免误用盲写覆盖并发修改或丢失未知键。
 type hostAPI interface {
-	ConfigSave(ctx context.Context, cfg map[string]any) error
 	ListAllSubscribes(ctx context.Context, username string) ([]pluginsdk.SubscribeItem, error)
 	ConvertMediaIdentity(ctx context.Context, req pluginsdk.MediaIdentityConvertRequest) (*pluginsdk.MediaCandidate, error)
 	GetTMDBTVEpisodesWithOptions(ctx context.Context, tmdbID int, opts pluginsdk.TMDBTVEpisodesOptions) (*pluginsdk.TMDBTVEpisodesResponse, error)
@@ -275,7 +276,7 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 			p.mu.Unlock()
 			logWarn("订阅提醒一次性任务未执行：宿主未连接", nil)
 		default:
-			if err := api.ConfigSave(ctx, buildInitConfigForSave(rawCfg, cfg)); err != nil {
+			if err := saveConfigPreserving(ctx, api, buildInitConfigForSave(rawCfg, cfg)); err != nil {
 				// Upstream init_plugin() persists the reset before starting the
 				// scheduler, so a persistence exception aborts the one-time run.
 				// Keep the same fail-closed outcome here (and never fail Init).
@@ -294,7 +295,7 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 		// 迁移标记/遗留消息类型回写（仅 onlyonce=false 路径；与 onlyonce 复位共用一次落盘）。
 		if writeMarker || migrated {
 			if api != nil {
-				if err := api.ConfigSave(ctx, buildInitConfigForSave(rawCfg, cfg)); err != nil {
+				if err := saveConfigPreserving(ctx, api, buildInitConfigForSave(rawCfg, cfg)); err != nil {
 					logWarn("订阅提醒消息类型迁移写回配置失败（本次运行仍按「订阅」处理，下次 Init 重试）: "+err.Error(), nil)
 				}
 			} else if migrated {
@@ -597,7 +598,9 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 	// 使后续 Init 不再把显式 Plugin 当作遗留配置迁移。
 	toSave := cfg.ToMap()
 	toSave[msgTypeMigratedKey] = true
-	if err := host.ConfigSave(ctx, toSave); err != nil {
+	// 只面向最新宿主：ConfigGetWithRevision + ConfigSaveIfMatch（If-Match CAS），
+	// 在宿主持久化表最新内容之上叠加已知键，保留未知键且不覆盖并发修改。
+	if err := saveConfigPreserving(ctx, host, toSave); err != nil {
 		return err
 	}
 	p.mu.Lock()

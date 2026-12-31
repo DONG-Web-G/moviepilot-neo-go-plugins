@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,6 +20,16 @@ type fakeHost struct {
 	listSitesErr  error
 	listUserErr   error
 	configSaveErr error
+
+	// 配置 CAS（ConfigGetWithRevision / ConfigSaveIfMatch）模拟状态：
+	// configLive 为宿主最新落盘配置（为空时等价于尚未保存过任何键）；configRev 每次成功保存递增；
+	// configConflicts 为接下来要模拟的 412 冲突次数；configOmitRev 模拟宿主未返回修订版本。
+	configLive      map[string]any
+	configRev       int
+	configGetErr    error
+	configGetCalls  int
+	configConflicts int
+	configOmitRev   bool
 
 	kv          map[string]string
 	configSaves []map[string]any
@@ -52,11 +64,35 @@ func (f *fakeHost) ListSiteUserData(context.Context) (*pluginsdk.SiteUserDataRes
 	return &out, nil
 }
 
-func (f *fakeHost) ConfigSave(_ context.Context, cfg map[string]any) error {
+func (f *fakeHost) ConfigGetWithRevision(_ context.Context) (map[string]any, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.configGetCalls++
+	if f.configGetErr != nil {
+		return nil, "", f.configGetErr
+	}
+	out := make(map[string]any, len(f.configLive))
+	for k, v := range f.configLive {
+		out[k] = v
+	}
+	if f.configOmitRev {
+		return out, "", nil
+	}
+	if f.configConflicts > 0 {
+		f.configConflicts--
+		return out, "stale-rev", nil
+	}
+	return out, fmt.Sprintf("rev-%d", f.configRev), nil
+}
+
+func (f *fakeHost) ConfigSaveIfMatch(_ context.Context, cfg map[string]any, ifMatch string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.configSaveErr != nil {
-		return f.configSaveErr
+		return "", f.configSaveErr
+	}
+	if strings.TrimSpace(ifMatch) != fmt.Sprintf("rev-%d", f.configRev) {
+		return "", fmt.Errorf("config revision conflict: %w", pluginsdk.ErrConfigConflict)
 	}
 	clone := make(map[string]any, len(cfg))
 	for k, v := range cfg {
@@ -67,7 +103,9 @@ func (f *fakeHost) ConfigSave(_ context.Context, cfg map[string]any) error {
 		clone[k] = v
 	}
 	f.configSaves = append(f.configSaves, clone)
-	return nil
+	f.configLive = clone
+	f.configRev++
+	return fmt.Sprintf("rev-%d", f.configRev), nil
 }
 
 func (f *fakeHost) KVGet(_ context.Context, key string, dst any) (bool, error) {

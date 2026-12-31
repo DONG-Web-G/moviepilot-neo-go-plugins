@@ -138,12 +138,10 @@ func subscribeRecordFromHostItem(it pluginsdk.SubscribeItem) *SubscribeRecord {
 		rec.EpisodeGroup = &eg
 	}
 	if it.Season != nil {
+		// 最新宿主 SubscribeItem.Season 已是规范化有效季号（EffectiveSubscribeSeasonPtr）：
+		// 电视剧显式 S00/特别篇返回 &0，常规季与非显式默认季返回 &1/+N，电影为 nil。
+		// 必须原样保留 &0（显式特别篇），不能把 0 归一成 1，否则 S00 订阅会被误判为 S1。
 		v := *it.Season
-		// Neo v1.0.15 SubscribeItem 未暴露 explicit_season_zero：DB 默认 season=0 实际语义为 S1
-		// （宿主内部 subscribeSeasonKey 对非显式 0 按 1 处理）；按 S1 归一，避免把常规剧集误当 S00 特典处理。
-		if normalizeMediaType(it.Type) == MediaTypeTV && v == 0 {
-			v = 1
-		}
 		rec.Season = &v
 	}
 	if it.TotalEpisode != nil {

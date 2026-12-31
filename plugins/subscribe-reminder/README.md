@@ -1,6 +1,6 @@
 # 订阅提醒（SubscribeReminder）
 
-MoviePilot Neo binary 插件，版本 `1.1.4`。最低宿主：Neo `1.0.17+`（`min_core_version: "1.0.17"`）。
+MoviePilot Neo binary 插件，版本 `1.1.7`。最低宿主：Neo `1.0.19+`（`min_core_version: "1.0.19-0"`）。
 
 - 上游：`thsrite/MoviePilot-Plugins` 的 `plugins.v3/subscribereminder/__init__.py`（`SubscribeReminder` v2.0.0，上游作者 `thsrite`，commit `50e27d53134f9f2879fd1c53ffcf67b4284934cd`）
 - 插件 ID：`SubscribeReminder`
@@ -10,6 +10,12 @@ MoviePilot Neo binary 插件，版本 `1.1.4`。最低宿主：Neo `1.0.17+`（`
 - 兼容性：同时兼容宿主 v1.0.17 与包含 #558 修复的下一版本（PR #559 已合入 main：merge `24469dc85c`，含后续提交 `70e0e8d8b`；正式版本待发布）。下一版本的 `GetTMDBMetadata`、季集接口与 `GetDoubanMetadata` 无匹配均返回 404，已按无结果处理；503/5xx/超时仍按逐条失败。v1.0.17 下 `GetDoubanMetadata` 无匹配仍为 200+`Error`、`SearchMedia` 无匹配为 500，因此仍保留收窄后的过渡识别；详见「已知限制」第 10 条。
 
 > **宿主下一版本状态（2026-12-30）**：宿主 main（`94a9913a`，29 commits after v1.0.17）已合入 #562/#563/#568/#569/#570 等新契约，正式版本预期 v1.0.18（尚未发布）。v1.0.17 仍可运行：`InitRequest.Reason` 缺失时插件保留原收敛启发式，默认消息类型与迁移不依赖新宿主字段。
+
+### 1.1.7 第三轮终极联动审查更新（宿主 main c89204b）
+
+- **配置保存迁移宿主 CAS**：新增 `config_cas.go`，`Init` / `/config` 等三处配置写入统一改用 `ConfigGetWithRevision` + `ConfigSaveIfMatch`（412 冲突短退避重试 3 次、读取失败/缺 revision 直接报错、绝不回退 `ConfigSave`），`hostAPI` 移除 `ConfigSave`，测试桩改为真实 CAS 语义并新增 Unix Socket 端到端验证。
+- **通知回执语义修正**：宿主仅在 `delivered==0` 且无运行中的 `notice.message` 转发插件时返回 `Success=false`（有转发插件时返回 `Success=true, Delivered=0`）；`Success=false` 不再误记为「已通过 notice.message 事件广播、MeowMsg 可正常送达」，统一记为未送达 WARN 并附分类相关排障提示，同时保持继续后续批次的上游语义。
+- 复核订阅/元数据桥、cron、前端 Bridge v2 与配置字段；上游核心逻辑未改动。
 
 ## 功能
 
@@ -21,7 +27,7 @@ MoviePilot Neo binary 插件，版本 `1.1.4`。最低宿主：Neo `1.0.17+`（`
 - 电影无结果/缺日期与错误分类：上映日期缺失或非当天时静默跳过（与上游 `__movie_reminder` 无 `mediainfo` 或无日期时一致），不再输出 #534/#536 缺口 WARN；转换返回 `400`/`404`/`ErrUnsupportedCapability` 或候选无有效 `TMDBID` 也按「无结果」静默跳过；豆瓣 `GetDoubanMetadata` 返回宿主 `404`，或返回 `Error` 且属于明确未找到/404 且无真实故障证据时静默；豆瓣 `RateLimited` 与其它错误仍按逐条失败；`GetTMDBMetadata` 返回宿主 `404`（电影条目不存在）时无日期静默；TMDB 元数据 `503`/`5xx`、转换 `503`/`5xx`/超时/连接失败等按逐条订阅失败记录。
 - 按「订阅类型」筛选 `movie` / `tv`；按「消息类型」透传 V3 `MessageType` 的 9 个分类（中文 `MType` 值保持不变）。**默认消息类型为「订阅」(Subscribe)**；旧配置遗留的 `Plugin`/`插件` 在 Init 时一次性迁移为 `Subscribe`（内部标记 `msgtype_migrated_v2`，已有标记后尊重用户显式选择的 `Plugin`）；解析到 `Plugin` 时记录 WARN。
 - 每条消息最多 8 项；电视剧在标题下列出 `SxxExx`，电影仅列标题；每批从非空图片中随机选一张。
-- 空订阅、空订阅类型按上游语义记录并提前返回；订阅列表读取失败终止本轮（与上游列表异常传播一致）；单条订阅查询异常逐条隔离并继续；宿主通知返回 `Success=false` 时记录未送达 WARN，并继续后续批次（上游 `post_message` 不返回投递结果）；宿主无内置通知渠道（`通知渠道未注册` / `没有匹配的可发送通知渠道…`）且消息类型为默认范围为 All 的分类（资源下载/整理入库/订阅）时，宿主仍会广播 `notice.message`，插件改记说明性 INFO、不再误报未送达。V3 模块/事件派发会吞掉元数据/转换异常并返回 `None`/`[]`；本插件对 503/5xx/超时/连接失败保留逐条失败是**有意的可观测性偏离**，400/404/未命中/不支持能力仍按无结果处理。
+- 空订阅、空订阅类型按上游语义记录并提前返回；订阅列表读取失败终止本轮（与上游列表异常传播一致）；单条订阅查询异常逐条隔离并继续；宿主通知返回 `Success=false` 时记录未送达 WARN，并继续后续批次（上游 `post_message` 不返回投递结果）；宿主仅在无任何投递（`delivered==0`）且无运行中的 `notice.message` 转发插件时返回 `Success=false`；存在转发插件时返回 `Success=true, Delivered=0`。本插件对 `Success=false` 统一记录未送达 WARN 并附排障提示（不再假设已通过 `notice.message` 广播）。V3 模块/事件派发会吞掉元数据/转换异常并返回 `None`/`[]`；本插件对 503/5xx/超时/连接失败保留逐条失败是**有意的可观测性偏离**，400/404/未命中/不支持能力仍按无结果处理。
 - 「立即运行一次」在配置成功持久化（`onlyonce` 复位为 `false`）后 3 秒执行（与上游 APScheduler `date` 任务一致），即使 `enabled=false` 也执行。`Init` 路径无宿主或复位持久化失败时 fail-closed：保留 `onlyonce=true`、不执行，`Init` 仍返回成功；`/config` 保存路径无宿主或 `ConfigSave` 失败时返回错误，保留当前配置与既有待执行任务，不启动新任务。宿主 `SavePluginConfig` 在 `Init` 内插件回写配置后会补发第二次 `Init`（仅 `onlyonce` 由 true 变 false、其余键相同）；插件识别这次单次收敛并保留刚安排的任务，第三次 no-op `Init`、真实配置变化或 `Stop` 仍取消。宿主 main（#563）起 `/_internal/init` 传 `reason`：`config_convergence` 时插件仅应用配置并返回准确 Cron，保留一次性任务、跳过取消/ConfigSave；其它非空 reason 按旧语义；空 reason（v1.0.17）保留上述 `consumeOnceConvergence` 启发式。
 
 ## 配置

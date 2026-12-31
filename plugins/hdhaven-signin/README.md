@@ -1,6 +1,11 @@
 # 栖影自动签到（HDHavenSignIn）
 
-MoviePilot Neo binary 插件，版本 `1.2.16`。最低宿主：Neo `1.0.19+`（manifest 门槛 `1.0.19-0`，兼容 `v1.0.19-dev`/`beta` 与正式版）。
+MoviePilot Neo binary 插件，版本 `1.2.17`。最低宿主：Neo `1.0.19+`（manifest 门槛 `1.0.19-0`，兼容 `v1.0.19-dev`/`beta` 与正式版）。
+
+### 1.2.17 第三轮终极联动审查更新（宿主 main c89204b）
+
+- 复核 1.2.16 的 #614/#630 会话 Cookie 自动轮换与 3xx Location 诊断接入，与上游 `client.py` / `browser_session.py` 语义一致；补充 5 个边界回归测试（Location userinfo/query/fragment/Cookie 脱敏、4xx/5xx 吸收与 `Max-Age=0`/1970 删除语义、Cookie 头合并顺序、配置 scope 隔离、面板状态不泄露会话 Cookie）。
+- 清理 `hostAPI` 中已无调用的 `ConfigSave` 死接口；同步 README 中过时的「宿主宣告 `net.fetch.no_redirect.v1` 才传 `FollowRedirects=false`」描述为固定下发、不回退旧宿主。
 
 ### 1.2.16 接入宿主 #614：会话 Cookie 自动轮换与 3xx Location 诊断
 
@@ -24,7 +29,7 @@ MoviePilot Neo binary 插件，版本 `1.2.16`。最低宿主：Neo `1.0.19+`（
 - **上游 `client.py` 协议对齐复核**：栖影接口仅用 GET/POST（`/api/auth/me`、`/api/account/checkin`、`/api/account/checkin/gamble`），签到 POST 与上游 `payload=None` 一样不发送请求体和 `Content-Type`；固定向最新宿主下发 `follow_redirects=false`（原生 `net.fetch.no_redirect.v1`，不做旧宿主省略回退）。Cloudflare 判定按上游 `detect_cf_challenge` 特征（Just a moment、Checking your browser、cf-turnstile、cf-chl、403/503 HTML 等）且优先于 401/403/429 分类，避免把挑战页误判为会话失效或限流；`cf_blocked` 按有限重试队列重试。Set-Cookie 在 1.2.15 及之前不在宿主 `net/fetch` 响应头白名单内；1.2.16 起已通过宿主 #614（PR #630）的 `SetCookies` 字段支持跨请求 Cookie 合并（见文首 1.2.16 说明）。
 - **通知与 Bridge**：结果通知 `MType="站点"` 与宿主 v1.0.17 分类集一致（默认仅通知管理员，属宿主 Fail-Closed 策略，见文末说明）；Bridge v2/v1 自动协商与宿主 `bridge.js` 一致，无改动。
 - **宿主 main `5184758e83`（PR #564/#565）复核**：`#560`（qB 全量 trackers）与 `#561`（`download.added` `genre_ids` 三态）均不涉及本插件（不消费下载器快照 trackers，也不订阅 `download.added`）；`#562`（下载标题回退）与 `#563`（Init 收敛重发）仍 open，本插件只once 闸门即针对 `#563` 的收敛二次 Init 交互，不依赖宿主修复。
-- **最低宿主**：保持 `1.0.16`；`action_routes` 仅在宿主 v1.0.17+ 生效，旧宿主按默认 60s/内置规则处理。若后续统一提升最低宿主，可同步清理该兼容说明。
+- **最低宿主**：Neo `1.0.19+`（`min_core_version: "1.0.19-0"`）；`action_routes` 按 manifest 声明预算执行。
 
 ### 1.2.9 错误分类与初始化 fail-closed
 
@@ -203,7 +208,7 @@ tar -czf hdhaven-signin-linux-amd64.tar.gz manifest.yaml hdhavensignin ui/index.
 - **Cookie 与请求头/重定向**（上游 `client.py:HDHavenClient` 102–115、156–352，`browser_session.py`）：
   - 配置 Cookie 为会话鉴权权威，缺失 `hdh_session` 时不走密码登录；401 提示更新 Cookie。
   - Neo 头与上游一致（UA/sec-ch-ua 版本同为 Chrome 131 自洽；Referer 为 base+`/`、Origin 为站点源、sec-fetch-* 与 no-cache 齐全），Cookie 掩码与显式查看明文分离保留。
-  - 上游每次响应解析 Set-Cookie（含删除语义）合并 `_session_cookies`；Neo 在 1.2.15 及之前因宿主 `net/fetch` 白名单不放回 `Set-Cookie`/`Location` 无法跨请求吸收（**该限制已在宿主 #614 / PR #630 修复后由 1.2.16 解除**），现在 1.2.16 通过 `IncludeResponseCookies`+`SetCookies` 同样合并 `_session_cookies`，并继续使用配置 Cookie 与宿主 `use_proxy` 全局代理。上游 `follow_redirects=False`；Neo 现在在宿主宣告 `net.fetch.no_redirect.v1` 时传 `FollowRedirects=false`，旧宿主回退原默认。
+  - 上游每次响应解析 Set-Cookie（含删除语义）合并 `_session_cookies`；Neo 在 1.2.15 及之前因宿主 `net/fetch` 白名单不放回 `Set-Cookie`/`Location` 无法跨请求吸收（**该限制已在宿主 #614 / PR #630 修复后由 1.2.16 解除**），现在 1.2.16 通过 `IncludeResponseCookies`+`SetCookies` 同样合并 `_session_cookies`，并继续使用配置 Cookie 与宿主 `use_proxy` 全局代理。上游 `follow_redirects=False`；Neo 固定下发 `FollowRedirects=false`（原生 `net.fetch.no_redirect.v1`），不再回退旧宿主默认行为。
 - **签到请求参数与端点**（上游 `checkin` 438–530 vs `client.go:checkin`）：普通 `POST /api/account/checkin`，赌狗 `POST /api/account/checkin/gamble`；上游 `_request("POST", endpoint)` 的 `payload=None`（无 body、无 JSON Content-Type），Neo 已从 `"{}"` 改为无请求体。Neo 仍使用宿主 `net/fetch` + `use_proxy`。
 - **响应顺序、`success`/`code`/`data`/`message` 语义**（上游 362–386、443–530）：
   - 上游顺序为：Cloudflare 挑战 → 429 → 403 `BROWSER_REQUIRED` → 403 `SESSION_VERIFY_REQUIRED`（401 在签到中单独判断）→ 409/已签到提示 → JSON 解析 → `HTTP 200/201 && data.success` 为真才成功 → `data.data`（dict 时）或顶层取收益。`HDHavenError.code` 是客户端本地生成的错误类别；业务 JSON 的 `code` 字段并不作为收益或错误消息读取，`message`/`error` 才是失败文案。

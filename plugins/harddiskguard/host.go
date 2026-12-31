@@ -12,7 +12,8 @@ import (
 type hostAPI interface {
 	KVGet(ctx context.Context, key string, dst any) (bool, error)
 	KVSet(ctx context.Context, key string, value any) error
-	ConfigSave(ctx context.Context, cfg map[string]any) error
+	ConfigGetWithRevision(ctx context.Context) (map[string]any, string, error)
+	ConfigSaveIfMatch(ctx context.Context, cfg map[string]any, ifMatch string) (string, error)
 	ListDownloaders(ctx context.Context) ([]pluginsdk.DownloaderSnapshot, error)
 	MoveStorage(ctx context.Context, req pluginsdk.StorageMoveRequest) (*pluginsdk.StorageMoveResponse, error)
 	DeleteTorrent(ctx context.Context, req pluginsdk.DeleteTorrentRequest) (bool, string, error)
