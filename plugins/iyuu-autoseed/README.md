@@ -1,8 +1,14 @@
 # IYUU自动辅种（IYUUAutoSeed）
 
-MoviePilot Neo binary 插件，版本 `1.0.48`。
+MoviePilot Neo binary 插件，版本 `1.0.49`。
 
 对接 `2025.iyuu.cn` API，自动查询下载器中已完成种子的可辅站点并执行跨站辅种。
+
+### 1.0.49 适配宿主 #633 修复并更新 #615 代理说明
+
+- **适配 #633（PR #634）**：宿主已修复 qB 含 `.pad` 的 Hybrid 种子快照误报——`has_unwanted_files` 现按剔除 `.pad` 字节的有效总大小计算，无法解析有效总大小/超预算时 Fail-Safe 省略该字段。插件 `hostTorrentFromMap` 改为**仅信任显式 `has_unwanted_files`**，移除 `selected_size < total_size` 字节差推断（避免 raw `total_size` 含 `.pad` 时把完整 Hybrid 种子再次误判为部分勾选），并清理不再使用的 `selected_size` 字段；字段省略时保持未知、不作为排除依据。
+- **#615 已修复（PR #629）**：更新 `ErrPolicyBlocked` 处理注释——`UseProxy=true` 且宿主配置有效全局代理时域名目标跳过本地 DNS 预解析；策略拒绝仅对应真实 SSRF/字面私网/非标端口拦截，仍按单次失败节流记录并回退直连一次，不永久禁用后续 NetFetch。
+- 更新 `audit_r3_test.go`：覆盖显式 true/false、`.pad` Hybrid 完整种子、`selected_size` 单独存在不推断、字段省略不排除等场景；上游核心逻辑不变。
 
 ### 1.0.48 第三轮终极联动审查更新（宿主 main c89204b）
 

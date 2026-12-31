@@ -54,13 +54,11 @@ type Torrent struct {
 	CompletedBool    bool  `json:"-"`
 	HasCompletedBool bool  `json:"-"`
 	TotalSizeBytes   int64 `json:"total_size,omitempty"`
-	// #632 downloader.file_selection.v1：selected_size（已勾选文件字节数）与 has_unwanted_files（存在未勾选的非零字节文件）。
+	// #632/#633 downloader.file_selection.v1：has_unwanted_files（是否存在未勾选的非零字节文件）。
 	// 上游 2.47 auto_seed 对 qB 源按 total_size != completed 排除拆包（部分勾选）种子；宿主 completed 是布尔完成态，
-	// 无法直接比较字节数，改用 HasUnwantedFiles（或 selected_size < total_size）还原该判定。
-	SelectedSizeBytes     int64 `json:"selected_size,omitempty"`
-	HasSelectedSize       bool  `json:"-"`
-	HasUnwantedFiles      bool  `json:"has_unwanted_files,omitempty"`
-	HasUnwantedFilesKnown bool  `json:"-"`
+	// 无法直接比较字节数，改用宿主按 #633 修复后的准确 has_unwanted_files 还原该判定（省略时为未知，不做字节差推断）。
+	HasUnwantedFiles      bool `json:"has_unwanted_files,omitempty"`
+	HasUnwantedFilesKnown bool `json:"-"`
 }
 
 // AddOptions specifies how to add a torrent to a downloader.

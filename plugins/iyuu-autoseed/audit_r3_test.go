@@ -37,9 +37,9 @@ func TestR3HostTorrentFromMapFileSelectionFields(t *testing.T) {
 	}{
 		{name: "has_unwanted_files=true", extra: map[string]any{"has_unwanted_files": true, "selected_size": int64(2000), "all_files_complete": false}, wantKnown: true, wantValue: true},
 		{name: "has_unwanted_files=false", extra: map[string]any{"has_unwanted_files": false, "selected_size": int64(3000), "all_files_complete": true}, wantKnown: true, wantValue: false},
-		{name: "infer from selected_size < total_size", extra: map[string]any{"selected_size": int64(2000)}, wantKnown: true, wantValue: true},
-		{name: "infer full selection", extra: map[string]any{"selected_size": int64(3000)}, wantKnown: true, wantValue: false},
-		{name: "selected_size zero means nothing selected", extra: map[string]any{"selected_size": int64(0)}, wantKnown: true, wantValue: true},
+		{name: "qB .pad hybrid resolved complete (effective total = selected)", extra: map[string]any{"has_unwanted_files": false, "selected_size": int64(3000), "all_files_complete": true}, wantKnown: true, wantValue: false},
+		{name: "selected_size only omitted fail-safe: no inference", extra: map[string]any{"selected_size": int64(2000)}, wantKnown: false, wantValue: false},
+		{name: "selected_size zero omitted fail-safe: no inference", extra: map[string]any{"selected_size": int64(0)}, wantKnown: false, wantValue: false},
 		{name: "no file selection fields", extra: nil, wantKnown: false, wantValue: false},
 	}
 	for _, tc := range cases {
@@ -56,8 +56,9 @@ func TestR3HostTorrentFromMapFileSelectionFields(t *testing.T) {
 }
 
 // 上游 2.47 auto_seed 对 qB 源按 total_size != completed 排除拆包（部分勾选）种子；
-// #632 后宿主快照 completed 为布尔完成态，必须用 has_unwanted_files / selected_size 还原该判定，
-// 同时 TR 源与普通 qB 源仍照常进入 IYUU 查询（qB-only，与上游一致）。
+// #632/#633 后宿主快照 completed 为布尔完成态，改用准确的 has_unwanted_files 还原该判定：
+// 显式 true 才排除；字段省略（如 qB effectiveTotal 尚未解析的 Fail-Safe 场景）保持未知不排除，
+// 避免把含 .pad 的完整 Hybrid 种子误杀；TR 源与普通 qB 源仍照常进入 IYUU 查询（qB-only，与上游一致）。
 func TestR3ReseedExcludesPartialSelectionQBitSources(t *testing.T) {
 	prepareIYUUIntegrationGlobals(t)
 
@@ -139,13 +140,17 @@ func TestR3ReseedExcludesPartialSelectionQBitSources(t *testing.T) {
 	if !seen[normalTR] {
 		t.Fatalf("TR source must still be queried (upstream exclusion is qB-only), got %v", got)
 	}
-	if seen[partialFlag] || seen[partialSize] {
-		t.Fatalf("partial-selection qB sources must be excluded like upstream total_size!=completed, got %v", got)
+	if seen[partialFlag] {
+		t.Fatalf("has_unwanted_files=true partial qB source must be excluded like upstream total_size!=completed, got %v", got)
+	}
+	if !seen[partialSize] {
+		t.Fatalf("qB source with omitted has_unwanted_files (Fail-Safe unknown) must not be excluded, got %v", got)
 	}
 }
 
-// 宿主 #615 合入前 UseProxy=true 仍可能因本地 DNS 预解析失败被宿主安全策略 403 拦截（ErrPolicyBlocked）：
-// 该 403 不是权限/能力问题，插件必须按单次失败节流记录并回退直连，不能永久禁用 NetFetch 或误报“未授权”。
+// 宿主安全策略拒绝（ErrPolicyBlocked，如 SSRF/字面私网/非标端口拦截）不是权限/能力问题：
+// 插件必须按单次失败节流记录并回退直连，不能永久禁用 NetFetch 或误报“未授权”
+// （#615 已由宿主 PR #629 修复，UseProxy 且配置代理时域名目标不再本地 DNS 预解析）。
 func TestR3NetFetchPolicyBlockedKeepsBridgeEnabled(t *testing.T) {
 	var directHits int32
 	directSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

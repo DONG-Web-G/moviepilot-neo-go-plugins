@@ -1,8 +1,17 @@
 # 自动转移做种（TorrentTransfer）
 
-MoviePilot Neo binary 插件，版本 `1.0.47`。
+MoviePilot Neo binary 插件，版本 `1.0.48`。
 
 将源下载器（qBittorrent）中已完成做种的种子，转移到宿主已配置的其他下载器（支持 Transmission / rTorrent 等），并复用宿主下载器与通知能力。
+
+### 1.0.48 接入宿主 #635 结构化 TransferTorrent warning_code（含 #633 修复核对）
+
+- **接入 `downloader.transfer.warning_code.v1`（Issue #635 / PR #637）**：同步 `pluginsdk` vendor 至宿主 `c8f6c3e`；`transferViaHostDetailed` 优先读取 `TransferTorrentResponse.WarningCode` 稳定枚举并分支处理，字段缺失（未宣告能力位的宿主）时保留既有中文 `Message` 文本兜底：
+  - `selection_guard_failed`：目标保持暂停、未启动且未 recheck；不补发重检、不进入自动开始/删源队列，保留源任务并记录告警（即使宿主 Message 不再包含旧中文短语也能稳定识别）。
+  - `recheck_failed`：仍执行一次有界 `ControlTorrents(recheck)` 补偿；补发成功按干净成功闭环，失败则保留告警；驱动“不支持显式 recheck”仍按能力降级不刷告警。
+  - `already_exists_selection_kept` / `start_failed`：Message 省略时用内置中文告警文案兜底，记录到运行历史；`start_failed` 仍纳入待跟踪队列由后续自动开始补偿。
+- **#633 核对**：宿主已修复 qB `.pad` Hybrid 快照误报（`has_unwanted_files` 按剔除 `.pad` 字节的有效总大小计算、无法解析时 Fail-Safe 省略，`all_files_complete` 同理）；本插件快照解析不依赖字节差推断，字段省略时保持未知并按现有保守回退处理。
+- 新增 `audit_r4_test.go` 覆盖上述 4 类 warning_code（含 Message 为空、不含旧文案与待跟踪队列行为）；上游核心逻辑不变。
 
 ### 1.0.47 第三轮终极联动审查更新（宿主 main c89204b / #632 细查）
 

@@ -224,4 +224,4 @@ tar -czf hdhaven-signin-linux-amd64.tar.gz manifest.yaml hdhavensignin ui/index.
 
 - **配置保存乐观锁与未知键保留**：`/config` 保存与 Init 中 `onlyonce` 复位统一走 `saveConfigPreserving`：强制调用最新宿主 `ConfigGetWithRevision` + `ConfigSaveIfMatch`（`/host/v1/config` 的 `ETag`/`If-Match` CAS，412 冲突短退避最多重试 3 次），在宿主持久化表最新内容之上叠加本插件已知键，避免整表 `ConfigSave` 丢失扩展键或覆盖并发修改；冲突耗尽、ETag 缺失或读取失败时返回错误，**绝不回退无条件 `ConfigSave` 盲写**。
 - **NetFetch 错误分类补全**：宿主未装配 `NetFetch` adapter 时 `/host/v1/net/fetch` 返回 HTTP 503「外网代发网关未配置」，以及旧宿主返回 404/405/501 包装出的 `ErrUnsupportedCapability`，现归入非重试 `policy_blocked` 并给出准确升级/装配提示（不再误判为 `network_error` 重试或建议开启代理）。
-- **3xx 重定向提示**（1.2.16 已更新）：1.2.15 及之前因宿主 `NetFetch` 白名单不返回 `Location` 只能提示检查 `https://`/`www`；现宿主 #614 已返回清洗后的 `Location`，插件在错误提示中透出剥离 query/fragment 的安全跳转目标，仍不进入盲目重试。`Set-Cookie`/`Location` 白名单缺失与 `UseProxy` 下本地 DNS 预解析拦截已提交宿主问题提案（`.host-issues/g6-signin-01`、`g6-signin-02`）。
+- **3xx 重定向提示**（1.2.16 已更新）：1.2.15 及之前因宿主 `NetFetch` 白名单不返回 `Location` 只能提示检查 `https://`/`www`；现宿主 #614 已返回清洗后的 `Location`，插件在错误提示中透出剥离 query/fragment 的安全跳转目标，仍不进入盲目重试。`Set-Cookie`/`Location` 白名单缺失（宿主 #614/PR #630）与 `UseProxy` 下本地 DNS 预解析拦截（宿主 #615/PR #629）均已由宿主修复；本插件无旧绕行代码需移除。

@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	pluginVersion     = "1.0.47"
+	pluginVersion     = "1.0.48"
 	kvHistoryKey      = "history"
 	kvPendingRemovals = "pending_removals"
 	kvHashAliases     = "hash_aliases"
@@ -1317,9 +1317,10 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 		}
 		dstSeedStates[targetHash] = dstSeedStates[hashKey]
 		transferred++
-		// 宿主 #632：非原子排除路径（qB/rTorrent/含 .pad 的 Hybrid 目标）在目标文件勾选对齐失败时
-		// 仍返回成功回执与目标 hash，但目标保持暂停且跳过 recheck；此时目标端文件勾选状态未知，
-		// 不得纳入自动开始/删源队列，避免 skipverify 等场景下误判就绪后自动开始并删除源任务。
+		// 宿主 #632/#635：非原子排除路径（qB/rTorrent/含 .pad 的 Hybrid 目标）在目标文件勾选对齐失败时
+		// （warning_code=selection_guard_failed，旧宿主为中文告警文案）仍返回成功回执与目标 hash，
+		// 但目标保持暂停且跳过 recheck；此时目标端文件勾选状态未知，不得纳入自动开始/删源队列，
+		// 避免 skipverify 等场景下误判就绪后自动开始并删除源任务。
 		selectionUncertain := isHostSelectionGuardWarning(transferWarning)
 		detail := "已转移至目标下载器"
 		if transferWarning != "" {
@@ -2379,15 +2380,20 @@ func (p *Plugin) transferViaHostOrClient(ctx context.Context, hash string, host 
 	return alreadyExists, targetHash, err
 }
 
-// transferViaHostDetailed 直接面向最新宿主（#609 修复后）的 TransferTorrent 契约：
+// transferViaHostDetailed 直接面向最新宿主（#609/#632/#635 修复后）的 TransferTorrent 契约：
 // 入种成功但显式 recheck 失败返回 HTTP 200 + Success:true + Hash 保留 + Rechecked:false + 告警 Message。
+// #635（downloader.transfer.warning_code.v1）起响应可携带结构化 WarningCode：
+//
+//	selection_guard_failed > already_exists_selection_kept > start_failed > recheck_failed
+//
+// 有 WarningCode 时优先按其分支判定；缺失时回退既有中文 Message 文本匹配（兼容未宣告该能力位的宿主）。
 // 处理原则：不当入种失败重发 TransferTorrent（避免重复入种），也不忽略 Rechecked:false：
 //   - Message 为驱动不支持显式 recheck：属正常驱动能力降级，返回成功交由队列按种子实际状态跟踪；
-//   - 其它 Rechecked:false：对目标 hash 有界补发一次 ControlTorrents(recheck)；补发仍失败则返回
-//     transferWarning（err 仍为 nil），由上层记录部分成功告警并保留 fail-closed 待跟踪队列（绝不删未就绪源）。
-//   - #632 非原子排除路径（qB/rTorrent/含 .pad Hybrid 目标）文件勾选对齐失败：宿主保持目标暂停、未启动且跳过
-//     recheck，此处不补发重检，原样透传告警，由上层跳过自动开始/删源队列并保留源任务。
-//   - 其余宿主告警（如目标已存在未覆盖勾选、加种告警）脱敏后作为 transferWarning 透传记录。
+//   - 其它 Rechecked:false（含 warning_code=recheck_failed）：对目标 hash 有界补发一次 ControlTorrents(recheck)；
+//     补发仍失败则返回 transferWarning（err 仍为 nil），由上层记录部分成功告警并保留 fail-closed 待跟踪队列。
+//   - #632 非原子排除路径（qB/rTorrent/含 .pad Hybrid 目标）文件勾选对齐失败（warning_code=selection_guard_failed）：
+//     宿主保持目标暂停、未启动且跳过 recheck，此处不补发重检，透传告警，由上层跳过自动开始/删源队列并保留源任务。
+//   - 其余宿主告警（如 already_exists_selection_kept、start_failed、加种告警）脱敏后作为 transferWarning 透传记录。
 func (p *Plugin) transferViaHostDetailed(ctx context.Context, hash string, host *pluginsdk.HostClient, cfg Config, fallback interface {
 	AddTorrent(context.Context, downloader.AddOptions) error
 }, opts downloader.AddOptions) (alreadyExists bool, targetHash, transferWarning string, err error) {
@@ -2426,12 +2432,34 @@ func (p *Plugin) transferViaHostDetailed(ctx context.Context, hash string, host 
 	if h := strings.ToLower(strings.TrimSpace(resp.Hash)); validTorrentHash(h) {
 		actualHash = h
 	}
-	// 宿主回执 Message 为 "ok"/空 表示无告警；其余告警（如 #632 目标文件勾选对齐失败、已存在未覆盖勾选、
-	// 驱动能力降级等）必须脱敏后透传给上层记录，不能因重检成功而被丢弃。
-	// "不支持显式 recheck" 属正常驱动能力降级，不作为告警刷历史。
+	// #635 结构化 warning_code：优先使用稳定告警码分支判定，缺失时回退中文 Message 文本匹配旧宿主。
+	warnCode := strings.TrimSpace(resp.WarningCode)
+	recheckUnsupported := isExplicitRecheckUnsupported(resp.Message)
+	selectionGuardFailed := warnCode == pluginsdk.TransferWarningSelectionGuardFailed ||
+		(warnCode == "" && isHostSelectionGuardWarning(resp.Message))
+	// 宿主回执 Message 为 "ok"/空 表示无告警；其余告警（如 selection_guard_failed、already_exists_selection_kept、
+	// start_failed、加种告警等）必须脱敏后透传给上层记录，不能因重检成功而被丢弃。
+	// "不支持显式 recheck" 属正常驱动能力降级：当 warning_code 仅为 recheck_failed 且文案表明驱动不支持时，
+	// 不将其作为告警刷历史；若存在更高优先级告警码（如 selection_guard_failed/start_failed）则保留其文案。
 	hostWarn := ""
-	if msg := strings.TrimSpace(resp.Message); msg != "" && !strings.EqualFold(msg, "ok") && !isExplicitRecheckUnsupported(msg) {
-		hostWarn = redactErrorText(msg)
+	if msg := strings.TrimSpace(resp.Message); msg != "" && !strings.EqualFold(msg, "ok") {
+		dropUnsupported := recheckUnsupported && (warnCode == "" || warnCode == pluginsdk.TransferWarningRecheckFailed)
+		if !dropUnsupported {
+			hostWarn = redactErrorText(msg)
+		}
+	}
+	if hostWarn == "" && warnCode != "" {
+		if !(warnCode == pluginsdk.TransferWarningRecheckFailed && recheckUnsupported) {
+			hostWarn = transferWarningFallbackText(warnCode)
+		}
+	}
+	if selectionGuardFailed && !isHostSelectionGuardWarning(hostWarn) {
+		// 保证上层 selectionUncertain 判定只依赖稳定标记短语，不受宿主具体文案调整影响。
+		base := transferWarningFallbackText(pluginsdk.TransferWarningSelectionGuardFailed)
+		if hostWarn != "" {
+			base += "：" + hostWarn
+		}
+		hostWarn = base
 	}
 	if resp.AlreadyExists {
 		return true, actualHash, hostWarn, nil
@@ -2443,12 +2471,12 @@ func (p *Plugin) transferViaHostDetailed(ctx context.Context, hash string, host 
 		}
 		return false, "", "", fmt.Errorf("宿主转种失败: %s", msg)
 	}
-	// 宿主 #632 非原子排除路径的文件勾选对齐失败：目标保持暂停、未启动且未触发 recheck。
-	// 此时不得补发 recheck（宿主刻意跳过），交由上层记录告警并跳过自动开始/删源。
-	if isHostSelectionGuardWarning(resp.Message) {
+	// 宿主 #632 非原子排除路径的文件勾选对齐失败（#635 warning_code=selection_guard_failed）：
+	// 目标保持暂停、未启动且未触发 recheck；不得补发 recheck，交由上层记录告警并跳过自动开始/删源。
+	if selectionGuardFailed {
 		return false, actualHash, hostWarn, nil
 	}
-	if !req.Recheck || resp.Rechecked || isExplicitRecheckUnsupported(resp.Message) {
+	if !req.Recheck || resp.Rechecked || recheckUnsupported {
 		return false, actualHash, hostWarn, nil
 	}
 	// 入种已成功（Success:true），仅显式重检触发失败：有界补发一次重检，绝不重复 TransferTorrent/AddTorrent。
@@ -2476,8 +2504,26 @@ func isExplicitRecheckUnsupported(msg string) bool {
 	return strings.Contains(strings.ToLower(msg), "不支持显式 recheck")
 }
 
+// transferWarningFallbackText 将宿主 #635 结构化 warning_code 映射为内置中文告警文案：
+// 宿主回执 Message 为空或省略时作为兜底；未知告警码返回空串（仅透传宿主 Message）。
+func transferWarningFallbackText(code string) string {
+	switch strings.TrimSpace(code) {
+	case pluginsdk.TransferWarningSelectionGuardFailed:
+		return "目标种子文件勾选继承失败，目标保持暂停、未自动启动"
+	case pluginsdk.TransferWarningAlreadyExistsSelectionKept:
+		return "目标种子已存在，未覆盖其现有文件勾选状态"
+	case pluginsdk.TransferWarningStartFailed:
+		return "目标种子已完成入种与文件勾选继承，但恢复启动失败"
+	case pluginsdk.TransferWarningRecheckFailed:
+		return "目标种子已入种，但显式重检触发失败"
+	default:
+		return ""
+	}
+}
+
 // isHostSelectionGuardWarning 判断宿主 TransferTorrent 成功回执告警是否为 #632 非原子排除路径
 // （qB/rTorrent/含 .pad 的 Hybrid 目标）的文件勾选对齐失败：宿主已保持目标暂停、未启动且未触发 recheck。
+// 该函数同时用于 #635 warning_code=selection_guard_failed 的统一标记与旧宿主中文文案兜底。
 func isHostSelectionGuardWarning(msg string) bool {
 	return strings.Contains(msg, "保持暂停、未自动启动")
 }

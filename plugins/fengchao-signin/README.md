@@ -1,6 +1,6 @@
 # 蜂巢论坛签到（FengchaoSignin）
 
-MoviePilot Neo binary 插件，版本 `1.1.7`。最低宿主：Neo `1.0.19+`（需要宿主 v1.0.17 的 `site:userdata:read`、`public:route`、`plugin.public_routes.v1` 与 NetFetch PUT / 关闭重定向 / 诊断响应头能力）。
+MoviePilot Neo binary 插件，版本 `1.1.8`。最低宿主：Neo `1.0.19+`（需要宿主 v1.0.17 的 `site:userdata:read`、`public:route`、`plugin.public_routes.v1` 与 NetFetch PUT / 关闭重定向 / 诊断响应头能力）。
 
 蜂巢论坛（<https://fengchao.chat>）每日签到插件：使用论坛「MP 专用 API Key」鉴权，支持定时签到、PT 人生快照同步、结果通知、论坛站外通知回连，以及身份卡、六维能力画像、勋章、签到日历与签到历史展示。
 
@@ -14,6 +14,11 @@ MoviePilot Neo binary 插件，版本 `1.1.7`。最低宿主：Neo `1.0.19+`（�
 > 剩余真实差异（`domain` 取值、NetFetch 单次超时、Cron 插件侧转换、消息本地化、通知默认链接/图标与同步投递、首次保存前默认值、公开授权探测时序等）见「已知差异与限制」。
 
 > **宿主下一版本（main 94a9913）兼容说明（2026-12-30）**：宿主 main 已合入 #562/#563/#568/#569/#570 等新契约，正式版本预期 v1.0.18（尚未发布/tag）。本插件消费 #563 `InitRequest.Reason`：`config_convergence` 只应用配置并返回准确 Cron，不消费一次性开关、不重排、不重复 KV/配置落盘；空 reason（v1.0.17）保持原逻辑。其余 #562/#568/#570 无引用；详见「本轮更新（宿主 main 94a9913 / 下一版本）」。
+
+### 1.1.8 适配宿主 #615/PR #629：移除过时的本地 DNS 预解析提示
+
+- 宿主 #615 已由 PR #629 修复：`NetFetch` 在 `UseProxy=true` 且配置有效全局代理时对域名目标跳过本地 DNS 预解析（仅字面私网/回环/非标端口仍走策略拦截）。插件 `doNetFetch` 移除 `ErrPolicyBlocked` / `ErrForbidden` 分支中过时的「宿主在连接代理前会做本地 DNS 预解析」附加提示，直接透传宿主安全策略拒绝原因，避免在 80/443 端口限制或真实 SSRF 拦截时给出误导说明。
+- 更新 `bridge_contract_test.go` 断言：策略拒绝归类为 `apiKindHost` 并透传宿主原因，且不再出现旧「本地 DNS 预解析」文案；其余论坛 API、公开回调、通知与配置逻辑不变。
 
 ### 1.1.7 数据页置前并设为默认页签
 

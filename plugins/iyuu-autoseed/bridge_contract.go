@@ -286,10 +286,11 @@ func (t *iyuuAPINetFetchTransport) RoundTrip(req *http.Request) (*http.Response,
 		if req.Context().Err() != nil {
 			return nil, err
 		}
-		// 宿主安全策略拒绝（403 + X-MP-Host-Reject-Reason: policy，如 SSRF/DNS 校验拦截）：
+		// 宿主安全策略拒绝（403 + X-MP-Host-Reject-Reason: policy，如 SSRF/字面私网/非标端口校验拦截）：
 		// 属单次请求被策略拦截，不是插件未授权/宿主缺能力，不能永久关闭 NetFetch（否则后续请求即使可代发也永不恢复）；
 		// 按瞬时失败节流记录并回退直连一次。
-		// 注：宿主 #615 合入前 UseProxy=true 仍先做本地 DNS 预解析，代理场景下解析失败也会落到该分支。
+		// 注：宿主 #615 已由 PR #629 修复——UseProxy=true 且配置有效全局代理时对域名跳过本地 DNS 预解析，
+		// 本分支现仅对应真实策略拦截（或未配置代理回退直连时的本地 DNS/IP 校验失败）。
 		if errors.Is(err, pluginsdk.ErrPolicyBlocked) {
 			t.logFallbackThrottled("宿主 NetFetch 安全策略拒绝本次请求，回退直连 HTTP 重试: " + err.Error())
 			return fallback.RoundTrip(cloneReqWithBufferedBody(req, raw))

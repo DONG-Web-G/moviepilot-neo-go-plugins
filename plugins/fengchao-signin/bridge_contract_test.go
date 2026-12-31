@@ -123,24 +123,26 @@ func TestDoNetFetchUnsupportedAndRateLimitedClassification(t *testing.T) {
 		t.Fatalf("ErrRateLimited 应映射为可重试限流提示: %+v", aerr)
 	}
 
-	fh.netHandler = func(_ context.Context, _ pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error) {
-		return nil, errors.New("解析外网目标域名失败: fengchao.chat")
-	}
 	proxyReq := req
 	proxyReq.UseProxy = true
-	// 通过包装 ErrPolicyBlocked 模拟宿主 403 策略拒绝
+	// 通过包装 ErrPolicyBlocked 模拟宿主 403 策略拒绝（#615 修复后仅对应真实策略拦截，如代理非标端口/字面私网）。
 	fh.netHandler = func(_ context.Context, _ pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error) {
 		return nil, &fcPolicyErr{}
 	}
 	_, aerr = p.doNetFetch(context.Background(), fh, proxyReq)
-	if aerr == nil || aerr.Kind != apiKindHost || !strings.Contains(aerr.Message, "本地 DNS 预解析") {
-		t.Fatalf("UseProxy 下本地 DNS 策略拒绝应给出代理无效原因提示: %+v", aerr)
+	if aerr == nil || aerr.Kind != apiKindHost || !strings.Contains(aerr.Message, "被宿主安全策略拒绝") {
+		t.Fatalf("宿主策略拒绝应归类 apiKindHost 并透传原因: %+v", aerr)
+	}
+	if strings.Contains(aerr.Message, "本地 DNS 预解析") {
+		t.Fatalf("宿主 #615/PR #629 已修复，不应再提示本地 DNS 预解析: %q", aerr.Message)
 	}
 }
 
 type fcPolicyErr struct{}
 
-func (e *fcPolicyErr) Error() string { return "解析外网目标域名失败: fengchao.chat" }
+func (e *fcPolicyErr) Error() string {
+	return "SSRF 安全策略拦截：代理请求仅允许默认端口或 80/443，拒绝端口 8080"
+}
 func (e *fcPolicyErr) Is(target error) bool {
 	return target == pluginsdk.ErrPolicyBlocked
 }

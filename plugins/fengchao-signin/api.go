@@ -413,17 +413,11 @@ func (p *Plugin) doNetFetch(ctx context.Context, host hostAPI, req apiTransportR
 			// 调用方 ctx 主动取消：不可当作连接失败继续重试。
 			return nil, &apiError{Kind: apiKindHost, Message: "请求已取消", Raw: msg, Cause: err}
 		case errors.Is(err, pluginsdk.ErrPolicyBlocked):
-			hint := ""
-			if req.UseProxy && (strings.Contains(msg, "解析外网目标域名失败") || strings.Contains(msg, "禁止访问") || strings.Contains(msg, "SSRF")) {
-				hint = "（宿主 NetFetch 在连接代理前会对目标域名做本地 DNS 预解析，DNS 污染或本地解析失败时即使启用代理也会被策略拒绝）"
-			}
-			return nil, &apiError{Kind: apiKindHost, Message: "蜂巢 API 请求被宿主安全策略拒绝：" + msg + hint, Raw: msg}
+			// 宿主 #615 已由 PR #629 修复：UseProxy 且配置有效代理时域名目标跳过本地 DNS 预解析，
+			// 此处仅对应真实策略拦截（字面私网/回环、代理仅允许默认端口或 80/443 等），直接透传宿主原因。
+			return nil, &apiError{Kind: apiKindHost, Message: "蜂巢 API 请求被宿主安全策略拒绝：" + msg, Raw: msg}
 		case errors.Is(err, pluginsdk.ErrForbidden):
-			hint := ""
-			if req.UseProxy && (strings.Contains(msg, "解析外网目标域名失败") || strings.Contains(msg, "禁止访问") || strings.Contains(msg, "SSRF")) {
-				hint = "（宿主 NetFetch 在连接代理前会对目标域名做本地 DNS 预解析，DNS 污染或本地解析失败时即使启用代理也会被策略拒绝）"
-			}
-			return nil, &apiError{Kind: apiKindHost, Message: "蜂巢 API 请求被宿主能力网关拒绝：" + msg + hint, Raw: msg}
+			return nil, &apiError{Kind: apiKindHost, Message: "蜂巢 API 请求被宿主能力网关拒绝：" + msg, Raw: msg}
 		case errors.Is(err, pluginsdk.ErrUnsupportedCapability):
 			return nil, &apiError{Kind: apiKindHost, Message: "当前宿主不支持所需的 NetFetch 请求能力，请升级宿主版本：" + msg, Raw: msg}
 		case errors.Is(err, pluginsdk.ErrRateLimited):
