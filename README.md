@@ -25,7 +25,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | [订阅助手（增强版）](plugins/subscribeassistantenhanced/README.md) | `SubscribeAssistantEnhanced` | `0.9.35` | 订阅全生命周期自动化管理（洗版、补搜、完结守卫等） | [tar.gz](plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz) |
 | [栖影自动签到](plugins/hdhaven-signin/README.md) | `HDHavenSignIn` | `1.2.17` | 栖影 HDHaven 每日签到、会话 Cookie 自动轮换与统计 | [tar.gz](plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz) |
 | [硬盘守卫](plugins/harddiskguard/README.md) | `HardDiskGuard` | `0.4.9` | 保种到期后将本地源文件受控移动到 115 上传目录 | [tar.gz](plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz) |
-| [蜂巢论坛签到](plugins/fengchao-signin/README.md) | `FengchaoSignin` | `1.1.6` | 蜂巢论坛每日签到、PT 人生快照同步与签到统计 | [tar.gz](plugins/fengchao-signin/fengchao-signin-linux-amd64.tar.gz) |
+| [蜂巢论坛签到](plugins/fengchao-signin/README.md) | `FengchaoSignin` | `1.1.7` | 蜂巢论坛每日签到、PT 人生快照同步与签到统计 | [tar.gz](plugins/fengchao-signin/fengchao-signin-linux-amd64.tar.gz) |
 | [下载任务分类与标签](plugins/download-site-tag/README.md) | `DownloadSiteTag` | `1.1.6` | 自动给下载任务打站点标签、分类与剧名标签 | [tar.gz](plugins/download-site-tag/download-site-tag-linux-amd64.tar.gz) |
 | [订阅提醒](plugins/subscribe-reminder/README.md) | `SubscribeReminder` | `1.1.7` | 推送当天订阅电视剧集与上映电影更新提醒 | [tar.gz](plugins/subscribe-reminder/subscribe-reminder-linux-amd64.tar.gz) |
 | [媒体库服务器刷新](plugins/media-server-refresh/README.md) | `MediaServerRefresh` | `1.0.4` | 入库后自动刷新 Emby / Jellyfin / Plex 海报墙 | [tar.gz](plugins/media-server-refresh/media-server-refresh-linux-amd64.tar.gz) |

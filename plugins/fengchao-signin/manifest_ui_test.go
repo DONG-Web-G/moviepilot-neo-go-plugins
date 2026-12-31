@@ -111,19 +111,25 @@ func TestUIStaticContract(t *testing.T) {
 	}
 	html := string(raw)
 
-	// 两个页签承载上游两个独立弹窗：默认配置页，数据页隐藏。
+	// 两个页签承载上游两个独立弹窗：数据页排在前面且为默认页签，配置页为第二个页签。
 	for _, want := range []string{
 		`id="tab-config"`, `id="tab-data"`, `data-tab="config"`, `data-tab="data"`,
-		`class="fc-tab is-active" id="tab-config"`, `id="view-config"`, `id="view-data" class="fc-view" hidden`,
-		`id="view-data" class="fc-view" hidden`, ">配置</button>", ">数据</button>",
+		`class="fc-tab is-active" id="tab-data"`, `id="view-config"`, `id="view-data" class="fc-view" hidden`,
+		`id="view-config" class="fc-view" hidden`, ">配置</button>", ">数据</button>",
+		`var activeTab = 'data';`, `setTab('data', false);`,
 		"查看数据", "保存", "配置已保存并生效",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("UI 缺少标记 %q", want)
 		}
 	}
-	if strings.Contains(html, `id="view-config" class="fc-view" hidden`) {
-		// 初始由 JS 控制；静态标记仅要求视图存在。这里只确认 data 页默认隐藏。
+	dataIdx := strings.Index(html, `id="tab-data"`)
+	configIdx := strings.Index(html, `id="tab-config"`)
+	if dataIdx < 0 || configIdx < 0 || dataIdx > configIdx {
+		t.Errorf("页签顺序应为数据在前、配置在后: dataIdx=%d configIdx=%d", dataIdx, configIdx)
+	}
+	if strings.Contains(html, `class="fc-tab is-active" id="tab-config"`) {
+		t.Error("默认激活页签应为数据页而非配置页")
 	}
 
 	// Bridge v2/v1 自动协商、主题 token、resize、pagehide unload。

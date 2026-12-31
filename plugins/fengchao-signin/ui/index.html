@@ -635,8 +635,8 @@ table.v-table tbody tr:hover td { background: rgba(var(--v-theme-on-surface), 0.
 <body>
 <div id="app">
   <div class="fc-tabs" role="tablist" aria-label="蜂巢论坛签到页面">
-    <button type="button" class="fc-tab is-active" id="tab-config" role="tab" aria-selected="true" aria-controls="view-config" data-tab="config">配置</button>
-    <button type="button" class="fc-tab" id="tab-data" role="tab" aria-selected="false" aria-controls="view-data" data-tab="data">数据</button>
+    <button type="button" class="fc-tab is-active" id="tab-data" role="tab" aria-selected="true" aria-controls="view-data" data-tab="data">数据</button>
+    <button type="button" class="fc-tab" id="tab-config" role="tab" aria-selected="false" aria-controls="view-config" data-tab="config">配置</button>
   </div>
   <div id="loading" class="fc-loading">加载中…</div>
   <div id="load-error" class="fc-load-error" hidden>
@@ -682,7 +682,7 @@ MDI_ICONS['mdi-eye-off'] = 'M11.83,9L15,12.16C15,12.11 15,12.05 15,12A3,3 0 0,0 
   var state = null;
   var model = {};
   var dirty = false;
-  var activeTab = 'config';
+  var activeTab = 'data';
   var loaded = false;
   var saving = false;
   var refreshTimers = [];
@@ -1592,8 +1592,8 @@ MDI_ICONS['mdi-eye-off'] = 'M11.83,9L15,12.16C15,12.11 15,12.05 15,12A3,3 0 0,0 
 
   // ==================== 启动 ====================
   function boot() {
-    // 配置页为默认页签；数据页为第二个页签（上游为两个独立弹窗）。
-    setTab('config', false);
+    // 数据页为首个默认页签；配置页为第二个页签（上游为两个独立弹窗）。
+    setTab('data', false);
     applySystemThemeIfNeeded();
     if (window.matchMedia) {
       try {

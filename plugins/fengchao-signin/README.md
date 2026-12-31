@@ -1,6 +1,6 @@
 # 蜂巢论坛签到（FengchaoSignin）
 
-MoviePilot Neo binary 插件，版本 `1.1.6`。最低宿主：Neo `1.0.19+`（需要宿主 v1.0.17 的 `site:userdata:read`、`public:route`、`plugin.public_routes.v1` 与 NetFetch PUT / 关闭重定向 / 诊断响应头能力）。
+MoviePilot Neo binary 插件，版本 `1.1.7`。最低宿主：Neo `1.0.19+`（需要宿主 v1.0.17 的 `site:userdata:read`、`public:route`、`plugin.public_routes.v1` 与 NetFetch PUT / 关闭重定向 / 诊断响应头能力）。
 
 蜂巢论坛（<https://fengchao.chat>）每日签到插件：使用论坛「MP 专用 API Key」鉴权，支持定时签到、PT 人生快照同步、结果通知、论坛站外通知回连，以及身份卡、六维能力画像、勋章、签到日历与签到历史展示。
 
@@ -14,6 +14,11 @@ MoviePilot Neo binary 插件，版本 `1.1.6`。最低宿主：Neo `1.0.19+`（�
 > 剩余真实差异（`domain` 取值、NetFetch 单次超时、Cron 插件侧转换、消息本地化、通知默认链接/图标与同步投递、首次保存前默认值、公开授权探测时序等）见「已知差异与限制」。
 
 > **宿主下一版本（main 94a9913）兼容说明（2026-12-30）**：宿主 main 已合入 #562/#563/#568/#569/#570 等新契约，正式版本预期 v1.0.18（尚未发布/tag）。本插件消费 #563 `InitRequest.Reason`：`config_convergence` 只应用配置并返回准确 Cron，不消费一次性开关、不重排、不重复 KV/配置落盘；空 reason（v1.0.17）保持原逻辑。其余 #562/#568/#570 无引用；详见「本轮更新（宿主 main 94a9913 / 下一版本）」。
+
+### 1.1.7 数据页置前并设为默认页签
+
+- 页签顺序调整为「数据 | 配置」（数据页在左、配置页在右）；打开插件后默认加载并展示数据页，配置页改为第二个页签。
+- 配置页「查看数据」按钮仍可直接切到数据页；再次点击当前页签仍为刷新数据；左右方向键切换逻辑与移动端窄屏标签布局保持可用；`manifest_ui_test.go` 静态契约测试同步更新（断言页签顺序、默认激活项、`activeTab` 与 `boot` 默认页签）。
 
 ### 1.1.6 第三轮终极联动审查更新（宿主 main c89204b）
 

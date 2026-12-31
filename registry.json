@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "MoviePilot Neo Go 插件",
-  "updated_at": "2026-12-31T04:13:43Z",
+  "updated_at": "2026-12-31T04:53:15Z",
   "plugins": [
     {
       "id": "LibraryScraper",
@@ -218,7 +218,7 @@
     {
       "id": "FengchaoSignin",
       "name": "蜂巢论坛签到",
-      "version": "1.1.6",
+      "version": "1.1.7",
       "api_version": 1,
       "runtime": "binary",
       "description": "蜂巢论坛（fengchao.chat）每日签到：MP 专用 API Key 鉴权、定时签到与失败重试、PT 人生快照同步（宿主站点用户统计）、论坛站外通知（宿主公开回调路由）、身份/勋章/签到日历/记录数据页；需要宿主 ≥1.0.19-0。",
@@ -227,8 +227,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/fengchao-signin/fengchao-signin-linux-amd64.tar.gz",
-          "size": 3719327,
-          "sha256": "3a2fe6a8d69b0ffa890708849b24aa9ad9f1351ccef1dff00be5f8a192a3a37f"
+          "size": 3719324,
+          "sha256": "aa37a9a31fdaf5e6baa4a48316e3431729a203806e9447aa40f93071d4135c44"
         }
       },
       "permissions": [
