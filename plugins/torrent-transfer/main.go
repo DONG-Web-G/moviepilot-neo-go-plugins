@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	pluginVersion     = "1.0.48"
+	pluginVersion     = "1.0.49"
 	kvHistoryKey      = "history"
 	kvPendingRemovals = "pending_removals"
 	kvHashAliases     = "hash_aliases"
@@ -1134,6 +1134,33 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 				detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "⏭️ 部分勾选跳过", webui.MDCell(detail, 40)})
 				continue
 			}
+		}
+
+		// 部分勾选包转往非 qBittorrent 目标（Transmission/rTorrent 等）的跨文件分片死锁防护：
+		// qB 对部分勾选种子按完整分片统计已选文件进度，跨「未勾选文件/已勾选文件」边界的共享分片
+		// 在源端视为完成（qB 可正常做种）；但目标下载器继承未勾选文件后，该边界分片要求整片数据
+		// （包含未勾选文件的首/尾字节，源数据目录通常不存在该文件）→ 永远无法凑齐，目标停在 99.x%
+		// 且保持暂停，「校验完成后自动开始/删源」永不触发（2026-12-31 TR 实测 99.65%、缺 1 个边界分片）。
+		// 因此 downloader.file_selection.v1 的未勾选继承仅对 qB→qB 放行；非 qB 目标仍按部分勾选跳过并保留源任务。
+		if inheritUnwantedFiles && isQBitType(cfg.FromType) && !isQBitType(cfg.ToType) && t.HasUnwantedFilesKnown && t.HasUnwantedFiles {
+			skippedPartial++
+			fp := "partial->" + strings.ToLower(strings.TrimSpace(cfg.ToType))
+			p.mu.Lock()
+			if p.partialSkipNoted == nil {
+				p.partialSkipNoted = map[string]string{}
+			}
+			noted, alreadyNoted := p.partialSkipNoted[hashKey]
+			changed := !alreadyNoted || noted != fp
+			if changed {
+				p.partialSkipNoted[hashKey] = fp
+			}
+			p.mu.Unlock()
+			detail := fmt.Sprintf("源种子为部分勾选包（含未勾选文件），目标下载器 %s 不支持跨文件边界分片的部分做种，已保留源任务避免目标端卡在暂停未完成", strings.TrimSpace(cfg.ToType))
+			if changed {
+				p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "部分勾选跳过", Detail: detail})
+			}
+			detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "⏭️ 部分勾选跳过", webui.MDCell(detail, 40)})
+			continue
 		}
 
 		hash := hashKey

@@ -19,7 +19,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | 插件（点击看说明） | ID | 版本 | 功能 | 安装包 |
 | --- | --- | --- | --- | --- |
 | [媒体库刮削](library-scraper/README.md) | `LibraryScraper` | `3.3.3` | 定时对媒体库进行刮削，补齐元数据、NFO 与缩略图 | [tar.gz](library-scraper/LibraryScraper-3.3.3-linux-amd64.tar.gz) |
-| [自动转移做种](plugins/torrent-transfer/README.md) | `TorrentTransfer` | `1.0.48` | 将 qBittorrent 种子转移到其他下载器 | [tar.gz](plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz) |
+| [自动转移做种](plugins/torrent-transfer/README.md) | `TorrentTransfer` | `1.0.49` | 将 qBittorrent 种子转移到其他下载器 | [tar.gz](plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz) |
 | [MeoW消息通知](plugins/meowmsg/README.md) | `MeowMsg` | `1.0.40` | MeoW 推送、富文本卡片、事件通知与消息合并去重 | [tar.gz](plugins/meowmsg/meowmsg-linux-amd64.tar.gz) |
 | [IYUU自动辅种](plugins/iyuu-autoseed/README.md) | `IYUUAutoSeed` | `1.0.49` | 对接 IYUU API 自动跨站辅种 | [tar.gz](plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz) |
 | [订阅助手（增强版）](plugins/subscribeassistantenhanced/README.md) | `SubscribeAssistantEnhanced` | `0.9.35` | 订阅全生命周期自动化管理（洗版、补搜、完结守卫等） | [tar.gz](plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz) |

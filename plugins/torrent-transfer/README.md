@@ -1,8 +1,15 @@
 # 自动转移做种（TorrentTransfer）
 
-MoviePilot Neo binary 插件，版本 `1.0.48`。
+MoviePilot Neo binary 插件，版本 `1.0.49`。
 
 将源下载器（qBittorrent）中已完成做种的种子，转移到宿主已配置的其他下载器（支持 Transmission / rTorrent 等），并复用宿主下载器与通知能力。
+
+### 1.0.49 修复部分勾选种子转往 Transmission 等非 qB 目标长期暂停
+
+- **问题**：2026-12-31 实测 qB 部分勾选种子（如「士兵荣耀」E07 未勾选、E08 已选）经 TorrentTransfer 继承未勾选文件转入 TR 后，TR 停在 `99.65%`（缺 1 个 4MiB 分片）且保持暂停；插件等待 `readyToSeed()`（progress ≥ 0.999 且 amount_left = 0）永不满足，60 次超时后停止跟踪，源任务 qB 保留、TR 遗留暂停任务，后续每轮记录「目标未就绪」。
+- **根因**：多文件种子中未勾选文件与已勾选文件共享跨边界分片（实测 E07 尾部 2,366,735 字节 + E08 头部 1,827,569 字节 = 1 个 4 MiB 分片）；qB 按完整分片统计可部分做种，而目标端继承未勾选文件后该分片永远无法凑齐，目标无法达到 100%。
+- **修复**：`downloader.file_selection.v1` 的未勾选继承仅对 qB→qB 目标放行；源为部分勾选包（快照 `has_unwanted_files=true`）且目标类型非 qBittorrent 时按「部分勾选跳过」处理并保留源任务（历史详情说明跨文件边界分片原因，按 hash 指纹去重不刷记录）。qB→qB 继承、目标已存在的去重/等待与上游核心逻辑不变。
+- 新增 `audit_r5_partial_transmission_test.go`；更新 `audit_r3_test.go` 中继承未勾选文件/导出失败回退用例的目标为 qB 目标，并保留非 qB 跳过回归。
 
 ### 1.0.48 接入宿主 #635 结构化 TransferTorrent warning_code（含 #633 修复核对）
 

@@ -264,7 +264,7 @@ func TestR3ExportFailureFallbackRefusesPartialSelection(t *testing.T) {
 			}
 			mock.snaps = []pluginsdk.DownloaderSnapshot{
 				{Name: "src", Type: "qbittorrent", Torrents: []map[string]any{src}},
-				{Name: "tr", Type: "transmission"},
+				{Name: "qb", Type: "qbittorrent"},
 			}
 			if tc.fastresumeMark {
 				writeFastResumeForTest(t, dir, h, map[string]any{"file_priority": []any{int64(0), int64(1)}})
@@ -274,7 +274,7 @@ func TestR3ExportFailureFallbackRefusesPartialSelection(t *testing.T) {
 			}
 			p := NewPlugin()
 			p.host = host
-			p.cfg = Config{Enabled: true, FromDownloader: "src", ToDownloader: "tr", FromTorrentPath: dir, TransferEmptyLabel: true, DeleteSource: true, AutoStart: true}
+			p.cfg = Config{Enabled: true, FromDownloader: "src", ToDownloader: "qb", FromTorrentPath: dir, TransferEmptyLabel: true, DeleteSource: true, AutoStart: true}
 
 			msg, err := p.runTransfer(context.Background())
 			if err != nil {
@@ -318,11 +318,11 @@ func TestR3InheritedPartialSelectionDetailAndHostWarning(t *testing.T) {
 	src["all_files_complete"] = false
 	mock.snaps = []pluginsdk.DownloaderSnapshot{
 		{Name: "src", Type: "qbittorrent", Torrents: []map[string]any{src}},
-		{Name: "tr", Type: "transmission"},
+		{Name: "qb", Type: "qbittorrent"},
 	}
 	p := NewPlugin()
 	p.host = host
-	p.cfg = Config{Enabled: true, FromDownloader: "src", ToDownloader: "tr", TransferEmptyLabel: true, DeleteSource: true, AddTorrentTags: "转移做种"}
+	p.cfg = Config{Enabled: true, FromDownloader: "src", ToDownloader: "qb", TransferEmptyLabel: true, DeleteSource: true, AddTorrentTags: "转移做种"}
 
 	if msg, err := p.runTransfer(context.Background()); err != nil || !strings.Contains(msg, "成功 1 个") {
 		t.Fatalf("inherit transfer failed: msg=%q err=%v", msg, err)
