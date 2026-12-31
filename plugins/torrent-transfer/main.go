@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	pluginVersion     = "1.0.44"
+	pluginVersion     = "1.0.45"
 	kvHistoryKey      = "history"
 	kvPendingRemovals = "pending_removals"
 	kvHashAliases     = "hash_aliases"
@@ -112,20 +112,21 @@ type hashAlias struct {
 }
 
 type Plugin struct {
-	mu              sync.RWMutex
-	runMu           sync.Mutex
-	saveMu          sync.Mutex
-	ioMu            sync.Mutex
-	host            *pluginsdk.HostClient
-	cfg             Config
-	history         []HistoryItem
-	historyDirty    bool
-	lastRun         string
-	pendingRemovals map[string]pendingRemoval
-	pendingDirty    bool
-	pendingVersion  uint64 // 内存待跟踪队列变更序号，用于防止 Init 写回旧快照清掉并发脏标记
-	hashAliases     map[string]hashAlias
-	aliasesDirty    bool
+	mu               sync.RWMutex
+	runMu            sync.Mutex
+	saveMu           sync.Mutex
+	ioMu             sync.Mutex
+	host             *pluginsdk.HostClient
+	cfg              Config
+	history          []HistoryItem
+	historyDirty     bool
+	lastRun          string
+	pendingRemovals  map[string]pendingRemoval
+	pendingDirty     bool
+	pendingVersion   uint64 // 内存待跟踪队列变更序号，用于防止 Init 写回旧快照清掉并发脏标记
+	hashAliases      map[string]hashAlias
+	aliasesDirty     bool
+	partialSkipNoted map[string]string // 已记录过「部分勾选跳过」的 hash -> 未勾选/总文件数指纹，避免每轮重复刷历史
 }
 
 var (
@@ -138,8 +139,9 @@ var (
 
 func NewPlugin() *Plugin {
 	return &Plugin{
-		pendingRemovals: map[string]pendingRemoval{},
-		hashAliases:     map[string]hashAlias{},
+		pendingRemovals:  map[string]pendingRemoval{},
+		hashAliases:      map[string]hashAlias{},
+		partialSkipNoted: map[string]string{},
 		cfg: Config{
 			Enabled:            false,
 			Notify:             false,
@@ -1024,7 +1026,7 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 	}
 	useHostTransfer := host != nil && cfg.FromDownloader != "" && cfg.ToDownloader != ""
 
-	transferred, dupRemoved, skippedExists, failed := 0, 0, 0, 0
+	transferred, dupRemoved, skippedExists, failed, skippedPartial := 0, 0, 0, 0, 0
 	var detailRows [][]string
 	for _, t := range srcList {
 		if err := ctx.Err(); err != nil {
@@ -1100,6 +1102,33 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 				detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "♻️ 已存在", "目标下载器已存在"})
 			}
 			continue
+		}
+
+		// 部分勾选种子包防护：qB 的 progress/completed 仅统计已勾选文件，file_priority=0 的未勾选文件
+		// 可能完全未下载。宿主桥 TransferTorrent/AddTorrent/ControlTorrents 暂不支持透传文件勾选（宿主 #631），
+		// 转入目标后所有文件会被默认置为 wanted=true，目标端重下未选文件导致永不到达做种完成、源任务也无法安全删除。
+		// 此处仅拦截新的转移；目标已存在的种子仍走上方去重/等待逻辑，不受影响。
+		if isQBitType(cfg.FromType) && strings.TrimSpace(cfg.FromTorrentPath) != "" {
+			if zeroN, totalN, partial := sourceUnselectedFileCount(cfg.FromTorrentPath, hashKey); partial {
+				skippedPartial++
+				fp := fmt.Sprintf("%d/%d", zeroN, totalN)
+				p.mu.Lock()
+				if p.partialSkipNoted == nil {
+					p.partialSkipNoted = map[string]string{}
+				}
+				noted, alreadyNoted := p.partialSkipNoted[hashKey]
+				changed := !alreadyNoted || noted != fp
+				if changed {
+					p.partialSkipNoted[hashKey] = fp
+				}
+				p.mu.Unlock()
+				detail := fmt.Sprintf("源种子含 %d/%d 个未勾选文件（优先级为 0），宿主桥暂不支持透传文件勾选，已保留源任务避免目标端重下未选文件", zeroN, totalN)
+				if changed {
+					p.record(ctx, HistoryItem{Time: time.Now().Format("2006-01-02 15:04:05"), Name: t.Name, Hash: t.Hash, Status: "部分勾选跳过", Detail: detail})
+				}
+				detailRows = append(detailRows, []string{webui.MDCell(t.Name, 30), "⏭️ 部分勾选跳过", webui.MDCell(detail, 40)})
+				continue
+			}
 		}
 
 		hash := hashKey
@@ -1308,6 +1337,9 @@ func (p *Plugin) runTransfer(ctx context.Context) (string, error) {
 	p.mu.Unlock()
 
 	msg := fmt.Sprintf("转移做种完成：成功 %d 个，去重删源 %d 个，已存在跳过 %d 个，校验后删源 %d 个，失败 %d 个，待跟踪 %d 个", transferred, dupRemoved, skippedExists, removedPending, failed, pendingLeft)
+	if skippedPartial > 0 {
+		msg += fmt.Sprintf("，部分勾选跳过 %d 个", skippedPartial)
+	}
 	fields := map[string]any{
 		"transferred": transferred, "dup_removed": dupRemoved,
 		"skipped_exists": skippedExists, "removed_pending": removedPending,

@@ -1,6 +1,6 @@
 # 自动转移做种（TorrentTransfer）
 
-MoviePilot Neo binary 插件，版本 `1.0.42`。
+MoviePilot Neo binary 插件，版本 `1.0.45`。
 
 将源下载器（qBittorrent）中已完成做种的种子，转移到宿主已配置的其他下载器（支持 Transmission / rTorrent 等），并复用宿主下载器与通知能力。
 
@@ -11,6 +11,13 @@ MoviePilot Neo binary 插件，版本 `1.0.42`。
 - 兼容上游配置键 `fromdownloader`/`todownloader`（与 Neo `from_downloader`/`to_downloader` 同步）；路径映射规范化反斜杠、支持根目录 `/` 与空保存目录回退目标根路径。
 - 已存在目标但未开启 `deleteduplicate` 或未就绪跳过的任务统一计入 `skipped_exists`；保留上游标签合并（`remainoldtag`）与分类保留（`remainoldcat`）语义、qB 专属 `skipverify` 与源种子 `announce` 缺失时的 `.fastresume` tracker 恢复。
 - 保留的 Neo 宿主安全适配（与上游 1.10.5 差异）：目标经宿主 `TransferTorrent` 导出（避免原始种子离开宿主进程），本地 `.torrent` 仅作回退；源删种（含 `deleteduplicate`）延后到目标校验完成且具备 `added_on` 代际保护后执行（上游在入种成功后立即按 hash 删源）；路径匹配使用目录边界而非裸字符串前缀；不硬编码限制目录前缀但保留宿主源 qB 导出约束。
+
+### 1.0.45 本轮更新（部分勾选种子包防护 / 宿主 #631）
+
+- **部分勾选种子包自动跳过**：qBittorrent 中「只勾选部分集数下载」的多集包（例如订阅 E06 时排除媒体库已有 E05），qB 汇报的 `progress=100%` 与 `*UP` 状态只统计已勾选文件，而 `.fastresume` 中未勾选文件的 `file_priority=0`。此前这类任务会被当作完整做种包转入 Transmission，TR 默认把所有文件设为 `wanted=true` 重下未勾选的集数，导致目标进度长期不到 100%、源种子一直无法安全删除，同时双客户端同 passkey 在线触发站点重复下载告警。
+- 现在新增转移前读取源 `.fastresume` 的 `file_priority`：只要存在优先级为 `0` 的未勾选文件即跳过本次新转移（摘要提示「部分勾选跳过 N 个」，运行记录按指纹去重只记一次，不重复刷屏），保留源端做种任务与数据。
+- **不影响已存在目标的去重**：若目标下载器中已经存在同一任务且已校验完整，仍按原有 `deleteduplicate` 逻辑正常去重删源（不删除数据文件）；若源 `.fastresume` 不存在/未挂载或解析失败则 fail-open 不拦截；目标已存在的其他任务与待跟踪队列安全删源策略保持不变。
+- 宿主桥文件勾选/优先级透传能力缺口与快照未区分未勾选文件的问题已向宿主提交 Issue `4Nest/moviepilot-neo-go#631`。
 
 ### 1.0.42 本轮更新（宿主 main 94a9913 / 下一版本预适配）
 
