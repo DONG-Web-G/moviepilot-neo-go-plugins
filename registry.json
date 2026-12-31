@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "MoviePilot Neo Go 插件",
-  "updated_at": "2026-12-31T04:12:35Z",
+  "updated_at": "2026-12-31T04:13:43Z",
   "plugins": [
     {
       "id": "LibraryScraper",
@@ -392,8 +392,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/media-cover-generator/media-cover-generator-linux-amd64.tar.gz",
-          "size": 44758307,
-          "sha256": "815772713c1f034114dc3570e1be821cef531b050688b39e28ec4afe41f3c28c"
+          "size": 44758091,
+          "sha256": "aab397d66d4c79375f3a09061e63ac8b6f1e4adb9f956c05d5844ca3aae253ff"
         }
       },
       "permissions": [
