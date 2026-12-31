@@ -934,6 +934,272 @@ ul.v-list {
 }
 .ptd-modal__actions { display: flex; justify-content: flex-end; margin-top: 12px; }
 
+
+/* ==================== PTDepilerMp 定制数据页（全屏铺满 + 右侧内嵌自动隐藏滚动条） ==================== */
+#app { display: flex; flex-direction: column; }
+#app.is-data-view {
+  height: var(--mp-panel-available-height, 100vh);
+  min-height: 0;
+  overflow: hidden;
+  background: rgb(var(--v-theme-background));
+}
+#view-data {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: transparent;
+}
+#view-data[hidden] { display: none !important; }
+#view-config { flex: 0 0 auto; }
+#page-host.ptd-page-root {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+#view-data .ptd-state-error { flex: 0 0 auto; margin: 0 0 8px; }
+
+.ptd-page {
+  --ptd-border: rgba(var(--v-theme-on-surface), 0.12);
+  --ptd-border-soft: rgba(var(--v-theme-on-surface), 0.075);
+  --ptd-muted: rgba(var(--v-theme-on-surface), 0.7);
+  --ptd-subtle: rgba(var(--v-theme-on-surface), 0.5);
+  --ptd-card-tint: rgba(var(--v-theme-on-surface), 0.032);
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--ptd-border);
+  border-radius: 14px;
+  background: rgb(var(--v-theme-surface));
+  color: rgb(var(--v-theme-on-surface));
+}
+.ptd-icon { display: inline-block; width: 1em; height: 1em; fill: currentColor; flex: none; vertical-align: -0.125em; }
+.ptd-page.is-busy .ptd-chip,
+.ptd-page.is-busy .ptd-sort-btn,
+.ptd-page.is-busy .ptd-kpi,
+.ptd-page.is-busy .ptd-btn { pointer-events: none; opacity: 0.72; }
+
+.ptd-top { flex: 0 0 auto; padding: 14px 16px 0; min-width: 0; }
+.ptd-head { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+.ptd-head-icon {
+  width: 40px; height: 40px; border-radius: 10px; flex: none;
+  display: grid; place-items: center;
+  color: rgb(var(--v-theme-primary));
+  background: rgba(var(--v-theme-primary), 0.14);
+  border: 1px solid rgba(var(--v-theme-primary), 0.24);
+}
+.ptd-head-icon .ptd-icon { width: 22px; height: 22px; }
+.ptd-head-main { flex: 1 1 auto; min-width: 0; }
+.ptd-title { margin: 0; font-size: 17px; font-weight: 700; line-height: 1.35; letter-spacing: 0.01em; }
+.ptd-meta { margin-top: 4px; font-size: 12px; line-height: 1.55; color: var(--ptd-muted); overflow-wrap: anywhere; }
+.ptd-badges { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 7px; }
+.ptd-badge {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 8px; border-radius: 999px;
+  font-size: 11px; font-weight: 600; line-height: 1.5; white-space: nowrap;
+  border: 1px solid transparent;
+}
+.ptd-badge.is-success { color: rgb(var(--v-theme-success)); background: rgba(var(--v-theme-success), 0.13); border-color: rgba(var(--v-theme-success), 0.26); }
+.ptd-badge.is-warning { color: rgb(var(--v-theme-warning)); background: rgba(var(--v-theme-warning), 0.13); border-color: rgba(var(--v-theme-warning), 0.26); }
+.ptd-badge.is-grey { color: var(--ptd-muted); background: rgba(var(--v-theme-on-surface), 0.07); border-color: var(--ptd-border-soft); }
+.ptd-rule-badge {
+  flex: none; align-self: flex-start; margin-left: auto;
+  padding: 3px 10px; border-radius: 999px;
+  border: 1px solid var(--ptd-border); color: var(--ptd-muted);
+  font-size: 11px; line-height: 1.5; white-space: nowrap;
+}
+
+.ptd-kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-top: 14px; min-width: 0; }
+.ptd-kpi {
+  appearance: none; display: flex; flex-direction: column; align-items: stretch; gap: 2px;
+  min-width: 0; padding: 10px 12px; border-radius: 10px;
+  border: 1px solid var(--ptd-border-soft);
+  background: var(--ptd-card-tint);
+  color: inherit; text-align: left; font: inherit; cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.ptd-kpi.is-static { cursor: default; }
+.ptd-kpi:hover { background: rgba(var(--v-theme-on-surface), 0.055); }
+.ptd-kpi.is-active { border-color: rgba(var(--v-theme-primary), 0.55); background: rgba(var(--v-theme-primary), 0.09); }
+.ptd-kpi-label { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--ptd-muted); font-size: 12px; font-weight: 500; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ptd-kpi-label .ptd-icon { width: 14px; height: 14px; }
+.ptd-kpi.is-tone-info .ptd-kpi-label .ptd-icon { color: rgb(var(--v-theme-info)); }
+.ptd-kpi.is-tone-success .ptd-kpi-label .ptd-icon { color: rgb(var(--v-theme-success)); }
+.ptd-kpi.is-tone-warning .ptd-kpi-label .ptd-icon { color: rgb(var(--v-theme-warning)); }
+.ptd-kpi.is-tone-grey .ptd-kpi-label .ptd-icon { color: var(--ptd-subtle); }
+.ptd-kpi-value { font-size: 21px; font-weight: 700; line-height: 1.25; letter-spacing: 0.01em; color: rgb(var(--v-theme-on-surface)); }
+.ptd-kpi-sub { font-size: 11px; line-height: 1.4; color: var(--ptd-subtle); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.ptd-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 12px; min-width: 0; }
+.ptd-btn {
+  appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 34px; padding: 0 12px; border-radius: 8px;
+  border: 1px solid var(--ptd-border);
+  background: rgba(var(--v-theme-on-surface), 0.045);
+  color: rgb(var(--v-theme-on-surface));
+  font-size: 12.5px; font-weight: 600; line-height: 1; white-space: nowrap; cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.ptd-btn .ptd-icon { width: 15px; height: 15px; color: rgb(var(--v-theme-info)); }
+.ptd-btn:hover:not(:disabled) { background: rgba(var(--v-theme-on-surface), 0.09); }
+.ptd-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.ptd-btn.is-primary { border-color: rgba(var(--v-theme-primary), 0.55); background: rgba(var(--v-theme-primary), 0.16); color: rgb(var(--v-theme-primary)); }
+.ptd-btn.is-primary .ptd-icon { color: currentColor; }
+.ptd-actions-meta { margin-left: auto; display: flex; align-items: center; gap: 14px; font-size: 12px; color: var(--ptd-subtle); white-space: nowrap; overflow: hidden; }
+.ptd-actions-meta b { margin-left: 4px; color: var(--ptd-muted); font-weight: 600; }
+
+.ptd-main {
+  flex: 1 1 auto; min-height: 0; min-width: 0;
+  display: grid; grid-template-columns: 264px minmax(0, 1fr); gap: 12px;
+  padding: 10px 12px 12px;
+}
+.ptd-side {
+  display: flex; flex-direction: column; min-height: 0; min-width: 0;
+  border: 1px solid var(--ptd-border-soft); border-radius: 12px;
+  background: var(--ptd-card-tint); overflow: hidden;
+}
+.ptd-side-head { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 12px 14px 10px; font-size: 13px; font-weight: 700; line-height: 1.4; }
+.ptd-side-head .ptd-icon { width: 16px; height: 16px; color: var(--ptd-muted); }
+.ptd-side-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 12px 12px; scrollbar-width: none; }
+.ptd-side-body::-webkit-scrollbar { width: 0; height: 0; }
+.ptd-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 12px; }
+.ptd-chip {
+  appearance: none; display: inline-flex; align-items: center; gap: 5px;
+  height: 28px; padding: 0 10px; border-radius: 999px;
+  border: 1px solid var(--ptd-border-soft);
+  background: rgba(var(--v-theme-on-surface), 0.03);
+  color: var(--ptd-muted); font-size: 11.5px; font-weight: 600; line-height: 1; white-space: nowrap; cursor: pointer;
+}
+.ptd-chip:hover { background: rgba(var(--v-theme-on-surface), 0.08); color: rgb(var(--v-theme-on-surface)); }
+.ptd-chip.is-active { border-color: rgba(var(--v-theme-primary), 0.55); background: rgba(var(--v-theme-primary), 0.15); color: rgb(var(--v-theme-primary)); }
+.ptd-chip-count { opacity: 0.85; }
+.ptd-side-boxes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+.ptd-side-box { min-width: 0; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--ptd-border-soft); background: rgba(var(--v-theme-on-surface), 0.022); }
+.ptd-side-box-label { font-size: 10.5px; line-height: 1.4; color: var(--ptd-subtle); }
+.ptd-side-box-value { margin-top: 2px; font-size: 12.5px; font-weight: 700; line-height: 1.45; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ptd-side-box-sub { margin-top: 2px; font-size: 10.5px; line-height: 1.4; color: var(--ptd-subtle); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ptd-sort-list { display: flex; flex-direction: column; gap: 5px; }
+.ptd-sort-btn {
+  appearance: none; width: 100%; display: flex; align-items: center; gap: 8px;
+  height: 36px; padding: 0 10px; border-radius: 8px;
+  border: 1px solid transparent; background: transparent;
+  color: var(--ptd-muted); font-size: 12.5px; font-weight: 600; line-height: 1; text-align: left; cursor: pointer;
+}
+.ptd-sort-btn:hover { background: rgba(var(--v-theme-on-surface), 0.055); color: rgb(var(--v-theme-on-surface)); }
+.ptd-sort-btn.is-active { border-color: rgba(var(--v-theme-primary), 0.45); background: rgba(var(--v-theme-primary), 0.13); color: rgb(var(--v-theme-primary)); }
+.ptd-sort-btn .ptd-icon { width: 15px; height: 15px; opacity: 0.85; }
+
+.ptd-table-card {
+  display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  border: 1px solid var(--ptd-border-soft); border-radius: 12px;
+  background: var(--ptd-card-tint); overflow: hidden;
+}
+.ptd-table-body {
+  position: relative; display: flex; flex-direction: column;
+  flex: 1 1 auto; min-height: 0; min-width: 0;
+}
+.ptd-table-head { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 16px 9px 14px; }
+.ptd-table-head-title { display: inline-flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; font-weight: 700; line-height: 1.4; }
+.ptd-table-head-title .ptd-icon { width: 16px; height: 16px; color: var(--ptd-muted); }
+.ptd-table-count { flex: none; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--ptd-border-soft); color: var(--ptd-muted); font-size: 11px; line-height: 1.5; white-space: nowrap; }
+.ptd-table-scroll {
+  position: relative; flex: 1 1 auto; min-height: 0; min-width: 0;
+  overflow-y: auto; overflow-x: auto; overscroll-behavior: contain;
+  scrollbar-width: none; -ms-overflow-style: none;
+  outline: none;
+}
+.ptd-table-scroll::-webkit-scrollbar { width: 0; height: 0; }
+.ptd-table-scroll:focus-visible { box-shadow: inset 0 0 0 2px rgba(var(--v-theme-primary), 0.55); }
+.ptd-table { width: 100%; min-width: 660px; table-layout: fixed; border-collapse: collapse; font-size: 12px; }
+.ptd-table thead th {
+  position: sticky; top: 0; z-index: 2;
+  padding: 9px 12px; text-align: left;
+  background: rgb(var(--v-theme-surface));
+  color: var(--ptd-subtle); font-size: 11px; font-weight: 600; line-height: 1.4; white-space: nowrap;
+  border-top: 1px solid var(--ptd-border-soft);
+  border-bottom: 1px solid var(--ptd-border-soft);
+}
+.ptd-table tbody td {
+  padding: 10px 12px; vertical-align: middle;
+  border-bottom: 1px solid var(--ptd-border-soft);
+  color: var(--ptd-muted); font-size: 11.5px; line-height: 1.55;
+}
+.ptd-table tbody tr:last-child td { border-bottom: 0; }
+.ptd-table tbody tr:hover td { background: rgba(var(--v-theme-on-surface), 0.03); }
+.ptd-table th:last-child, .ptd-table td:last-child { padding-right: 20px; }
+.ptd-empty { padding: 34px 12px !important; text-align: center; color: var(--ptd-subtle) !important; }
+.ptd-site-link {
+  appearance: none; border: 0; background: transparent; padding: 0; margin: 0;
+  display: inline; max-width: 100%;
+  color: rgb(var(--v-theme-on-surface)); font: inherit; font-size: 12.5px; font-weight: 700; line-height: 1.5; text-align: left;
+  cursor: pointer; overflow-wrap: anywhere;
+  border-bottom: 1px solid transparent;
+}
+.ptd-site-link:hover { color: rgb(var(--v-theme-primary)); border-bottom-color: currentColor; }
+.ptd-site-name { color: rgb(var(--v-theme-on-surface)); font-size: 12.5px; font-weight: 700; overflow-wrap: anywhere; }
+.ptd-pill {
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 2px 8px; border-radius: 999px; border: 1px solid transparent;
+  font-size: 11px; font-weight: 600; line-height: 1.5; white-space: nowrap;
+}
+.ptd-pill.is-success { color: rgb(var(--v-theme-success)); background: rgba(var(--v-theme-success), 0.13); border-color: rgba(var(--v-theme-success), 0.25); }
+.ptd-pill.is-warning { color: rgb(var(--v-theme-warning)); background: rgba(var(--v-theme-warning), 0.13); border-color: rgba(var(--v-theme-warning), 0.25); }
+.ptd-pill.is-grey { color: var(--ptd-muted); background: rgba(var(--v-theme-on-surface), 0.07); border-color: var(--ptd-border-soft); }
+.ptd-level { color: rgb(var(--v-theme-on-surface)); font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.ptd-summary { color: var(--ptd-muted); font-size: 11.5px; line-height: 1.55; overflow-wrap: anywhere; }
+.ptd-summary.is-stale { color: rgb(var(--v-theme-warning)); }
+.ptd-time { color: var(--ptd-subtle); font-size: 11px; white-space: nowrap; }
+
+/* 右侧内嵌自定义滚动条：停止滚动隐藏，仅滚动时显现 */
+.ptd-scrollbar {
+  position: absolute; top: 4px; right: 2px; bottom: 4px; width: 10px; z-index: 6;
+  opacity: 0; pointer-events: none;
+  transition: opacity 0.18s ease;
+}
+.ptd-scrollbar.is-visible { opacity: 1; }
+.ptd-scrollbar::before {
+  content: ""; position: absolute; top: 2px; bottom: 2px; right: 3px; width: 3px; border-radius: 999px;
+  background: rgba(var(--v-theme-on-surface), 0.06);
+}
+.ptd-scrollbar-thumb {
+  position: absolute; left: 2px; width: 5px; min-height: 28px; height: 28px; top: 0;
+  border-radius: 999px; background: rgba(var(--v-theme-on-surface), 0.36);
+  cursor: pointer; pointer-events: none;
+  transition: background 0.15s ease, width 0.12s ease, left 0.12s ease;
+}
+.ptd-scrollbar.is-visible .ptd-scrollbar-thumb { pointer-events: auto; }
+.ptd-scrollbar.is-visible .ptd-scrollbar-thumb:hover,
+.ptd-scrollbar-thumb.is-dragging { background: rgba(var(--v-theme-primary), 0.82); width: 6px; left: 1.5px; }
+
+@media (max-width: 1080px) {
+  .ptd-main { grid-template-columns: 236px minmax(0, 1fr); }
+}
+@media (max-width: 900px) {
+  .ptd-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .ptd-main { grid-template-columns: 210px minmax(0, 1fr); }
+  .ptd-actions-meta { display: none; }
+}
+@media (max-width: 720px) {
+  #view-data { padding: 8px; }
+  .ptd-top { padding: 12px 12px 0; }
+  .ptd-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ptd-main { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 10px; padding: 8px 8px 8px; }
+  .ptd-side { max-height: 168px; }
+  .ptd-side-body { display: block; }
+  .ptd-side-boxes { display: none; }
+  .ptd-sort-list { flex-direction: row; flex-wrap: wrap; }
+  .ptd-sort-btn { width: auto; flex: 1 1 auto; justify-content: center; padding: 0 10px; }
+}
 </style>
 </head>
 <body>
@@ -951,7 +1217,7 @@ ul.v-list {
   </div>
   <div id="view-data" class="fc-view">
     <div id="state-error" class="ptd-state-error" hidden></div>
-    <div id="page-host"></div>
+    <div id="page-host" class="ptd-page-root"></div>
   </div>
   <div id="view-config" class="fc-view" hidden>
     <div id="form-host"></div>
@@ -975,7 +1241,11 @@ ul.v-list {
   </div>
 </div>
 <script>
-var MDI_ICONS = {"mdi-refresh": "M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z","mdi-database-outline": "M12 3C7.58 3 4 4.79 4 7V17C4 19.21 7.59 21 12 21S20 19.21 20 17V7C20 4.79 16.42 3 12 3M18 17C18 17.5 15.87 19 12 19S6 17.5 6 17V14.77C7.61 15.55 9.72 16 12 16S16.39 15.55 18 14.77V17M18 12.45C16.7 13.4 14.42 14 12 14C9.58 14 7.3 13.4 6 12.45V9.64C7.47 10.47 9.61 11 12 11C14.39 11 16.53 10.47 18 9.64V12.45M12 9C8.13 9 6 7.5 6 7S8.13 5 12 5C15.87 5 18 6.5 18 7S15.87 9 12 9Z","mdi-account-heart-outline": "M5,15L4.4,14.5C2.4,12.6 1,11.4 1,9.9C1,8.7 2,7.7 3.2,7.7C3.9,7.7 4.6,8 5,8.5C5.4,8 6.1,7.7 6.8,7.7C8,7.7 9,8.6 9,9.9C9,11.4 7.6,12.6 5.6,14.5L5,15M15,4A4,4 0 0,0 11,8A4,4 0 0,0 15,12A4,4 0 0,0 19,8A4,4 0 0,0 15,4M15,10.1A2.1,2.1 0 0,1 12.9,8A2.1,2.1 0 0,1 15,5.9C16.16,5.9 17.1,6.84 17.1,8C17.1,9.16 16.16,10.1 15,10.1M15,13C12.33,13 7,14.33 7,17V20H23V17C23,14.33 17.67,13 15,13M21.1,18.1H8.9V17C8.9,16.36 12,14.9 15,14.9C17.97,14.9 21.1,16.36 21.1,17V18.1Z","mdi-seed-outline": "M17.2,5V5C17.8,5 18.4,5 18.9,5.1C19.1,7.4 19.1,12 16.4,15.2C14.4,17.7 11,19 6.4,19C6,19 5.5,19 5.1,19C4.9,14.4 5.8,10.8 7.9,8.5C10.4,5.6 14.4,5 17.2,5M17.2,3C11.7,3 1.6,5.1 3.2,20.8C4.3,20.9 5.4,21 6.4,21C24.3,21 20.7,3.3 20.7,3.3C20.7,3.3 19.3,3 17.2,3M17,7C7,7 7,17 7,17C11,9 17,7 17,7Z","mdi-file-document-outline": "M6,2A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18A2,2 0 0,0 20,20V8L14,2H6M6,4H13V9H18V20H6V4M8,12V14H16V12H8M8,16V18H13V16H8Z","mdi-hexagon-multiple-outline": "M9.37 4L10.78 6.5L9.37 9H6.63L5.23 6.5L6.63 4H9.37M10.25 2H5.75C5.56 2 5.39 2.11 5.31 2.26L3.09 6.22L3 6.5L3.09 6.78L5.31 10.74C5.39 10.89 5.56 11 5.75 11H10.25C10.44 11 10.61 10.89 10.69 10.74L12.91 6.78L13 6.5L12.91 6.22L10.69 2.26C10.61 2.11 10.44 2 10.25 2M18.62 9.5L20 12L18.62 14.5H15.88L14.5 12L15.88 9.5H18.62M19.5 7.5H15C14.81 7.5 14.64 7.61 14.56 7.76L12.34 11.72L12.25 12L12.34 12.28L14.56 16.24C14.64 16.39 14.81 16.5 15 16.5H19.5C19.69 16.5 19.86 16.39 19.94 16.24L22.16 12.28L22.25 12L22.16 11.72L19.94 7.76C19.86 7.61 19.69 7.5 19.5 7.5M9.37 15L10.78 17.5L9.37 20H6.63L5.23 17.5L6.63 15H9.37M10.25 13H5.75C5.56 13 5.39 13.11 5.31 13.26L3.09 17.22L3 17.5L3.09 17.78L5.31 21.74C5.39 21.89 5.56 22 5.75 22H10.25C10.44 22 10.61 21.89 10.69 21.74L12.91 17.78L13 17.5L12.91 17.22L10.69 13.26C10.61 13.11 10.44 13 10.25 13Z","mdi-sync": "M12,18A6,6 0 0,1 6,12C6,11 6.25,10.03 6.7,9.2L5.24,7.74C4.46,8.97 4,10.43 4,12A8,8 0 0,0 12,20V23L16,19L12,15M12,4V1L8,5L12,9V6A6,6 0 0,1 18,12C18,13 17.75,13.97 17.3,14.8L18.76,16.26C19.54,15.03 20,13.57 20,12A8,8 0 0,0 12,4Z","mdi-database-eye-outline": "M9.1 19.7L8.8 19L9 18.6C7.1 18.1 6 17.3 6 17V14.8C7.3 15.4 8.8 15.8 10.6 16C11.3 15.2 12.2 14.5 13.1 14H12C9.6 14 7.3 13.4 6 12.5V9.6C7.5 10.4 9.6 11 12 11S16.5 10.5 18 9.6V12.4C17.7 12.6 17.4 12.8 17 13C18 13 19 13.2 20 13.6V7C20 4.8 16.4 3 12 3S4 4.8 4 7V17C4 18.8 6.4 20.3 9.7 20.8C9.5 20.5 9.3 20.1 9.1 19.7M12 5C15.9 5 18 6.5 18 7S15.9 9 12 9 6 7.5 6 7 8.1 5 12 5M17 18C17.6 18 18 18.4 18 19S17.6 20 17 20 16 19.6 16 19 16.4 18 17 18M17 15C14.3 15 11.9 16.7 11 19C11.9 21.3 14.3 23 17 23S22.1 21.3 23 19C22.1 16.7 19.7 15 17 15M17 21.5C15.6 21.5 14.5 20.4 14.5 19S15.6 16.5 17 16.5 19.5 17.6 19.5 19 18.4 21.5 17 21.5Z","mdi-clock-outline": "M12,20A8,8 0 0,0 20,12A8,8 0 0,0 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20M12,2A10,10 0 0,1 22,12A10,10 0 0,1 12,22C6.47,22 2,17.5 2,12A10,10 0 0,1 12,2M12.5,7V12.25L17,14.92L16.25,16.15L11,13V7H12.5Z","mdi-information-outline": "M11,9H13V7H11M12,20C7.59,20 4,16.41 4,12C4,7.59 7.59,4 12,4C16.41,4 20,7.59 20,12C20,16.41 16.41,20 12,20M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M11,17H13V11H11V17Z","mdi-account-circle-outline": "M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M7.07,18.28C7.5,17.38 10.12,16.5 12,16.5C13.88,16.5 16.5,17.38 16.93,18.28C15.57,19.36 13.86,20 12,20C10.14,20 8.43,19.36 7.07,18.28M18.36,16.83C16.93,15.09 13.46,14.5 12,14.5C10.54,14.5 7.07,15.09 5.64,16.83C4.62,15.5 4,13.82 4,12C4,7.59 7.59,4 12,4C16.41,4 20,7.59 20,12C20,13.82 19.38,15.5 18.36,16.83M12,6C10.06,6 8.5,7.56 8.5,9.5C8.5,11.44 10.06,13 12,13C13.94,13 15.5,11.44 15.5,9.5C15.5,7.56 13.94,6 12,6M12,11A1.5,1.5 0 0,1 10.5,9.5A1.5,1.5 0 0,1 12,8A1.5,1.5 0 0,1 13.5,9.5A1.5,1.5 0 0,1 12,11Z","mdi-account": "M12,4A4,4 0 0,1 16,8A4,4 0 0,1 12,12A4,4 0 0,1 8,8A4,4 0 0,1 12,4M12,14C16.42,14 20,15.79 20,18V20H4V18C4,15.79 7.58,14 12,14Z","mdi-medal-outline": "M14.94 19.5L12 17.77L9.06 19.5L9.84 16.16L7.25 13.92L10.66 13.63L12 10.5L13.34 13.63L16.75 13.92L14.16 16.16M20 2H4V4L8.86 7.64A8 8 0 1 0 15.14 7.64L20 4M18 15A6 6 0 1 1 10.82 9.12A5.86 5.86 0 0 1 13.18 9.12A6 6 0 0 1 18 15M12.63 7H11.37L7.37 4H16.71Z","mdi-chevron-down": "M7.41,8.58L12,13.17L16.59,8.58L18,10L12,16L6,10L7.41,8.58Z","mdi-close": "M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z","mdi-web": "M16.36,14C16.44,13.34 16.5,12.68 16.5,12C16.5,11.32 16.44,10.66 16.36,10H19.74C19.9,10.64 20,11.31 20,12C20,12.69 19.9,13.36 19.74,14M14.59,19.56C15.19,18.45 15.65,17.25 15.97,16H18.92C17.96,17.65 16.43,18.93 14.59,19.56M14.34,14H9.66C9.56,13.34 9.5,12.68 9.5,12C9.5,11.32 9.56,10.65 9.66,10H14.34C14.43,10.65 14.5,11.32 14.5,12C14.5,12.68 14.43,13.34 14.34,14M12,19.96C11.17,18.76 10.5,17.43 10.09,16H13.91C13.5,17.43 12.83,18.76 12,19.96M8,8H5.08C6.03,6.34 7.57,5.06 9.4,4.44C8.8,5.55 8.35,6.75 8,8M5.08,16H8C8.35,17.25 8.8,18.45 9.4,19.56C7.57,18.93 6.03,17.65 5.08,16M4.26,14C4.1,13.36 4,12.69 4,12C4,11.31 4.1,10.64 4.26,10H7.64C7.56,10.66 7.5,11.32 7.5,12C7.5,12.68 7.56,13.34 7.64,14M12,4.03C12.83,5.23 13.5,6.57 13.91,8H10.09C10.5,6.57 11.17,5.23 12,4.03M18.92,8H15.97C15.65,6.75 15.19,5.55 14.59,4.44C16.43,5.07 17.96,6.34 18.92,8M12,2C6.47,2 2,6.5 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2Z","mdi-ip-network-outline": "M15,20A1,1 0 0,0 14,19H13V17H17A2,2 0 0,0 19,15V5A2,2 0 0,0 17,3H7A2,2 0 0,0 5,5V15A2,2 0 0,0 7,17H11V19H10A1,1 0 0,0 9,20H2V22H9A1,1 0 0,0 10,23H14A1,1 0 0,0 15,22H22V20H15M7,15V5H17V15H7M10,6H8V14H10V6M14,6H11V14H13V12H14A2,2 0 0,0 16,10V8A2,2 0 0,0 14,6M14,10H13V8H14V10Z","mdi-thumb-up-outline": "M5,9V21H1V9H5M9,21A2,2 0 0,1 7,19V9C7,8.45 7.22,7.95 7.59,7.59L14.17,1L15.23,2.06C15.5,2.33 15.67,2.7 15.67,3.11L15.64,3.43L14.69,8H21C22.11,8 23,8.9 23,10V12C23,12.26 22.95,12.5 22.86,12.73L19.84,19.78C19.54,20.5 18.83,21 18,21H9M9,19H18.03L21,12V10H12.21L13.34,4.68L9,9.03V19Z","mdi-radar": "M19.07,4.93L17.66,6.34C19.1,7.79 20,9.79 20,12A8,8 0 0,1 12,20A8,8 0 0,1 4,12C4,7.92 7.05,4.56 11,4.07V6.09C8.16,6.57 6,9.03 6,12A6,6 0 0,0 12,18A6,6 0 0,0 18,12C18,10.34 17.33,8.84 16.24,7.76L14.83,9.17C15.55,9.9 16,10.9 16,12A4,4 0 0,1 12,16A4,4 0 0,1 8,12C8,10.14 9.28,8.59 11,8.14V10.28C10.4,10.63 10,11.26 10,12A2,2 0 0,0 12,14A2,2 0 0,0 14,12C14,11.26 13.6,10.62 13,10.28V2H12A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12C22,9.24 20.88,6.74 19.07,4.93Z","mdi-open-in-new": "M14,3V5H17.59L7.76,14.83L9.17,16.24L19,6.41V10H21V3M19,19H5V5H12V3H5C3.89,3 3,3.9 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19V12H19V19Z","mdi-swap-vertical-bold": "M14,8H11V14H6V8H3L8.5,2L14,8M15.5,22L21,16H18V10H13V16H10L15.5,22Z","mdi-content-save": "M15,9H5V5H15M12,19A3,3 0 0,1 9,16A3,3 0 0,1 12,13A3,3 0 0,1 15,16A3,3 0 0,1 12,19M17,3H5C3.89,3 3,3.9 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19V7L17,3Z","mdi-download": "M5,20H19V18H5M19,9H15V3H9V9H5L12,16L19,9Z","mdi-alert-circle-outline": "M11,15H13V17H11V15M11,7H13V13H11V7M12,2C6.47,2 2,6.5 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M12,20A8,8 0 0,1 4,12A8,8 0 0,1 12,4A8,8 0 0,1 20,12A8,8 0 0,1 12,20Z","mdi-star-outline": "M12,15.39L8.24,17.66L9.23,13.38L5.91,10.5L10.29,10.13L12,6.09L13.71,10.13L18.09,10.5L14.77,13.38L15.76,17.66M22,9.24L14.81,8.63L12,2L9.19,8.63L2,9.24L7.45,13.97L5.82,21L12,17.27L18.18,21L16.54,13.97L22,9.24Z","mdi-calendar-check-outline": "M19 3H18V1H16V3H8V1H6V3H5C3.9 3 3 3.9 3 5V19C3 20.11 3.9 21 5 21H19C20.11 21 21 20.11 21 19V5C21 3.9 20.11 3 19 3M19 19H5V9H19V19M5 7V5H19V7H5M10.56 17.46L16.5 11.53L15.43 10.47L10.56 15.34L8.45 13.23L7.39 14.29L10.56 17.46Z","mdi-chart-box-outline": "M9 17H7V10H9V17M13 17H11V7H13V17M17 17H15V13H17V17M19 19H5V5H19V19.1M19 3H5C3.9 3 3 3.9 3 5V19C3 20.1 3.9 21 5 21H19C20.1 21 21 20.1 21 19V5C21 3.9 20.1 3 19 3Z","mdi-toggle-switch-outline": "M17 6H7C3.69 6 1 8.69 1 12S3.69 18 7 18H17C20.31 18 23 15.31 23 12S20.31 6 17 6M17 16H7C4.79 16 3 14.21 3 12S4.79 8 7 8H17C19.21 8 21 9.79 21 12S19.21 16 17 16M17 9C15.34 9 14 10.34 14 12S15.34 15 17 15 20 13.66 20 12 18.66 9 17 9Z","mdi-upload": "M9,16V10H5L12,3L19,10H15V16H9M5,20V18H19V20H5Z","mdi-identifier": "M10 7V9H9V15H10V17H6V15H7V9H6V7H10M16 7C17.11 7 18 7.9 18 9V15C18 16.11 17.11 17 16 17H12V7M16 9H14V15H16V9Z","mdi-calendar-account": "M12 9C14 9 15 11.42 13.59 12.84C12.17 14.26 9.75 13.25 9.75 11.25C9.75 10 10.75 9 12 9M16.5 18H7.5V16.88C7.5 15.63 9.5 14.63 12 14.63S16.5 15.63 16.5 16.88M19 19H5V8H19M16 1V3H8V1H6V3H5C3.9 3 3 3.9 3 5V19C3 20.11 3.9 21 5 21H19C20.11 21 21 20.11 21 19V5C21 3.9 20.11 3 19 3H18V1H16Z","mdi-crown": "M5 16L3 5L8.5 10L12 4L15.5 10L21 5L19 16H5M19 19C19 19.6 18.6 20 18 20H6C5.4 20 5 19.6 5 19V18H19V19Z","mdi-shield-key-outline": "M21,11C21,16.55 17.16,21.74 12,23C6.84,21.74 3,16.55 3,11V5L12,1L21,5V11M12,21C15.75,20 19,15.54 19,11.22V6.3L12,3.18L5,6.3V11.22C5,15.54 8.25,20 12,21M12,6A3,3 0 0,1 15,9C15,10.31 14.17,11.42 13,11.83V14H15V16H13V18H11V11.83C9.83,11.42 9,10.31 9,9A3,3 0 0,1 12,6M12,8A1,1 0 0,0 11,9A1,1 0 0,0 12,10A1,1 0 0,0 13,9A1,1 0 0,0 12,8Z","mdi-tune-variant": "M8 13C6.14 13 4.59 14.28 4.14 16H2V18H4.14C4.59 19.72 6.14 21 8 21S11.41 19.72 11.86 18H22V16H11.86C11.41 14.28 9.86 13 8 13M8 19C6.9 19 6 18.1 6 17C6 15.9 6.9 15 8 15S10 15.9 10 17C10 18.1 9.1 19 8 19M19.86 6C19.41 4.28 17.86 3 16 3S12.59 4.28 12.14 6H2V8H12.14C12.59 9.72 14.14 11 16 11S19.41 9.72 19.86 8H22V6H19.86M16 9C14.9 9 14 8.1 14 7C14 5.9 14.9 5 16 5S18 5.9 18 7C18 8.1 17.1 9 16 9Z","mdi-history": "M13.5,8H12V13L16.28,15.54L17,14.33L13.5,12.25V8M13,3A9,9 0 0,0 4,12H1L4.96,16.03L9,12H6A7,7 0 0,1 13,5A7,7 0 0,1 20,12A7,7 0 0,1 13,19C11.07,19 9.32,18.21 8.06,16.94L6.64,18.36C8.27,20 10.5,21 13,21A9,9 0 0,0 22,12A9,9 0 0,0 13,3","mdi-key-variant": "M22,18V22H18V19H15V16H12L9.74,13.74C9.19,13.91 8.61,14 8,14A6,6 0 0,1 2,8A6,6 0 0,1 8,2A6,6 0 0,1 14,8C14,8.61 13.91,9.19 13.74,9.74L22,18M7,5A2,2 0 0,0 5,7A2,2 0 0,0 7,9A2,2 0 0,0 9,7A2,2 0 0,0 7,5Z","mdi-bell-outline": "M10 21H14C14 22.1 13.1 23 12 23S10 22.1 10 21M21 19V20H3V19L5 17V11C5 7.9 7 5.2 10 4.3V4C10 2.9 10.9 2 12 2S14 2.9 14 4V4.3C17 5.2 19 7.9 19 11V17L21 19M17 11C17 8.2 14.8 6 12 6S7 8.2 7 11V18H17V11Z","mdi-check": "M21,7L9,19L3.5,13.5L4.91,12.09L9,16.17L19.59,5.59L21,7Z","mdi-calendar-month-outline": "M7 11H9V13H7V11M21 5V19C21 20.11 20.11 21 19 21H5C3.89 21 3 20.1 3 19V5C3 3.9 3.9 3 5 3H6V1H8V3H16V1H18V3H19C20.11 3 21 3.9 21 5M5 7H19V5H5V7M19 19V9H5V19H19M15 13V11H17V13H15M11 13V11H13V13H11M7 15H9V17H7V15M15 17V15H17V17H15M11 17V15H13V17H11Z","mdi-coins": "M5,6H23V18H5V6M14,9A3,3 0 0,1 17,12A3,3 0 0,1 14,15A3,3 0 0,1 11,12A3,3 0 0,1 14,9M9,8A2,2 0 0,1 7,10V14A2,2 0 0,1 9,16H19A2,2 0 0,1 21,14V10A2,2 0 0,1 19,8H9M1,10H3V20H19V22H1V10Z","mdi-message-reply-outline": "M20 2H4C2.9 2 2 2.9 2 4V16C2 17.1 2.9 18 4 18H18L22 22V4C22 2.9 21.1 2 20 2M20 17.2L18.8 16H4V4H20V17.2Z","mdi-check-circle-outline": "M12,2A10,10 0 0,1 22,12A10,10 0 0,1 12,22A10,10 0 0,1 2,12A10,10 0 0,1 12,2M12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20A8,8 0 0,0 20,12A8,8 0 0,0 12,4M10,17L6,13L7.41,11.59L10,14.17L16.59,7.58L18,9L10,17Z","mdi-circle-outline": "M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M12,20A8,8 0 0,1 4,12A8,8 0 0,1 12,4A8,8 0 0,1 20,12A8,8 0 0,1 12,20Z"};
+var MDI_ICONS = {"mdi-refresh": "M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z","mdi-database-outline": "M12 3C7.58 3 4 4.79 4 7V17C4 19.21 7.59 21 12 21S20 19.21 20 17V7C20 4.79 16.42 3 12 3M18 17C18 17.5 15.87 19 12 19S6 17.5 6 17V14.77C7.61 15.55 9.72 16 12 16S16.39 15.55 18 14.77V17M18 12.45C16.7 13.4 14.42 14 12 14C9.58 14 7.3 13.4 6 12.45V9.64C7.47 10.47 9.61 11 12 11C14.39 11 16.53 10.47 18 9.64V12.45M12 9C8.13 9 6 7.5 6 7S8.13 5 12 5C15.87 5 18 6.5 18 7S15.87 9 12 9Z","mdi-account-heart-outline": "M5,15L4.4,14.5C2.4,12.6 1,11.4 1,9.9C1,8.7 2,7.7 3.2,7.7C3.9,7.7 4.6,8 5,8.5C5.4,8 6.1,7.7 6.8,7.7C8,7.7 9,8.6 9,9.9C9,11.4 7.6,12.6 5.6,14.5L5,15M15,4A4,4 0 0,0 11,8A4,4 0 0,0 15,12A4,4 0 0,0 19,8A4,4 0 0,0 15,4M15,10.1A2.1,2.1 0 0,1 12.9,8A2.1,2.1 0 0,1 15,5.9C16.16,5.9 17.1,6.84 17.1,8C17.1,9.16 16.16,10.1 15,10.1M15,13C12.33,13 7,14.33 7,17V20H23V17C23,14.33 17.67,13 15,13M21.1,18.1H8.9V17C8.9,16.36 12,14.9 15,14.9C17.97,14.9 21.1,16.36 21.1,17V18.1Z","mdi-seed-outline": "M17.2,5V5C17.8,5 18.4,5 18.9,5.1C19.1,7.4 19.1,12 16.4,15.2C14.4,17.7 11,19 6.4,19C6,19 5.5,19 5.1,19C4.9,14.4 5.8,10.8 7.9,8.5C10.4,5.6 14.4,5 17.2,5M17.2,3C11.7,3 1.6,5.1 3.2,20.8C4.3,20.9 5.4,21 6.4,21C24.3,21 20.7,3.3 20.7,3.3C20.7,3.3 19.3,3 17.2,3M17,7C7,7 7,17 7,17C11,9 17,7 17,7Z","mdi-file-document-outline": "M6,2A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18A2,2 0 0,0 20,20V8L14,2H6M6,4H13V9H18V20H6V4M8,12V14H16V12H8M8,16V18H13V16H8Z","mdi-hexagon-multiple-outline": "M9.37 4L10.78 6.5L9.37 9H6.63L5.23 6.5L6.63 4H9.37M10.25 2H5.75C5.56 2 5.39 2.11 5.31 2.26L3.09 6.22L3 6.5L3.09 6.78L5.31 10.74C5.39 10.89 5.56 11 5.75 11H10.25C10.44 11 10.61 10.89 10.69 10.74L12.91 6.78L13 6.5L12.91 6.22L10.69 2.26C10.61 2.11 10.44 2 10.25 2M18.62 9.5L20 12L18.62 14.5H15.88L14.5 12L15.88 9.5H18.62M19.5 7.5H15C14.81 7.5 14.64 7.61 14.56 7.76L12.34 11.72L12.25 12L12.34 12.28L14.56 16.24C14.64 16.39 14.81 16.5 15 16.5H19.5C19.69 16.5 19.86 16.39 19.94 16.24L22.16 12.28L22.25 12L22.16 11.72L19.94 7.76C19.86 7.61 19.69 7.5 19.5 7.5M9.37 15L10.78 17.5L9.37 20H6.63L5.23 17.5L6.63 15H9.37M10.25 13H5.75C5.56 13 5.39 13.11 5.31 13.26L3.09 17.22L3 17.5L3.09 17.78L5.31 21.74C5.39 21.89 5.56 22 5.75 22H10.25C10.44 22 10.61 21.89 10.69 21.74L12.91 17.78L13 17.5L12.91 17.22L10.69 13.26C10.61 13.11 10.44 13 10.25 13Z","mdi-sync": "M12,18A6,6 0 0,1 6,12C6,11 6.25,10.03 6.7,9.2L5.24,7.74C4.46,8.97 4,10.43 4,12A8,8 0 0,0 12,20V23L16,19L12,15M12,4V1L8,5L12,9V6A6,6 0 0,1 18,12C18,13 17.75,13.97 17.3,14.8L18.76,16.26C19.54,15.03 20,13.57 20,12A8,8 0 0,0 12,4Z","mdi-database-eye-outline": "M9.1 19.7L8.8 19L9 18.6C7.1 18.1 6 17.3 6 17V14.8C7.3 15.4 8.8 15.8 10.6 16C11.3 15.2 12.2 14.5 13.1 14H12C9.6 14 7.3 13.4 6 12.5V9.6C7.5 10.4 9.6 11 12 11S16.5 10.5 18 9.6V12.4C17.7 12.6 17.4 12.8 17 13C18 13 19 13.2 20 13.6V7C20 4.8 16.4 3 12 3S4 4.8 4 7V17C4 18.8 6.4 20.3 9.7 20.8C9.5 20.5 9.3 20.1 9.1 19.7M12 5C15.9 5 18 6.5 18 7S15.9 9 12 9 6 7.5 6 7 8.1 5 12 5M17 18C17.6 18 18 18.4 18 19S17.6 20 17 20 16 19.6 16 19 16.4 18 17 18M17 15C14.3 15 11.9 16.7 11 19C11.9 21.3 14.3 23 17 23S22.1 21.3 23 19C22.1 16.7 19.7 15 17 15M17 21.5C15.6 21.5 14.5 20.4 14.5 19S15.6 16.5 17 16.5 19.5 17.6 19.5 19 18.4 21.5 17 21.5Z","mdi-clock-outline": "M12,20A8,8 0 0,0 20,12A8,8 0 0,0 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20M12,2A10,10 0 0,1 22,12A10,10 0 0,1 12,22C6.47,22 2,17.5 2,12A10,10 0 0,1 12,2M12.5,7V12.25L17,14.92L16.25,16.15L11,13V7H12.5Z","mdi-information-outline": "M11,9H13V7H11M12,20C7.59,20 4,16.41 4,12C4,7.59 7.59,4 12,4C16.41,4 20,7.59 20,12C20,16.41 16.41,20 12,20M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M11,17H13V11H11V17Z","mdi-account-circle-outline": "M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M7.07,18.28C7.5,17.38 10.12,16.5 12,16.5C13.88,16.5 16.5,17.38 16.93,18.28C15.57,19.36 13.86,20 12,20C10.14,20 8.43,19.36 7.07,18.28M18.36,16.83C16.93,15.09 13.46,14.5 12,14.5C10.54,14.5 7.07,15.09 5.64,16.83C4.62,15.5 4,13.82 4,12C4,7.59 7.59,4 12,4C16.41,4 20,7.59 20,12C20,13.82 19.38,15.5 18.36,16.83M12,6C10.06,6 8.5,7.56 8.5,9.5C8.5,11.44 10.06,13 12,13C13.94,13 15.5,11.44 15.5,9.5C15.5,7.56 13.94,6 12,6M12,11A1.5,1.5 0 0,1 10.5,9.5A1.5,1.5 0 0,1 12,8A1.5,1.5 0 0,1 13.5,9.5A1.5,1.5 0 0,1 12,11Z","mdi-account": "M12,4A4,4 0 0,1 16,8A4,4 0 0,1 12,12A4,4 0 0,1 8,8A4,4 0 0,1 12,4M12,14C16.42,14 20,15.79 20,18V20H4V18C4,15.79 7.58,14 12,14Z","mdi-medal-outline": "M14.94 19.5L12 17.77L9.06 19.5L9.84 16.16L7.25 13.92L10.66 13.63L12 10.5L13.34 13.63L16.75 13.92L14.16 16.16M20 2H4V4L8.86 7.64A8 8 0 1 0 15.14 7.64L20 4M18 15A6 6 0 1 1 10.82 9.12A5.86 5.86 0 0 1 13.18 9.12A6 6 0 0 1 18 15M12.63 7H11.37L7.37 4H16.71Z","mdi-chevron-down": "M7.41,8.58L12,13.17L16.59,8.58L18,10L12,16L6,10L7.41,8.58Z","mdi-close": "M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z","mdi-web": "M16.36,14C16.44,13.34 16.5,12.68 16.5,12C16.5,11.32 16.44,10.66 16.36,10H19.74C19.9,10.64 20,11.31 20,12C20,12.69 19.9,13.36 19.74,14M14.59,19.56C15.19,18.45 15.65,17.25 15.97,16H18.92C17.96,17.65 16.43,18.93 14.59,19.56M14.34,14H9.66C9.56,13.34 9.5,12.68 9.5,12C9.5,11.32 9.56,10.65 9.66,10H14.34C14.43,10.65 14.5,11.32 14.5,12C14.5,12.68 14.43,13.34 14.34,14M12,19.96C11.17,18.76 10.5,17.43 10.09,16H13.91C13.5,17.43 12.83,18.76 12,19.96M8,8H5.08C6.03,6.34 7.57,5.06 9.4,4.44C8.8,5.55 8.35,6.75 8,8M5.08,16H8C8.35,17.25 8.8,18.45 9.4,19.56C7.57,18.93 6.03,17.65 5.08,16M4.26,14C4.1,13.36 4,12.69 4,12C4,11.31 4.1,10.64 4.26,10H7.64C7.56,10.66 7.5,11.32 7.5,12C7.5,12.68 7.56,13.34 7.64,14M12,4.03C12.83,5.23 13.5,6.57 13.91,8H10.09C10.5,6.57 11.17,5.23 12,4.03M18.92,8H15.97C15.65,6.75 15.19,5.55 14.59,4.44C16.43,5.07 17.96,6.34 18.92,8M12,2C6.47,2 2,6.5 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2Z","mdi-ip-network-outline": "M15,20A1,1 0 0,0 14,19H13V17H17A2,2 0 0,0 19,15V5A2,2 0 0,0 17,3H7A2,2 0 0,0 5,5V15A2,2 0 0,0 7,17H11V19H10A1,1 0 0,0 9,20H2V22H9A1,1 0 0,0 10,23H14A1,1 0 0,0 15,22H22V20H15M7,15V5H17V15H7M10,6H8V14H10V6M14,6H11V14H13V12H14A2,2 0 0,0 16,10V8A2,2 0 0,0 14,6M14,10H13V8H14V10Z","mdi-thumb-up-outline": "M5,9V21H1V9H5M9,21A2,2 0 0,1 7,19V9C7,8.45 7.22,7.95 7.59,7.59L14.17,1L15.23,2.06C15.5,2.33 15.67,2.7 15.67,3.11L15.64,3.43L14.69,8H21C22.11,8 23,8.9 23,10V12C23,12.26 22.95,12.5 22.86,12.73L19.84,19.78C19.54,20.5 18.83,21 18,21H9M9,19H18.03L21,12V10H12.21L13.34,4.68L9,9.03V19Z","mdi-radar": "M19.07,4.93L17.66,6.34C19.1,7.79 20,9.79 20,12A8,8 0 0,1 12,20A8,8 0 0,1 4,12C4,7.92 7.05,4.56 11,4.07V6.09C8.16,6.57 6,9.03 6,12A6,6 0 0,0 12,18A6,6 0 0,0 18,12C18,10.34 17.33,8.84 16.24,7.76L14.83,9.17C15.55,9.9 16,10.9 16,12A4,4 0 0,1 12,16A4,4 0 0,1 8,12C8,10.14 9.28,8.59 11,8.14V10.28C10.4,10.63 10,11.26 10,12A2,2 0 0,0 12,14A2,2 0 0,0 14,12C14,11.26 13.6,10.62 13,10.28V2H12A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12C22,9.24 20.88,6.74 19.07,4.93Z","mdi-open-in-new": "M14,3V5H17.59L7.76,14.83L9.17,16.24L19,6.41V10H21V3M19,19H5V5H12V3H5C3.89,3 3,3.9 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19V12H19V19Z","mdi-swap-vertical-bold": "M14,8H11V14H6V8H3L8.5,2L14,8M15.5,22L21,16H18V10H13V16H10L15.5,22Z","mdi-content-save": "M15,9H5V5H15M12,19A3,3 0 0,1 9,16A3,3 0 0,1 12,13A3,3 0 0,1 15,16A3,3 0 0,1 12,19M17,3H5C3.89,3 3,3.9 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19V7L17,3Z","mdi-download": "M5,20H19V18H5M19,9H15V3H9V9H5L12,16L19,9Z","mdi-alert-circle-outline": "M11,15H13V17H11V15M11,7H13V13H11V7M12,2C6.47,2 2,6.5 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M12,20A8,8 0 0,1 4,12A8,8 0 0,1 12,4A8,8 0 0,1 20,12A8,8 0 0,1 12,20Z","mdi-star-outline": "M12,15.39L8.24,17.66L9.23,13.38L5.91,10.5L10.29,10.13L12,6.09L13.71,10.13L18.09,10.5L14.77,13.38L15.76,17.66M22,9.24L14.81,8.63L12,2L9.19,8.63L2,9.24L7.45,13.97L5.82,21L12,17.27L18.18,21L16.54,13.97L22,9.24Z","mdi-calendar-check-outline": "M19 3H18V1H16V3H8V1H6V3H5C3.9 3 3 3.9 3 5V19C3 20.11 3.9 21 5 21H19C20.11 21 21 20.11 21 19V5C21 3.9 20.11 3 19 3M19 19H5V9H19V19M5 7V5H19V7H5M10.56 17.46L16.5 11.53L15.43 10.47L10.56 15.34L8.45 13.23L7.39 14.29L10.56 17.46Z","mdi-chart-box-outline": "M9 17H7V10H9V17M13 17H11V7H13V17M17 17H15V13H17V17M19 19H5V5H19V19.1M19 3H5C3.9 3 3 3.9 3 5V19C3 20.1 3.9 21 5 21H19C20.1 21 21 20.1 21 19V5C21 3.9 20.1 3 19 3Z","mdi-toggle-switch-outline": "M17 6H7C3.69 6 1 8.69 1 12S3.69 18 7 18H17C20.31 18 23 15.31 23 12S20.31 6 17 6M17 16H7C4.79 16 3 14.21 3 12S4.79 8 7 8H17C19.21 8 21 9.79 21 12S19.21 16 17 16M17 9C15.34 9 14 10.34 14 12S15.34 15 17 15 20 13.66 20 12 18.66 9 17 9Z","mdi-upload": "M9,16V10H5L12,3L19,10H15V16H9M5,20V18H19V20H5Z","mdi-identifier": "M10 7V9H9V15H10V17H6V15H7V9H6V7H10M16 7C17.11 7 18 7.9 18 9V15C18 16.11 17.11 17 16 17H12V7M16 9H14V15H16V9Z","mdi-calendar-account": "M12 9C14 9 15 11.42 13.59 12.84C12.17 14.26 9.75 13.25 9.75 11.25C9.75 10 10.75 9 12 9M16.5 18H7.5V16.88C7.5 15.63 9.5 14.63 12 14.63S16.5 15.63 16.5 16.88M19 19H5V8H19M16 1V3H8V1H6V3H5C3.9 3 3 3.9 3 5V19C3 20.11 3.9 21 5 21H19C20.11 21 21 20.11 21 19V5C21 3.9 20.11 3 19 3H18V1H16Z","mdi-crown": "M5 16L3 5L8.5 10L12 4L15.5 10L21 5L19 16H5M19 19C19 19.6 18.6 20 18 20H6C5.4 20 5 19.6 5 19V18H19V19Z","mdi-shield-key-outline": "M21,11C21,16.55 17.16,21.74 12,23C6.84,21.74 3,16.55 3,11V5L12,1L21,5V11M12,21C15.75,20 19,15.54 19,11.22V6.3L12,3.18L5,6.3V11.22C5,15.54 8.25,20 12,21M12,6A3,3 0 0,1 15,9C15,10.31 14.17,11.42 13,11.83V14H15V16H13V18H11V11.83C9.83,11.42 9,10.31 9,9A3,3 0 0,1 12,6M12,8A1,1 0 0,0 11,9A1,1 0 0,0 12,10A1,1 0 0,0 13,9A1,1 0 0,0 12,8Z","mdi-tune-variant": "M8 13C6.14 13 4.59 14.28 4.14 16H2V18H4.14C4.59 19.72 6.14 21 8 21S11.41 19.72 11.86 18H22V16H11.86C11.41 14.28 9.86 13 8 13M8 19C6.9 19 6 18.1 6 17C6 15.9 6.9 15 8 15S10 15.9 10 17C10 18.1 9.1 19 8 19M19.86 6C19.41 4.28 17.86 3 16 3S12.59 4.28 12.14 6H2V8H12.14C12.59 9.72 14.14 11 16 11S19.41 9.72 19.86 8H22V6H19.86M16 9C14.9 9 14 8.1 14 7C14 5.9 14.9 5 16 5S18 5.9 18 7C18 8.1 17.1 9 16 9Z","mdi-history": "M13.5,8H12V13L16.28,15.54L17,14.33L13.5,12.25V8M13,3A9,9 0 0,0 4,12H1L4.96,16.03L9,12H6A7,7 0 0,1 13,5A7,7 0 0,1 20,12A7,7 0 0,1 13,19C11.07,19 9.32,18.21 8.06,16.94L6.64,18.36C8.27,20 10.5,21 13,21A9,9 0 0,0 22,12A9,9 0 0,0 13,3","mdi-key-variant": "M22,18V22H18V19H15V16H12L9.74,13.74C9.19,13.91 8.61,14 8,14A6,6 0 0,1 2,8A6,6 0 0,1 8,2A6,6 0 0,1 14,8C14,8.61 13.91,9.19 13.74,9.74L22,18M7,5A2,2 0 0,0 5,7A2,2 0 0,0 7,9A2,2 0 0,0 9,7A2,2 0 0,0 7,5Z","mdi-bell-outline": "M10 21H14C14 22.1 13.1 23 12 23S10 22.1 10 21M21 19V20H3V19L5 17V11C5 7.9 7 5.2 10 4.3V4C10 2.9 10.9 2 12 2S14 2.9 14 4V4.3C17 5.2 19 7.9 19 11V17L21 19M17 11C17 8.2 14.8 6 12 6S7 8.2 7 11V18H17V11Z","mdi-check": "M21,7L9,19L3.5,13.5L4.91,12.09L9,16.17L19.59,5.59L21,7Z","mdi-calendar-month-outline": "M7 11H9V13H7V11M21 5V19C21 20.11 20.11 21 19 21H5C3.89 21 3 20.1 3 19V5C3 3.9 3.9 3 5 3H6V1H8V3H16V1H18V3H19C20.11 3 21 3.9 21 5M5 7H19V5H5V7M19 19V9H5V19H19M15 13V11H17V13H15M11 13V11H13V13H11M7 15H9V17H7V15M15 17V15H17V17H15M11 17V15H13V17H11Z","mdi-coins": "M5,6H23V18H5V6M14,9A3,3 0 0,1 17,12A3,3 0 0,1 14,15A3,3 0 0,1 11,12A3,3 0 0,1 14,9M9,8A2,2 0 0,1 7,10V14A2,2 0 0,1 9,16H19A2,2 0 0,1 21,14V10A2,2 0 0,1 19,8H9M1,10H3V20H19V22H1V10Z","mdi-message-reply-outline": "M20 2H4C2.9 2 2 2.9 2 4V16C2 17.1 2.9 18 4 18H18L22 22V4C22 2.9 21.1 2 20 2M20 17.2L18.8 16H4V4H20V17.2Z","mdi-check-circle-outline": "M12,2A10,10 0 0,1 22,12A10,10 0 0,1 12,22A10,10 0 0,1 2,12A10,10 0 0,1 12,2M12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20A8,8 0 0,0 20,12A8,8 0 0,0 12,4M10,17L6,13L7.41,11.59L10,14.17L16.59,7.58L18,9L10,17Z","mdi-circle-outline": "M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M12,20A8,8 0 0,1 4,12A8,8 0 0,1 12,4A8,8 0 0,1 20,12A8,8 0 0,1 12,20Z"};MDI_ICONS['mdi-filter-variant'] = 'M6,13H18V11H6M3,6V8H21V6M10,18H14V16H10V18Z';
+MDI_ICONS['mdi-heart-outline'] = 'M12.1,18.55L12,18.65L11.89,18.55C7.14,14.24 4,11.39 4,8.5C4,6.5 5.5,5 7.5,5C9.04,5 10.54,6 11.07,7.36H12.93C13.46,6 14.96,5 16.5,5C18.5,5 20,6.5 20,8.5C20,11.39 16.86,14.24 12.1,18.55M16.5,3C14.76,3 13.09,3.81 12,5.08C10.91,3.81 9.24,3 7.5,3C4.42,3 2,5.41 2,8.5C2,12.27 5.4,15.36 10.55,20.03L12,21.35L13.45,20.03C18.6,15.36 22,12.27 22,8.5C22,5.41 19.58,3 16.5,3Z';
+MDI_ICONS['mdi-account-group-outline'] = 'M12,5.5A3.5,3.5 0 0,1 15.5,9A3.5,3.5 0 0,1 12,12.5A3.5,3.5 0 0,1 8.5,9A3.5,3.5 0 0,1 12,5.5M5,8A2.5,2.5 0 0,1 7.5,10.5A2.5,2.5 0 0,1 5,13A2.5,2.5 0 0,1 2.5,10.5A2.5,2.5 0 0,1 5,8M19,8A2.5,2.5 0 0,1 21.5,10.5A2.5,2.5 0 0,1 19,13A2.5,2.5 0 0,1 16.5,10.5A2.5,2.5 0 0,1 19,8M12,14C15.33,14 20,15.67 20,18V20H4V18C4,15.67 8.67,14 12,14M5,14.5C3.9,15.1 3,16 3,17V19H1V17C1,15.5 2.5,14.5 5,14.5M19,14.5C21.5,14.5 23,15.5 23,17V19H21V17C21,16 20.1,15.1 19,14.5Z';
+MDI_ICONS['mdi-help-circle-outline'] = 'M11,18H13V16H11V18M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M12,20C7.59,20 4,16.41 4,12C4,7.59 7.59,4 12,4C16.41,4 20,7.59 20,12C20,16.41 16.41,20 12,20M12,6A4,4 0 0,0 8,10H10A2,2 0 0,1 12,8A2,2 0 0,1 14,10C14,11 13,11.5 12.5,12C12,12.5 11.5,13 11.5,14H13.5C13.5,13.5 13.75,13.25 14,13C14.75,12.25 16,11.5 16,10A4,4 0 0,0 12,6Z';
+
 (function () {
   'use strict';
 
@@ -1190,7 +1460,8 @@ var MDI_ICONS = {"mdi-refresh": "M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,1
     var app = document.getElementById('app');
     if (!app) return;
     var avail = hostAvailableHeight();
-    var h = Math.max(360, contentHeight(), avail);
+    var dataView = app.classList.contains('is-data-view');
+    var h = dataView && avail > 0 ? avail : Math.max(360, contentHeight(), avail);
     if (h > 6000) h = 6000;
     var applied = Math.round(window.innerHeight || 0);
     var now = Date.now();
@@ -1859,15 +2130,427 @@ var MDI_ICONS = {"mdi-refresh": "M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,1
     if (!host || !state) return;
     renderTree(host, state.form || []);
   }
-  function renderPage() {
+  // ==================== 数据页定制渲染（全屏分栏 + 内嵌自动隐藏滚动条） ====================
+  var PTD_SORT_OPTIONS = [
+    { key: 'retention', label: '保号状态', icon: 'mdi-swap-vertical-bold' },
+    { key: 'join_at', label: '入站时间', icon: 'mdi-clock-outline' },
+    { key: 'upload', label: '上传量', icon: 'mdi-upload' },
+    { key: 'ratio', label: '分享率', icon: 'mdi-chart-box-outline' }
+  ];
+  var PTD_FILTERS = [
+    { key: 'all', label: '全部', tone: 'info' },
+    { key: 'retained', label: '已保号', tone: 'success' },
+    { key: 'unretained', label: '未保号', tone: 'warning' },
+    { key: 'unknown', label: '无法判断', tone: 'grey' }
+  ];
+  var ptdDataBusy = '';
+  var ptdScrollTimer = null;
+  var ptdScrollState = null;
+  var ptdScrollObserver = null;
+
+  function ptdEsc(value) {
+    return String(value === undefined || value === null ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+  function ptdIcon(name, extraClass) {
+    var path = '';
+    try { path = (MDI_ICONS && MDI_ICONS[name]) || ''; } catch (e) { path = ''; }
+    if (!path) return '';
+    return '<svg class="ptd-icon' + (extraClass ? ' ' + extraClass : '') + '" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="' + path + '"></path></svg>';
+  }
+  function ptdFindOption(list, key, fallbackKey) {
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].key === key) return list[i];
+    }
+    for (var j = 0; j < list.length; j++) {
+      if (list[j].key === fallbackKey) return list[j];
+    }
+    return list[0];
+  }
+  function ptdSortOption(key) { return ptdFindOption(PTD_SORT_OPTIONS, String(key || 'retention'), 'retention'); }
+  function ptdFilterOption(key) { return ptdFindOption(PTD_FILTERS, String(key || 'all'), 'all'); }
+  function ptdStatusTone(row) {
+    var key = String(row && row.status_key || '').toLowerCase();
+    if (key === 'retained') return 'success';
+    if (key === 'unretained') return 'warning';
+    if (key === 'unknown') return 'grey';
+    var color = String(row && row.status_color || '').toLowerCase();
+    if (color.indexOf('success') >= 0) return 'success';
+    if (color.indexOf('warn') >= 0) return 'warning';
+    return 'grey';
+  }
+  function ptdFormatGenerated(raw) {
+    var s = String(raw || '').trim();
+    var m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(s);
+    if (m) return m[2] + '-' + m[3] + ' ' + m[4] + ':' + m[5];
+    return s || '—';
+  }
+  function ptdBulkUrls() {
+    var allRows = state && Array.isArray(state.rows) ? state.rows : [];
+    var all = [];
+    var unretained = [];
+    var seenAll = Object.create(null);
+    var seenUn = Object.create(null);
+    allRows.forEach(function (row) {
+      var url = String(row && row.site_url || '').trim();
+      if (!/^https?:\/\//i.test(url)) return;
+      if (!seenAll[url]) { seenAll[url] = true; all.push(url); }
+      var isUnretained = row.status_key ? String(row.status_key) === 'unretained' : row.retained !== true;
+      if (isUnretained && !seenUn[url]) { seenUn[url] = true; unretained.push(url); }
+    });
+    return { all: all, unretained: unretained };
+  }
+
+  function ptdBuildDataHtml() {
+    var rows = (state && Array.isArray(state.pageRows)) ? state.pageRows
+      : ((state && Array.isArray(state.rows)) ? state.rows : []);
+    var summary = (state && state.summary) || {};
+    var allCount = typeof summary.all === 'number' ? summary.all : rows.length;
+    var retained = typeof summary.retained === 'number' ? summary.retained : 0;
+    var unretained = typeof summary.unretained === 'number' ? summary.unretained : 0;
+    var unknown = typeof summary.unknown === 'number' ? summary.unknown : 0;
+    // 部分旧响应可能缺少 all 字段时从总量回填，保证统计/进度条显示合理。
+    if (!allCount) allCount = retained + unretained + unknown || rows.length;
+    var filterOpt = ptdFilterOption(state && state.filter);
+    var sortOpt = ptdSortOption(state && state.sort);
+    var generated = ptdFormatGenerated(state && state.generatedAt);
+    var ruleCount = (state && typeof state.ruleCount === 'number') ? state.ruleCount : 0;
+    var pct = allCount > 0 ? Math.round((retained / allCount) * 100) : 0;
+    var bulk = ptdBulkUrls();
+    var busy = !!ptdDataBusy;
+
+    var badgeHtml = '<span class="ptd-badge is-success">已保号 ' + ptdEsc(retained) + '</span>' +
+      '<span class="ptd-badge is-warning">未保号 ' + ptdEsc(unretained) + '</span>';
+    if (unknown > 0) badgeHtml += '<span class="ptd-badge is-grey">无法判断 ' + ptdEsc(unknown) + '</span>';
+    var metaParts = ['共 ' + ptdEsc(allCount) + ' 个站点', '已保号 ' + ptdEsc(retained), '未保号 ' + ptdEsc(unretained)];
+    if (unknown > 0) metaParts.push('无法判断 ' + ptdEsc(unknown));
+    metaParts.push('计算时间 ' + ptdEsc(generated));
+    var ruleBadge = ruleCount > 0
+      ? '<span class="ptd-rule-badge">规则库 ' + ptdEsc(ruleCount) + ' 站</span>'
+      : '<span class="ptd-rule-badge">规则库未加载</span>';
+
+    var statCards = [
+      { key: 'all', label: '全部站点', value: allCount, sub: '已启用站点', icon: 'mdi-account-group-outline', tone: 'info', count: allCount },
+      { key: 'retained', label: '已保号', value: retained, sub: '已满足保号条件', icon: 'mdi-check-circle-outline', tone: 'success', count: retained },
+      { key: 'unretained', label: '未保号', value: unretained, sub: '仍需努力', icon: 'mdi-alert-circle-outline', tone: 'warning', count: unretained },
+      { key: 'unknown', label: '无法判断', value: unknown, sub: '无降级数据', icon: 'mdi-help-circle-outline', tone: 'grey', count: unknown }
+    ];
+    var kpiHtml = '';
+    statCards.forEach(function (card) {
+      var active = filterOpt.key === card.key ? ' is-active' : '';
+      kpiHtml += '<button type="button" class="ptd-kpi is-tone-' + card.tone + active + '" data-ptd-action="filter" data-filter="' + card.key + '" aria-pressed="' + (filterOpt.key === card.key ? 'true' : 'false') + '">' +
+        '<span class="ptd-kpi-label">' + ptdIcon(card.icon) + '<span>' + ptdEsc(card.label) + '</span></span>' +
+        '<span class="ptd-kpi-value">' + ptdEsc(card.value) + '</span>' +
+        '<span class="ptd-kpi-sub">' + ptdEsc(card.sub) + '</span>' +
+        '</button>';
+    });
+    kpiHtml += '<div class="ptd-kpi is-static is-tone-success">' +
+      '<span class="ptd-kpi-label">' + ptdIcon('mdi-heart-outline') + '<span>保号率</span></span>' +
+      '<span class="ptd-kpi-value">' + ptdEsc(pct) + '%</span>' +
+      '<span class="ptd-kpi-sub">' + ptdEsc(retained) + ' / ' + ptdEsc(allCount) + '</span>' +
+      '</div>';
+
+    var metaFilter = filterOpt.key === 'all'
+      ? '当前 ' + rows.length + ' 个'
+      : filterOpt.label + ' · ' + rows.length + ' 个';
+    var actionsHtml = '<div class="ptd-actions">' +
+      '<button type="button" class="ptd-btn is-primary" id="ptd-recalc-btn" data-ptd-action="recalc"' + (busy ? ' disabled aria-busy="true"' : '') + '>' +
+        ptdIcon('mdi-refresh') + '<span>' + (ptdDataBusy === 'refresh' ? '重算中…' : '重新计算') + '</span></button>' +
+      '<button type="button" class="ptd-btn" data-ptd-action="open-bulk" data-group="unretained"' + (bulk.unretained.length ? '' : ' disabled') + '>' +
+        ptdIcon('mdi-open-in-new') + '<span>打开未保号站点(' + bulk.unretained.length + ')</span></button>' +
+      '<button type="button" class="ptd-btn" data-ptd-action="open-bulk" data-group="all"' + (bulk.all.length ? '' : ' disabled') + '>' +
+        ptdIcon('mdi-open-in-new') + '<span>打开所有站点(' + bulk.all.length + ')</span></button>' +
+      '<div class="ptd-actions-meta">' +
+        '<span>排序<b>' + ptdEsc(sortOpt.label) + '</b></span>' +
+        '<span>筛选<b>' + ptdEsc(metaFilter) + '</b></span>' +
+      '</div>' +
+      '</div>';
+
+    var filterCounts = { all: allCount, retained: retained, unretained: unretained, unknown: unknown };
+    var chipsHtml = '';
+    PTD_FILTERS.forEach(function (item) {
+      var active = filterOpt.key === item.key ? ' is-active' : '';
+      chipsHtml += '<button type="button" class="ptd-chip' + active + '" data-ptd-action="filter" data-filter="' + item.key + '" aria-pressed="' + (filterOpt.key === item.key ? 'true' : 'false') + '">' +
+        ptdEsc(item.label) + ' <span class="ptd-chip-count">' + ptdEsc(filterCounts[item.key] || 0) + '</span></button>';
+    });
+    var sortButtonsHtml = '';
+    PTD_SORT_OPTIONS.forEach(function (item) {
+      var active = sortOpt.key === item.key ? ' is-active' : '';
+      sortButtonsHtml += '<button type="button" class="ptd-sort-btn' + active + '" data-ptd-action="sort" data-sort="' + item.key + '" aria-pressed="' + (sortOpt.key === item.key ? 'true' : 'false') + '">' +
+        ptdIcon(item.icon) + '<span>' + ptdEsc(item.label) + '</span></button>';
+    });
+    var sidebarHtml = '<aside class="ptd-side" aria-label="筛选与排序">' +
+      '<div class="ptd-side-head">' + ptdIcon('mdi-filter-variant') + '<span>筛选与排序</span></div>' +
+      '<div class="ptd-side-body">' +
+        '<div class="ptd-chips">' + chipsHtml + '</div>' +
+        '<div class="ptd-side-boxes">' +
+          '<div class="ptd-side-box"><div class="ptd-side-box-label">排序方式</div><div class="ptd-side-box-value">' + ptdEsc(sortOpt.label) + '</div><div class="ptd-side-box-sub">切换下方按钮</div></div>' +
+          '<div class="ptd-side-box"><div class="ptd-side-box-label">当前筛选</div><div class="ptd-side-box-value">' + ptdEsc(filterOpt.label) + '</div><div class="ptd-side-box-sub">命中 ' + rows.length + ' 个站点</div></div>' +
+        '</div>' +
+        '<div class="ptd-sort-list" role="group" aria-label="排序方式">' + sortButtonsHtml + '</div>' +
+      '</div>' +
+      '</aside>';
+
+    var bodyHtml = '';
+    if (!rows.length) {
+      bodyHtml = '<tr><td colspan="6" class="ptd-empty">当前筛选没有站点</td></tr>';
+    } else {
+      rows.forEach(function (row) {
+        var tone = ptdStatusTone(row);
+        var siteName = row.site_name || '';
+        var siteUrl = String(row.site_url || '').trim();
+        var siteCell = siteUrl
+          ? '<button type="button" class="ptd-site-link" data-ptd-action="open-site" data-url="' + ptdEsc(siteUrl) + '" title="打开站点">' + ptdEsc(siteName) + '</button>'
+          : '<span class="ptd-site-name">' + ptdEsc(siteName) + '</span>';
+        var statusText = row.status_text || ptdFilterOption(row.status_key).label;
+        var currentName = row.current_name || '—';
+        var retainedName = row.retained_name || '—';
+        var summaryText = row.summary || '—';
+        var timeText = row.update_text || generated || '—';
+        var staleCls = row.stale ? ' is-stale' : '';
+        var levelTitle = row.rule_reason || '';
+        bodyHtml += '<tr>' +
+          '<td>' + siteCell + '</td>' +
+          '<td><span class="ptd-pill is-' + tone + '">' + ptdEsc(statusText) + '</span></td>' +
+          '<td><span class="ptd-level" title="' + ptdEsc(currentName) + '">' + ptdEsc(currentName) + '</span></td>' +
+          '<td><span class="ptd-level" title="' + ptdEsc(levelTitle || retainedName) + '">' + ptdEsc(retainedName) + '</span></td>' +
+          '<td><div class="ptd-summary' + staleCls + '" title="' + ptdEsc(summaryText) + '">' + ptdEsc(summaryText) + '</div></td>' +
+          '<td><span class="ptd-time">' + ptdEsc(timeText) + '</span></td>' +
+          '</tr>';
+      });
+    }
+    var tableHtml = '<section class="ptd-table-card" aria-label="站点保号状态">' +
+      '<div class="ptd-table-head">' +
+        '<span class="ptd-table-head-title">' + ptdIcon('mdi-radar') + '<span>站点保号状态</span></span>' +
+        '<span class="ptd-table-count">显示 ' + rows.length + ' / ' + allCount + '</span>' +
+      '</div>' +
+      '<div class="ptd-table-body">' +
+        '<div class="ptd-table-scroll" tabindex="0" role="region" aria-label="站点保号状态列表">' +
+          '<table class="ptd-table">' +
+            '<colgroup><col style="width:15%"><col style="width:9%"><col style="width:16%"><col style="width:15%"><col style="width:29%"><col style="width:16%"></colgroup>' +
+            '<thead><tr><th scope="col">站点</th><th scope="col">状态</th><th scope="col">当前等级</th><th scope="col">保号等级</th><th scope="col">总结</th><th scope="col">数据时间</th></tr></thead>' +
+            '<tbody>' + bodyHtml + '</tbody>' +
+          '</table>' +
+        '</div>' +
+        '<div class="ptd-scrollbar" aria-hidden="true"><div class="ptd-scrollbar-thumb"></div></div>' +
+      '</div>' +
+      '</section>';
+
+    return '<div class="ptd-page' + (busy ? ' is-busy' : '') + '" id="ptd-page">' +
+      '<div class="ptd-top">' +
+        '<div class="ptd-head">' +
+          '<div class="ptd-head-icon">' + ptdIcon('mdi-shield-key-outline') + '</div>' +
+          '<div class="ptd-head-main">' +
+            '<h1 class="ptd-title">PT 站点保号状态</h1>' +
+            '<div class="ptd-meta">' + metaParts.join(' · ') + '</div>' +
+            '<div class="ptd-badges">' + badgeHtml + '</div>' +
+          '</div>' +
+          ruleBadge +
+        '</div>' +
+        '<div class="ptd-kpis">' + kpiHtml + '</div>' +
+        actionsHtml +
+      '</div>' +
+      '<div class="ptd-main">' + sidebarHtml + tableHtml + '</div>' +
+      '</div>';
+  }
+
+  function renderDataPage() {
     var host = document.getElementById('page-host');
     if (!host || !state) return;
-    renderTree(host, state.page || []);
-    syncNestedThemes();
+    host.innerHTML = ptdBuildDataHtml();
+    ptdBindScrollbar();
+    window.setTimeout(function () { ptdUpdateScrollbar(false); }, 0);
   }
+
+  function renderPage() { renderDataPage(); }
+
+  function ptdSyncBusy() {
+    var page = document.getElementById('ptd-page');
+    if (page) page.classList.toggle('is-busy', !!ptdDataBusy);
+    var btn = document.getElementById('ptd-recalc-btn');
+    if (btn) {
+      btn.disabled = !!ptdDataBusy;
+      btn.setAttribute('aria-busy', ptdDataBusy === 'refresh' ? 'true' : 'false');
+      btn.innerHTML = ptdIcon('mdi-refresh') + '<span>' + (ptdDataBusy === 'refresh' ? '重算中…' : '重新计算') + '</span>';
+    }
+  }
+
+  function ptdSetFilter(status) {
+    if (ptdDataBusy) return;
+    var cur = ptdFilterOption(state && state.filter).key;
+    if (!status || status === cur) return;
+    var sortKey = ptdSortOption(state && state.sort).key;
+    ptdDataBusy = 'filter';
+    ptdSyncBusy();
+    api('page_filter?status=' + encodeURIComponent(status) + '&sort=' + encodeURIComponent(sortKey), 'GET', null, 60000).then(function () {
+      ptdDataBusy = '';
+      return loadState(true);
+    }).catch(function (err) {
+      ptdDataBusy = '';
+      ptdSyncBusy();
+      showToast('筛选失败：' + (err && err.message ? err.message : String(err)), true);
+    });
+  }
+
+  function ptdSetSort(sortKey) {
+    if (ptdDataBusy) return;
+    var cur = ptdSortOption(state && state.sort).key;
+    if (!sortKey || sortKey === cur) return;
+    var status = ptdFilterOption(state && state.filter).key;
+    ptdDataBusy = 'sort';
+    ptdSyncBusy();
+    api('page_sort?sort=' + encodeURIComponent(sortKey) + '&status=' + encodeURIComponent(status), 'GET', null, 60000).then(function () {
+      ptdDataBusy = '';
+      return loadState(true);
+    }).catch(function (err) {
+      ptdDataBusy = '';
+      ptdSyncBusy();
+      showToast('排序失败：' + (err && err.message ? err.message : String(err)), true);
+    });
+  }
+
+  function ptdRecalculate() {
+    if (ptdDataBusy) return;
+    ptdDataBusy = 'refresh';
+    ptdSyncBusy();
+    api('refresh', 'POST', {}, 60000).then(function () {
+      ptdDataBusy = '';
+      return loadState(true);
+    }).then(function () {
+      showToast('保号数据已重新计算');
+    }).catch(function (err) {
+      ptdDataBusy = '';
+      ptdSyncBusy();
+      showToast('重算失败：' + (err && err.message ? err.message : String(err)), true);
+    });
+  }
+
+  function ptdOpenBulk(group) {
+    var bulk = ptdBulkUrls();
+    var urls = group === 'unretained' ? bulk.unretained : bulk.all;
+    if (!urls.length) return;
+    openURLs(urls);
+  }
+
+  function ptdHandleClick(ev) {
+    var target = ev.target && ev.target.closest ? ev.target.closest('[data-ptd-action], [data-ptd-filter]') : null;
+    if (!target) return;
+    var action = target.getAttribute('data-ptd-action');
+    if (!action && target.hasAttribute('data-ptd-filter')) action = 'filter';
+    if (action === 'filter') {
+      ev.preventDefault();
+      ptdSetFilter(target.getAttribute('data-filter') || target.getAttribute('data-ptd-filter') || 'all');
+    } else if (action === 'sort') {
+      ev.preventDefault();
+      ptdSetSort(target.getAttribute('data-sort') || 'retention');
+    } else if (action === 'recalc') {
+      ev.preventDefault();
+      ptdRecalculate();
+    } else if (action === 'open-bulk') {
+      ev.preventDefault();
+      ptdOpenBulk(target.getAttribute('data-group') || 'all');
+    } else if (action === 'open-site') {
+      ev.preventDefault();
+      var url = target.getAttribute('data-url');
+      if (url) openURLs([url]);
+    }
+  }
+
+  function ptdScheduleScrollbarHide(delay) {
+    if (ptdScrollTimer) clearTimeout(ptdScrollTimer);
+    ptdScrollTimer = setTimeout(function () {
+      ptdScrollTimer = null;
+      if (ptdScrollState && !ptdScrollState.dragging) ptdScrollState.bar.classList.remove('is-visible');
+    }, typeof delay === 'number' ? delay : 900);
+  }
+
+  function ptdUpdateScrollbar(show) {
+    var st = ptdScrollState;
+    if (!st) return;
+    var sc = st.scroller;
+    if (!sc || !document.body.contains(sc)) { ptdScrollState = null; return; }
+    var maxScroll = sc.scrollHeight - sc.clientHeight;
+    var track = st.bar.clientHeight;
+    if (maxScroll <= 1 || track <= 0) {
+      st.bar.classList.remove('is-visible');
+      st.thumb.style.height = '0px';
+      st.thumb.style.top = '0px';
+      return;
+    }
+    var thumbH = Math.max(28, Math.round(track * (sc.clientHeight / sc.scrollHeight)));
+    if (thumbH > track) thumbH = track;
+    var maxTop = Math.max(0, track - thumbH);
+    var top = maxScroll > 0 ? Math.round((sc.scrollTop / maxScroll) * maxTop) : 0;
+    st.thumb.style.height = thumbH + 'px';
+    st.thumb.style.top = Math.max(0, Math.min(maxTop, top)) + 'px';
+    if (show) st.bar.classList.add('is-visible');
+  }
+
+  function ptdBindScrollbar() {
+    if (ptdScrollTimer) { clearTimeout(ptdScrollTimer); ptdScrollTimer = null; }
+    if (ptdScrollObserver) { try { ptdScrollObserver.disconnect(); } catch (e) {} ptdScrollObserver = null; }
+    var root = document.getElementById('page-host');
+    var scroller = root ? root.querySelector('.ptd-table-scroll') : null;
+    var bar = root ? root.querySelector('.ptd-scrollbar') : null;
+    var thumb = bar ? bar.querySelector('.ptd-scrollbar-thumb') : null;
+    if (!scroller || !bar || !thumb) { ptdScrollState = null; return; }
+    ptdScrollState = { scroller: scroller, bar: bar, thumb: thumb, dragging: false, startY: 0, startTop: 0 };
+    scroller.addEventListener('scroll', function () {
+      ptdUpdateScrollbar(true);
+      if (ptdScrollState && !ptdScrollState.dragging) ptdScheduleScrollbarHide(900);
+    }, { passive: true });
+    thumb.addEventListener('pointerdown', function (ev) {
+      if (!ptdScrollState || (ev.button !== undefined && ev.button !== 0)) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      var st = ptdScrollState;
+      st.dragging = true;
+      st.startY = ev.clientY;
+      st.startTop = st.scroller.scrollTop;
+      st.bar.classList.add('is-visible');
+      st.thumb.classList.add('is-dragging');
+      if (ptdScrollTimer) { clearTimeout(ptdScrollTimer); ptdScrollTimer = null; }
+      try { st.thumb.setPointerCapture(ev.pointerId); } catch (e) {}
+    });
+    thumb.addEventListener('pointermove', function (ev) {
+      var st = ptdScrollState;
+      if (!st || !st.dragging) return;
+      var maxScroll = st.scroller.scrollHeight - st.scroller.clientHeight;
+      var track = st.bar.clientHeight;
+      var thumbH = st.thumb.offsetHeight || 28;
+      var range = track - thumbH;
+      if (maxScroll <= 0 || range <= 0) return;
+      var next = st.startTop + (ev.clientY - st.startY) * (maxScroll / range);
+      st.scroller.scrollTop = Math.max(0, Math.min(maxScroll, next));
+      ptdUpdateScrollbar(true);
+    });
+    function endDrag(ev) {
+      var st = ptdScrollState;
+      if (!st || !st.dragging) return;
+      st.dragging = false;
+      st.thumb.classList.remove('is-dragging');
+      try { st.thumb.releasePointerCapture(ev.pointerId); } catch (e) {}
+      ptdScheduleScrollbarHide(900);
+    }
+    thumb.addEventListener('pointerup', endDrag);
+    thumb.addEventListener('pointercancel', endDrag);
+    if (typeof ResizeObserver === 'function') {
+      ptdScrollObserver = new ResizeObserver(function () { ptdUpdateScrollbar(false); });
+      ptdScrollObserver.observe(scroller);
+      ptdScrollObserver.observe(root);
+    }
+    ptdUpdateScrollbar(false);
+  }
+
   function renderAll() {
     renderForm();
     renderPage();
+    var appEl = document.getElementById('app');
+    if (appEl) appEl.classList.toggle('is-data-view', activeTab === 'data');
     document.getElementById('loading').hidden = true;
     document.getElementById('load-error').hidden = true;
     var stateError = document.getElementById('state-error');
@@ -1889,10 +2572,15 @@ var MDI_ICONS = {"mdi-refresh": "M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,1
   }
   function setTab(tab, fetchState) {
     activeTab = tab === 'config' ? 'config' : 'data';
+    var appEl = document.getElementById('app');
+    if (appEl) appEl.classList.toggle('is-data-view', activeTab === 'data');
     document.getElementById('view-data').hidden = activeTab !== 'data';
     document.getElementById('view-config').hidden = activeTab !== 'config';
     syncTabs();
     scheduleResize();
+    if (activeTab === 'data') {
+      window.setTimeout(function () { ptdUpdateScrollbar(false); }, 30);
+    }
     if (fetchState) loadState(true).catch(function () {});
   }
 
@@ -2008,7 +2696,9 @@ var MDI_ICONS = {"mdi-refresh": "M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,1
     var iconSave = document.getElementById('icon-save');
     if (iconSave) iconSave.appendChild(makeIcon('mdi-content-save', 18, 'currentColor'));
 
-    window.addEventListener('resize', scheduleResize);
+    var pageHost = document.getElementById('page-host');
+    if (pageHost) pageHost.addEventListener('click', ptdHandleClick);
+    window.addEventListener('resize', function () { scheduleResize(); ptdUpdateScrollbar(false); });
     window.addEventListener('pageshow', scheduleResize);
     window.addEventListener('focus', scheduleResize);
     document.addEventListener('visibilitychange', function () { if (!document.hidden) scheduleResize(); });

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "MoviePilot Neo Go 插件",
-  "updated_at": "2026-12-31T05:48:23Z",
+  "updated_at": "2026-12-31T06:23:12Z",
   "plugins": [
     {
       "id": "LibraryScraper",
@@ -328,7 +328,7 @@
     {
       "id": "SiteDailyStatistic",
       "name": "站点每日数据统计",
-      "version": "1.0.4",
+      "version": "1.0.5",
       "api_version": 1,
       "runtime": "binary",
       "description": "自动统计和展示当天累计站点数据；移植自 xiangt920/MoviePilot-Plugins 的 SiteDailyStatistic v3.4（上游作者 Xiang），基于宿主站点用户快照与插件 KV 历史统计。",
@@ -337,8 +337,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/site-daily-statistic/site-daily-statistic-linux-amd64.tar.gz",
-          "size": 3542140,
-          "sha256": "7c1e2d0d4e50087749cdd628437e4d89db30a816a8025567d1443b3e8911cf73"
+          "size": 3544112,
+          "sha256": "e8b2f2b3d4b11b929ffeaf086f5d0cb789b0b38026ce56574c52b400b1c92a6b"
         }
       },
       "permissions": [
@@ -356,7 +356,7 @@
     {
       "id": "PTDepilerMp",
       "name": "PT 站点保号状态",
-      "version": "1.0.4",
+      "version": "1.0.5",
       "api_version": 1,
       "runtime": "binary",
       "description": "展示PT站点当前等级、保号等级和保号缺口（移植自 zyt0339/MoviePilot-Plugins PTDepilerMp 1.38.18）；只读取宿主站点用户统计快照，不访问 PT 站点。",
@@ -365,8 +365,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/pt-depiler-mp/pt-depiler-mp-linux-amd64.tar.gz",
-          "size": 3596577,
-          "sha256": "3f0d95d808f553699c13454365d70dd82a7b35b209cc05adc65eae06f5e4f0a7"
+          "size": 3605040,
+          "sha256": "f8aa5e78f3756071ee88917d53f393772782950cd10efc7295c2b9a66f800b0c"
         }
       },
       "permissions": [

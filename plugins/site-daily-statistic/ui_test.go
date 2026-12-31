@@ -149,3 +149,43 @@ func TestUIHasNoDuplicateLegacyResizeBeforeReady(t *testing.T) {
 		}
 	}
 }
+
+// TestDataPageFullscreenAndEmbeddedScrollbarContract 固化数据页全屏铺满、上半固定、
+// 明细表内部滚动与右侧内嵌自动隐藏滚动条（仅滚动时显示）的静态契约。
+func TestDataPageFullscreenAndEmbeddedScrollbarContract(t *testing.T) {
+	s := readUIFile(t, "ui/index.html")
+	for _, want := range []string{
+		"body.is-data-view .wrap{",
+		"height:var(--mp-panel-available-height,100vh)",
+		"body.is-data-view #data-content{",
+		".table-card{",
+		".table-wrap{",
+		"scrollbar-width:none",
+		"position:sticky;top:0",
+		`id="table-wrap"`,
+		`id="sds-scrollbar"`,
+		"sdsBindScrollbar",
+		"sdsUpdateScrollbar",
+		"sdsScheduleScrollbarHide",
+		"sdsHideScrollbarNow",
+		"is-visible",
+		"document.body.classList.toggle('is-data-view', activeTab === 'data')",
+		"var dataFull = activeTab === 'data' && avail > 0;",
+		"pointerdown",
+		"ResizeObserver",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("ui/index.html 缺少数据页全屏/内嵌滚动条标记 %q", want)
+		}
+	}
+	// 自定义滚动条仅滚动/拖拽显示，不得常驻显示。
+	if !strings.Contains(s, "sdsScrollTimer = setTimeout(function () {") {
+		t.Error("缺少停止滚动后的滚动条隐藏定时器")
+	}
+	if !strings.Contains(s, ".sds-scrollbar.is-visible{opacity:1}") {
+		t.Error("内嵌滚动条缺少 .is-visible 显隐切换规则")
+	}
+	if !strings.Contains(s, "pointer-events:none;transition:opacity .18s ease;") {
+		t.Error("内嵌滚动条默认应为不可见且不可交互")
+	}
+}

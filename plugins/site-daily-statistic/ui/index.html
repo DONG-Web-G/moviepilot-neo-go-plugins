@@ -171,6 +171,73 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14
 .toast.err{border-color:var(--error)}
 /* 数据页空态（上游 get_page：仅 text-center 的“暂无数据”） */
 .data-empty{padding:48px 0;text-align:center;color:var(--muted);font-size:14px}
+
+/* ==================== 数据页全屏铺满 + 上半部分固定 + 表体内嵌自动隐藏滚动条 ==================== */
+body.is-data-view .wrap{
+  height:var(--mp-panel-available-height,100vh);
+  min-height:0;
+  overflow:hidden;
+  padding:12px 16px 14px;
+}
+body.is-data-view .tabs{flex:0 0 auto;margin-bottom:12px}
+body.is-data-view .body#page-data{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+body.is-data-view #data-content{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+body.is-data-view #cards-row,
+body.is-data-view #charts-row{flex:0 0 auto}
+body.is-data-view .data-empty{margin:auto}
+body.is-data-view #table-row{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;margin-bottom:0}
+body.is-data-view #table-row > .table-col{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;padding-top:0;padding-bottom:0}
+.table-card{
+  position:relative;display:flex;flex-direction:column;flex:1 1 auto;min-height:0;min-width:0;
+  border:1px solid var(--line);border-radius:10px;background:var(--panel);overflow:hidden;
+}
+.table-wrap{
+  position:relative;flex:1 1 auto;min-height:0;min-width:0;
+  overflow:auto;overscroll-behavior:contain;
+  scrollbar-width:none;-ms-overflow-style:none;outline:none;
+}
+.table-wrap::-webkit-scrollbar{width:0;height:0}
+.table-wrap:focus-visible{box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--accent) 55%,transparent)}
+.table-card .v-table thead th{
+  position:sticky;top:0;z-index:2;background:var(--bg);
+  box-shadow:inset 0 -1px 0 var(--line);
+}
+.table-card .v-table th:last-child,.table-card .v-table td:last-child{padding-right:26px}
+.table-card .v-table tbody tr:last-child td{border-bottom:0}
+/* 右侧内嵌自定义滚动条：滚动/拖拽时显示，停止 900ms 后淡出 */
+.sds-scrollbar{
+  position:absolute;top:4px;right:3px;bottom:4px;width:10px;z-index:6;
+  opacity:0;pointer-events:none;transition:opacity .18s ease;
+}
+.sds-scrollbar.is-visible{opacity:1}
+.sds-scrollbar::before{
+  content:"";position:absolute;top:2px;bottom:2px;right:3px;width:3px;border-radius:999px;
+  background:var(--line-soft);
+}
+.sds-scrollbar-thumb{
+  position:absolute;left:2px;top:0;width:5px;height:28px;min-height:28px;
+  border-radius:999px;background:var(--muted);opacity:.6;
+  cursor:pointer;pointer-events:none;
+  transition:background-color .15s,opacity .15s,width .12s,left .12s;
+}
+.sds-scrollbar.is-visible .sds-scrollbar-thumb{pointer-events:auto}
+.sds-scrollbar.is-visible .sds-scrollbar-thumb:hover,
+.sds-scrollbar-thumb.is-dragging{background:var(--accent);opacity:.95;width:6px;left:1.5px}
+@media (max-height:860px){
+  .chart-box{height:220px}
+  .chart-area svg{max-height:150px}
+}
+@media (max-height:740px){
+  .chart-box{height:168px}
+  .chart-area svg{max-height:104px}
+  .chart-legend{max-height:30px;padding-top:2px}
+}
+@media (max-height:640px){
+  .chart-box{height:120px}
+  .chart-area svg{max-height:72px}
+  .chart-legend{max-height:26px}
+  .v-table td{height:44px}
+}
 </style>
 </head>
 <body>
@@ -255,9 +322,11 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14
         </div>
       </div>
 
-      <div class="v-row">
-        <div class="v-col col-12">
-          <div class="table-wrap">
+      <div class="v-row" id="table-row">
+        <div class="v-col col-12 table-col">
+          <div class="table-card" id="table-card">
+            <div class="table-wrap" id="table-wrap" tabindex="0" role="region" aria-label="站点明细列表">
+              <table class="v-table">
             <table class="v-table">
               <thead>
                 <tr>
@@ -273,7 +342,9 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14
                 </tr>
               </thead>
               <tbody id="site-tbody"></tbody>
-            </table>
+              </table>
+            </div>
+            <div class="sds-scrollbar" id="sds-scrollbar" aria-hidden="true"><div class="sds-scrollbar-thumb" id="sds-scrollbar-thumb"></div></div>
           </div>
         </div>
       </div>
@@ -514,7 +585,8 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14
     if (!wrap) return;
     var avail = hostAvailableHeight();
     var contentH = measureContentHeight();
-    var h = Math.max(360, contentH, avail);
+    var dataFull = activeTab === 'data' && avail > 0;
+    var h = dataFull ? avail : Math.max(360, contentH, avail);
     if (h > 4096) h = 4096;
     var applied = Math.round(window.innerHeight || 0);
     var now = Date.now();
@@ -926,6 +998,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14
       tr.appendChild(el('td', '', row.seeding_size_text));
       tbody.appendChild(tr);
     });
+    window.setTimeout(function () { sdsUpdateScrollbar(false); }, 0);
   }
 
   function renderData() {
@@ -934,7 +1007,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14
     var has = !!(state && state.has_data);
     if (empty) empty.hidden = has;
     if (content) content.hidden = !has;
-    if (!has) { notifyResize(); return; }
+    if (!has) { sdsHideScrollbarNow(); notifyResize(); return; }
     var totals = state.totals || {};
     document.getElementById('total-upload').textContent = totals.upload_text || '0.0B';
     document.getElementById('total-download').textContent = totals.download_text || '0.0B';
@@ -943,6 +1016,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14
     renderPie('upload', state.today_upload || {});
     renderPie('download', state.today_download || {});
     renderTable(state.sites || []);
+    window.setTimeout(function () { sdsUpdateScrollbar(false); }, 0);
     notifyResize();
   }
 
@@ -959,6 +1033,12 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14
     if (tabData) { tabData.classList.toggle('active', activeTab === 'data'); tabData.setAttribute('aria-selected', activeTab === 'data' ? 'true' : 'false'); }
     if (tabConfig) { tabConfig.classList.toggle('active', activeTab === 'config'); tabConfig.setAttribute('aria-selected', activeTab === 'config' ? 'true' : 'false'); }
     document.getElementById('config-actions').hidden = activeTab !== 'config';
+    document.body.classList.toggle('is-data-view', activeTab === 'data');
+    if (activeTab === 'data') {
+      window.setTimeout(function () { sdsUpdateScrollbar(false); }, 30);
+    } else {
+      sdsHideScrollbarNow();
+    }
     // v2 的 #mp_bridge_nonce 位于 fragment：握手后不改写 hash，避免 iframe 重载时丢失凭据；
     // 仅 v1（无 nonce）保留页签 hash 便于刷新后恢复。
     if (!bridgeNonce) {
@@ -1015,6 +1095,102 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14
     if (ev.key === 'Escape') setMenuOpen(false);
   });
 
+  /* ================= 右侧内嵌自定义滚动条（仅滚动/拖拽时显示，停止后自动隐藏） ================= */
+  var sdsScrollState = null;
+  var sdsScrollTimer = null;
+  var sdsScrollObserver = null;
+
+  function sdsScheduleScrollbarHide(delay) {
+    if (sdsScrollTimer) clearTimeout(sdsScrollTimer);
+    sdsScrollTimer = setTimeout(function () {
+      sdsScrollTimer = null;
+      if (sdsScrollState && !sdsScrollState.dragging) sdsScrollState.bar.classList.remove('is-visible');
+    }, typeof delay === 'number' ? delay : 900);
+  }
+  function sdsHideScrollbarNow() {
+    if (sdsScrollTimer) { clearTimeout(sdsScrollTimer); sdsScrollTimer = null; }
+    if (!sdsScrollState) return;
+    sdsScrollState.dragging = false;
+    sdsScrollState.bar.classList.remove('is-visible');
+    sdsScrollState.thumb.classList.remove('is-dragging');
+  }
+  function sdsUpdateScrollbar(show) {
+    var st = sdsScrollState;
+    if (!st) return;
+    var sc = st.scroller;
+    if (!sc || !document.body.contains(sc)) { sdsScrollState = null; return; }
+    var maxScroll = sc.scrollHeight - sc.clientHeight;
+    var track = st.bar.clientHeight;
+    if (maxScroll <= 1 || track <= 0) {
+      st.bar.classList.remove('is-visible');
+      st.thumb.style.height = '0px';
+      st.thumb.style.top = '0px';
+      return;
+    }
+    var thumbH = Math.max(28, Math.round(track * (sc.clientHeight / sc.scrollHeight)));
+    if (thumbH > track) thumbH = track;
+    var maxTop = Math.max(0, track - thumbH);
+    var top = maxScroll > 0 ? Math.round((sc.scrollTop / maxScroll) * maxTop) : 0;
+    st.thumb.style.height = thumbH + 'px';
+    st.thumb.style.top = Math.max(0, Math.min(maxTop, top)) + 'px';
+    if (show) st.bar.classList.add('is-visible');
+  }
+  function sdsBindScrollbar() {
+    if (sdsScrollTimer) { clearTimeout(sdsScrollTimer); sdsScrollTimer = null; }
+    if (sdsScrollObserver) { try { sdsScrollObserver.disconnect(); } catch (e) {} sdsScrollObserver = null; }
+    var scroller = document.getElementById('table-wrap');
+    var bar = document.getElementById('sds-scrollbar');
+    var thumb = document.getElementById('sds-scrollbar-thumb');
+    if (!scroller || !bar || !thumb) { sdsScrollState = null; return; }
+    sdsScrollState = { scroller: scroller, bar: bar, thumb: thumb, dragging: false, startY: 0, startTop: 0 };
+    scroller.addEventListener('scroll', function () {
+      sdsUpdateScrollbar(true);
+      if (sdsScrollState && !sdsScrollState.dragging) sdsScheduleScrollbarHide(900);
+    }, { passive: true });
+    thumb.addEventListener('pointerdown', function (ev) {
+      if (!sdsScrollState || (ev.button !== undefined && ev.button !== 0)) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      var st = sdsScrollState;
+      st.dragging = true;
+      st.startY = ev.clientY;
+      st.startTop = st.scroller.scrollTop;
+      st.bar.classList.add('is-visible');
+      st.thumb.classList.add('is-dragging');
+      if (sdsScrollTimer) { clearTimeout(sdsScrollTimer); sdsScrollTimer = null; }
+      try { st.thumb.setPointerCapture(ev.pointerId); } catch (e) {}
+    });
+    thumb.addEventListener('pointermove', function (ev) {
+      var st = sdsScrollState;
+      if (!st || !st.dragging) return;
+      var maxScroll = st.scroller.scrollHeight - st.scroller.clientHeight;
+      var track = st.bar.clientHeight;
+      var thumbH = st.thumb.offsetHeight || 28;
+      var range = track - thumbH;
+      if (maxScroll <= 0 || range <= 0) return;
+      var next = st.startTop + (ev.clientY - st.startY) * (maxScroll / range);
+      st.scroller.scrollTop = Math.max(0, Math.min(maxScroll, next));
+      sdsUpdateScrollbar(true);
+    });
+    function endDrag(ev) {
+      var st = sdsScrollState;
+      if (!st || !st.dragging) return;
+      st.dragging = false;
+      st.thumb.classList.remove('is-dragging');
+      try { st.thumb.releasePointerCapture(ev.pointerId); } catch (e) {}
+      sdsScheduleScrollbarHide(900);
+    }
+    thumb.addEventListener('pointerup', endDrag);
+    thumb.addEventListener('pointercancel', endDrag);
+    if (typeof ResizeObserver === 'function') {
+      sdsScrollObserver = new ResizeObserver(function () { sdsUpdateScrollbar(false); });
+      sdsScrollObserver.observe(scroller);
+      var card = document.getElementById('table-card');
+      if (card) sdsScrollObserver.observe(card);
+    }
+    sdsUpdateScrollbar(false);
+  }
+
   /* ================= 启动 ================= */
   var tabDataBtn = document.getElementById('tab-data');
   var tabConfigBtn = document.getElementById('tab-config');
@@ -1029,10 +1205,11 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14
 
   formValues = normalizeFormValues();
   renderConfigForm();
+  sdsBindScrollbar();
   setActiveTab('data');
   notifyResize();
 
-  window.addEventListener('resize', function () { setTimeout(notifyResize, 60); });
+  window.addEventListener('resize', function () { setTimeout(notifyResize, 60); sdsUpdateScrollbar(false); });
   window.addEventListener('pageshow', function () { setTimeout(notifyResize, 30); });
   window.addEventListener('focus', function () { setTimeout(notifyResize, 30); });
   document.addEventListener('visibilitychange', function () { if (!document.hidden) setTimeout(notifyResize, 30); });

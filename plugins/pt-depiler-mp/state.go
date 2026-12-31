@@ -45,6 +45,7 @@ type StatePayload struct {
 	Config      map[string]any `json:"config"`
 	Form        []any          `json:"form"`
 	Page        []any          `json:"page"`
+	PageRows    []RowView      `json:"pageRows"`
 	Rows        []RowView      `json:"rows"`
 	Summary     Summary        `json:"summary"`
 	Filter      string         `json:"filter"`
@@ -132,6 +133,7 @@ func (p *Plugin) buildState(ctx context.Context) (*StatePayload, error) {
 		Config:      configDisplayMap(cfg),
 		Form:        buildFormTree(donorSiteNames(sites)),
 		Page:        buildPageTree(filtered, sortedForPage, summary, activeFilter, activeSort),
+		PageRows:    filtered,
 		Rows:        dashboardRows,
 		Summary:     summary,
 		Filter:      activeFilter,

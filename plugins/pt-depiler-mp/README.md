@@ -1,12 +1,20 @@
 # PT 站点保号状态（PTDepilerMp）
 
-MoviePilot Neo binary 插件，版本 `1.0.4`。移植自 **zyt0339/MoviePilot-Plugins** 的 **PTDepilerMp**（`plugins.v2/ptdepilermp`，`plugin_version = "1.38.18"`，上游作者 `zyt0339`）：完全离线地读取宿主已保存的站点用户统计快照，用内置站点等级规则计算当前等级、保号等级与保号缺口。
+MoviePilot Neo binary 插件，版本 `1.0.5`。移植自 **zyt0339/MoviePilot-Plugins** 的 **PTDepilerMp**（`plugins.v2/ptdepilermp`，`plugin_version = "1.38.18"`，上游作者 `zyt0339`）：完全离线地读取宿主已保存的站点用户统计快照，用内置站点等级规则计算当前等级、保号等级与保号缺口。
 
 - 上游来源：`zyt0339/MoviePilot-Plugins` main `e318e5b25dc32398458117d1a7ba657ee11e127c`，`plugins.v2/ptdepilermp`（`__init__.py` 1796 行、`rules.py` 533 行、`site_rules/*.json` 258 个）
 - 最低宿主：Neo `1.0.19+`（需 `site.userdata.v1`、`site:read`、`site:userdata:read`、`ui.dashboard_widgets.v1` 用于仪表盘）
 - 作者：`DONG-Web-G`
 - 类型：Neo binary 插件（hybrid iframe 配置/数据页 + 自定义 iframe 仪表盘）
 - 图标：沿用上游 `database.png`
+
+### 1.0.5 数据页全屏铺满与内嵌自动隐藏滚动条
+
+- **数据页布局改版**：数据页在宿主面板内铺满可用高度（`#app.is-data-view` 使用 `--mp-panel-available-height` 锁定高度并内部滚动）；左侧「筛选与排序」侧栏（筛选 chips + 排序按钮）固定，右侧「站点保号状态」卡片头部固定、表体（`.ptd-table-scroll`）内部滚动且隐藏原生滚动条。
+- **右侧内嵌滚动条**：新增 `.ptd-scrollbar` 自定义细滚动条，仅滚动/拖拽时显示（`is-visible`），停止滚动 900ms 后淡出隐藏；支持拖拽 thumb、`ResizeObserver` 与窗口尺寸变化同步几何。
+- **数据页结构**：头部标题/规则库徽章/状态徽章、5 个指标卡（全部站点/已保号/未保号/无法判断/保号率，前四个可点击筛选）、操作区（重新计算、打开未保号站点、打开所有站点）与排序/筛选摘要；表格 6 列（站点/状态/当前等级/保号等级/总结/数据时间），数据时间缺失时回退到全局计算时间。
+- **后端 `/state` 增补 `pageRows`**：返回按当前筛选与排序后的行视图（与全量 `rows` 并存，不改变既有上游语义）；新增 `page_rows_test.go` 校验 `pageRows` 随筛选/排序变化。
+- **Bridge 高度上报**：数据页上报 `--mp-panel-available-height` 精确可用高度（避免内容高度 +2 引起的外层轻微滚动），配置页仍按内容高度自适应。
 
 ### 1.0.4 第三轮终极联动审查更新（宿主 main c89204b）
 
