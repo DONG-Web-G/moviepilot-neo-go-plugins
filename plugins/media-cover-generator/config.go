@@ -14,7 +14,7 @@ const (
 	pluginID      = "MediaCoverGenerator"
 	pluginName    = "媒体库视觉封面"
 	pluginBinary  = "mediacovergenerator"
-	pluginVersion = "1.0.3"
+	pluginVersion = "1.0.4"
 	minCoreVer    = "1.0.19-0"
 	pluginAuthor  = "DONG-Web-G"
 	authorURL     = "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins"

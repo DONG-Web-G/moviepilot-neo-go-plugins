@@ -35,10 +35,11 @@ func maxWidthRetryLadder(renderWidth int) []int {
 	return out
 }
 
-// uploadPrimaryImageWithFallback 上传媒体库主封面，并只对「请求体过大」做降体积重试：
-//   - 宿主桥对超过 20 MiB（MaxMediaServerLibraryPrimaryImageBytes）的上传返回 HTTP 413
-//     （APIResponse.Code 为空，不是 response_too_large），SDK IsResponseTooLarge 不匹配它，
-//     必须用 pluginsdk.IsHostStatus(err, http.StatusRequestEntityTooLarge) 精确识别；
+// uploadPrimaryImageWithFallback 上传媒体库主封面，并只对「请求体过大（HTTP 413）」做降体积重试：
+//   - 宿主 #627（PR #628）修复后，上传路由对本地请求体超过 20 MiB（MaxMediaServerLibraryPrimaryImageBytes）
+//     与上游 Emby/Jellyfin 返回的 HTTP 413 统一返回桥 HTTP 413（APIResponse.Code 为空，文案为
+//     「封面图片超过大小上限（本地或媒体服务器拒绝）」），必须用 pluginsdk.IsHostStatus(err, http.StatusRequestEntityTooLarge)
+//     精确识别；上游其他非 2xx（如 500/502）桥返回外层 502 并在 Message 附「媒体服务器返回 HTTP <status>」，绝不当作 413 重试；
 //   - 反向地，上传的 IsResponseTooLarge 表示“响应体”超过客户端单次读取上限，与请求体大小无关，绝不据此重试；
 //   - 仅静态 JPEG 可在不改变格式/动画语义的前提下用标准库降质量/等比缩放重编码；
 //     动态格式编码阶段已由 EncodeAnimated 强制 <= 20 MiB，超出时不做有损重编码，直接返回原错误。
@@ -83,7 +84,7 @@ func uploadPrimaryImageWithFallback(ctx context.Context, api hostAPI, serverID, 
 		}
 		nextData := shrinkQueue[0]
 		shrinkQueue = shrinkQueue[1:]
-		pluginsdk.LogWarn(logTag+"主封面上传被宿主以 413 拒绝，降质量/等比缩放后重试", map[string]any{
+		pluginsdk.LogWarn(logTag+"主封面上传收到 413（本地或媒体服务器超限），降质量/等比缩放后重试", map[string]any{
 			"server": serverID, "library_id": libraryID,
 			"original_bytes": len(uploadData), "retry_bytes": len(nextData), "attempt": attempts + 1,
 		})
@@ -97,8 +98,11 @@ func uploadPrimaryImageWithFallback(ctx context.Context, api hostAPI, serverID, 
 	return resp, nil
 }
 
-// shrinkJPEGForUploadLimit 解码静态 JPEG，按“先降质量保尺寸、后等比缩尺寸”的顺序生成不超过 limitBytes 的候选列表。
-// 所有候选严格小于原字节数且不超过 limitBytes，最多返回 maxCount 个（按画质/尺寸接近原图优先排序）。
+// shrinkJPEGForUploadLimit 解码静态 JPEG，生成不超过 limitBytes 且严格递减的候选列表。
+// 由于 #627 修复后上游媒体服务器或前置反向代理的 413 上限可能远小于 20 MiB（且上游接收 base64，
+// 体积约为原始字节的 4/3），候选不能只做前几个同尺寸降质量档：先从完整「降质量→等比缩尺寸」梯度
+// 生成有序候选池，再在候选数超过 maxCount 时均匀抽样，保证首档温和、末档具备足够的缩放幅度，
+// 同时所有候选均不超过 limitBytes 且字节数严格递减（单次重试队列长度不超过 maxCount 即可被完整尝试）。
 func shrinkJPEGForUploadLimit(data []byte, limitBytes int64, maxCount int) [][]byte {
 	if limitBytes <= 0 || maxCount <= 0 {
 		return nil
@@ -116,7 +120,7 @@ func shrinkJPEGForUploadLimit(data []byte, limitBytes int64, maxCount int) [][]b
 		{0.85, 84}, {0.75, 80}, {0.65, 76},
 		{0.5, 74}, {0.4, 70},
 	}
-	out := make([][]byte, 0, maxCount)
+	pool := make([][]byte, 0, len(plans))
 	lastLen := len(data)
 	b := img.Bounds()
 	baseW, baseH := b.Dx(), b.Dy()
@@ -137,11 +141,28 @@ func shrinkJPEGForUploadLimit(data []byte, limitBytes int64, maxCount int) [][]b
 		if int64(len(enc)) > limitBytes || len(enc) >= lastLen {
 			continue
 		}
-		out = append(out, enc)
+		pool = append(pool, enc)
 		lastLen = len(enc)
-		if len(out) >= maxCount {
-			break
+	}
+	if len(pool) <= maxCount {
+		return pool
+	}
+	// 均匀抽样：始终保留首档（index 0）与末档（最强缩放 index len(pool)-1）。
+	out := make([][]byte, 0, maxCount)
+	prevPicked := len(data)
+	for i := 0; i < maxCount; i++ {
+		idx := int(math.Round(float64(i) * float64(len(pool)-1) / float64(maxCount-1)))
+		if i == maxCount-1 {
+			// 末档若与前一次抽样撞车，则向前寻找未选过的更小候选。
+			for idx > 0 && len(pool[idx]) >= prevPicked {
+				idx--
+			}
 		}
+		if len(pool[idx]) >= prevPicked {
+			continue
+		}
+		out = append(out, pool[idx])
+		prevPicked = len(pool[idx])
 	}
 	return out
 }

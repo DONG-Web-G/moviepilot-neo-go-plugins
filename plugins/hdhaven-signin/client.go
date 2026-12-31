@@ -174,17 +174,22 @@ func (p *Plugin) netRequest(ctx context.Context, cfg Config, method, path, body 
 }
 
 func (p *Plugin) netRequestMeta(ctx context.Context, cfg Config, method, path, body string) (int, string, string, *apiError) {
+	status, contentType, respBody, _, aerr := p.netRequestFull(ctx, cfg, method, path, body)
+	return status, contentType, respBody, aerr
+}
+
+func (p *Plugin) netRequestFull(ctx context.Context, cfg Config, method, path, body string) (int, string, string, string, *apiError) {
 	p.mu.RLock()
 	host := p.host
 	p.mu.RUnlock()
 	if host == nil {
-		return 0, "", "", newAPIError(errKindNetwork, 0, "宿主能力不可用：无法发起网络请求")
+		return 0, "", "", "", newAPIError(errKindNetwork, 0, "宿主能力不可用：无法发起网络请求")
 	}
 	server, err := normalizeServer(cfg.Server)
 	if err != nil {
-		return 0, "", "", newAPIError(errKindNetwork, 0, err.Error())
+		return 0, "", "", "", newAPIError(errKindNetwork, 0, err.Error())
 	}
-	headers := buildFetchHeaders(server, normalizeCookie(cfg.Cookie))
+	headers := buildFetchHeaders(server, p.cookieHeaderWithSession(cfg))
 	if body != "" {
 		headers["Content-Type"] = "application/json"
 	}
@@ -196,6 +201,8 @@ func (p *Plugin) netRequestMeta(ctx context.Context, cfg Config, method, path, b
 		UseProxy:       cfg.UseProxy,
 		TimeoutSeconds: fetchTimeoutSecond,
 	}
+	// #614（PR #630）：opt-in 获取清洗后的 Set-Cookie 独立切片（net.fetch.cookies.v1），用于会话 Cookie 自动轮换。
+	req.IncludeResponseCookies = true
 	// 最新宿主原生支持请求级关闭重定向（net.fetch.no_redirect.v1），固定下发以匹配上游 follow_redirects=False。
 	follow := false
 	req.FollowRedirects = &follow
@@ -236,11 +243,13 @@ func (p *Plugin) netRequestMeta(ctx context.Context, cfg Config, method, path, b
 		if addProxyHint {
 			msg += "（宿主直连栖影可能超时或被 Cloudflare 拦截，建议开启「使用宿主系统代理」）"
 		}
-		return 0, "", "", newAPIError(kind, 0, msg)
+		return 0, "", "", "", newAPIError(kind, 0, msg)
 	}
 	if resp == nil {
-		return 0, "", "", newAPIError(errKindNetwork, 0, "请求栖影失败: 宿主返回空响应")
+		return 0, "", "", "", newAPIError(errKindNetwork, 0, "请求栖影失败: 宿主返回空响应")
 	}
+	// 与上游 _request_once 一致：无论业务状态码成功或失败，均先吸收响应 Set-Cookie 再处理业务。
+	p.absorbSessionCookies(cfg, resp.SetCookies)
 	contentType := strings.TrimSpace(resp.ContentType)
 	if contentType == "" {
 		for k, v := range resp.Headers {
@@ -250,7 +259,7 @@ func (p *Plugin) netRequestMeta(ctx context.Context, cfg Config, method, path, b
 			}
 		}
 	}
-	return resp.StatusCode, contentType, resp.Body, nil
+	return resp.StatusCode, contentType, resp.Body, strings.TrimSpace(resp.Location), nil
 }
 
 // classifyHTTPError 把非预期 HTTP 响应映射为带中文说明的 apiError。
@@ -258,7 +267,7 @@ func classifyHTTPError(status int, body, action, cookie string) *apiError {
 	return classifyHTTPErrorForKind(status, "", body, action, cookie, errKindBadResponse)
 }
 
-func classifyHTTPErrorForKind(status int, contentType, body, action, cookie string, fallbackKind signinErrorKind) *apiError {
+func classifyHTTPErrorForKind(status int, contentType, body, action, cookie string, fallbackKind signinErrorKind, location ...string) *apiError {
 	// 上游先判 Cloudflare 挑战再判 401/403/429，避免 401/429 挑战页被误判为会话失效或业务限流。
 	if isCloudflareChallenge(status, contentType, body) {
 		return newAPIError(errKindCloudflare, status, "栖影返回 Cloudflare 网页校验页（安全验证），请稍后重试或检查宿主全局代理")
@@ -285,9 +294,19 @@ func classifyHTTPErrorForKind(status int, contentType, body, action, cookie stri
 		return newAPIError(errKindBadResponse, status, fmt.Sprintf("栖影服务异常（HTTP %d），请稍后重试", status))
 	}
 	if status >= 300 && status < 400 {
-		// 宿主 net.fetch.response_headers.v1 白名单不返回 Location，禁跟随后插件只能看到 3xx 状态码。
+		// #614 修复后禁跟随 3xx 由独立字段 resp.Location 返回清洗后的目标（已剥离 userinfo）；
+		// 展示前再去掉 query/fragment 防止 token/passkey 泄露到日志或通知。
+		loc := ""
+		if len(location) > 0 {
+			loc = safeRedirectLocationForLog(location[0], cookie)
+		}
+		if loc != "" {
+			return newAPIError(fallbackKind, status, fmt.Sprintf(
+				"%s遇到重定向（HTTP %d），跳转目标 Location：%s；请检查站点地址是否需补全 https:// 或正确子域名（当前常见为 www / 主站跳转），若为登录跳转请检查 Cookie 是否失效",
+				action, status, loc))
+		}
 		return newAPIError(fallbackKind, status, fmt.Sprintf(
-			"%s遇到重定向（HTTP %d），宿主未返回跳转目标 Location；请检查站点地址是否需补全 https:// 或正确子域名（当前常见为 www / 主站跳转），或稍后重试",
+			"%s遇到重定向（HTTP %d），本次响应未携带 Location；请检查站点地址是否需补全 https:// 或正确子域名（当前常见为 www / 主站跳转），或稍后重试",
 			action, status))
 	}
 	kind := fallbackKind
@@ -438,7 +457,7 @@ func safeAvatarURL(raw, server string) string {
 
 // getAccount 查询栖影账号信息（GET /api/auth/me）。
 func (p *Plugin) getAccount(ctx context.Context, cfg Config) (AccountInfo, *apiError) {
-	status, contentType, body, aerr := p.netRequestMeta(ctx, cfg, "GET", "/api/auth/me", "")
+	status, contentType, body, location, aerr := p.netRequestFull(ctx, cfg, "GET", "/api/auth/me", "")
 	if aerr != nil {
 		return AccountInfo{}, aerr
 	}
@@ -446,7 +465,7 @@ func (p *Plugin) getAccount(ctx context.Context, cfg Config) (AccountInfo, *apiE
 		return AccountInfo{}, htmlBlockedError(status, "获取账号信息")
 	}
 	if status != 200 {
-		return AccountInfo{}, classifyHTTPErrorForKind(status, contentType, body, "获取账号信息", cfg.Cookie, errKindAccountFailed)
+		return AccountInfo{}, classifyHTTPErrorForKind(status, contentType, body, "获取账号信息", cfg.Cookie, errKindAccountFailed, location)
 	}
 	var root map[string]any
 	if err := json.Unmarshal([]byte(body), &root); err != nil {
@@ -519,7 +538,7 @@ func (p *Plugin) checkin(ctx context.Context, cfg Config, mode string) (checkinR
 	label := modeLabel(mode)
 	// 上游 client.checkin 以 payload=None 调用 _request("POST", endpoint)：不发送
 	// JSON body，也不附带 Content-Type，避免严格网关拒绝空对象体。
-	status, contentType, body, aerr := p.netRequestMeta(ctx, cfg, "POST", path, "")
+	status, contentType, body, location, aerr := p.netRequestFull(ctx, cfg, "POST", path, "")
 	if aerr != nil {
 		return checkinResult{}, aerr
 	}
@@ -529,7 +548,7 @@ func (p *Plugin) checkin(ctx context.Context, cfg Config, mode string) (checkinR
 
 	// 鉴权/风控/限流错误优先于「已签到」文案判断，避免 401/403/429 被误判为已签到。
 	if status == 401 || status == 403 || status == 429 {
-		return checkinResult{}, classifyHTTPErrorForKind(status, contentType, body, label, cfg.Cookie, errKindCheckinFailed)
+		return checkinResult{}, classifyHTTPErrorForKind(status, contentType, body, label, cfg.Cookie, errKindCheckinFailed, location)
 	}
 	// 已签到：409 是明确的幂等响应；部分站点用 400/422 返回业务提示。
 	if status == 409 || ((status == 400 || status == 422) && looksAlreadyCheckedIn(body)) {
@@ -539,7 +558,7 @@ func (p *Plugin) checkin(ctx context.Context, cfg Config, mode string) (checkinR
 		}, nil
 	}
 	if status != 200 && status != 201 {
-		return checkinResult{}, classifyHTTPErrorForKind(status, contentType, body, label, cfg.Cookie, errKindCheckinFailed)
+		return checkinResult{}, classifyHTTPErrorForKind(status, contentType, body, label, cfg.Cookie, errKindCheckinFailed, location)
 	}
 
 	if isHTMLBody(body) {

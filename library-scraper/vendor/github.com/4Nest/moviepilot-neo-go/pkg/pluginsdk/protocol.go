@@ -57,6 +57,15 @@ const (
 // MaxNetFetchResponseBytes 为宿主 /host/v1/net/fetch 单次允许读取的上游响应体最大字节数（8 MiB）。
 const MaxNetFetchResponseBytes int64 = 8 << 20
 
+// MaxNetFetchSetCookies 为宿主 /host/v1/net/fetch 单次响应允许返回的最大 Set-Cookie 条数上限。
+const MaxNetFetchSetCookies = 64
+
+// MaxNetFetchSetCookieBytes 为宿主 /host/v1/net/fetch 单条 Set-Cookie 值的最大字节上限（4 KiB）。
+const MaxNetFetchSetCookieBytes = 4 << 10
+
+// MaxNetFetchLocationBytes 为宿主 /host/v1/net/fetch 禁跟随 3xx 场景下清洗后 Location 的最大字节上限（4 KiB）。
+const MaxNetFetchLocationBytes = 4 << 10
+
 // APIResponse 是 MoviePilot 插件动作标准响应信封。
 type APIResponse struct {
 	Success bool   `json:"success"`
@@ -81,6 +90,10 @@ const (
 	HostFeatureSiteFetchAPI         = "site.fetch.api.v1"
 	HostFeatureSiteFetchTorrent     = "site.fetch_torrent.v1"
 	HostFeatureSiteRateLimit        = "site.rate_limit.v1"
+	// HostFeatureSiteBrowse 表示宿主支持 POST /host/v1/sites/browse，按站点 Schema 浏览最新候选种子（空 keyword）或站内搜索。
+	HostFeatureSiteBrowse = "site.browse.v1"
+	// HostFeatureSiteBrowseTicket 表示 BrowseSite 候选项可携带短时 DownloadTicket，供 FetchSiteTorrent 安全解析（签名下载链接不出宿主）。
+	HostFeatureSiteBrowseTicket = "site.browse.ticket.v1"
 	// HostFeatureSiteUserData 表示宿主支持 GET /host/v1/sites/user-data 脱敏只读每站点最新用户统计接口（需独立只读权限 site:userdata:read）。
 	HostFeatureSiteUserData = "site.userdata.v1"
 	// HostFeatureSiteUserDataStatus 表示 SiteUserDataItem 暴露脱敏刷新状态（last_refresh_ok/last_refresh_at/last_error_code/seeding_size_known）、失败最小投影及 site.userdata.refreshed 事件。
@@ -129,6 +142,10 @@ const (
 	HostFeatureNetFetchNoRedirect = "net.fetch.no_redirect.v1"
 	// HostFeatureNetFetchResponseHeaders 表示宿主 /host/v1/net/fetch 响应头白名单包含安全诊断头（X-Request-Id、X-Trace-Id、CF-Ray）。
 	HostFeatureNetFetchResponseHeaders = "net.fetch.response_headers.v1"
+	// HostFeatureNetFetchCookies 表示宿主 /host/v1/net/fetch 支持 NetFetchRequest.IncludeResponseCookies=true 显式 opt-in 返回响应 SetCookies 列表。
+	HostFeatureNetFetchCookies = "net.fetch.cookies.v1"
+	// HostFeatureNetFetchRedirectLocation 表示宿主 /host/v1/net/fetch 在 FollowRedirects=false 且返回 3xx 时返回清洗后的 Location 字段。
+	HostFeatureNetFetchRedirectLocation = "net.fetch.redirect_location.v1"
 	HostFeatureStorageBridge           = "storage.bridge.v1"
 	HostFeatureStorageDelete              = "storage.delete.v1"
 	// HostFeatureStorageMove 表示宿主支持 POST /host/v1/storage/move 受控本地文件/目录移动（需独立高危权限 storage:move）。
@@ -583,6 +600,9 @@ type AddTorrentRequest struct {
 	Tags          []string `json:"tags,omitempty"`
 	Category      string   `json:"category,omitempty"`
 	AutoTMM       *bool    `json:"auto_tmm,omitempty"`
+	// UploadLimitBytes / DownloadLimitBytes 为单种限速（字节/秒，0 或省略=不限制）。
+	UploadLimitBytes   int64 `json:"upload_limit_bytes,omitempty"`
+	DownloadLimitBytes int64 `json:"download_limit_bytes,omitempty"`
 }
 
 // AddTorrentResponse 是添加种子后的响应摘要。
@@ -1066,13 +1086,14 @@ type MediaSearchResponse struct {
 
 // NetFetchRequest 请求宿主代发受控外网 HTTP 请求（SSRF 护栏，可选复用宿主全局代理，不携带站点 Cookie，需 net:fetch 权限）。
 type NetFetchRequest struct {
-	Method          string            `json:"method,omitempty"` // GET | POST | PUT（缺省为 GET）
-	URL             string            `json:"url"`
-	Headers         map[string]string `json:"headers,omitempty"`
-	Body            string            `json:"body,omitempty"`
-	UseProxy        bool              `json:"use_proxy,omitempty"`
-	TimeoutSeconds  int               `json:"timeout_seconds,omitempty"`
-	FollowRedirects *bool             `json:"follow_redirects,omitempty"` // nil 或 true 时跟随最多 5 次重定向；false 时不跟随并直接返回 3xx 响应
+	Method                 string            `json:"method,omitempty"` // GET | POST | PUT（缺省为 GET）
+	URL                    string            `json:"url"`
+	Headers                map[string]string `json:"headers,omitempty"`
+	Body                   string            `json:"body,omitempty"`
+	UseProxy               bool              `json:"use_proxy,omitempty"`
+	TimeoutSeconds         int               `json:"timeout_seconds,omitempty"`
+	FollowRedirects        *bool             `json:"follow_redirects,omitempty"`         // nil 或 true 时跟随最多 5 次重定向；false 时不跟随并直接返回 3xx 响应
+	IncludeResponseCookies bool              `json:"include_response_cookies,omitempty"` // 默认 false；显式为 true 时在响应 SetCookies 中逐条返回上游 Set-Cookie（绝不混入 Headers）
 }
 
 // ShouldFollowRedirects 返回本次外网代发请求是否跟随 HTTP 重定向（缺省或显式为 true 时跟随）。
@@ -1085,6 +1106,8 @@ type NetFetchResponse struct {
 	StatusCode  int               `json:"status_code"`
 	ContentType string            `json:"content_type,omitempty"`
 	Headers     map[string]string `json:"headers,omitempty"`
+	SetCookies  []string          `json:"set_cookies,omitempty"` // 仅在 req.IncludeResponseCookies=true 时按安全护栏逐条返回上游 Set-Cookie
+	Location    string            `json:"location,omitempty"`    // 仅在 req.FollowRedirects=false 且返回 3xx 时返回清洗后的 Location（剥离 userinfo）
 	Body        string            `json:"body"`
 }
 
@@ -1897,6 +1920,7 @@ type SiteFetchTorrentRequest struct {
 	SiteID         int64  `json:"site_id"`
 	TorrentID      string `json:"torrent_id,omitempty"`      // 站点种子 ID（可选；API 换票 / UNIT3D 等通用模板站点适用）
 	DownloadURL    string `json:"download_url,omitempty"`    // 插件解析出的相对路径或同站下载 URL（可选；严格同站校验）
+	DownloadTicket string `json:"download_ticket,omitempty"` // 宿主 BrowseSite 签发的短时下载票据（可选；替代下载链接，避免向插件暴露签名/凭据）
 	TimeoutSeconds int    `json:"timeout_seconds,omitempty"` // 单次抓取超时（秒，可选；同时尊重 ctx deadline）
 }
 
@@ -1908,6 +1932,43 @@ type SiteFetchTorrentResponse struct {
 	Filename    string `json:"filename,omitempty"`     // 安全脱敏后的文件名（不含路径分隔符或凭据）
 	ContentType string `json:"content_type,omitempty"` // 上游响应 Content-Type
 	StatusCode  int    `json:"status_code"`            // 上游响应 HTTP 状态码
+}
+
+// SiteBrowseRequest 请求宿主按站点 Schema 浏览候选项（keyword 为空表示浏览最新；非空表示站内搜索）。
+// 宿主复用自身 Spider 与站点流控/健康哨兵，返回脱敏候选项；凭据与带 passkey 的下载链接不会出宿主。
+type SiteBrowseRequest struct {
+	SiteID   int64  `json:"site_id"`
+	Keyword  string `json:"keyword,omitempty"`  // 为空=浏览最新；非空=站内搜索
+	Category string `json:"category,omitempty"` // 可选：站点分类过滤（schema 自己的分类参数）
+	Page     int    `json:"page,omitempty"`     // 从 0 开始
+}
+
+// SiteBrowseItem 是脱敏后的单个种子候选。不包含 Cookie、UA、APIKey、passkey 与原始 enclosure。
+// TorrentID 可直接传给 SiteFetchTorrent 取 .torrent（NexusPhp / MTorrent 等 schema 通用）。
+type SiteBrowseItem struct {
+	SiteID               int64    `json:"site_id"`
+	Title                string   `json:"title"`
+	Description          string   `json:"description,omitempty"`
+	Size                 int64    `json:"size,omitempty"`
+	Seeders              int      `json:"seeders,omitempty"`
+	Peers                int      `json:"peers,omitempty"`
+	PubDate              string   `json:"pubdate,omitempty"`
+	FreeDate             string   `json:"freedate,omitempty"`
+	DownloadVolumeFactor float64  `json:"downloadvolumefactor"`
+	UploadVolumeFactor   float64  `json:"uploadvolumefactor"`
+	HitAndRun            bool     `json:"hit_and_run,omitempty"`
+	Category             string   `json:"category,omitempty"`
+	Labels               []string `json:"labels,omitempty"`
+	PageURL              string   `json:"page_url,omitempty"`
+	TorrentID            string   `json:"torrent_id,omitempty"`
+	DownloadTicket       string   `json:"download_ticket,omitempty"` // 宿主侧短时下载票据，可传给 FetchSiteTorrent.DownloadTicket
+}
+
+// SiteBrowseResponse 是站点浏览响应。
+type SiteBrowseResponse struct {
+	SiteID  int64            `json:"site_id,omitempty"`
+	Items   []SiteBrowseItem `json:"items"`
+	HasMore bool             `json:"has_more,omitempty"`
 }
 
 // 媒体服刷新模式常量。

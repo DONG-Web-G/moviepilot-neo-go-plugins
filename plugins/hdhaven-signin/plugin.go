@@ -23,7 +23,7 @@ import (
 const (
 	pluginID   = "HDHavenSignIn"
 	pluginName = "栖影自动签到"
-	pluginVer  = "1.2.15"
+	pluginVer  = "1.2.16"
 	// cookieMask is returned to the community iframe instead of the real session
 	// cookie.  The backend still accepts an omitted cookie field for partial saves.
 	cookieMask = "••••••••"
@@ -133,6 +133,14 @@ type Plugin struct {
 	// 因此 Init 无需在长动作在途时重读 KV。
 	stateLoaded bool
 	now         func() time.Time
+
+	// 会话 Cookie 吸收（对齐上游 client.py _session_cookies / _cookie_header，依托宿主 #614 net.fetch.cookies.v1）：
+	// 独立于 p.mu 加锁，避免与 netRequest 的 p.mu.RLock 读写锁升级互斥；scope 绑定当前站点与配置 Cookie，
+	// 配置变更即重置，在途旧配置响应若发现 scope 已切换则丢弃吸收结果。
+	sessionCookieMu    sync.Mutex
+	sessionCookies     map[string]string
+	sessionCookieOrder []string
+	sessionCookieScope string
 
 	// configMu 串行化配置保存与 Init 的配置应用；运行操作由 runMu 串行化。
 	configMu sync.Mutex

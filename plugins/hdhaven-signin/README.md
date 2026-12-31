@@ -1,6 +1,13 @@
 # 栖影自动签到（HDHavenSignIn）
 
-MoviePilot Neo binary 插件，版本 `1.2.13`。最低宿主：Neo `1.0.16+`（`net:fetch` 权限自 v1.0.16 起可用）。
+MoviePilot Neo binary 插件，版本 `1.2.16`。最低宿主：Neo `1.0.19+`（manifest 门槛 `1.0.19-0`，兼容 `v1.0.19-dev`/`beta` 与正式版）。
+
+### 1.2.16 接入宿主 #614：会话 Cookie 自动轮换与 3xx Location 诊断
+
+- 宿主 `NetFetch` 新增 `include_response_cookies` opt-in 字段（PR #630，能力位 `net.fetch.cookies.v1`），在独立 `set_cookies` 字段清洗返回上游 `Set-Cookie`；插件每次请求固定下发 `IncludeResponseCookies=true`。
+- 补齐上游 `client.py` `_session_cookies` 会话吸收合并语义：每次响应（含 3xx/4xx/5xx）均解析 `Set-Cookie` 首段 `name=value` 合并到后续请求的 `Cookie` 头（覆盖同键配置值），支持 `Max-Age=0` 与 1970-01-01 `Expires` 删除会话键（不拆 `Expires` 内逗号）；配置 Cookie 或站点变更时自动重置会话 Cookie，旧配置在途响应不污染新会话。
+- 3xx 禁跟随重定向改用宿主清洗后的 `resp.Location` 显示跳转目标（剥离 query/fragment/userinfo 防 token/passkey 泄露），移除「宿主不返回 Location」过时提示；会话 Cookie 与 URL 均脱敏后记录。
+- `min_core_version` 维持 `1.0.19-0`，不新增旧宿主回退分支。
 
 栖影 HDHaven（<https://hdhaven.com>）每日自动签到插件：使用浏览器会话 Cookie 鉴权，支持普通签到 / 赌狗签到、失败自动重试、结果通知、账号信息与签到记录展示。
 
@@ -14,7 +21,7 @@ MoviePilot Neo binary 插件，版本 `1.2.13`。最低宿主：Neo `1.0.16+`（
 - **残余限制**：若在手动/定时 `/run` 正在执行时通过宿主管理 API（非 iframe）热更新配置，Init 仍需等待 `runMu` 释放，最坏约 70s、可能超过宿主 30s 的 Init 预算并返回保存失败；iframe 保存走 `/config` 代理不触发 Init，不受影响。该限制需宿主侧提供 Init 原因/修订或放宽预算（与 #563 一并评估；已提交宿主 Issue [#569](https://github.com/4Nest/moviepilot-neo-go/issues/569)），本轮仅消除 onlyonce 自身造成的收敛竞争。
 - **Cron 校验对齐宿主严格 Vixie**：`isValidCronExpr` 改为直接复用 `pluginsdk.ValidateCronExpr`（宿主 v1.0.17 / PR #554 单一实现），接受 `jan..dec` / `sun..sat` 名称、`sat-sun` 等范围与 `dow 0/7=周日`，拒绝超字段跨度步长（如 `*/60` 分、`*/24` 时、`*/31` 日、`*/12` 月、`*/7` 周、`1-5/9`）、名称/数字混用（如 `mon-5`）、`+1`、`7/2` 等宿主会拒绝的写法，避免“保存成功但宿主 Init 拒收/跳过”或反向误拒合法表达式。错误提示与 UI hint 同步更新。
 - **动作超时**：`/recheck` 到点重试最坏约 55s 网络（签到 20s + 账号刷新 20s + 通知 15s），叠加两次 KV 落盘（每次上限 8s）最坏约 70s，超过宿主默认 60s；manifest 与内置清单新增 `action_routes`（`/recheck`，`timeout_seconds: 120`，`min_role: admin`）。`/run`、`/refresh` 已在宿主内置 10m 长动作白名单，不重复声明。iframe 的 `/run` 120s、`/refresh` 60s、`/config` 60s 桥接等待可覆盖各自最坏耗时（`/run` 最坏约 70s、`/refresh` 单次 20s、`/config` 仅本地保存）。
-- **上游 `client.py` 协议对齐复核**：栖影接口仅用 GET/POST（`/api/auth/me`、`/api/account/checkin`、`/api/account/checkin/gamble`），签到 POST 与上游 `payload=None` 一样不发送请求体和 `Content-Type`；固定向最新宿主下发 `follow_redirects=false`（原生 `net.fetch.no_redirect.v1`，不做旧宿主省略回退）。Cloudflare 判定按上游 `detect_cf_challenge` 特征（Just a moment、Checking your browser、cf-turnstile、cf-chl、403/503 HTML 等）且优先于 401/403/429 分类，避免把挑战页误判为会话失效或限流；`cf_blocked` 按有限重试队列重试。Set-Cookie 不在宿主 `net/fetch` 响应头白名单内，跨请求 Cookie 合并受宿主桥接限制，会话仍由配置 Cookie 维持。
+- **上游 `client.py` 协议对齐复核**：栖影接口仅用 GET/POST（`/api/auth/me`、`/api/account/checkin`、`/api/account/checkin/gamble`），签到 POST 与上游 `payload=None` 一样不发送请求体和 `Content-Type`；固定向最新宿主下发 `follow_redirects=false`（原生 `net.fetch.no_redirect.v1`，不做旧宿主省略回退）。Cloudflare 判定按上游 `detect_cf_challenge` 特征（Just a moment、Checking your browser、cf-turnstile、cf-chl、403/503 HTML 等）且优先于 401/403/429 分类，避免把挑战页误判为会话失效或限流；`cf_blocked` 按有限重试队列重试。Set-Cookie 在 1.2.15 及之前不在宿主 `net/fetch` 响应头白名单内；1.2.16 起已通过宿主 #614（PR #630）的 `SetCookies` 字段支持跨请求 Cookie 合并（见文首 1.2.16 说明）。
 - **通知与 Bridge**：结果通知 `MType="站点"` 与宿主 v1.0.17 分类集一致（默认仅通知管理员，属宿主 Fail-Closed 策略，见文末说明）；Bridge v2/v1 自动协商与宿主 `bridge.js` 一致，无改动。
 - **宿主 main `5184758e83`（PR #564/#565）复核**：`#560`（qB 全量 trackers）与 `#561`（`download.added` `genre_ids` 三态）均不涉及本插件（不消费下载器快照 trackers，也不订阅 `download.added`）；`#562`（下载标题回退）与 `#563`（Init 收敛重发）仍 open，本插件只once 闸门即针对 `#563` 的收敛二次 Init 交互，不依赖宿主修复。
 - **最低宿主**：保持 `1.0.16`；`action_routes` 仅在宿主 v1.0.17+ 生效，旧宿主按默认 60s/内置规则处理。若后续统一提升最低宿主，可同步清理该兼容说明。
@@ -196,7 +203,7 @@ tar -czf hdhaven-signin-linux-amd64.tar.gz manifest.yaml hdhavensignin ui/index.
 - **Cookie 与请求头/重定向**（上游 `client.py:HDHavenClient` 102–115、156–352，`browser_session.py`）：
   - 配置 Cookie 为会话鉴权权威，缺失 `hdh_session` 时不走密码登录；401 提示更新 Cookie。
   - Neo 头与上游一致（UA/sec-ch-ua 版本同为 Chrome 131 自洽；Referer 为 base+`/`、Origin 为站点源、sec-fetch-* 与 no-cache 齐全），Cookie 掩码与显式查看明文分离保留。
-  - 上游每次响应解析 Set-Cookie（含删除语义）合并 `_session_cookies` 并保存 CF cookie；Neo 宿主 `net/fetch` 明确白名单不放回 `Set-Cookie`/`Location`（宿主安全边界），无法跨请求吸收响应 Cookie，仍携带配置 Cookie 并走宿主 `use_proxy` 全局代理。上游 `follow_redirects=False`；Neo 现在在宿主宣告 `net.fetch.no_redirect.v1` 时传 `FollowRedirects=false`，旧宿主回退原默认。
+  - 上游每次响应解析 Set-Cookie（含删除语义）合并 `_session_cookies`；Neo 在 1.2.15 及之前因宿主 `net/fetch` 白名单不放回 `Set-Cookie`/`Location` 无法跨请求吸收（**该限制已在宿主 #614 / PR #630 修复后由 1.2.16 解除**），现在 1.2.16 通过 `IncludeResponseCookies`+`SetCookies` 同样合并 `_session_cookies`，并继续使用配置 Cookie 与宿主 `use_proxy` 全局代理。上游 `follow_redirects=False`；Neo 现在在宿主宣告 `net.fetch.no_redirect.v1` 时传 `FollowRedirects=false`，旧宿主回退原默认。
 - **签到请求参数与端点**（上游 `checkin` 438–530 vs `client.go:checkin`）：普通 `POST /api/account/checkin`，赌狗 `POST /api/account/checkin/gamble`；上游 `_request("POST", endpoint)` 的 `payload=None`（无 body、无 JSON Content-Type），Neo 已从 `"{}"` 改为无请求体。Neo 仍使用宿主 `net/fetch` + `use_proxy`。
 - **响应顺序、`success`/`code`/`data`/`message` 语义**（上游 362–386、443–530）：
   - 上游顺序为：Cloudflare 挑战 → 429 → 403 `BROWSER_REQUIRED` → 403 `SESSION_VERIFY_REQUIRED`（401 在签到中单独判断）→ 409/已签到提示 → JSON 解析 → `HTTP 200/201 && data.success` 为真才成功 → `data.data`（dict 时）或顶层取收益。`HDHavenError.code` 是客户端本地生成的错误类别；业务 JSON 的 `code` 字段并不作为收益或错误消息读取，`message`/`error` 才是失败文案。
@@ -212,4 +219,4 @@ tar -czf hdhaven-signin-linux-amd64.tar.gz manifest.yaml hdhavensignin ui/index.
 
 - **配置保存乐观锁与未知键保留**：`/config` 保存与 Init 中 `onlyonce` 复位统一走 `saveConfigPreserving`：强制调用最新宿主 `ConfigGetWithRevision` + `ConfigSaveIfMatch`（`/host/v1/config` 的 `ETag`/`If-Match` CAS，412 冲突短退避最多重试 3 次），在宿主持久化表最新内容之上叠加本插件已知键，避免整表 `ConfigSave` 丢失扩展键或覆盖并发修改；冲突耗尽、ETag 缺失或读取失败时返回错误，**绝不回退无条件 `ConfigSave` 盲写**。
 - **NetFetch 错误分类补全**：宿主未装配 `NetFetch` adapter 时 `/host/v1/net/fetch` 返回 HTTP 503「外网代发网关未配置」，以及旧宿主返回 404/405/501 包装出的 `ErrUnsupportedCapability`，现归入非重试 `policy_blocked` 并给出准确升级/装配提示（不再误判为 `network_error` 重试或建议开启代理）。
-- **3xx 重定向提示**：禁跟随后收到 301/302/307/308 时，因宿主 `NetFetch` 白名单不返回 `Location`，明确提示检查 `https://`/`www` 等站点地址，且不进入盲目重试。`Set-Cookie`/`Location` 白名单缺失与 `UseProxy` 下本地 DNS 预解析拦截已提交宿主问题提案（`.host-issues/g6-signin-01`、`g6-signin-02`）。
+- **3xx 重定向提示**（1.2.16 已更新）：1.2.15 及之前因宿主 `NetFetch` 白名单不返回 `Location` 只能提示检查 `https://`/`www`；现宿主 #614 已返回清洗后的 `Location`，插件在错误提示中透出剥离 query/fragment 的安全跳转目标，仍不进入盲目重试。`Set-Cookie`/`Location` 白名单缺失与 `UseProxy` 下本地 DNS 预解析拦截已提交宿主问题提案（`.host-issues/g6-signin-01`、`g6-signin-02`）。

@@ -1,6 +1,11 @@
 # 媒体库视觉封面（MediaCoverGenerator）
 
-MoviePilot Neo binary 插件，版本 `1.0.1`。移植自 **misthanl/cinecircuit-plugins** 的 **`media_cover_generator` v1.0.10**（上游作者 misthanl，上游项目 GPL-3.0），在 Neo 上保留上游的 14 个样式选项（含多图拼贴 4 种变体与 3 种动态样式，共 17 种构图）、文字/背景效果、动态封面、预览、历史与事件触发语义；媒体库素材读取与主封面上传由宿主受控桥接执行，媒体服务器凭据始终留在宿主；并接入 `media.scraped` 扩展字段与 `media/exists` 媒体库定位，事件触发按受影响媒体库精准刷新。
+MoviePilot Neo binary 插件，版本 `1.0.4`。移植自 **misthanl/cinecircuit-plugins** 的 **`media_cover_generator` v1.0.10**（上游作者 misthanl，上游项目 GPL-3.0），在 Neo 上保留上游的 14 个样式选项（含多图拼贴 4 种变体与 3 种动态样式，共 17 种构图）、文字/背景效果、动态封面、预览、历史与事件触发语义；媒体库素材读取与主封面上传由宿主受控桥接执行，媒体服务器凭据始终留在宿主；并接入 `media.scraped` 扩展字段与 `media/exists` 媒体库定位，事件触发按受影响媒体库精准刷新。
+
+## 1.0.4 上传 413 重试适配（宿主 #627 / PR #628）
+
+- 宿主 #627 修复后，主封面上传桥对本地超 20 MiB 与上游 Emby/Jellyfin 返回的 413 统一返回 HTTP 413（`code` 为空），非 413 上游失败返回外层 502 并在 Message 标注 `媒体服务器返回 HTTP <status>`。
+- 插件保持仅以 `IsHostStatus(err, 413)` 触发 JPEG 降体积重传（外层 502 与读响应超限 `ErrResponseTooLarge` 绝不重传）；重试候选改为对完整「降质量→等比缩尺寸」梯度均匀抽样（首档温和 q86，末档等比缩至 0.4 尺寸），在最多 4 次重传内覆盖 Nginx 等前置代理较小的请求体 413 上限。
 
 ## 宿主与权限
 
