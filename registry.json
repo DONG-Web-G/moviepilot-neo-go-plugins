@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "MoviePilot Neo Go 插件",
-  "updated_at": "2027-01-01T03:17:30Z",
+  "updated_at": "2027-01-01T03:32:19Z",
   "plugins": [
     {
       "id": "LibraryScraper",
@@ -383,7 +383,7 @@
     {
       "id": "MediaCoverGenerator",
       "name": "媒体库视觉封面",
-      "version": "1.0.8",
+      "version": "1.0.9",
       "api_version": 1,
       "runtime": "binary",
       "description": "为媒体库生成并上传静态/动态封面；移植自 CineCircuit media_cover_generator v1.0.10（上游作者 misthanl），通过宿主媒体库素材与主封面上传桥接工作；按受影响媒体定位媒体库（依赖 media.scraped 扩展字段与 media/exists 库定位）。",
@@ -392,8 +392,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/media-cover-generator/media-cover-generator-linux-amd64.tar.gz",
-          "size": 44758741,
-          "sha256": "fe247d4a1c2844ea594c6f0e69c56da16ab5fd3879f32f408fedde8d63f32408"
+          "size": 44759821,
+          "sha256": "d29bfa8be74be46876fb009b92514ee96f68a94c1ad0bc1ef9fb1c77772e718b"
         }
       },
       "permissions": [

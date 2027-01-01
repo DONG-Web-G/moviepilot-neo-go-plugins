@@ -128,7 +128,7 @@
     generating: false,
     generatingStartedAt: 0,
     generatingTimer: 0,
-    tab: 'config',
+    tab: 'data',
     subTab: 'run',
     disposed: false,
     previewRendering: false,
@@ -1656,7 +1656,6 @@
     dom.generateBtn.textContent = state.generating ? '正在生成…' : '立即生成';
     dom.saveBtn.setAttribute('aria-busy', state.saving ? 'true' : 'false');
     dom.generateBtn.setAttribute('aria-busy', state.generating ? 'true' : 'false');
-    dom.dataBtn.disabled = false;
     updatePreviewButton();
   }
 
@@ -1852,7 +1851,8 @@
       + ' · ' + visible.length + ' / ' + filtered.length + ' 张';
     dom.historyRefresh.disabled = history.busy;
     dom.historyRefresh.setAttribute('aria-busy', history.busy ? 'true' : 'false');
-    dom.historyClose.disabled = state.acting;
+    dom.historyRefreshTop.disabled = history.busy;
+    dom.historyRefreshTop.setAttribute('aria-busy', history.busy ? 'true' : 'false');
     updateHistorySelectionInDom();
   }
 
@@ -2294,15 +2294,24 @@
     if (!silent) scheduleHeight();
   }
 
-  function showTab(tab) {
-    var next = tab === 'data' ? 'data' : 'config';
+  function showTab(tab, silent) {
+    var next = tab === 'config' ? 'config' : 'data';
     state.tab = next;
     dom.app.classList.toggle('is-data', next === 'data');
+    if (dom.pageTabs) {
+      dom.pageTabs.forEach(function (btn) {
+        var on = btn.getAttribute('data-page-tab') === next;
+        btn.classList.toggle('is-active', on);
+        btn.setAttribute('aria-selected', on ? 'true' : 'false');
+        btn.tabIndex = on ? 0 : -1;
+      });
+    }
     dom.panelConfig.hidden = next !== 'config';
     dom.panelData.hidden = next !== 'data';
     closeTargetMenu();
     closeCardMenu();
     if (next === 'data') {
+      if (dom.historyMain && !silent) dom.historyMain.scrollTop = 0;
       if (!history.loaded || history.stale) loadHistory();
       else renderHistoryState();
       setupHistoryObserver();
@@ -2447,7 +2456,6 @@
     dom.saveBtn.addEventListener('click', function () { saveConfig(); });
     dom.resetBtn.addEventListener('click', function () { resetForm(); });
     dom.generateBtn.addEventListener('click', function () { runGenerate(); });
-    dom.dataBtn.addEventListener('click', function () { showTab('data'); });
     dom.configRetry.addEventListener('click', function () { loadConfig(); });
 
     dom.subTabs.forEach(function (tab) {
@@ -2476,9 +2484,23 @@
       loadTargets(selectedServersOf(), false);
     });
 
-    dom.historyClose.addEventListener('click', function () {
-      if (state.acting) return;
-      showTab('config');
+    dom.historyRefreshTop.addEventListener('click', function () { loadHistory(); });
+    dom.pageTabs.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var target = btn.getAttribute('data-page-tab');
+        if (target !== state.tab) showTab(target);
+      });
+    });
+    dom.pageNav.addEventListener('keydown', function (ev) {
+      if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight' && ev.key !== 'Home' && ev.key !== 'End') return;
+      ev.preventDefault();
+      var next = (ev.key === 'ArrowLeft' || ev.key === 'Home') ? 'data' : 'config';
+      if (ev.key === 'ArrowRight' && next === 'config' && state.tab === 'config') next = 'data';
+      else if (ev.key === 'ArrowLeft' && next === 'data' && state.tab === 'data') next = 'config';
+      showTab(next);
+      dom.pageTabs.forEach(function (b) {
+        if (b.getAttribute('data-page-tab') === next) b.focus();
+      });
     });
     dom.historyRefresh.addEventListener('click', function () { loadHistory(); });
     dom.historyRetry.addEventListener('click', function () { loadHistory(); });
@@ -2578,6 +2600,7 @@
     var ids = {
       app: 'app',
       appInner: 'app-inner',
+      pageNav: 'page-nav',
       configTabs: 'config-tabs',
       panelConfig: 'panel-config',
       panelData: 'panel-data',
@@ -2622,9 +2645,8 @@
       saveBtn: 'save-btn',
       resetBtn: 'reset-btn',
       generateBtn: 'generate-btn',
-      dataBtn: 'data-btn',
       coverHistory: 'cover-history',
-      historyClose: 'history-close',
+      historyRefreshTop: 'history-refresh-top',
       historyMain: 'history-main',
       metricGenerated: 'metric-generated',
       metricUploaded: 'metric-uploaded',
@@ -2676,6 +2698,7 @@
     Object.keys(ids).forEach(function (key) {
       dom[key] = document.getElementById(ids[key]);
     });
+    dom.pageTabs = Array.prototype.slice.call(document.querySelectorAll('[data-page-tab]'));
     dom.subTabs = Array.prototype.slice.call(document.querySelectorAll('[data-subtab]'));
     dom.subPanels = Array.prototype.slice.call(document.querySelectorAll('[data-subpanel]'));
     dom.controls = Array.prototype.slice.call(document.querySelectorAll('[data-model]'));
@@ -2685,6 +2708,7 @@
   function boot() {
     cacheDom();
     showSubTab(state.subTab, true);
+    showTab('data', true);
     state.model = modelFromConfig({});
     state.config = {};
     state.baseline = JSON.stringify(buildConfig());

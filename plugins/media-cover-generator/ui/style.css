@@ -1161,3 +1161,50 @@ dialog.confirm-dialog {
   .subtab span { white-space: nowrap; }
   .subtab .icon { width: 14px; height: 14px; flex: none; }
 }
+
+/* ---------- standalone top-level pages: 数据统计 (default) | 配置 ---------- */
+.page-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  min-height: 48px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--ui-line-soft);
+  background: var(--ui-panel);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.page-nav::-webkit-scrollbar { display: none; }
+.page-tab {
+  appearance: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--ui-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 48px;
+  padding: 0 18px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.page-tab .icon { width: 17px; height: 17px; }
+.page-tab:hover { color: var(--ui-text); background: var(--ui-hover); }
+.page-tab.is-active { color: var(--ui-accent-text); border-bottom-color: var(--ui-accent); font-weight: 600; }
+.page-tab:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: -2px; }
+.history-header-actions { display: inline-flex; align-items: center; gap: 8px; flex: none; }
+@media (max-width: 600px) {
+  .page-nav { min-height: 44px; padding: 0 8px; }
+  .page-tab { height: 44px; padding: 0 14px; font-size: 13px; gap: 5px; }
+  .page-tab .icon { width: 15px; height: 15px; }
+  .history-header { padding: 6px 12px; }
+  .history-header h2 { font-size: 14px; }
+}

@@ -179,3 +179,32 @@ func TestUIFilesAndNoExternalResources(t *testing.T) {
 		t.Errorf("style.css must not import external resources")
 	}
 }
+
+// TestDataPageStandaloneAndDefaultEntry 固化数据统计作为独立首页：顶部一级页面切换、默认打开数据统计页。
+func TestDataPageStandaloneAndDefaultEntry(t *testing.T) {
+	html := readUIText(t, "index.html")
+	app := readUIText(t, "app.js")
+	for _, want := range []string{
+		`class="app is-data" id="app"`,
+		`id="page-nav"`,
+		`class="page-tab is-active" id="tab-page-data"`,
+		`id="tab-page-config"`,
+		`data-page-tab="data"`,
+		`data-page-tab="config"`,
+		`id="panel-config" role="tabpanel" aria-labelledby="config-title" hidden`,
+		`id="panel-data" role="tabpanel" aria-label="媒体库视觉封面 · 数据统计">`,
+		`id="history-refresh-top"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("index.html 缺少数据统计独立首页标记 %q", want)
+		}
+	}
+	for _, want := range []string{"tab: 'data'", "showTab('data', true);", "dom.pageTabs"} {
+		if !strings.Contains(app, want) {
+			t.Errorf("app.js 缺少数据统计默认页逻辑 %q", want)
+		}
+	}
+	if strings.Contains(html, `id="history-close"`) || strings.Contains(html, `id="data-btn"`) {
+		t.Errorf("数据统计独立页不应再保留弹窗式关闭/底部跳转按钮")
+	}
+}

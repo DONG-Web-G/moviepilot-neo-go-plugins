@@ -20,11 +20,20 @@
   <symbol id="icon-palette" viewBox="0 0 24 24"><path d="M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22C12.55,22 13,21.55 13,21C13,20.72 12.88,20.47 12.7,20.29C12.52,20.1 12.43,19.86 12.43,19.6C12.43,19.05 12.88,18.6 13.43,18.6H15.5C18.75,18.6 21.4,15.95 21.4,12.7C21.4,6.9 17.2,2 12,2M6.5,13A1.5,1.5 0 0,1 5,11.5A1.5,1.5 0 0,1 6.5,10A1.5,1.5 0 0,1 8,11.5A1.5,1.5 0 0,1 6.5,13M9.5,8A1.5,1.5 0 0,1 8,6.5A1.5,1.5 0 0,1 9.5,5A1.5,1.5 0 0,1 11,6.5A1.5,1.5 0 0,1 9.5,8M14.5,8A1.5,1.5 0 0,1 13,6.5A1.5,1.5 0 0,1 14.5,5A1.5,1.5 0 0,1 16,6.5A1.5,1.5 0 0,1 14.5,8M17.5,13A1.5,1.5 0 0,1 16,11.5A1.5,1.5 0 0,1 17.5,10A1.5,1.5 0 0,1 19,11.5A1.5,1.5 0 0,1 17.5,13Z"/></symbol>
   <symbol id="icon-motion" viewBox="0 0 24 24"><path d="M18,4L20,8H17L15,4H13L15,8H12L10,4H8L10,8H7L5,4H4A2,2 0 0,0 2,6V18A2,2 0 0,0 4,20H20A2,2 0 0,0 22,18V4H18M20,18H4V10H20V18Z"/></symbol>
   <symbol id="icon-storage" viewBox="0 0 24 24"><path d="M12,2C7.58,2 4,3.79 4,6V18C4,20.21 7.58,22 12,22C16.42,22 20,20.21 20,18V6C20,3.79 16.42,2 12,2M12,4C15.87,4 18,5.5 18,6C18,6.5 15.87,8 12,8C8.13,8 6,6.5 6,6C6,5.5 8.13,4 12,4M18,18C18,18.5 15.87,20 12,20C8.13,20 6,18.5 6,18V15.87C7.87,16.58 10.05,17 12,17C13.95,17 16.13,16.58 18,15.87V18M18,12C18,12.5 15.87,14 12,14C8.13,14 6,12.5 6,12V9.87C7.87,10.58 10.05,11 12,11C13.95,11 16.13,10.58 18,9.87V12Z"/></symbol>
+  <symbol id="icon-chart" viewBox="0 0 24 24"><path d="M9 17H7V10H9V17M13 17H11V7H13V17M17 17H15V13H17V17M19 19H5V5H19V19.1M19 3H5C3.9 3 3 3.9 3 5V19C3 20.1 3.9 21 5 21H19C20.1 21 21 20.1 21 19V5C21 3.9 20.1 3 19 3Z"/></symbol>
 </svg>
 
-<div class="app" id="app">
+<div class="app is-data" id="app">
   <div class="app-inner" id="app-inner">
-    <div class="tab-panel config-panel" id="panel-config" role="tabpanel" aria-labelledby="config-title">
+    <nav class="page-nav" id="page-nav" role="tablist" aria-label="媒体库视觉封面页面">
+      <button type="button" class="page-tab is-active" id="tab-page-data" role="tab" aria-selected="true" aria-controls="panel-data" data-page-tab="data">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-chart"></use></svg><span>数据统计</span>
+      </button>
+      <button type="button" class="page-tab" id="tab-page-config" role="tab" aria-selected="false" aria-controls="panel-config" tabindex="-1" data-page-tab="config">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-run"></use></svg><span>配置</span>
+      </button>
+    </nav>
+    <div class="tab-panel config-panel" id="panel-config" role="tabpanel" aria-labelledby="config-title" hidden>
       <section class="config-shell" id="config-shell" aria-labelledby="config-title">
         <header class="page-header config-header">
           <h2 id="config-title">媒体库视觉封面 · 配置</h2>
@@ -414,20 +423,22 @@
         <div class="action-buttons">
           <button type="button" class="btn ghost" id="reset-btn">取消/重置</button>
           <button type="button" class="btn ghost" id="generate-btn">立即生成</button>
-          <button type="button" class="btn ghost" id="data-btn">数据统计</button>
           <button type="button" class="btn primary" id="save-btn">保存</button>
         </div>
       </div>
       </section>
     </div>
 
-    <div class="tab-panel data-panel" id="panel-data" role="tabpanel" aria-label="媒体库视觉封面 · 数据统计" hidden>
+    <div class="tab-panel data-panel" id="panel-data" role="tabpanel" aria-label="媒体库视觉封面 · 数据统计">
       <section class="cover-history" id="cover-history" aria-label="媒体库视觉封面 · 数据统计">
         <header class="history-header">
           <h2>媒体库视觉封面 · 数据统计</h2>
-          <button type="button" class="icon-btn" id="history-close" aria-label="关闭" title="关闭数据统计">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-close"></use></svg>
-          </button>
+          <div class="history-header-actions">
+            <button type="button" class="btn ghost small" id="history-refresh-top" title="刷新数据统计">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-refresh"></use></svg>
+              <span>刷新</span>
+            </button>
+          </div>
         </header>
         <main class="history-main" id="history-main">
           <div class="metrics">
