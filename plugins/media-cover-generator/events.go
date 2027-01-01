@@ -240,7 +240,7 @@ func (p *Plugin) onEventTimer() {
 			"library_count":         summary.LibraryCount,
 			"generated":             summary.GeneratedCount, "updated": summary.UpdatedCount,
 			"preview": summary.PreviewCount, "unchanged": summary.UnchangedCount,
-			"errors": summary.ErrorCount,
+			"skipped": summary.SkippedCount, "errors": summary.ErrorCount,
 		})
 	}()
 }

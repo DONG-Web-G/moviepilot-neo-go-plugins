@@ -1547,7 +1547,8 @@
     data = data || {};
     var text = '处理 ' + toCount(data.library_count) + ' 个媒体库，生成 ' + toCount(data.generated_count)
       + ' 张，已上传 ' + toCount(data.updated_count) + ' 张，仅预览 ' + toCount(data.preview_count)
-      + ' 张，未变化 ' + toCount(data.unchanged_count) + ' 张，失败 ' + toCount(data.error_count) + ' 张。';
+      + ' 张，未变化 ' + toCount(data.unchanged_count) + ' 张，跳过 ' + toCount(data.skipped_count)
+      + ' 个（空库/无可用图片），失败 ' + toCount(data.error_count) + ' 张。';
     if (data.dry_run) text += '（预览模式，未上传）';
     return text;
   }
@@ -1621,9 +1622,11 @@
       var issues = collectGenerationErrors(data);
       var failed = toCount(data.error_count);
       var skipped = data.status === 'skipped';
+      var skippedLibraries = toCount(data.skipped_count);
       var message = envelope && envelope.message ? String(envelope.message) : '';
       var summary = skipped ? (message || '已跳过生成') : generationSummaryText(data);
-      var title = skipped ? '生成已跳过' : (issues.length || failed > 0 ? '生成完成，存在失败项' : '生成完成');
+      var title = skipped ? '生成已跳过' : (issues.length || failed > 0 ? '生成完成，存在失败项'
+        : (skippedLibraries > 0 && !toCount(data.generated_count) ? '生成完成（空媒体库已跳过）' : '生成完成'));
       var tone = skipped || issues.length || failed > 0 ? 'warning' : 'success';
       renderGenerateResult(title, summary, issues, tone);
       notify({ tone: tone, title: title, detail: summary });

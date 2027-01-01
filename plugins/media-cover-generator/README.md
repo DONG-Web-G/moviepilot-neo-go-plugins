@@ -1,6 +1,13 @@
 # 媒体库视觉封面（MediaCoverGenerator）
 
-MoviePilot Neo binary 插件，版本 `1.0.6`。移植自 **misthanl/cinecircuit-plugins** 的 **`media_cover_generator` v1.0.10**（上游作者 misthanl，上游项目 GPL-3.0），在 Neo 上保留上游的 14 个样式选项（含多图拼贴 4 种变体与 3 种动态样式，共 17 种构图）、文字/背景效果、动态封面、预览、历史与事件触发语义；媒体库素材读取与主封面上传由宿主受控桥接执行，媒体服务器凭据始终留在宿主；并接入 `media.scraped` 扩展字段与 `media/exists` 媒体库定位，事件触发按受影响媒体库精准刷新。
+MoviePilot Neo binary 插件，版本 `1.0.7`。移植自 **misthanl/cinecircuit-plugins** 的 **`media_cover_generator` v1.0.10**（上游作者 misthanl，上游项目 GPL-3.0），在 Neo 上保留上游的 14 个样式选项（含多图拼贴 4 种变体与 3 种动态样式，共 17 种构图）、文字/背景效果、动态封面、预览、历史与事件触发语义；媒体库素材读取与主封面上传由宿主受控桥接执行，媒体服务器凭据始终留在宿主；并接入 `media.scraped` 扩展字段与 `media/exists` 媒体库定位，事件触发按受影响媒体库精准刷新。
+
+### 1.0.7 空媒体库 / 无可用图片媒体库按跳过处理（不再记为失败）
+
+- **问题**：Emby 中尚无条目的空媒体库（仅返回 Folder 占位，无 Movie/Series 条目）或条目均无海报/背景图的媒体库，生成动态封面时因素材 0 张报「没有可用于生成动态封面的媒体图片」，插件记为失败并累加历史失败计数，Neo 插件页显示多条失败记录。
+- **优化**：`generateLibrary` 在素材为空且不满足「抓图失败或上次已有素材」保护条件时返回 `status: "skipped"`（`reason: "empty_library"` 或 `"no_images"`），不调用 `history.Failure()`、不写入 `errors`、不计入失败数；`processLibrary` 记录 INFO 日志并将状态写为 `skipped`（存在历史素材时仍沿用「未读取到封面素材，保留上次封面」保护）。已有封面保护、上传/历史/渲染等其余上游逻辑不变。
+- **汇总与 UI**：生成 summary 新增 `skipped_count`；接口提示与前端结果文案显示「跳过 N 个（空库/无可用图片）」；事件触发生成日志增加 `skipped` 字段；当仅存在被跳过的空库时标题显示「生成完成（空媒体库已跳过）」且不再按告警展示。
+- 新增 `empty_library_test.go` 覆盖空库/无图库跳过、状态与历史计数。
 
 ### 1.0.6 配置页分页与数据统计页全屏
 

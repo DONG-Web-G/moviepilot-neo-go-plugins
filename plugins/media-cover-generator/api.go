@@ -348,8 +348,8 @@ func summaryMessage(s *generationSummary) string {
 			return "已跳过生成"
 		}
 	}
-	return fmt.Sprintf("生成完成：媒体库 %d，生成 %d（上传 %d / 预览 %d），跳过 %d，失败 %d",
-		s.LibraryCount, s.GeneratedCount, s.UpdatedCount, s.PreviewCount, s.UnchangedCount, s.ErrorCount)
+	return fmt.Sprintf("生成完成：媒体库 %d，生成 %d（上传 %d / 预览 %d），未变化 %d，跳过 %d，失败 %d",
+		s.LibraryCount, s.GeneratedCount, s.UpdatedCount, s.PreviewCount, s.UnchangedCount, s.SkippedCount, s.ErrorCount)
 }
 
 func (p *Plugin) proxyHistory(w http.ResponseWriter, r *http.Request) {

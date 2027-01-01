@@ -32,6 +32,8 @@ type coverResult struct {
 	Format          string `json:"format,omitempty"`
 	Resolution      string `json:"resolution,omitempty"`
 	OutputPath      string `json:"output_path,omitempty"`
+	Reason          string `json:"reason,omitempty"`
+	Detail          string `json:"detail,omitempty"`
 }
 
 type generationError struct {
@@ -50,6 +52,7 @@ type generationSummary struct {
 	UpdatedCount   int                 `json:"updated_count"`
 	PreviewCount   int                 `json:"preview_count"`
 	UnchangedCount int                 `json:"unchanged_count"`
+	SkippedCount   int                 `json:"skipped_count"`
 	ErrorCount     int                 `json:"error_count"`
 	Items          []coverResult       `json:"items"`
 	Errors         []generationError   `json:"errors"`
@@ -340,6 +343,7 @@ func (r *generationRun) summary(libraryCount int, serverIDs []string) *generatio
 	updated := 0
 	preview := 0
 	unchanged := 0
+	skipped := 0
 	for _, item := range r.results {
 		switch item.Status {
 		case "updated":
@@ -348,6 +352,8 @@ func (r *generationRun) summary(libraryCount int, serverIDs []string) *generatio
 			preview++
 		case "unchanged":
 			unchanged++
+		case "skipped":
+			skipped++
 		}
 	}
 	if r.results == nil {
@@ -359,7 +365,7 @@ func (r *generationRun) summary(libraryCount int, serverIDs []string) *generatio
 	return &generationSummary{
 		ServerID: r.serverID, DryRun: r.dryRun, LibraryCount: libraryCount,
 		GeneratedCount: updated + preview, UpdatedCount: updated, PreviewCount: preview,
-		UnchangedCount: unchanged, ErrorCount: len(r.errors), Items: r.results,
+		UnchangedCount: unchanged, SkippedCount: skipped, ErrorCount: len(r.errors), Items: r.results,
 		Errors: r.errors, ServerIDs: serverIDs,
 	}
 }
@@ -373,6 +379,21 @@ func (r *generationRun) processLibrary(library pluginsdk.MediaServerLibrary) {
 	item, err := r.generateLibrary(library)
 	if err != nil {
 		r.recordFailure(libID, libName, err)
+		return
+	}
+	if item.Status == "skipped" {
+		// 空媒体库或条目均无可用图片：按「跳过」处理，不计失败、不写失败历史，
+		// 保留上次封面状态（如存在）并记录 INFO 日志与新状态。
+		r.results = append(r.results, item)
+		if !r.dryRun {
+			_ = r.state.Set(r.serverID, libID, coverRecord{
+				Status: "skipped", Name: libName, ItemCount: item.ItemCount,
+				Error: item.Detail, UpdatedAt: r.plugin.now().UTC().Format(time.RFC3339),
+			})
+		}
+		pluginsdk.LogInfo(logTag+"跳过媒体库封面生成", map[string]any{
+			"server": r.serverID, "library": libName, "reason": item.Reason, "detail": item.Detail,
+		})
 		return
 	}
 	r.results = append(r.results, item)
@@ -427,8 +448,20 @@ func (r *generationRun) generateLibrary(library pluginsdk.MediaServerLibrary) (c
 	if err != nil {
 		return coverResult{}, err
 	}
-	if len(images) == 0 && (failed || previous.SourceImages > 0) && !r.dryRun {
-		return coverResult{}, errors.New("未读取到封面素材，保留上次封面")
+	if len(images) == 0 {
+		if (failed || previous.SourceImages > 0) && !r.dryRun {
+			return coverResult{}, errors.New("未读取到封面素材，保留上次封面")
+		}
+		// 空媒体库（Emby 仅返回空 Folder 占位、无 Movie/Series 条目）或无任何可用图片：
+		// 属于可预期的空数据状态，跳过而不是失败（不计失败次数、不写失败历史）。
+		reason, detail := "no_images", "媒体库条目均无可用图片（海报/背景图），已跳过"
+		if len(listing.Items) == 0 {
+			reason, detail = "empty_library", "媒体库暂无可处理条目（空库），已跳过"
+		}
+		return coverResult{
+			LibraryID: libraryID, Name: libraryName, Status: "skipped",
+			Reason: reason, Detail: detail, ItemCount: listing.Total,
+		}, nil
 	}
 	cover, err := r.renderCover(library, title, subtitle, listing.Total, images)
 	if err != nil {
