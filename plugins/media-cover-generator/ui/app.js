@@ -409,19 +409,56 @@
 
   /* ============================ height reporting ============================ */
 
+  function isMobileConfigView() {
+    return state.tab !== 'data' && !!(window.matchMedia && window.matchMedia('(max-width: 760px)').matches);
+  }
+
+  function syncPanelLockClass() {
+    var locked = !isMobileConfigView();
+    document.documentElement.classList.toggle('is-panel-locked', locked);
+  }
+
   function reportHeight() {
     if (state.disposed) return;
     if (bridge && typeof bridge.reportHeight === 'function') {
-      try { bridge.reportHeight(); } catch (err) { /* ignore */ }
+      try {
+        if (isMobileConfigView()) {
+          // 手机配置页为整页自然流：上报表单与底部操作区的真实下缘（含下拉菜单占位块），不带内部滚动留白。
+          var inner = document.getElementById('app-inner');
+          var bottom = inner ? inner.getBoundingClientRect().bottom : 0;
+          var spacerH = dom.menuSpacer ? (parseFloat(dom.menuSpacer.style.height) || 0) : 0;
+          var h = Math.ceil(Math.max(bottom + spacerH, 0));
+          bridge.reportHeight(Math.max(360, h));
+          return;
+        }
+        // 桌面配置页与数据统计页为面板内全屏锁定：显式上报面板可用高度，
+        // 避免内部滚动容器/绝对定位菜单把 documentElement.scrollHeight 撑大导致宿主 iframe 拉高露白。
+        var avail = 0;
+        var raw = window.getComputedStyle(document.documentElement).getPropertyValue('--mp-panel-available-height');
+        var m = String(raw || '').trim().match(/^([\d.]+)px$/i);
+        if (m) avail = parseFloat(m[1]);
+        if (!(avail > 0)) avail = window.innerHeight || 0;
+        if (avail > 0) bridge.reportHeight(Math.ceil(avail));
+        else bridge.reportHeight();
+      } catch (err) { /* ignore */ }
     }
   }
 
   function scheduleHeight() {
-    if (state.disposed || state.heightRaf) return;
-    state.heightRaf = raf(function () {
-      state.heightRaf = 0;
-      reportHeight();
-    });
+    if (state.disposed) return;
+    if (!state.heightRaf) {
+      state.heightRaf = raf(function () {
+        state.heightRaf = 0;
+        reportHeight();
+      });
+    }
+    // 桥内部 ResizeObserver 在视口尺寸变化后会用无参 measureHeight() 上报（其下限为当前视口高度），
+    // 与显式上报异步竞争形成“棘轮”。布局稳定后复核一次精确高度，使最终生效值与内容/面板高度一致收敛。
+    window.clearTimeout(state.heightSettleTimer);
+    state.heightSettleTimer = window.setTimeout(function () {
+      state.heightSettleTimer = null;
+      if (!state.disposed) reportHeight();
+    }, 90);
   }
 
   /* ============================ notifications ============================ */
@@ -2298,6 +2335,8 @@
     var next = tab === 'config' ? 'config' : 'data';
     state.tab = next;
     dom.app.classList.toggle('is-data', next === 'data');
+    dom.app.classList.toggle('is-config', next === 'config');
+    syncPanelLockClass();
     if (dom.pageTabs) {
       dom.pageTabs.forEach(function (btn) {
         var on = btn.getAttribute('data-page-tab') === next;
@@ -2346,6 +2385,7 @@
   }
 
   function onWindowResize() {
+    syncPanelLockClass();
     closeCardMenu();
     if (target.menu) adjustTargetMenuSpacerSoon();
     scheduleHeight();
@@ -2353,6 +2393,7 @@
 
   function onPageHide() {
     state.disposed = true;
+    window.clearTimeout(state.heightSettleTimer);
     state.previewRequestSeq++;
     window.clearTimeout(state.toastTimer);
     window.clearTimeout(state.toastHideTimer);

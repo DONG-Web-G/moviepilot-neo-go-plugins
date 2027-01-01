@@ -31,7 +31,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | [媒体库服务器刷新](plugins/media-server-refresh/README.md) | `MediaServerRefresh` | `1.0.5` | 入库后自动刷新 Emby / Jellyfin / Plex 海报墙 | [tar.gz](plugins/media-server-refresh/media-server-refresh-linux-amd64.tar.gz) |
 | [站点每日数据统计](plugins/site-daily-statistic/README.md) | `SiteDailyStatistic` | `1.0.7` | 基于宿主站点快照统计与展示每日站点数据 | [tar.gz](plugins/site-daily-statistic/site-daily-statistic-linux-amd64.tar.gz) |
 | [PT 站点保号状态](plugins/pt-depiler-mp/README.md) | `PTDepilerMp` | `1.0.6` | 离线计算 PT 站点等级、保号状态与缺口 | [tar.gz](plugins/pt-depiler-mp/pt-depiler-mp-linux-amd64.tar.gz) |
-| [媒体库视觉封面](plugins/media-cover-generator/README.md) | `MediaCoverGenerator` | `1.0.9` | 为媒体库生成并上传静态/动态封面（需 ffmpeg） | [tar.gz](plugins/media-cover-generator/media-cover-generator-linux-amd64.tar.gz) |
+| [媒体库视觉封面](plugins/media-cover-generator/README.md) | `MediaCoverGenerator` | `1.0.10` | 为媒体库生成并上传静态/动态封面（需 ffmpeg） | [tar.gz](plugins/media-cover-generator/media-cover-generator-linux-amd64.tar.gz) |
 
 > 旧版 `subscribe-assistant-enhanced`（0.1.0）已废弃移除，请使用 `SubscribeAssistantEnhanced`。
 

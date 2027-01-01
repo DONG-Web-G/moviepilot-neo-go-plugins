@@ -208,3 +208,43 @@ func TestDataPageStandaloneAndDefaultEntry(t *testing.T) {
 		t.Errorf("数据统计独立页不应再保留弹窗式关闭/底部跳转按钮")
 	}
 }
+
+// TestMobileConfigPageNaturalFlowContract 固化手机配置页（≤760px）自然流、紧凑底部栏与高度上报收敛契约。
+func TestMobileConfigPageNaturalFlowContract(t *testing.T) {
+	css := readUIText(t, "style.css")
+	app := readUIText(t, "app.js")
+	for _, want := range []string{
+		"html.is-panel-locked body",
+		".app.is-config .app-inner {",
+		"height: auto;",
+		".app.is-config .config-form {",
+		"overflow: visible;",
+		".app.is-config .config-actions {",
+		"position: sticky;",
+		".app.is-config .action-feedback { flex: 0 1 auto;",
+		".app.is-config .action-buttons .btn { flex: 1 1 0;",
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("style.css 缺少手机配置页适配标记 %q", want)
+		}
+	}
+	// 手机配置页底部反馈区不能再以 260px basis 撑高。
+	mobileIdx := strings.Index(css, "/* ---------- 手机配置页适配")
+	if mobileIdx < 0 {
+		t.Fatal("缺少手机配置页 CSS 段落")
+	}
+	if strings.Contains(css[mobileIdx:], "flex: 1 1 260px") {
+		t.Error("手机配置页适配段落内不允许出现 .action-feedback 的 260px flex-basis")
+	}
+	for _, want := range []string{
+		"function isMobileConfigView()",
+		"function syncPanelLockClass()",
+		"dom.app.classList.toggle('is-config', next === 'config');",
+		"bridge.reportHeight(Math.max(360, h));",
+		"state.heightSettleTimer",
+	} {
+		if !strings.Contains(app, want) {
+			t.Errorf("app.js 缺少手机配置页高度收敛标记 %q", want)
+		}
+	}
+}

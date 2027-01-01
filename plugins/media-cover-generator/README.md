@@ -1,6 +1,15 @@
 # 媒体库视觉封面（MediaCoverGenerator）
 
-MoviePilot Neo binary 插件，版本 `1.0.9`。移植自 **misthanl/cinecircuit-plugins** 的 **`media_cover_generator` v1.0.10**（上游作者 misthanl，上游项目 GPL-3.0），在 Neo 上保留上游的 14 个样式选项（含多图拼贴 4 种变体与 3 种动态样式，共 17 种构图）、文字/背景效果、动态封面、预览、历史与事件触发语义；媒体库素材读取与主封面上传由宿主受控桥接执行，媒体服务器凭据始终留在宿主；并接入 `media.scraped` 扩展字段与 `media/exists` 媒体库定位，事件触发按受影响媒体库精准刷新。
+MoviePilot Neo binary 插件，版本 `1.0.10`。移植自 **misthanl/cinecircuit-plugins** 的 **`media_cover_generator` v1.0.10**（上游作者 misthanl，上游项目 GPL-3.0），在 Neo 上保留上游的 14 个样式选项（含多图拼贴 4 种变体与 3 种动态样式，共 17 种构图）、文字/背景效果、动态封面、预览、历史与事件触发语义；媒体库素材读取与主封面上传由宿主受控桥接执行，媒体服务器凭据始终留在宿主；并接入 `media.scraped` 扩展字段与 `media/exists` 媒体库定位，事件触发按受影响媒体库精准刷新。
+
+### 1.0.10 配置页手机端自然流布局与全屏高度上报修复
+
+- **问题**：手机打开配置页时底部操作栏空出约 260px 空白（`@media (max-width:600px)` 将操作栏改为纵向 flex 后，`.action-feedback` 的 `flex-basis: 260px` 变成高度），底部栏高达 331px，配置表单只剩约 326px 可视高度；同时 `bridge.js` 无参上报的 `documentElement.scrollHeight` 被内部滚动内容撑大，导致宿主把 iframe 拉高后与面板可用高度不一致（底部露白、出现外层滚动条）。
+- **手机配置页（≤760px）改为整页自然流**：取消 `.app-inner` 固定高度与 `.config-form` 内部滚动，表单随整页自然纵向滚动；四个子页签紧凑等宽、输入控件 16px 字号防聚焦放大、多选 chips 自适应换行。
+- **底部操作栏紧凑吸底**：`position: sticky; bottom: 0`，空反馈容器 `flex: 0 1 auto`（高度 0，实测底部栏从 331px 降至 57px），「取消/重置 / 立即生成 / 保存」单行等宽不折字。
+- **高度上报收敛（不改 `bridge.js` 官方桥文件，保持 SHA256 契约）**：全屏模式（数据统计页、桌面配置页）通过 `html.is-panel-locked` 锁定根/body 高度与 overflow，并由 `app.js` 显式上报面板可用高度；手机配置页上报自然内容真实下缘（含下拉菜单占位块）；`scheduleHeight` 增加 90ms 布局稳定复核以消除桥内 RO 无参上报的棘轮竞争，最终上报高度与面板/内容高度一致收敛。
+- **桌面端保持不变**：桌面配置页继续全屏铺满、表内滚动、下拉菜单完整展开；数据统计页维持独立默认首页。
+- **测试**：新增 `TestMobileConfigPageNaturalFlowContract` 静态契约，并在 390px 手机宽度（浅/深主题）与 1280px 桌面宽度下逐页截图与测量验证。
 
 ### 1.0.9 数据统计独立成页并设为默认首页
 

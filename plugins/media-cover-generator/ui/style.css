@@ -1208,3 +1208,66 @@ dialog.confirm-dialog {
   .history-header { padding: 6px 12px; }
   .history-header h2 { font-size: 14px; }
 }
+
+/* 面板内全屏锁定（桌面配置页与数据统计页）：根与 body 锁定面板可用高度，阻断内部溢出撑大根 scrollHeight 与 iframe 高度反馈循环 */
+html.is-panel-locked,
+html.is-panel-locked body {
+  height: var(--mp-panel-available-height, 100vh);
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* ---------- 手机配置页适配（≤760px）：整页自然流 + 紧凑吸底操作栏 ---------- */
+.app-inner { overflow: hidden; }
+.app.is-config { min-height: 0; }
+@media (max-width: 760px) {
+  .app.is-config .app-inner {
+    height: auto;
+    min-height: 0;
+    overflow: visible;
+  }
+  .app.is-config .config-panel,
+  .app.is-config .config-shell { flex: 0 0 auto; min-height: 0; }
+  .app.is-config .config-header { min-height: 46px; padding: 8px 12px; }
+  .app.is-config .config-header h2 { font-size: 15px; }
+  .app.is-config .subtabs { padding: 0 4px; }
+  .app.is-config .config-form {
+    flex: 0 0 auto;
+    min-height: 0;
+    overflow: visible;
+    overscroll-behavior: auto;
+    padding: 12px 12px 10px;
+  }
+  .app.is-config .form-grid { row-gap: 12px; }
+  /* 底部操作栏：紧凑吸底；空反馈容器高度为 0 不再撑出 260px 空白 */
+  .app.is-config .config-actions {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: stretch;
+    gap: 8px;
+    padding: 10px 12px;
+    box-shadow: 0 -6px 18px rgba(0, 0, 0, 0.18);
+  }
+  .app.is-config .action-feedback { flex: 0 1 auto; gap: 6px; }
+  .app.is-config .action-feedback:not(:has(> :not([hidden]))) { display: none; }
+  .app.is-config .action-buttons { width: 100%; display: flex; flex-wrap: nowrap; gap: 8px; }
+  .app.is-config .action-buttons .btn { flex: 1 1 0; min-width: 0; padding: 9px 6px; font-size: 13px; white-space: nowrap; }
+  /* 手机输入控件：16px 字号防聚焦自动放大，高度适中 */
+  .app.is-config .field input,
+  .app.is-config .field select,
+  .app.is-config .field textarea { font-size: 16px; }
+  .app.is-config .field input,
+  .app.is-config .field select { height: 46px; }
+  .app.is-config .field textarea { min-height: 96px; }
+  .app.is-config .switch-field { min-height: 42px; padding-inline: 10px; }
+  .app.is-config .switch-label { overflow-wrap: anywhere; line-height: 1.35; }
+  .app.is-config .multi-control { min-height: 46px; }
+  .app.is-config .target-selector { row-gap: 12px; }
+  .app.is-config .style-editor { gap: 16px; }
+  .app.is-config .selected-preview { max-width: none; }
+  .app.is-config .select-menu { max-height: min(52vh, 300px); z-index: 70; }
+}
