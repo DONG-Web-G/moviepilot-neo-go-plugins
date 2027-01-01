@@ -126,6 +126,12 @@ func buildRefreshDigest(cfg Config, nowDate string, sitesData, baseline map[stri
 // 读取宿主最新站点快照并落盘为当日数据，按配置发送完成/未读/分享率通知。
 // save=true 表示 23:59 保存任务（推进 last_update_time）。
 func (p *Plugin) refreshAllSiteData(ctx context.Context, save bool) error {
+	return p.refreshAllSiteDataOpts(ctx, save, true)
+}
+
+// refreshAllSiteDataOpts 执行快照聚合落盘；allowNotify=false 供后台事件同步使用，
+// 避免宿主每次站点刷新都额外触发汇总/分享率/未读通知打扰用户。
+func (p *Plugin) refreshAllSiteDataOpts(ctx context.Context, save bool, allowNotify bool) error {
 	p.refreshMu.Lock()
 	defer p.refreshMu.Unlock()
 
@@ -288,12 +294,14 @@ func (p *Plugin) refreshAllSiteData(ctx context.Context, save bool) error {
 			prev = prevSitesData[name]
 		}
 		// 上游顺序：未读消息 → 分享率预警 → 写入 _sites_data。
-		p.notifyUnread(ctx, name, prev.MessageUnread, snap.MessageUnread, cfg.SItemMsg)
-		p.notifyLowRatio(ctx, name, snap.Ratio)
+		if allowNotify {
+			p.notifyUnread(ctx, name, prev.MessageUnread, snap.MessageUnread, cfg.SItemMsg)
+			p.notifyLowRatio(ctx, name, snap.Ratio)
+		}
 		sitesData[name] = data
 	}
 
-	if cfg.Notify {
+	if cfg.Notify && allowNotify {
 		if title, text, ok := buildRefreshDigest(cfg, todayDate, sitesData, baseline); ok {
 			p.sendSiteNotification(ctx, title, text)
 		}

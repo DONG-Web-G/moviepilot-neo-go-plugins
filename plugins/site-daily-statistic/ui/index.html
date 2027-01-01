@@ -339,6 +339,7 @@ body.is-data-view #table-row > .table-col{flex:1 1 auto;min-height:0;display:fle
         </div>
       </div>
 
+      <p class="text-caption" id="chart-note" style="margin:6px 0 0;text-align:center">饼图仅展示增量大于 0 的站点（全部站点见下方明细表）。</p>
       <div class="v-row" id="table-row">
         <div class="v-col col-12 table-col">
           <div class="table-card" id="table-card">
@@ -1033,6 +1034,14 @@ body.is-data-view #table-row > .table-col{flex:1 1 auto;min-height:0;display:fle
     renderPie('upload', state.today_upload || {});
     renderPie('download', state.today_download || {});
     renderTable(state.sites || []);
+    var noteEl = document.getElementById('chart-note');
+    if (noteEl) {
+      var todayStr = state.today || '';
+      var staleNames = (state.sites || []).filter(function (r) { return todayStr && r.updated_at && r.updated_at < todayStr; }).map(function (r) { return r.name + '(' + r.updated_at + ')'; });
+      var baseNote = '饼图仅展示增量大于 0 的站点（全部站点见下方明细表）';
+      if (staleNames.length) baseNote += '；快照日期仍非今日：' + staleNames.slice(0, 6).join('、') + (staleNames.length > 6 ? ' 等 ' + staleNames.length + ' 站' : '');
+      noteEl.textContent = baseNote + '。';
+    }
     window.setTimeout(function () { sdsUpdateScrollbar(false); }, 0);
     notifyResize();
   }

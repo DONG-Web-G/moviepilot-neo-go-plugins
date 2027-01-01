@@ -11,7 +11,7 @@ import (
 const (
 	pluginID      = "SiteDailyStatistic"
 	pluginName    = "站点每日数据统计"
-	pluginVersion = "1.0.6"
+	pluginVersion = "1.0.7"
 	pluginBinary  = "sitedailystatistic"
 	pluginDesc    = "自动统计和展示当天累计站点数据；移植自 xiangt920/MoviePilot-Plugins 的 SiteDailyStatistic v3.4（上游作者 Xiang），基于宿主站点用户快照与插件 KV 历史统计。"
 	pluginAuthor  = "DONG-Web-G"
@@ -73,8 +73,10 @@ func builtinManifest() pluginsdk.Manifest {
 			{Prefix: "/refresh_by_domain_daily", MinRole: "admin", TimeoutSeconds: 300},
 		},
 		// 上游 refresh() 通过 @eventmanager.register(PluginAction) 接收 /site_daily_statistic
-		// 命令；Neo 侧以 manifest.commands + plugin.action 精准投递复刻（不新增权限）。
-		Events: []string{pluginsdk.EventPluginAction},
+		// 命令；Neo 侧以 manifest.commands + plugin.action 精准投递复刻。
+		// 另订阅 site.userdata.refreshed（宿主保留事件，复用已授予的 site:userdata:read，
+		// 不新增权限）：宿主刷新完站点快照后防抖同步插件每日 KV，避免读取陈旧快照。
+		Events: []string{pluginsdk.EventPluginAction, pluginsdk.EventSiteUserDataRefreshed},
 		Commands: []pluginsdk.PluginCommandSpec{
 			{
 				Cmd:      "/site_daily_statistic",

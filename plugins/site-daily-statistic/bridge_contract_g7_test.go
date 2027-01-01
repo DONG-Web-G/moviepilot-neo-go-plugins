@@ -203,7 +203,7 @@ func TestSDSManifestUnchangedContracts(t *testing.T) {
 	if !reflect.DeepEqual(m.Permissions, wantPerms) {
 		t.Fatalf("权限集合不应新增 site:userdata:refresh 等高耗权限: %v", m.Permissions)
 	}
-	if !reflect.DeepEqual(m.Events, []string{pluginsdk.EventPluginAction}) {
+	if !reflect.DeepEqual(m.Events, []string{pluginsdk.EventPluginAction, pluginsdk.EventSiteUserDataRefreshed}) {
 		t.Fatalf("events 应仅为 plugin.action: %v", m.Events)
 	}
 	if m.UI.IframeEntry != "ui/index.html" || m.UI.DashboardWidget == nil || m.UI.DashboardWidget.IframeEntry != "ui/dashboard.html" {

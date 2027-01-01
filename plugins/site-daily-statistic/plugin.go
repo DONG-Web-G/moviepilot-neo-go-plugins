@@ -48,6 +48,10 @@ type Plugin struct {
 	now       func() time.Time
 	onceDelay time.Duration
 
+	evMu       sync.Mutex
+	evTimer    *time.Timer
+	evDebounce time.Duration
+
 	manifestOnce sync.Once
 	manifest     pluginsdk.Manifest
 }
@@ -57,7 +61,8 @@ func NewPlugin() *Plugin {
 		cfg:       defaultConfig(),
 		timers:    map[*time.Timer]struct{}{},
 		now:       time.Now,
-		onceDelay: 3 * time.Second,
+		onceDelay:  3 * time.Second,
+		evDebounce: 15 * time.Second,
 	}
 }
 
@@ -105,6 +110,7 @@ func (p *Plugin) initWithHost(ctx context.Context, api hostAPI, req pluginsdk.In
 		// 上游 init_plugin 开头 stop_service()：重新初始化会取消上一轮遗留的
 		// onlyonce 一次性任务；convergence 不清，保留本次刚安排的定时器。
 		p.resetPendingOnce()
+		p.stopEventRefreshTimer()
 		cfg = p.cleanupStatisticSitesAtInit(ctx, cfg)
 		// 上游每次 init 都会重建 get_service()：留空 cron 时重新生成 0–1 点随机时刻。
 		// convergence 保留本次刚生成的随机时刻，避免宿主收敛时改期。
@@ -160,6 +166,7 @@ func (p *Plugin) Stop(context.Context) error {
 	p.onceMu.Lock()
 	p.oncePending = false
 	p.onceMu.Unlock()
+	p.stopEventRefreshTimer()
 	pluginsdk.LogInfo(logTag+"插件已停止", nil)
 	return nil
 }
@@ -372,6 +379,10 @@ func (p *Plugin) saveConfig(ctx context.Context, body map[string]any) error {
 // 校验 action 后先发“开始刷新站点数据 ...”，刷新完成再发“站点数据刷新完成！”。
 // 宿主单次事件投递硬超时 2s，实际刷新与两条消息在后台协程执行，OnEvent 立即返回。
 func (p *Plugin) OnEvent(_ context.Context, ev pluginsdk.PluginEvent) error {
+	if ev.Type == pluginsdk.EventSiteUserDataRefreshed {
+		p.onSiteUserDataRefreshed(ev)
+		return nil
+	}
 	if ev.Type != pluginsdk.EventPluginAction {
 		return nil
 	}

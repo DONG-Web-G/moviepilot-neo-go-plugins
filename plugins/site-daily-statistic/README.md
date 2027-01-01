@@ -2,8 +2,15 @@
 
 > 上游目录与版本关系说明（本轮复核）：`xiangt920` 仓库无 `plugins.v3/`。`plugins/sitedailystatistic` 是 **v3.4**（MP v1 接口，10 项配置、插件 KV 历史 `PluginData`、自抓站点页面），`plugins.v2/sitedailystatistic` 是 **`plugins.v2` 演进线后续版本 v4.0**（MP v2 接口，精简为 `enabled/onlyonce/dashboard_type/notify_type` 4 项配置、读 `SiteUserData` 表最近日期与「最近日期减 1 个自然日」基线、按域名匹配、监听 `SiteRefreshed` 事件发通知，`package.v2.json` 历史链为 `3.4 → 3.5 → … → 4.0`）。本插件配置面/魔力值/未读/移除失效等能力对应 v3.4 全量功能集（宿主快照 + 插件 KV 按日快照），饼图增量指标过滤（仅 `>0` 进饼图，避免 v3.4 负值未归零导致负饼块）与 v4.0 一致，并已用 Python 对拍验证。
 
-> MoviePilot Neo Go 插件，版本 `1.0.6`。移植自 `xiangt920/MoviePilot-Plugins` 的 `SiteDailyStatistic` **v3.4**（V3 插件目录 `plugins/sitedailystatistic/__init__.py`，上游作者 **Xiang**，上游 main `9fc46e1de4ac362f85984379e062e6c6d799b24f`）。
+> MoviePilot Neo Go 插件，版本 `1.0.7`。移植自 `xiangt920/MoviePilot-Plugins` 的 `SiteDailyStatistic` **v3.4**（V3 插件目录 `plugins/sitedailystatistic/__init__.py`，上游作者 **Xiang**，上游 main `9fc46e1de4ac362f85984379e062e6c6d799b24f`）。
 > 本插件不抓取站点页面、不使用 Playwright / SiteFetch / NetFetch，只读取宿主已采集的站点用户快照，并按日保存到插件 KV 后复刻上游的展示、增量与通知逻辑。
+
+### 1.0.7 订阅宿主站点快照刷新事件自动同步，修复部分站点数据陈旧/缺失
+
+- **问题实测**：插件原仅按配置 cron（默认每天 01:05）读取一次宿主缓存快照；凌晨 01:05 宿主快照仍是昨日 21:52 的 `updated_day`，被原样写入 `daily_2027-01-01`，与昨日 `daily_2026-12-31` 数值完全相同，导致今日增量全为 0、饼图站点消失；白天宿主 03:14/09:14 等刷新快照后插件也不会自动同步，造成“有些站点数据获取不了”。NAS 实测 11:42 手动触发刷新后 9 个站点立即全部拿到 `2027-01-01` 最新快照。
+- **修复**：新增订阅宿主保留事件 `site.userdata.refreshed`（权限复用已授予的 `site:userdata:read`，**不新增任何权限**，不走高危 `site:userdata:refresh`）：收到事件后在后台防抖（15 秒）同步 `refreshAllSiteDataOpts`，更新插件每日 KV；`OnEvent` 立即返回满足宿主 2 秒投递硬超时；停用插件或 `Stop`/重载时取消待执行同步。事件后台同步为静默模式（`allowNotify=false`），不会因宿主多次刷新快照而反复发送汇总/分享率/未读通知。
+- **展示说明**：数据页图表下方新增提示，明确饼图仅展示增量大于 0 的站点（全部站点见明细表）；当某站点快照日期仍早于今日存储日期时列出该站点名称与快照日期，方便定位站点自身刷新失败。
+- **测试**：新增 `events_sync_test.go`（OnEvent 立即返回、防抖合并、更新 KV、静默不通知、禁用忽略）并更新 manifest Events 断言；权限集合保持不变。
 
 ### 1.0.6 手机端数据页自然滚动与状态主题色修正
 

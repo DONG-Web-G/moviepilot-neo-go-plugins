@@ -158,7 +158,7 @@ func TestBuiltinManifestMatchesYAML(t *testing.T) {
 		t.Fatalf("manifest basic fields mismatch: %+v", m)
 	}
 	// 上游 /site_daily_statistic 通过 PluginAction 响应；Neo 以 plugin.action 精准投递。
-	if !reflect.DeepEqual(m.Events, []string{pluginsdk.EventPluginAction}) {
+	if !reflect.DeepEqual(m.Events, []string{pluginsdk.EventPluginAction, pluginsdk.EventSiteUserDataRefreshed}) {
 		t.Fatalf("events=%v, want [plugin.action]", m.Events)
 	}
 	if len(m.Commands) != 1 {
