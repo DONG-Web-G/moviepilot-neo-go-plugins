@@ -16,22 +16,23 @@ type SiteOption struct {
 
 // SiteRow 是详情页明细表的一行，文本列已在服务端按上游规则格式化。
 type SiteRow struct {
-	Name            string  `json:"name"`
-	Username        string  `json:"username"`
-	UserLevel       string  `json:"user_level"`
-	Upload          int64   `json:"upload"`
-	Download        int64   `json:"download"`
-	Ratio           float64 `json:"ratio"`
-	Bonus           float64 `json:"bonus"`
-	Seeding         int     `json:"seeding"`
-	SeedingSize     int64   `json:"seeding_size"`
-	UploadText      string  `json:"upload_text"`
-	DownloadText    string  `json:"download_text"`
-	RatioText       string  `json:"ratio_text"`
-	BonusText       string  `json:"bonus_text"`
-	SeedingText     string  `json:"seeding_text"`
-	SeedingSizeText string  `json:"seeding_size_text"`
-	UpdatedAt       string  `json:"updated_at,omitempty"`
+	Name               string  `json:"name"`
+	Username           string  `json:"username"`
+	UserLevel          string  `json:"user_level"`
+	Upload             int64   `json:"upload"`
+	Download           int64   `json:"download"`
+	Ratio              float64 `json:"ratio"`
+	Bonus              float64 `json:"bonus"`
+	Seeding            int     `json:"seeding"`
+	SeedingSize        int64   `json:"seeding_size"`
+	UploadText         string  `json:"upload_text"`
+	DownloadText       string  `json:"download_text"`
+	RatioText          string  `json:"ratio_text"`
+	BonusText          string  `json:"bonus_text"`
+	SeedingText        string  `json:"seeding_text"`
+	SeedingSizeText    string  `json:"seeding_size_text"`
+	SeedingSizeUnknown bool    `json:"seeding_size_unknown,omitempty"`
+	UpdatedAt          string  `json:"updated_at,omitempty"`
 }
 
 // TotalsView 是 4 张总量卡的展示值。
@@ -86,23 +87,28 @@ func buildSiteRows(todayData map[string]SiteData) []SiteRow {
 	rows := make([]SiteRow, 0, len(todayData))
 	for _, name := range orderedSiteNames(todayData) {
 		d := todayData[name]
+		sizeText := formatCompactSize(d.SeedingSize)
+		if d.SeedingSizeUnknown {
+			sizeText = "未知"
+		}
 		rows = append(rows, SiteRow{
-			Name:            name,
-			Username:        formatSiteUsername(d.Username),
-			UserLevel:       formatSiteLevel(d.UserLevel),
-			Upload:          d.Upload,
-			Download:        d.Download,
-			Ratio:           d.Ratio,
-			Bonus:           d.Bonus,
-			Seeding:         d.Seeding,
-			SeedingSize:     d.SeedingSize,
-			UploadText:      formatCompactSize(d.Upload),
-			DownloadText:    formatCompactSize(d.Download),
-			RatioText:       formatPageRatio(d.Ratio),
-			BonusText:       formatBonus(d.Bonus),
-			SeedingText:     formatSeedingCount(d.Seeding),
-			SeedingSizeText: formatCompactSize(d.SeedingSize),
-			UpdatedAt:       d.UpdatedAt,
+			Name:               name,
+			Username:           formatSiteUsername(d.Username),
+			UserLevel:          formatSiteLevel(d.UserLevel),
+			Upload:             d.Upload,
+			Download:           d.Download,
+			Ratio:              d.Ratio,
+			Bonus:              d.Bonus,
+			Seeding:            d.Seeding,
+			SeedingSize:        d.SeedingSize,
+			UploadText:         formatCompactSize(d.Upload),
+			DownloadText:       formatCompactSize(d.Download),
+			RatioText:          formatPageRatio(d.Ratio),
+			BonusText:          formatBonus(d.Bonus),
+			SeedingText:        formatSeedingCount(d.Seeding),
+			SeedingSizeText:    sizeText,
+			SeedingSizeUnknown: d.SeedingSizeUnknown,
+			UpdatedAt:          d.UpdatedAt,
 		})
 	}
 	return rows
@@ -115,7 +121,9 @@ func buildTotals(todayData map[string]SiteData) TotalsView {
 		upload += d.Upload
 		download += d.Download
 		seeding += d.Seeding
-		seedingSize += d.SeedingSize
+		if !d.SeedingSizeUnknown {
+			seedingSize += d.SeedingSize
+		}
 	}
 	return TotalsView{
 		Upload:          upload,

@@ -2,8 +2,18 @@
 
 > 上游目录与版本关系说明（本轮复核）：`xiangt920` 仓库无 `plugins.v3/`。`plugins/sitedailystatistic` 是 **v3.4**（MP v1 接口，10 项配置、插件 KV 历史 `PluginData`、自抓站点页面），`plugins.v2/sitedailystatistic` 是 **`plugins.v2` 演进线后续版本 v4.0**（MP v2 接口，精简为 `enabled/onlyonce/dashboard_type/notify_type` 4 项配置、读 `SiteUserData` 表最近日期与「最近日期减 1 个自然日」基线、按域名匹配、监听 `SiteRefreshed` 事件发通知，`package.v2.json` 历史链为 `3.4 → 3.5 → … → 4.0`）。本插件配置面/魔力值/未读/移除失效等能力对应 v3.4 全量功能集（宿主快照 + 插件 KV 按日快照），饼图增量指标过滤（仅 `>0` 进饼图，避免 v3.4 负值未归零导致负饼块）与 v4.0 一致，并已用 Python 对拍验证。
 
-> MoviePilot Neo Go 插件，版本 `1.0.7`。移植自 `xiangt920/MoviePilot-Plugins` 的 `SiteDailyStatistic` **v3.4**（V3 插件目录 `plugins/sitedailystatistic/__init__.py`，上游作者 **Xiang**，上游 main `9fc46e1de4ac362f85984379e062e6c6d799b24f`）。
+> MoviePilot Neo Go 插件，版本 `1.0.8`。移植自 `xiangt920/MoviePilot-Plugins` 的 `SiteDailyStatistic` **v3.4**（V3 插件目录 `plugins/sitedailystatistic/__init__.py`，上游作者 **Xiang**，上游 main `9fc46e1de4ac362f85984379e062e6c6d799b24f`）。
 > 本插件不抓取站点页面、不使用 Playwright / SiteFetch / NetFetch，只读取宿主已采集的站点用户快照，并按日保存到插件 KV 后复刻上游的展示、增量与通知逻辑。
+
+### 1.0.8 区分「做种体积未知」与真实 0，避免残缺快照覆盖已知值
+
+- **问题（宿主 #651 / 本插件实测）**：宿主 NexusPHP 解析器对 UBits 自定义货币名「U币」、星陨阁「星焱」未识别，且未解析「当前活动 ↑N ↓M」做种格式导致做种数/用户名回落误抓（UBits `username` 为空、`bonus=4`，星陨阁 `bonus=0`）；观众老式补体积接口返回空体导致 `SeedingSizeKnown=false`（体积未知），而插件此前忽略 `SeedingSizeKnown` 将未知直接写为 `0`。
+- **保护修复**：
+  - 当 `snap.SeedingSizeKnown` 显式为 `false`（或兼容未带该字段的旧宿主时「做种数 > 0 且体积 ≤ 0」）时，落盘写入 `seeding_size_unknown: true` 并标记为未知，明细表做种体积列展示 **「未知」** 而非误导性的 `0.0B`；总量卡的体积合计跳过未知站点。宿主后续刷新拿到真实体积后自动恢复精确数值。
+  - 快照 `Username` 为空串时，保留最近一次非空历史用户名，避免空串覆盖已知值（仍无历史值时按上游语义显示「未知」）。
+  - 数据页图表下方提示同步列出「做种体积暂未获取（显示“未知”，不作 0 统计）」的站点名。
+- **宿主根因跟踪**：已向 `4Nest/moviepilot-neo-go` 提交 Issue **#651** 修复宿主解析器对 U币 / 星焱、`id=..&hash=` 链接、当前活动 ↑↓ 图标与观众 `torrents.php?mytorrent=seeding` `data-size-bytes` 的解析。
+- 新增 `unknown_fields_test.go` 覆盖未知体积不当作 0、明确 0 仍显示 0、空用户名保留历史值等契约。
 
 ### 1.0.7 订阅宿主站点快照刷新事件自动同步，修复部分站点数据陈旧/缺失
 

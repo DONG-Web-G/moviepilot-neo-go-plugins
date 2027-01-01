@@ -293,6 +293,10 @@ func (p *Plugin) refreshAllSiteDataOpts(ctx context.Context, save bool, allowNot
 		if !hasPrev {
 			prev = prevSitesData[name]
 		}
+		// 快照用户名未解析出来时保留最近一次非空用户名，避免空串覆盖已知值。
+		if strings.TrimSpace(data.Username) == "" && strings.TrimSpace(prev.Username) != "" {
+			data.Username = prev.Username
+		}
 		// 上游顺序：未读消息 → 分享率预警 → 写入 _sites_data。
 		if allowNotify {
 			p.notifyUnread(ctx, name, prev.MessageUnread, snap.MessageUnread, cfg.SItemMsg)
@@ -403,21 +407,33 @@ func siteDataFromSnapshot(site pluginsdk.SiteSummary, snap pluginsdk.SiteUserDat
 	if url == "" {
 		url = strings.TrimSpace(snap.Domain)
 	}
+	sizeUnknown := false
+	if snap.SeedingSizeKnown != nil && !*snap.SeedingSizeKnown {
+		sizeUnknown = true
+	} else if snap.SeedingSizeKnown == nil && snap.Seeding > 0 && snap.SeedingSize <= 0 {
+		// 兼容未提供 SeedingSizeKnown 的旧宿主：有做种数但体积为 0 视为未知而非真实 0。
+		sizeUnknown = true
+	}
+	seedingSize := snap.SeedingSize
+	if sizeUnknown {
+		seedingSize = 0
+	}
 	return SiteData{
-		Upload:        snap.Upload,
-		Username:      snap.Username,
-		UserLevel:     snap.UserLevel,
-		JoinAt:        snap.JoinAt,
-		Download:      snap.Download,
-		Ratio:         snap.Ratio,
-		Seeding:       snap.Seeding,
-		SeedingSize:   snap.SeedingSize,
-		Leeching:      snap.Leeching,
-		Bonus:         snap.Bonus,
-		URL:           url,
-		ErrMsg:        "",
-		MessageUnread: snap.MessageUnread,
-		UpdatedAt:     updatedAt,
+		Upload:             snap.Upload,
+		Username:           snap.Username,
+		UserLevel:          snap.UserLevel,
+		JoinAt:             snap.JoinAt,
+		Download:           snap.Download,
+		Ratio:              snap.Ratio,
+		Seeding:            snap.Seeding,
+		SeedingSize:        seedingSize,
+		SeedingSizeUnknown: sizeUnknown,
+		Leeching:           snap.Leeching,
+		Bonus:              snap.Bonus,
+		URL:                url,
+		ErrMsg:             "",
+		MessageUnread:      snap.MessageUnread,
+		UpdatedAt:          updatedAt,
 	}
 }
 

@@ -1040,6 +1040,8 @@ body.is-data-view #table-row > .table-col{flex:1 1 auto;min-height:0;display:fle
       var staleNames = (state.sites || []).filter(function (r) { return todayStr && r.updated_at && r.updated_at < todayStr; }).map(function (r) { return r.name + '(' + r.updated_at + ')'; });
       var baseNote = '饼图仅展示增量大于 0 的站点（全部站点见下方明细表）';
       if (staleNames.length) baseNote += '；快照日期仍非今日：' + staleNames.slice(0, 6).join('、') + (staleNames.length > 6 ? ' 等 ' + staleNames.length + ' 站' : '');
+      var unknownSizeNames = (state.sites || []).filter(function (r) { return r.seeding_size_unknown; }).map(function (r) { return r.name; });
+      if (unknownSizeNames.length) baseNote += '；做种体积暂未获取（显示“未知”，不作 0 统计）：' + unknownSizeNames.join('、');
       noteEl.textContent = baseNote + '。';
     }
     window.setTimeout(function () { sdsUpdateScrollbar(false); }, 0);

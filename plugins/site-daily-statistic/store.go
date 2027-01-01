@@ -27,20 +27,22 @@ var dateKeyRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 
 // SiteData 是单个站点一日的累计数据，字段名与上游 _sites_data 一致。
 type SiteData struct {
-	Upload        int64   `json:"upload"`
-	Username      string  `json:"username"`
-	UserLevel     string  `json:"user_level"`
-	JoinAt        string  `json:"join_at"`
-	Download      int64   `json:"download"`
-	Ratio         float64 `json:"ratio"`
-	Seeding       int     `json:"seeding"`
-	SeedingSize   int64   `json:"seeding_size"`
-	Leeching      int     `json:"leeching"`
-	Bonus         float64 `json:"bonus"`
-	URL           string  `json:"url"`
-	ErrMsg        string  `json:"err_msg"`
-	MessageUnread int     `json:"message_unread"`
-	UpdatedAt     string  `json:"updated_at"`
+	Upload      int64   `json:"upload"`
+	Username    string  `json:"username"`
+	UserLevel   string  `json:"user_level"`
+	JoinAt      string  `json:"join_at"`
+	Download    int64   `json:"download"`
+	Ratio       float64 `json:"ratio"`
+	Seeding     int     `json:"seeding"`
+	SeedingSize int64   `json:"seeding_size"`
+	// SeedingSizeUnknown 标记宿主快照明确报告做种体积未知（SeedingSizeKnown=false 等），避免把“暂未获取到体积”当作真实 0。
+	SeedingSizeUnknown bool    `json:"seeding_size_unknown,omitempty"`
+	Leeching           int     `json:"leeching"`
+	Bonus              float64 `json:"bonus"`
+	URL                string  `json:"url"`
+	ErrMsg             string  `json:"err_msg"`
+	MessageUnread      int     `json:"message_unread"`
+	UpdatedAt          string  `json:"updated_at"`
 }
 
 func dayKey(date string) string {
