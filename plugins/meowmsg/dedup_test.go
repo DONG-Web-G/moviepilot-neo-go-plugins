@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -512,6 +513,60 @@ func TestWorkerSuppressesHostOrganizeNoticeWhileWaiting(t *testing.T) {
 	}
 	if title, _ := fetchBodies(t, host)[0]["title"].(string); title != "整理入库完成" {
 		t.Fatalf("唯一卡片应为整理入库完成，实际 %q", title)
+	}
+}
+
+func TestWorkerOrganizeCardFailureFallsBackToHeldHostNotice(t *testing.T) {
+	ctx := context.Background()
+	host := newFakeHost()
+	host.fetchFn = func(req pluginsdk.NetFetchRequest) (*pluginsdk.NetFetchResponse, error) {
+		if strings.Contains(req.Body, "整理入库完成") {
+			return nil, errors.New("simulated push failure")
+		}
+		return &pluginsdk.NetFetchResponse{StatusCode: 200, ContentType: "application/json", Body: `{"status":200,"data":true,"msg":"ok"}`}, nil
+	}
+	p := newPlugin()
+	p.store = newStore(host, p.now)
+	if _, err := p.initWithHost(ctx, host, pluginsdk.InitRequest{Config: map[string]any{
+		"enabled": true, "server": "https://api.chuckfang.com", "nickname": "tester",
+		"enrich_metadata": false, "aggregate_window": 1, "organize_window": 1,
+	}}); err != nil {
+		t.Fatalf("初始化失败: %v", err)
+	}
+	defer func() { _ = p.Stop(context.Background()) }()
+
+	if err := p.OnEvent(ctx, pluginsdk.PluginEvent{
+		Type:    pluginsdk.EventTransferComplete,
+		Payload: transferPayload(1, "/media/tv/士兵荣耀/S01E01.mkv"),
+	}); err != nil {
+		t.Fatalf("transfer OnEvent: %v", err)
+	}
+	notice := pluginsdk.PluginEvent{
+		Type: pluginsdk.EventNoticeMessage,
+		Payload: map[string]any{
+			"mtype": "整理入库", "title": "🎬 入库完成：士兵荣耀 (2026)",
+			"text": "季集：S01E01\n分类：国漫",
+		},
+	}
+	if err := p.OnEvent(ctx, notice); err != nil {
+		t.Fatalf("notice OnEvent: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if bodies := fetchBodies(t, host); len(bodies) >= 2 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	bodies := fetchBodies(t, host)
+	if len(bodies) != 2 {
+		t.Fatalf("整理卡片失败后应补发宿主入库通知，fetch=%d bodies=%v", len(bodies), bodies)
+	}
+	if title, _ := bodies[0]["title"].(string); title != "整理入库完成" {
+		t.Fatalf("首条应为失败的整理卡片请求，实际 %q", title)
+	}
+	if title, _ := bodies[1]["title"].(string); title != "🎬 入库完成：士兵荣耀 (2026)" {
+		t.Fatalf("整理卡片失败后应补发暂存的宿主入库通知，实际 %q", title)
 	}
 }
 

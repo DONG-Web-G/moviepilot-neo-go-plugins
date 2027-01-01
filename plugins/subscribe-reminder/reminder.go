@@ -571,18 +571,24 @@ func (p *Plugin) movieReminder(ctx context.Context, host hostAPI, subscribe *plu
 }
 
 // hostNoChannelReason reports whether the host rejected delivery because no
-// matching notification channel is configured/registered. 最新宿主（c89204b）
-// 只在 delivered==0 且不存在运行中的 notice.message 外部转发插件时才返回
-// Success=false + 该文案（host_bridge.go withExternalNoticeForwarder 仅在存在
-// 订阅 notice.message 的运行中插件时下传；存在转发插件时宿主返回
-// Success=true、Delivered=0）。因此该文案只用于给「未送达」WARN 补充排障提示，
-// 绝不能据此认为消息已被广播给转发插件。
+// matching notification channel is configured/registered. 注意：宿主 v1.0.19 实测
+// 在未配置内置渠道、但存在运行中的 notice.message 外部转发插件（如 MeowMsg）时，
+// 仍会广播 notice.message 事件给转发插件，却同时在 notify/send 响应里返回
+// Success=false +「通知渠道未注册」（SendWithStats 的 ErrChannelNotFound 先于
+// withExternalNoticeForwarder 分支返回，宿主侧待修）。因此「通知渠道未注册」不能
+// 直接等同于未送达；仅用于识别宿主无内置渠道，并提示通知渠道/转发插件配置。
 func hostNoChannelReason(reason string) bool {
 	r := strings.TrimSpace(reason)
 	if r == "" {
 		return false
 	}
-	return strings.Contains(r, "通知渠道未注册") || strings.Contains(r, "没有匹配的可发送通知渠道")
+	return hostChannelNotRegisteredReason(r) || strings.Contains(r, "没有匹配的可发送通知渠道")
+}
+
+// hostChannelNotRegisteredReason reports the host's ErrChannelNotFound message
+// returned when no built-in notification channel is registered at all.
+func hostChannelNotRegisteredReason(reason string) bool {
+	return strings.Contains(strings.TrimSpace(reason), "通知渠道未注册")
 }
 
 // eventForwardableMessageType reports whether mtype maps to a host category
@@ -644,11 +650,17 @@ func (p *Plugin) sendBatches(ctx context.Context, host hostAPI, items []reminder
 				"batch": offset/reminderBatchSize + 1,
 				"title": title,
 			}
-			// 宿主 c89204b 语义：delivered==0 时只有不存在运行中的 notice.message
-			// 外部转发插件才会返回 Success=false（存在转发插件时返回 Success=true、
-			// Delivered=0）。因此 Success=false 代表本次确实未送达、也没有转发插件接管：
-			// 记录 WARN（并给出排障提示），继续发送后续批次以保持上游 post_message
-			// 不因单批失败中断的语义。
+			// 宿主 v1.0.19 在「未配置内置通知渠道 + 存在 notice.message 外部转发插件」时，
+			// 会给转发插件广播事件（如 MeowMsg 实际已受理送达），但 notify/send 仍返回
+			// Success=false +「通知渠道未注册」。默认可广播分类（下载/整理入库/订阅）
+			// 遇到该文案时按宿主事件转发路径记 INFO（不宣称已送达，注明由转发插件负责），
+			// 避免每次提醒都误报「未送达」WARN；其余原因与仅管理员范围分类仍记 WARN。
+			if eventForwardableMessageType(mtype) && hostChannelNotRegisteredReason(reason) {
+				logInfo(fmt.Sprintf("推送%s：宿主未配置内置通知渠道（%s），已交由 notice.message 事件广播，由 MeowMsg 等转发插件负责送达（未启用转发插件则不会收到）；如需内置渠道请到 Neo「设置 → 通知渠道」添加", title, reason), fields)
+				continue
+			}
+			// 其余 Success=false 视为确实未送达（或无转发插件接管）：记录 WARN
+			// （并给出排障提示），继续发送后续批次以保持上游 post_message 不因单批失败中断。
 			hint := ""
 			if hostNoChannelReason(reason) {
 				if eventForwardableMessageType(mtype) {

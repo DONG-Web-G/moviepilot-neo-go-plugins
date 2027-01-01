@@ -1304,43 +1304,51 @@ func TestSendReminderGuardsAndPerSubscriptionErrors(t *testing.T) {
 	})
 }
 
-// 宿主 c89204b（host_bridge.go:2142-2144、capabilities.go:915-927）：delivered==0 时
-// 只有不存在运行中的 notice.message 外部转发插件才会返回 Success=false；存在转发插件时
-// 宿主返回 Success=true、Delivered=0。因此 Success=false 必须如实记为「未送达」WARN
-// （附排障提示）并继续后续批次，不得宣称已通过 notice.message 广播可送达。
-func TestSendBatchesHostNoChannelSuccessFalseLogsUndeliveredWarn(t *testing.T) {
-	for _, reason := range []string{
-		"通知渠道未注册",
-		"没有匹配的可发送通知渠道（目标渠道未启用或未勾选对应消息分类开关）",
-	} {
-		t.Run(reason, func(t *testing.T) {
-			f := newFakeHost()
-			f.sendResult = &pluginsdk.NotifySendResponse{Success: false, Message: reason}
-			logs := capturePluginLogs(t)
-			p := newTestPlugin(f, testNow())
-			items := make([]reminderItem, 0, 9)
-			for i := 1; i <= 9; i++ {
-				items = append(items, reminderItem{Name: fmt.Sprintf("剧集%d", i), Season: "S01", Episode: fmt.Sprintf("E%02d", i)})
+// 宿主 v1.0.19 实测：未配置内置通知渠道但存在运行中的 notice.message 外部转发插件
+// （如 MeowMsg）时，事件仍会广播给转发插件，但 notify/send 返回 Success=false +
+// 「通知渠道未注册」。默认可广播分类（订阅等）应按事件转发路径记 INFO（注明由转发插件
+// 负责送达、不宣称已送达），不再误报「未送达」WARN；其他无渠道文案仍记 WARN。
+func TestSendBatchesHostChannelNotFoundForwardableLogsInfo(t *testing.T) {
+	t.Run("host channel not registered forwardable logs info", func(t *testing.T) {
+		f := newFakeHost()
+		f.sendResult = &pluginsdk.NotifySendResponse{Success: false, Message: "通知渠道未注册"}
+		logs := capturePluginLogs(t)
+		p := newTestPlugin(f, testNow())
+		items := make([]reminderItem, 0, 9)
+		for i := 1; i <= 9; i++ {
+			items = append(items, reminderItem{Name: fmt.Sprintf("剧集%d", i), Season: "S01", Episode: fmt.Sprintf("E%02d", i)})
+		}
+		if err := p.sendBatches(context.Background(), f, items, tvReminderTitle, tvPrefix, "订阅", true); err != nil {
+			t.Fatalf("宿主无内置渠道时不应返回错误: %v", err)
+		}
+		if len(f.sendAttempts()) != 2 || len(f.sentMessages()) != 0 {
+			t.Fatalf("应尝试发送两个批次且不计为成功送达: attempts=%d sent=%d", len(f.sendAttempts()), len(f.sentMessages()))
+		}
+		if logs.has("WARN", "未送达") {
+			t.Fatalf("宿主通知渠道未注册且分类可转发时不应误报未送达 WARN: %#v", logs.entries())
+		}
+		if !logs.has("INFO", "通知渠道未注册") || !logs.anyMessageContaining("MeowMsg") || !logs.anyMessageContaining("设置 → 通知渠道") {
+			t.Fatalf("应记 INFO 并给出转发插件/通知渠道提示: %#v", logs.entries())
+		}
+		for _, entry := range logs.entries() {
+			if strings.Contains(entry.Msg, "已通过 notice.message 事件广播") || strings.Contains(entry.Msg, "可正常送达") {
+				t.Fatalf("宿主返回 Success=false 时不得宣称已通过 notice.message 广播送达: %#v", entry)
 			}
-			if err := p.sendBatches(context.Background(), f, items, tvReminderTitle, tvPrefix, "订阅", true); err != nil {
-				t.Fatalf("宿主无内置渠道时不应返回错误: %v", err)
-			}
-			if len(f.sendAttempts()) != 2 || len(f.sentMessages()) != 0 {
-				t.Fatalf("应尝试发送两个批次且不计为成功送达: attempts=%d sent=%d", len(f.sendAttempts()), len(f.sentMessages()))
-			}
-			if !logs.has("WARN", "未送达") {
-				t.Fatalf("Success=false 必须记录未送达 WARN: %#v", logs.entries())
-			}
-			if !logs.anyMessageContaining("设置 → 通知渠道") || !logs.anyMessageContaining("MeowMsg") {
-				t.Fatalf("订阅等默认可广播分类的未送达 WARN 应给出通知渠道/转发插件提示: %#v", logs.entries())
-			}
-			for _, entry := range logs.entries() {
-				if strings.Contains(entry.Msg, "已通过 notice.message 事件广播") || strings.Contains(entry.Msg, "可正常送达") {
-					t.Fatalf("宿主返回 Success=false 时不得宣称已通过 notice.message 广播送达: %#v", entry)
-				}
-			}
-		})
-	}
+		}
+	})
+	t.Run("no matching channel switch still warns", func(t *testing.T) {
+		f := newFakeHost()
+		f.sendResult = &pluginsdk.NotifySendResponse{Success: false, Message: "没有匹配的可发送通知渠道（目标渠道未启用或未勾选对应消息分类开关）"}
+		logs := capturePluginLogs(t)
+		p := newTestPlugin(f, testNow())
+		items := []reminderItem{{Name: "剧集1", Season: "S01", Episode: "E01"}}
+		if err := p.sendBatches(context.Background(), f, items, tvReminderTitle, tvPrefix, "订阅", true); err != nil {
+			t.Fatalf("sendBatches 返回错误: %v", err)
+		}
+		if !logs.has("WARN", "未送达") || !logs.anyMessageContaining("MeowMsg") || !logs.anyMessageContaining("设置 → 通知渠道") {
+			t.Fatalf("渠道开关未匹配仍应记录未送达 WARN 并给出提示: %#v", logs.entries())
+		}
+	})
 }
 
 // 宿主在存在 notice.message 外部转发插件时直接返回 Success=true（Delivered=0），

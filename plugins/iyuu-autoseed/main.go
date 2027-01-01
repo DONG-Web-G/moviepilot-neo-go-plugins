@@ -29,7 +29,7 @@ import (
 )
 
 const (
-	pluginVersion = "1.0.51"
+	pluginVersion = "1.0.52"
 	iyuuVersion   = "8.2.0"
 	kvHistoryKey  = "history"
 	kvLastRunKey  = "last_run_stats"
@@ -3699,37 +3699,109 @@ func (p *Plugin) downloadTorrentForCandidate(ctx context.Context, cli *http.Clie
 	return nil, lastStatus, lastErr
 }
 
+// maxTorrentRedirects 直连取种时最多跟随的同站重定向次数（避免登录跳转循环与额外站点请求）。
+const maxTorrentRedirects = 3
+
+// fetchTorrentDirect 直连下载 .torrent：同站 301/302/303/307/308 重定向安全跟随
+// （最多 maxTorrentRedirects 跳，仅允许 http/https 且目标主机与初始主机同域，禁止降级到明文 HTTP），
+// 跨站重定向与登录页跳转仍按失败处理，防止把 Cookie 等凭据带到其他主机。
 func fetchTorrentDirect(ctx context.Context, cli *http.Client, dlURL, cookie string) ([]byte, int, error) {
 	if cli == nil {
 		return nil, 0, errors.New("HTTP 客户端不可用")
 	}
-	tReq, nerr := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
-	if nerr != nil {
-		return nil, 0, fmt.Errorf("下载链接无效: %w", nerr)
+	originHost := strings.ToLower(strings.TrimSpace(urlHostname(dlURL)))
+	curURL := dlURL
+	curCookie := cookie
+	for hop := 0; ; hop++ {
+		tReq, nerr := http.NewRequestWithContext(ctx, http.MethodGet, curURL, nil)
+		if nerr != nil {
+			return nil, 0, fmt.Errorf("下载链接无效: %w", nerr)
+		}
+		if curCookie != "" {
+			tReq.Header.Set("Cookie", curCookie)
+		}
+		tReq.Header.Set("User-Agent", "Mozilla/5.0")
+		dlCli := *cli
+		dlCli.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
+		tResp, terr := dlCli.Do(tReq)
+		if terr != nil {
+			return nil, 0, terr
+		}
+		if tResp.StatusCode >= 300 && tResp.StatusCode < 400 {
+			loc := strings.TrimSpace(tResp.Header.Get("Location"))
+			tResp.Body.Close()
+			if loc == "" {
+				return nil, tResp.StatusCode, fmt.Errorf("种子下载失败 (HTTP %d)", tResp.StatusCode)
+			}
+			if hop >= maxTorrentRedirects {
+				return nil, tResp.StatusCode, fmt.Errorf("种子下载重定向次数过多（超过 %d 次）", maxTorrentRedirects)
+			}
+			nextURL, rerr := resolveSameSiteTorrentRedirect(curURL, loc, originHost)
+			if rerr != nil {
+				return nil, tResp.StatusCode, fmt.Errorf("种子下载重定向被拒绝: %w", rerr)
+			}
+			if !strings.EqualFold(strings.TrimSpace(urlHostname(nextURL)), originHost) {
+				curCookie = ""
+			}
+			curURL = nextURL
+			continue
+		}
+		// 多读 1 字节用于检测超限，避免大种子被静默截断后误判为“非 bencode”。
+		b, rerr := io.ReadAll(io.LimitReader(tResp.Body, maxTorrentBytes+1))
+		tResp.Body.Close()
+		if rerr != nil {
+			return nil, tResp.StatusCode, fmt.Errorf("读取种子内容失败: %v", rerr)
+		}
+		if len(b) > maxTorrentBytes {
+			return nil, statusTorrentTooLarge, errors.New("种子文件超过宿主 10MB 上限")
+		}
+		if tResp.StatusCode < 200 || tResp.StatusCode >= 300 {
+			return nil, tResp.StatusCode, fmt.Errorf("种子下载失败 (HTTP %d)", tResp.StatusCode)
+		}
+		return b, tResp.StatusCode, nil
 	}
-	if cookie != "" {
-		tReq.Header.Set("Cookie", cookie)
+}
+
+func urlHostname(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u == nil {
+		return ""
 	}
-	tReq.Header.Set("User-Agent", "Mozilla/5.0")
-	dlCli := *cli
-	dlCli.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
-	tResp, terr := dlCli.Do(tReq)
-	if terr != nil {
-		return nil, 0, terr
+	return u.Hostname()
+}
+
+// resolveSameSiteTorrentRedirect 把 Location 解析为绝对地址并校验：
+// 仅允许 http/https、不含内嵌账号密码、目标主机与初始主机同站（相等或互为子域）、
+// 不允许 https 降级为 http。
+func resolveSameSiteTorrentRedirect(baseURL, location, originHost string) (string, error) {
+	base, berr := url.Parse(strings.TrimSpace(baseURL))
+	if berr != nil || base == nil {
+		return "", errors.New("当前地址无效")
 	}
-	defer tResp.Body.Close()
-	// 多读 1 字节用于检测超限，避免大种子被静默截断后误判为“非 bencode”。
-	b, rerr := io.ReadAll(io.LimitReader(tResp.Body, maxTorrentBytes+1))
-	if rerr != nil {
-		return nil, tResp.StatusCode, fmt.Errorf("读取种子内容失败: %v", rerr)
+	ref, rerr := url.Parse(strings.TrimSpace(location))
+	if rerr != nil || ref == nil {
+		return "", errors.New("Location 无效")
 	}
-	if len(b) > maxTorrentBytes {
-		return nil, statusTorrentTooLarge, errors.New("种子文件超过宿主 10MB 上限")
+	next := base.ResolveReference(ref)
+	scheme := strings.ToLower(strings.TrimSpace(next.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return "", fmt.Errorf("不支持的重定向协议 %q", next.Scheme)
 	}
-	if tResp.StatusCode < 200 || tResp.StatusCode >= 300 {
-		return nil, tResp.StatusCode, fmt.Errorf("种子下载失败 (HTTP %d)", tResp.StatusCode)
+	if next.User != nil {
+		return "", errors.New("禁止重定向地址内嵌账号密码")
 	}
-	return b, tResp.StatusCode, nil
+	if strings.EqualFold(strings.TrimSpace(base.Scheme), "https") && scheme == "http" {
+		return "", errors.New("禁止从 HTTPS 降级到明文 HTTP")
+	}
+	host := strings.ToLower(strings.TrimSpace(next.Hostname()))
+	origin := strings.ToLower(strings.TrimSpace(originHost))
+	if host == "" || origin == "" {
+		return "", errors.New("重定向目标缺少主机名")
+	}
+	if !(host == origin || strings.HasSuffix(host, "."+origin) || strings.HasSuffix(origin, "."+host)) {
+		return "", fmt.Errorf("目标主机 %q 与初始站点 %q 不同站", host, origin)
+	}
+	return next.String(), nil
 }
 
 func describeTorrentDownloadFailure(err error, status int) string {

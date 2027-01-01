@@ -1682,6 +1682,30 @@ func (r *v247Runtime) detailsPageURL(hs *hostSiteInfo, site iyuuSite, tid string
 	return resolveAgainstBase(base, u)
 }
 
+// detailPageUnavailableReason 识别“详情页存在但页面本身是错误/种子不存在提示”的情况。
+// 典型场景：IYUU 候选 torrent_id 已失效（如观众/家园），详情页返回 200 的 NexusPHP 错误页，
+// 没有任何下载链接；返回非空原因让失败记录可读，避免笼统显示「未获取到取种链接」。
+func detailPageUnavailableReason(html []byte) string {
+	low := strings.ToLower(string(html))
+	if i := strings.Index(low, "<title"); i >= 0 {
+		if j := strings.Index(low[i:], ">"); j >= 0 {
+			rest := low[i+j+1:]
+			if k := strings.Index(rest, "</title>"); k >= 0 {
+				title := strings.TrimSpace(rest[:k])
+				if strings.Contains(title, "错误") || strings.Contains(title, "error") || strings.Contains(title, "404") || strings.Contains(title, "不存在") {
+					return "候选种子详情页错误（种子可能不存在或已删除）"
+				}
+			}
+		}
+	}
+	for _, kw := range []string{"种子不存在", "该种子不存在", "种子已被删除", "未找到该种子", "没有找到该种子", "您访问的页面不存在"} {
+		if strings.Contains(low, kw) {
+			return "候选种子详情页提示：" + kw
+		}
+	}
+	return ""
+}
+
 func (r *v247Runtime) detailPageCandidates(ctx context.Context, hs *hostSiteInfo, site iyuuSite, tid, ck string) ([]string, error) {
 	base := hostSitePageBase(hs, site)
 	if base == "" {
@@ -1722,6 +1746,11 @@ func (r *v247Runtime) detailPageCandidates(ctx context.Context, hs *hostSiteInfo
 	}
 	for _, l := range extractIndexDLLinks(html) {
 		add(l)
+	}
+	if len(candidates) == 0 {
+		if reason := detailPageUnavailableReason(html); reason != "" {
+			return nil, errors.New(reason)
+		}
 	}
 	// 稳定排序：带下载凭证的链接优先，交给 info_hash 校验。
 	sort.SliceStable(candidates, func(i, j int) bool {

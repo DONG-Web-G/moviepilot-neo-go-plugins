@@ -20,16 +20,16 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | --- | --- | --- | --- | --- |
 | [媒体库刮削](library-scraper/README.md) | `LibraryScraper` | `3.3.3` | 定时对媒体库进行刮削，补齐元数据、NFO 与缩略图 | [tar.gz](library-scraper/LibraryScraper-3.3.3-linux-amd64.tar.gz) |
 | [自动转移做种](plugins/torrent-transfer/README.md) | `TorrentTransfer` | `1.0.51` | 将 qBittorrent 种子转移到其他下载器 | [tar.gz](plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz) |
-| [MeoW消息通知](plugins/meowmsg/README.md) | `MeowMsg` | `1.0.42` | MeoW 推送、富文本卡片、事件通知与消息合并去重 | [tar.gz](plugins/meowmsg/meowmsg-linux-amd64.tar.gz) |
-| [IYUU自动辅种](plugins/iyuu-autoseed/README.md) | `IYUUAutoSeed` | `1.0.51` | 对接 IYUU API 自动跨站辅种 | [tar.gz](plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz) |
+| [MeoW消息通知](plugins/meowmsg/README.md) | `MeowMsg` | `1.0.43` | MeoW 推送、富文本卡片、事件通知与消息合并去重 | [tar.gz](plugins/meowmsg/meowmsg-linux-amd64.tar.gz) |
+| [IYUU自动辅种](plugins/iyuu-autoseed/README.md) | `IYUUAutoSeed` | `1.0.52` | 对接 IYUU API 自动跨站辅种 | [tar.gz](plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz) |
 | [订阅助手（增强版）](plugins/subscribeassistantenhanced/README.md) | `SubscribeAssistantEnhanced` | `0.9.36` | 订阅全生命周期自动化管理（洗版、补搜、完结守卫等） | [tar.gz](plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz) |
 | [栖影自动签到](plugins/hdhaven-signin/README.md) | `HDHavenSignIn` | `1.2.17` | 栖影 HDHaven 每日签到、会话 Cookie 自动轮换与统计 | [tar.gz](plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz) |
 | [硬盘守卫](plugins/harddiskguard/README.md) | `HardDiskGuard` | `0.4.9` | 保种到期后将本地源文件受控移动到 115 上传目录 | [tar.gz](plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz) |
 | [蜂巢论坛签到](plugins/fengchao-signin/README.md) | `FengchaoSignin` | `1.1.9` | 蜂巢论坛每日签到、PT 人生快照同步与签到统计 | [tar.gz](plugins/fengchao-signin/fengchao-signin-linux-amd64.tar.gz) |
 | [下载任务分类与标签](plugins/download-site-tag/README.md) | `DownloadSiteTag` | `1.1.7` | 自动给下载任务打站点标签、分类与剧名标签 | [tar.gz](plugins/download-site-tag/download-site-tag-linux-amd64.tar.gz) |
-| [订阅提醒](plugins/subscribe-reminder/README.md) | `SubscribeReminder` | `1.1.8` | 推送当天订阅电视剧集与上映电影更新提醒 | [tar.gz](plugins/subscribe-reminder/subscribe-reminder-linux-amd64.tar.gz) |
+| [订阅提醒](plugins/subscribe-reminder/README.md) | `SubscribeReminder` | `1.1.9` | 推送当天订阅电视剧集与上映电影更新提醒 | [tar.gz](plugins/subscribe-reminder/subscribe-reminder-linux-amd64.tar.gz) |
 | [媒体库服务器刷新](plugins/media-server-refresh/README.md) | `MediaServerRefresh` | `1.0.5` | 入库后自动刷新 Emby / Jellyfin / Plex 海报墙 | [tar.gz](plugins/media-server-refresh/media-server-refresh-linux-amd64.tar.gz) |
-| [站点每日数据统计](plugins/site-daily-statistic/README.md) | `SiteDailyStatistic` | `1.0.8` | 基于宿主站点快照统计与展示每日站点数据 | [tar.gz](plugins/site-daily-statistic/site-daily-statistic-linux-amd64.tar.gz) |
+| [站点每日数据统计](plugins/site-daily-statistic/README.md) | `SiteDailyStatistic` | `1.0.9` | 基于宿主站点快照统计与展示每日站点数据 | [tar.gz](plugins/site-daily-statistic/site-daily-statistic-linux-amd64.tar.gz) |
 | [PT 站点保号状态](plugins/pt-depiler-mp/README.md) | `PTDepilerMp` | `1.0.6` | 离线计算 PT 站点等级、保号状态与缺口 | [tar.gz](plugins/pt-depiler-mp/pt-depiler-mp-linux-amd64.tar.gz) |
 | [媒体库视觉封面](plugins/media-cover-generator/README.md) | `MediaCoverGenerator` | `1.0.10` | 为媒体库生成并上传静态/动态封面（需 ffmpeg） | [tar.gz](plugins/media-cover-generator/media-cover-generator-linux-amd64.tar.gz) |
 

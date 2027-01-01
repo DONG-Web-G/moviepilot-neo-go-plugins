@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "MoviePilot Neo Go 插件",
-  "updated_at": "2027-01-01T06:17:35Z",
+  "updated_at": "2027-01-01T16:58:44Z",
   "plugins": [
     {
       "id": "LibraryScraper",
@@ -60,7 +60,7 @@
     {
       "id": "MeowMsg",
       "name": "MeoW消息通知",
-      "version": "1.0.42",
+      "version": "1.0.43",
       "api_version": 1,
       "runtime": "binary",
       "description": "MeoW 推送、富文本卡片、HTTPS 图片、分档降级、历史统计与事件通知。",
@@ -69,8 +69,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/meowmsg/meowmsg-linux-amd64.tar.gz",
-          "size": 3578936,
-          "sha256": "9f7418b09e3756cdeaf6e08b3b0b9353fb0ccbee60b5357887dc22c73fb358ec"
+          "size": 3583286,
+          "sha256": "3e8f160834994053e57ff79bf4b43df2dc4bb99e5e358ff49e68053d21875edd"
         }
       },
       "permissions": [
@@ -88,7 +88,7 @@
     {
       "id": "IYUUAutoSeed",
       "name": "IYUU自动辅种",
-      "version": "1.0.51",
+      "version": "1.0.52",
       "api_version": 1,
       "runtime": "binary",
       "description": "对接 2025.iyuu.cn API 自动辅种：批量查询可辅站点、复用宿主下载器与站点 Cookie/API Key（无需填写下载器/站点凭据）、校验重检、路径与体积过滤、M-Team 等特殊站点适配及运行通知。",
@@ -97,8 +97,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz",
-          "size": 3634557,
-          "sha256": "66bfa935c7bf41f785428afbfd075a35a8a0168bc2d64e2cc78bc5bdb2b8e478"
+          "size": 3637425,
+          "sha256": "edffbdf01d7a3c7c50024c7a44fa392b22d4f5b5dece30ef5635e4c93eed0b4e"
         }
       },
       "permissions": [
@@ -277,7 +277,7 @@
     {
       "id": "SubscribeReminder",
       "name": "订阅提醒",
-      "version": "1.1.8",
+      "version": "1.1.9",
       "api_version": 1,
       "runtime": "binary",
       "description": "推送当天订阅更新内容：按完整媒体身份查询 TMDB 季集与电影上映日期，按订阅类型和 9 类消息类型推送，每条最多 8 项、随机配图、onlyonce 与每日定时；默认消息类型为「订阅」（旧配置 Plugin/插件 一次性迁移）；支持 episode_group、IMDB 与按季/动态 MediaSource 转换；需要宿主 ≥1.0.19-0。",
@@ -286,8 +286,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/subscribe-reminder/subscribe-reminder-linux-amd64.tar.gz",
-          "size": 3433964,
-          "sha256": "e80ba46e74ca1e8406cb969cd84268a45f9dfee7da3de0fbf622b6a39ff61344"
+          "size": 3434446,
+          "sha256": "27afbcf688665a710574836f3f82f2e2d0b825686d5f9cc976d4a32cc969ecc5"
         }
       },
       "permissions": [
@@ -328,7 +328,7 @@
     {
       "id": "SiteDailyStatistic",
       "name": "站点每日数据统计",
-      "version": "1.0.8",
+      "version": "1.0.9",
       "api_version": 1,
       "runtime": "binary",
       "description": "自动统计和展示当天累计站点数据；移植自 xiangt920/MoviePilot-Plugins 的 SiteDailyStatistic v3.4（上游作者 Xiang），基于宿主站点用户快照与插件 KV 历史统计。",
@@ -337,8 +337,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/site-daily-statistic/site-daily-statistic-linux-amd64.tar.gz",
-          "size": 3547401,
-          "sha256": "a9a5500a072b4741d0f7f8275c6b41f3113aec6eb1a49c66df93f79a860966ac"
+          "size": 3548085,
+          "sha256": "f70d823f9a1ab102b8f7f8a520a477542949bb0e1bd3bdc65376c6787c7b9285"
         }
       },
       "permissions": [

@@ -28,9 +28,32 @@ func (p *Plugin) sendSiteNotification(ctx context.Context, title, text string) {
 		msg := "通知渠道未匹配或未启用"
 		if err != nil {
 			msg = err.Error()
+		} else if res != nil && strings.TrimSpace(res.Message) != "" {
+			msg = strings.TrimSpace(res.Message)
+		}
+		if isChannelUnconfiguredReason(msg) {
+			// 宿主未配置任何通知渠道（或未开启「站点」分类）时，站点类通知本就无法投递；
+			// 这属于部署配置缺失而不是插件运行失败，记为 INFO 并给出明确提示，避免每轮刷新刷 WARN。
+			pluginsdk.LogInfo(logTag+"未配置可用通知渠道，跳过站点通知（如需接收请到 Neo 设置→通知渠道 添加渠道并勾选「站点」分类）", map[string]any{"title": title, "reason": msg})
+			return
 		}
 		pluginsdk.LogWarn(logTag+"发送站点通知失败", map[string]any{"title": title, "error": msg})
 	}
+}
+
+// isChannelUnconfiguredReason 判断宿主返回是否为「没有可用通知渠道/未勾选分类」这类配置缺失原因。
+func isChannelUnconfiguredReason(msg string) bool {
+	m := strings.TrimSpace(msg)
+	for _, kw := range []string{
+		"通知渠道未匹配或未启用",
+		"通知渠道未注册",
+		"没有匹配的可发送通知渠道",
+	} {
+		if strings.Contains(m, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 // notifyUnread 复刻 __notify_unread_msg：仅未读数量发生变化时提醒。

@@ -2,8 +2,13 @@
 
 > 上游目录与版本关系说明（本轮复核）：`xiangt920` 仓库无 `plugins.v3/`。`plugins/sitedailystatistic` 是 **v3.4**（MP v1 接口，10 项配置、插件 KV 历史 `PluginData`、自抓站点页面），`plugins.v2/sitedailystatistic` 是 **`plugins.v2` 演进线后续版本 v4.0**（MP v2 接口，精简为 `enabled/onlyonce/dashboard_type/notify_type` 4 项配置、读 `SiteUserData` 表最近日期与「最近日期减 1 个自然日」基线、按域名匹配、监听 `SiteRefreshed` 事件发通知，`package.v2.json` 历史链为 `3.4 → 3.5 → … → 4.0`）。本插件配置面/魔力值/未读/移除失效等能力对应 v3.4 全量功能集（宿主快照 + 插件 KV 按日快照），饼图增量指标过滤（仅 `>0` 进饼图，避免 v3.4 负值未归零导致负饼块）与 v4.0 一致，并已用 Python 对拍验证。
 
-> MoviePilot Neo Go 插件，版本 `1.0.8`。移植自 `xiangt920/MoviePilot-Plugins` 的 `SiteDailyStatistic` **v3.4**（V3 插件目录 `plugins/sitedailystatistic/__init__.py`，上游作者 **Xiang**，上游 main `9fc46e1de4ac362f85984379e062e6c6d799b24f`）。
+> MoviePilot Neo Go 插件，版本 `1.0.9`。移植自 `xiangt920/MoviePilot-Plugins` 的 `SiteDailyStatistic` **v3.4**（V3 插件目录 `plugins/sitedailystatistic/__init__.py`，上游作者 **Xiang**，上游 main `9fc46e1de4ac362f85984379e062e6c6d799b24f`）。
 > 本插件不抓取站点页面、不使用 Playwright / SiteFetch / NetFetch，只读取宿主已采集的站点用户快照，并按日保存到插件 KV 后复刻上游的展示、增量与通知逻辑。
+
+### 1.0.9 未配置通知渠道时站点通知失败降级为 INFO 提示
+
+- **问题**：宿主未配置任何通知渠道（或未启用「站点」分类）时，每次刷新/保存触发的站点汇总/预警通知都会返回「通知渠道未匹配或未启用」并按 WARN 记录，日志持续刷错误但实际属于部署配置缺失。
+- **修复**：`sendSiteNotification` 识别「通知渠道未匹配或未启用 / 通知渠道未注册 / 没有匹配的可发送通知渠道」等配置缺失原因，改记 INFO「未配置可用通知渠道，跳过站点通知（如需接收请到 Neo 设置→通知渠道 添加渠道并勾选「站点」分类）」；其他真实发送错误仍记 WARN。新增 `notify_reason_test.go`。
 
 ### 1.0.8 区分「做种体积未知」与真实 0，避免残缺快照覆盖已知值
 

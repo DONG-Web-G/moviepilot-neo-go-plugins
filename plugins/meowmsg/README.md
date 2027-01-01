@@ -1,12 +1,18 @@
 # MeoW消息通知（MeowMsg）— Neo binary 插件
 
-版本 `1.0.42`。参考 **XIGUA 的 MeoW 消息通知 2.13.0**（MoviePilot V3 插件）的功能清单，在 **MoviePilot Neo Plugin API v1（Go binary 插件）** 上重新设计的 MeoW 推送插件。最低宿主：Neo `1.0.19+`（`net:fetch` 权限）。
+版本 `1.0.43`。参考 **XIGUA 的 MeoW 消息通知 2.13.0**（MoviePilot V3 插件）的功能清单，在 **MoviePilot Neo Plugin API v1（Go binary 插件）** 上重新设计的 MeoW 推送插件。最低宿主：Neo `1.0.19+`（`net:fetch` 权限）。
 
 > 这不是 1:1 移植：原插件是 V3 的 Python 插件 + Vue 联邦前端，本插件是 Neo 的 Go binary 插件 + 声明式 JSON UI Schema，并受 Neo 宿主能力（`HostClient`）边界约束。相同点与降级项见下文「与 MeoW 2.13.0 的差异与降级项」。功能设计参考自 MeoW消息通知（作者 XIGUA，`wangtao6616-gif/MoviePilot-Plugins-XIGUA`），未复用其代码或资源文件。
 >
 > 通知分类与消息类型过滤以 **Neo 宿主 v1.0.17** 的 `NormalizeNotificationCategory` / `MessageType` 语义为准；XIGUA MeoW 2.13.0 源码未随本仓库分发，本轮未能逐项复核其分类选项，故不做“与 2.13.0 分类完全一致”的承诺。
 >
 > 范围说明：上游 2.13.0 没有的每日统计报告/定时任务、宿主渠道回退、工作流/MCP/跨插件导出入口、默认分类配置、TMDB 图片镜像均已移除，仅保留上游核心能力与 Neo 适配必需项。**自 1.0.35 起新增「业务事件去重 + 同批合并」**（`dedup_enabled` / `aggregate_enabled`，默认开启）：宿主按单文件广播 `transfer.complete` / `media.scraped`，4 集入库原会产生 4+4+1=9 条卡片，去重合并后为 1 张「整理入库完成（4 个文件）」+ 1 张「媒体刮削完成」+ 1 条宿主批次通知；**自 1.0.36 起** `subscribe.matched` / `download.added` 也参与合并，一次订阅命中 5 集由 10 条合并为 1 张「订阅命中并推送下载」。
+
+### 1.0.43 整理入库去重时机修复（防通知丢失）
+
+- **问题**：整理入库合并窗口（默认 300s）内，`transfer.complete` 到达时即提前登记去重键，宿主随后补发的「🎬 入库完成」批次通知被当作"已发送整理入库卡片重复"直接抑制；但此时整理卡片尚未发出，若合并卡片发送失败或进程重启，宿主通知已被抑制且卡片未出，通知会彻底丢失。
+- **修复**：新增「待发送」登记（`organizePending`）与暂存宿主通知（`heldNotices`）：窗口内到达的宿主入库批次通知先暂存，整理卡片确认发送成功后才丢弃暂存通知并转为已发送去重键；若整理卡片发送失败则立即补发暂存的宿主通知，避免通知丢失。日志区分"暂存待确认 / 已发送丢弃 / 卡片失败补发"。
+- 新增 `TestWorkerOrganizeCardFailureFallsBackToHeldHostNotice` 覆盖失败补发路径；原有窗口内抑制逻辑与成功路径行为不变。
 
 ### 1.0.42 适配宿主 #649 修复：DNS 失败改返回 HTTP 502 后的分类与重试
 

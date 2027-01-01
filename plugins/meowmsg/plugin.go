@@ -22,7 +22,7 @@ import (
 const (
 	manifestID  = "MeowMsg"
 	pluginTitle = "MeoW消息通知"
-	pluginVer   = "1.0.42"
+	pluginVer   = "1.0.43"
 )
 
 // hostAPI 是本插件实际使用的 HostClient 能力子集；*pluginsdk.HostClient 天然实现该接口。
@@ -83,8 +83,14 @@ type Plugin struct {
 
 	// 事件去重登记（内存窗口，窗口大小来自配置 DedupWindow）
 	seen *eventSeen
-	// 最近已发送整理入库卡片的媒体键，用于抑制宿主随后补发的重复入库批次通知
+	// 最近已成功发送整理入库卡片的媒体键，用于抑制宿主随后补发的重复入库批次通知
 	recentOrganize *recentKeys
+	// 已进入整理合并窗口、但卡片尚未成功发出的媒体键（发送成功后转入 recentOrganize，
+	// 发送失败则配合 heldNotices 补发被暂存的宿主入库批次通知，避免通知丢失）
+	organizePending *recentKeys
+	// 整理卡片等待发送期间被暂存的宿主「入库完成」批次通知（按媒体键）
+	heldMu      sync.Mutex
+	heldNotices map[string]pluginsdk.NoticeMessageEventData
 }
 
 var (
@@ -96,7 +102,7 @@ var (
 
 func newPlugin() *Plugin {
 	now := time.Now
-	p := &Plugin{cfg: defaultConfig(), now: now, metaCache: map[string]tmdbCacheEntry{}, seen: newEventSeen(), recentOrganize: newRecentKeys()}
+	p := &Plugin{cfg: defaultConfig(), now: now, metaCache: map[string]tmdbCacheEntry{}, seen: newEventSeen(), recentOrganize: newRecentKeys(), organizePending: newRecentKeys(), heldNotices: map[string]pluginsdk.NoticeMessageEventData{}}
 	// 未调用 Init 前（如测试直接读取 UISchema）也保持空存储可用。
 	p.store = newStore(nil, now)
 	return p
@@ -1143,9 +1149,10 @@ func (p *Plugin) startWorker() {
 						if window <= 0 {
 							window = 300 * time.Second
 						}
-						// 事件到达即登记媒体键：宿主随后补发的重复入库批次通知会被抑制。
+						// 事件到达即登记「待发送」媒体键：宿主随后补发的入库批次通知先暂存，
+						// 待整理卡片确认发送成功后再丢弃暂存通知，发送失败则补发暂存通知，避免通知丢失。
 						if p.shouldHandleEvent(cfg, ev) {
-							p.rememberOrganizeEvents([]pluginsdk.PluginEvent{ev})
+							p.markOrganizePending([]pluginsdk.PluginEvent{ev})
 						}
 						if len(orgPending) == 0 {
 							orgStart = time.Now()
@@ -1488,6 +1495,8 @@ func (p *Plugin) processBatch(ctx context.Context, events []pluginsdk.PluginEven
 			for _, k := range g.keys {
 				p.seen.forget(k)
 			}
+			// 整理卡片发送失败：撤销待发送登记，并补发等待期间被暂存的宿主入库批次通知。
+			p.releaseOrganizePending(cfg, g.evs)
 			if ctx.Err() == nil {
 				pluginsdk.LogWarn("MeoW 事件处理失败", map[string]any{"type": g.evs[0].Type, "count": len(g.evs), "error": err.Error()})
 			}
@@ -1495,31 +1504,130 @@ func (p *Plugin) processBatch(ctx context.Context, events []pluginsdk.PluginEven
 	}
 }
 
-// rememberOrganizeEvents 记录刚成功发出的整理入库卡片的媒体键，供后续宿主批次通知去重。
-func (p *Plugin) rememberOrganizeEvents(events []pluginsdk.PluginEvent) {
-	if p.recentOrganize == nil {
+// organizeEventKey 返回整理入库成功事件的媒体键（标题|年份）；非整理成功事件返回空串。
+func organizeEventKey(ev pluginsdk.PluginEvent) string {
+	if ev.Type != pluginsdk.EventTransferComplete || ev.Payload == nil {
+		return ""
+	}
+	if !toBoolDefault(ev.Payload["success"], true) {
+		return ""
+	}
+	title := strings.TrimSpace(toStr(ev.Payload["title"]))
+	year := strings.TrimSpace(toStr(ev.Payload["year"]))
+	if year == "" {
+		title, year = splitTitleYear(title)
+	}
+	return organizeTitleKey(title, year)
+}
+
+// markOrganizePending 登记已进入整理合并窗口、但整理入库卡片尚未成功发出的媒体键。
+func (p *Plugin) markOrganizePending(events []pluginsdk.PluginEvent) {
+	if p.organizePending == nil {
 		return
 	}
 	now := p.now()
 	for _, ev := range events {
-		if ev.Type != pluginsdk.EventTransferComplete || ev.Payload == nil {
+		if key := organizeEventKey(ev); key != "" {
+			p.organizePending.add(key, now, recentOrganizeWindow)
+		}
+	}
+}
+
+// rememberOrganizeEvents 记录刚成功发出的整理入库卡片的媒体键，供后续宿主批次通知去重；
+// 同时清除待发送登记与等待期间暂存的宿主入库通知（卡片已成功发出，不再补发）。
+func (p *Plugin) rememberOrganizeEvents(events []pluginsdk.PluginEvent) {
+	now := p.now()
+	for _, ev := range events {
+		key := organizeEventKey(ev)
+		if key == "" {
 			continue
 		}
-		if !toBoolDefault(ev.Payload["success"], true) {
-			continue
+		if p.organizePending != nil {
+			p.organizePending.remove(key)
 		}
-		title := strings.TrimSpace(toStr(ev.Payload["title"]))
-		year := strings.TrimSpace(toStr(ev.Payload["year"]))
-		if year == "" {
-			title, year = splitTitleYear(title)
+		if p.dropHeldNotice(key) {
+			pluginsdk.LogInfo("MeoW 整理入库卡片已发送，丢弃暂存的宿主入库批次通知", map[string]any{"key": key})
 		}
-		if key := organizeTitleKey(title, year); key != "" {
+		if p.recentOrganize != nil {
 			p.recentOrganize.add(key, now, recentOrganizeWindow)
 		}
 	}
 }
 
-// hostOrganizeNoticeDuplicate 判断宿主补发的「🎬 入库完成」批次通知是否与本插件刚发出的整理入库卡片重复。
+// releaseOrganizePending 在整理卡片发送失败时清除待发送登记，并补发此前暂存的宿主入库通知，
+// 避免「宿主入库通知已被暂存、整理卡片又发送失败」导致通知彻底丢失。
+func (p *Plugin) releaseOrganizePending(cfg Config, events []pluginsdk.PluginEvent) {
+	if p.organizePending == nil {
+		return
+	}
+	for _, ev := range events {
+		key := organizeEventKey(ev)
+		if key == "" {
+			continue
+		}
+		p.organizePending.remove(key)
+		held, ok := p.takeHeldNotice(key)
+		if !ok {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), eventProcessTimeout(cfg))
+		in := RenderInput{Title: held.Title, Text: held.Text, Image: held.Image, Link: held.Link, Category: noticeCategory(held.MType)}
+		_, err := p.sendCard(ctx, cfg, in)
+		cancel()
+		if err != nil {
+			pluginsdk.LogWarn("MeoW 整理入库卡片失败后补发宿主入库通知也失败", map[string]any{"title": held.Title, "error": err.Error()})
+		} else {
+			pluginsdk.LogInfo("MeoW 整理入库卡片发送失败，已补发宿主入库批次通知", map[string]any{"title": held.Title})
+		}
+	}
+}
+
+func (p *Plugin) dropHeldNotice(key string) bool {
+	p.heldMu.Lock()
+	defer p.heldMu.Unlock()
+	if p.heldNotices == nil {
+		return false
+	}
+	if _, ok := p.heldNotices[key]; ok {
+		delete(p.heldNotices, key)
+		return true
+	}
+	return false
+}
+
+func (p *Plugin) takeHeldNotice(key string) (pluginsdk.NoticeMessageEventData, bool) {
+	p.heldMu.Lock()
+	defer p.heldMu.Unlock()
+	if p.heldNotices == nil {
+		return pluginsdk.NoticeMessageEventData{}, false
+	}
+	d, ok := p.heldNotices[key]
+	if ok {
+		delete(p.heldNotices, key)
+	}
+	return d, ok
+}
+
+// holdOrganizeNoticeIfPending 在整理卡片仍处于合并窗口（尚未发送）时暂存宿主入库批次通知；
+// 返回 true 表示已暂存并应由调用方跳过即时发送。
+func (p *Plugin) holdOrganizeNoticeIfPending(d pluginsdk.NoticeMessageEventData) bool {
+	if p.organizePending == nil {
+		return false
+	}
+	key := hostNoticeTitleKey(d.Title)
+	if key == "" || !p.organizePending.has(key, p.now(), recentOrganizeWindow) {
+		return false
+	}
+	p.heldMu.Lock()
+	if p.heldNotices == nil {
+		p.heldNotices = map[string]pluginsdk.NoticeMessageEventData{}
+	}
+	p.heldNotices[key] = d
+	p.heldMu.Unlock()
+	return true
+}
+
+// hostOrganizeNoticeDuplicate 判断宿主补发的「🎬 入库完成」批次通知是否与本插件刚成功发出的整理入库卡片重复。
 func (p *Plugin) hostOrganizeNoticeDuplicate(d pluginsdk.NoticeMessageEventData) bool {
 	if p.recentOrganize == nil {
 		return false
@@ -1542,9 +1650,15 @@ func (p *Plugin) dispatchEvent(ctx context.Context, cfg Config, ev pluginsdk.Plu
 	switch ev.Type {
 	case pluginsdk.EventNoticeMessage:
 		d := parseNotice(ev.Payload)
-		if cfg.DedupEnabled && p.hostOrganizeNoticeDuplicate(d) {
-			pluginsdk.LogInfo("MeoW 宿主入库批次通知与已发送的整理入库卡片重复，已抑制", map[string]any{"title": d.Title})
-			return nil
+		if cfg.DedupEnabled {
+			if p.hostOrganizeNoticeDuplicate(d) {
+				pluginsdk.LogInfo("MeoW 宿主入库批次通知与已发送的整理入库卡片重复，已抑制", map[string]any{"title": d.Title})
+				return nil
+			}
+			if p.holdOrganizeNoticeIfPending(d) {
+				pluginsdk.LogInfo("MeoW 宿主入库批次通知暂存，待整理入库卡片发送结果确认", map[string]any{"title": d.Title})
+				return nil
+			}
 		}
 		in := RenderInput{Title: d.Title, Text: d.Text, Image: d.Image, Link: d.Link, Category: noticeCategory(d.MType)}
 		_, err := p.sendCard(ctx, cfg, in)

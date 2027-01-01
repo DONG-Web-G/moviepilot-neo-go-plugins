@@ -626,6 +626,16 @@ func (r *recentKeys) has(key string, now time.Time, window time.Duration) bool {
 	return ok && now.Sub(t) < window
 }
 
+// remove 删除指定 key（用于待发送登记的确认/撤销）。
+func (r *recentKeys) remove(key string) {
+	if r == nil || key == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.items, key)
+}
+
 // recentOrganizeWindow 宿主补发的入库批次通知最多滞后数分钟（等字幕/重检），保留 15 分钟抑制窗口。
 const recentOrganizeWindow = 15 * time.Minute
 
