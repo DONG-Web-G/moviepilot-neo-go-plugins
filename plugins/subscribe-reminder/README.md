@@ -1,6 +1,6 @@
 # 订阅提醒（SubscribeReminder）
 
-MoviePilot Neo binary 插件，版本 `1.1.9`。最低宿主：Neo `1.0.19+`（`min_core_version: "1.0.19-0"`）。
+MoviePilot Neo binary 插件，版本 `1.1.10`。最低宿主：Neo `1.0.19+`（`min_core_version: "1.0.19-0"`）。
 
 - 上游：`thsrite/MoviePilot-Plugins` 的 `plugins.v3/subscribereminder/__init__.py`（`SubscribeReminder` v2.0.0，上游作者 `thsrite`，commit `50e27d53134f9f2879fd1c53ffcf67b4284934cd`）
 - 插件 ID：`SubscribeReminder`
@@ -10,6 +10,12 @@ MoviePilot Neo binary 插件，版本 `1.1.9`。最低宿主：Neo `1.0.19+`（`
 - 兼容性：同时兼容宿主 v1.0.17 与包含 #558 修复的下一版本（PR #559 已合入 main：merge `24469dc85c`，含后续提交 `70e0e8d8b`；正式版本待发布）。下一版本的 `GetTMDBMetadata`、季集接口与 `GetDoubanMetadata` 无匹配均返回 404，已按无结果处理；503/5xx/超时仍按逐条失败。v1.0.17 下 `GetDoubanMetadata` 无匹配仍为 200+`Error`、`SearchMedia` 无匹配为 500，因此仍保留收窄后的过渡识别；详见「已知限制」第 10 条。
 
 > **宿主下一版本状态（2026-12-30）**：宿主 main（`94a9913a`，29 commits after v1.0.17）已合入 #562/#563/#568/#569/#570 等新契约，正式版本预期 v1.0.18（尚未发布）。v1.0.17 仍可运行：`InitRequest.Reason` 缺失时插件保留原收敛启发式，默认消息类型与迁移不依赖新宿主字段。
+
+### 1.1.10 适配宿主 #657 修复后的通知转发语义
+
+- 宿主 PR #659（Issue #657，提交 `8addcfc`，随 v1.0.20+ 发布）修复后：未配置内置通知渠道但存在运行中的 `notice.message` 外部转发插件（如 MeowMsg）时，`/host/v1/notify/send` 返回 `Success=true, Delivered=0`；`Success=false + 通知渠道未注册` 只在没有转发插件接管、消息确实未送达时返回。
+- 1.1.9 为兼容旧宿主把该失败文案统一降级为 INFO；现通过宿主能力探测 `CoreVersion` 区分版本：**v1.0.20+** 遇到该文案记「未送达」WARN 并提示配置通知渠道或启用 MeowMsg 等转发插件；**旧宿主（≤v1.0.19，含 `v1.0.19-local.*` 构建）** 保持 INFO 事件转发说明，不再误报。
+- 新增 `hostCoreVersionAtLeast` 版本比较及新旧宿主行为测试（`TestSendBatchesIssue657FixedHostWarnsWhenNoForwarder`、`TestSendBatchesOldHostVersionKeepsInfo`、`TestHostCoreVersionAtLeast`）。
 
 ### 1.1.9 宿主无内置渠道但 notice.message 转发生效时不再误报未送达
 

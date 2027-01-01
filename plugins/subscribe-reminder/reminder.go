@@ -591,6 +591,56 @@ func hostChannelNotRegisteredReason(reason string) bool {
 	return strings.Contains(strings.TrimSpace(reason), "通知渠道未注册")
 }
 
+// hostCapabilitiesAPI 是 HostClient 能力探测接口的可选子集（测试假宿主可不实现）。
+type hostCapabilitiesAPI interface {
+	GetHostCapabilities(ctx context.Context) (*pluginsdk.HostCapabilitiesResponse, error)
+}
+
+// hostHasIssue657Fix 判断宿主是否已包含 #657 修复（PR #659 / 8addcfc，随 v1.0.20+ 发布）：
+// 修复后「无内置渠道但有运行中的 notice.message 外部转发插件」时 notify/send 返回
+// Success=true, Delivered=0，不再返回 Success=false「通知渠道未注册」；也就是说在该类宿主上，
+// Success=false +「通知渠道未注册」只在确实没有转发插件接管、消息未送达时出现。
+func (p *Plugin) hostHasIssue657Fix(ctx context.Context, host hostAPI) bool {
+	capsAPI, ok := host.(hostCapabilitiesAPI)
+	if !ok {
+		return false
+	}
+	caps, err := capsAPI.GetHostCapabilities(ctx)
+	if err != nil || caps == nil {
+		return false
+	}
+	return hostCoreVersionAtLeast(caps.CoreVersion, 1, 0, 20)
+}
+
+// hostCoreVersionAtLeast 解析宿主 CoreVersion（如 "v1.0.19"、"v1.0.19-local.651"、"1.0.20"）
+// 并判断是否 >= wantMajor.wantMinor.wantPatch；无法解析时返回 false。
+func hostCoreVersionAtLeast(version string, wantMajor, wantMinor, wantPatch int) bool {
+	v := strings.TrimSpace(version)
+	v = strings.TrimPrefix(strings.TrimPrefix(v, "v"), "V")
+	if i := strings.IndexAny(v, "-+ "); i >= 0 {
+		v = v[:i]
+	}
+	parts := strings.Split(v, ".")
+	if len(parts) < 3 {
+		return false
+	}
+	nums := make([]int, 3)
+	for i := 0; i < 3; i++ {
+		n, err := strconv.Atoi(parts[i])
+		if err != nil || n < 0 {
+			return false
+		}
+		nums[i] = n
+	}
+	if nums[0] != wantMajor {
+		return nums[0] > wantMajor
+	}
+	if nums[1] != wantMinor {
+		return nums[1] > wantMinor
+	}
+	return nums[2] >= wantPatch
+}
+
 // eventForwardableMessageType reports whether mtype maps to a host category
 // whose default global scope is All (下载/整理入库/订阅): such categories can be
 // handed to a running notice.message forwarder (MeowMsg 等) instead of built-in
@@ -650,12 +700,13 @@ func (p *Plugin) sendBatches(ctx context.Context, host hostAPI, items []reminder
 				"batch": offset/reminderBatchSize + 1,
 				"title": title,
 			}
-			// 宿主 v1.0.19 在「未配置内置通知渠道 + 存在 notice.message 外部转发插件」时，
-			// 会给转发插件广播事件（如 MeowMsg 实际已受理送达），但 notify/send 仍返回
-			// Success=false +「通知渠道未注册」。默认可广播分类（下载/整理入库/订阅）
-			// 遇到该文案时按宿主事件转发路径记 INFO（不宣称已送达，注明由转发插件负责），
-			// 避免每次提醒都误报「未送达」WARN；其余原因与仅管理员范围分类仍记 WARN。
-			if eventForwardableMessageType(mtype) && hostChannelNotRegisteredReason(reason) {
+			// 旧宿主（v1.0.19 及之前，无 #657 修复）在「未配置内置通知渠道 + 存在 notice.message
+			// 外部转发插件」时，会给转发插件广播事件（如 MeowMsg 实际已受理送达），但 notify/send
+			// 仍返回 Success=false +「通知渠道未注册」。默认可广播分类遇到该文案时按宿主事件转发
+			// 路径记 INFO（不宣称已送达，注明由转发插件负责），避免误报「未送达」WARN。
+			// 含 #657 修复的新宿主（v1.0.20+）只有不存在运行中的 notice.message 转发插件时才返回
+			// Success=false，因此继续走下方未送达 WARN 提示。
+			if eventForwardableMessageType(mtype) && hostChannelNotRegisteredReason(reason) && !p.hostHasIssue657Fix(ctx, host) {
 				logInfo(fmt.Sprintf("推送%s：宿主未配置内置通知渠道（%s），已交由 notice.message 事件广播，由 MeowMsg 等转发插件负责送达（未启用转发插件则不会收到）；如需内置渠道请到 Neo「设置 → 通知渠道」添加", title, reason), fields)
 				continue
 			}

@@ -55,6 +55,9 @@ type fakeHost struct {
 	sendResult *pluginsdk.NotifySendResponse
 	sendCalls  []pluginsdk.NotifyMessageRequest
 	sent       []pluginsdk.NotifyMessageRequest
+
+	// host capabilities（coreVersion 为空时返回 nil，模拟不支持/未探测）
+	coreVersion string
 }
 
 func newFakeHost() *fakeHost {
@@ -179,6 +182,15 @@ func (f *fakeHost) SendMessage(_ context.Context, req pluginsdk.NotifyMessageReq
 	}
 	f.sent = append(f.sent, req)
 	return &pluginsdk.NotifySendResponse{Success: true}, nil
+}
+
+func (f *fakeHost) GetHostCapabilities(_ context.Context) (*pluginsdk.HostCapabilitiesResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if strings.TrimSpace(f.coreVersion) == "" {
+		return nil, nil
+	}
+	return &pluginsdk.HostCapabilitiesResponse{CoreVersion: f.coreVersion, APIVersion: 1}, nil
 }
 
 func (f *fakeHost) sentMessages() []pluginsdk.NotifyMessageRequest {

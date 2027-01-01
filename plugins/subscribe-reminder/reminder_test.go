@@ -1353,6 +1353,58 @@ func TestSendBatchesHostChannelNotFoundForwardableLogsInfo(t *testing.T) {
 
 // 宿主在存在 notice.message 外部转发插件时直接返回 Success=true（Delivered=0），
 // 插件应保持正常成功日志、不记未送达 WARN。
+func TestSendBatchesIssue657FixedHostWarnsWhenNoForwarder(t *testing.T) {
+	f := newFakeHost()
+	f.coreVersion = "v1.0.20"
+	f.sendResult = &pluginsdk.NotifySendResponse{Success: false, Message: "通知渠道未注册"}
+	logs := capturePluginLogs(t)
+	p := newTestPlugin(f, testNow())
+	items := []reminderItem{{Name: "剧集1", Season: "S01", Episode: "E01"}}
+	if err := p.sendBatches(context.Background(), f, items, tvReminderTitle, tvPrefix, "订阅", true); err != nil {
+		t.Fatalf("sendBatches 返回错误: %v", err)
+	}
+	if !logs.has("WARN", "未送达") || !logs.anyMessageContaining("MeowMsg") || !logs.anyMessageContaining("设置 → 通知渠道") {
+		t.Fatalf("修复后的宿主返回 Success=false 表示确实无转发插件接管，应记未送达 WARN 并提示: %#v", logs.entries())
+	}
+}
+
+func TestSendBatchesOldHostVersionKeepsInfo(t *testing.T) {
+	for _, ver := range []string{"v1.0.19", "v1.0.19-local.651", "1.0.18"} {
+		t.Run(ver, func(t *testing.T) {
+			f := newFakeHost()
+			f.coreVersion = ver
+			f.sendResult = &pluginsdk.NotifySendResponse{Success: false, Message: "通知渠道未注册"}
+			logs := capturePluginLogs(t)
+			p := newTestPlugin(f, testNow())
+			items := []reminderItem{{Name: "剧集1", Season: "S01", Episode: "E01"}}
+			if err := p.sendBatches(context.Background(), f, items, tvReminderTitle, tvPrefix, "订阅", true); err != nil {
+				t.Fatalf("sendBatches 返回错误: %v", err)
+			}
+			if logs.has("WARN", "未送达") {
+				t.Fatalf("旧宿主（%s）无 #657 修复，不应误报未送达 WARN: %#v", ver, logs.entries())
+			}
+			if !logs.has("INFO", "通知渠道未注册") {
+				t.Fatalf("旧宿主应记 INFO 事件转发说明: %#v", logs.entries())
+			}
+		})
+	}
+}
+
+func TestHostCoreVersionAtLeast(t *testing.T) {
+	cases := []struct {
+		v    string
+		want bool
+	}{
+		{"v1.0.20", true}, {"1.0.20", true}, {"v1.0.20-rc1", true}, {"v1.1.0", true}, {"v2.0.0", true},
+		{"v1.0.19", false}, {"v1.0.19-local.651", false}, {"v1.0.9", false}, {"", false}, {"unknown", false}, {"v1.0", false},
+	}
+	for _, tc := range cases {
+		if got := hostCoreVersionAtLeast(tc.v, 1, 0, 20); got != tc.want {
+			t.Fatalf("hostCoreVersionAtLeast(%q)=%v want %v", tc.v, got, tc.want)
+		}
+	}
+}
+
 func TestSendBatchesHostForwardedSuccessTrueDeliveredZeroLogsInfoOnly(t *testing.T) {
 	f := newFakeHost()
 	f.sendResult = &pluginsdk.NotifySendResponse{Success: true, Delivered: 0}

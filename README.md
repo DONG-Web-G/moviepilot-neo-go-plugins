@@ -27,7 +27,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | [硬盘守卫](plugins/harddiskguard/README.md) | `HardDiskGuard` | `0.4.9` | 保种到期后将本地源文件受控移动到 115 上传目录 | [tar.gz](plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz) |
 | [蜂巢论坛签到](plugins/fengchao-signin/README.md) | `FengchaoSignin` | `1.1.9` | 蜂巢论坛每日签到、PT 人生快照同步与签到统计 | [tar.gz](plugins/fengchao-signin/fengchao-signin-linux-amd64.tar.gz) |
 | [下载任务分类与标签](plugins/download-site-tag/README.md) | `DownloadSiteTag` | `1.1.7` | 自动给下载任务打站点标签、分类与剧名标签 | [tar.gz](plugins/download-site-tag/download-site-tag-linux-amd64.tar.gz) |
-| [订阅提醒](plugins/subscribe-reminder/README.md) | `SubscribeReminder` | `1.1.9` | 推送当天订阅电视剧集与上映电影更新提醒 | [tar.gz](plugins/subscribe-reminder/subscribe-reminder-linux-amd64.tar.gz) |
+| [订阅提醒](plugins/subscribe-reminder/README.md) | `SubscribeReminder` | `1.1.10` | 推送当天订阅电视剧集与上映电影更新提醒 | [tar.gz](plugins/subscribe-reminder/subscribe-reminder-linux-amd64.tar.gz) |
 | [媒体库服务器刷新](plugins/media-server-refresh/README.md) | `MediaServerRefresh` | `1.0.5` | 入库后自动刷新 Emby / Jellyfin / Plex 海报墙 | [tar.gz](plugins/media-server-refresh/media-server-refresh-linux-amd64.tar.gz) |
 | [站点每日数据统计](plugins/site-daily-statistic/README.md) | `SiteDailyStatistic` | `1.0.9` | 基于宿主站点快照统计与展示每日站点数据 | [tar.gz](plugins/site-daily-statistic/site-daily-statistic-linux-amd64.tar.gz) |
 | [PT 站点保号状态](plugins/pt-depiler-mp/README.md) | `PTDepilerMp` | `1.0.6` | 离线计算 PT 站点等级、保号状态与缺口 | [tar.gz](plugins/pt-depiler-mp/pt-depiler-mp-linux-amd64.tar.gz) |

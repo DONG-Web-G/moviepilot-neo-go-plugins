@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "MoviePilot Neo Go 插件",
-  "updated_at": "2027-01-01T16:58:44Z",
+  "updated_at": "2027-01-01T19:44:23Z",
   "plugins": [
     {
       "id": "LibraryScraper",
@@ -277,7 +277,7 @@
     {
       "id": "SubscribeReminder",
       "name": "订阅提醒",
-      "version": "1.1.9",
+      "version": "1.1.10",
       "api_version": 1,
       "runtime": "binary",
       "description": "推送当天订阅更新内容：按完整媒体身份查询 TMDB 季集与电影上映日期，按订阅类型和 9 类消息类型推送，每条最多 8 项、随机配图、onlyonce 与每日定时；默认消息类型为「订阅」（旧配置 Plugin/插件 一次性迁移）；支持 episode_group、IMDB 与按季/动态 MediaSource 转换；需要宿主 ≥1.0.19-0。",
@@ -286,8 +286,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/subscribe-reminder/subscribe-reminder-linux-amd64.tar.gz",
-          "size": 3434446,
-          "sha256": "27afbcf688665a710574836f3f82f2e2d0b825686d5f9cc976d4a32cc969ecc5"
+          "size": 3434841,
+          "sha256": "fd315f7f4b0b3d2ed361c7e07b84e106222dba6f59094bf53e4125f609e63ca4"
         }
       },
       "permissions": [
