@@ -1,6 +1,6 @@
 # 订阅提醒（SubscribeReminder）
 
-MoviePilot Neo binary 插件，版本 `1.1.7`。最低宿主：Neo `1.0.19+`（`min_core_version: "1.0.19-0"`）。
+MoviePilot Neo binary 插件，版本 `1.1.8`。最低宿主：Neo `1.0.19+`（`min_core_version: "1.0.19-0"`）。
 
 - 上游：`thsrite/MoviePilot-Plugins` 的 `plugins.v3/subscribereminder/__init__.py`（`SubscribeReminder` v2.0.0，上游作者 `thsrite`，commit `50e27d53134f9f2879fd1c53ffcf67b4284934cd`）
 - 插件 ID：`SubscribeReminder`
@@ -10,6 +10,10 @@ MoviePilot Neo binary 插件，版本 `1.1.7`。最低宿主：Neo `1.0.19+`（`
 - 兼容性：同时兼容宿主 v1.0.17 与包含 #558 修复的下一版本（PR #559 已合入 main：merge `24469dc85c`，含后续提交 `70e0e8d8b`；正式版本待发布）。下一版本的 `GetTMDBMetadata`、季集接口与 `GetDoubanMetadata` 无匹配均返回 404，已按无结果处理；503/5xx/超时仍按逐条失败。v1.0.17 下 `GetDoubanMetadata` 无匹配仍为 200+`Error`、`SearchMedia` 无匹配为 500，因此仍保留收窄后的过渡识别；详见「已知限制」第 10 条。
 
 > **宿主下一版本状态（2026-12-30）**：宿主 main（`94a9913a`，29 commits after v1.0.17）已合入 #562/#563/#568/#569/#570 等新契约，正式版本预期 v1.0.18（尚未发布）。v1.0.17 仍可运行：`InitRequest.Reason` 缺失时插件保留原收敛启发式，默认消息类型与迁移不依赖新宿主字段。
+
+### 1.1.8 手机端小屏布局补充
+
+- 新增 `@media (max-width: 640px)` 小屏规则：收紧页面与表单栅格边距，操作按钮支持折行且文字单行显示，下拉菜单/Toast 适配窄屏宽度。主题沿用宿主 CSS 令牌映射（含自定义强调色）。
 
 ### 1.1.7 第三轮终极联动审查更新（宿主 main c89204b）
 

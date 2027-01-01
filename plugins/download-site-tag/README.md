@@ -7,7 +7,7 @@ MoviePilot Neo Go binary 插件，移植自 MoviePilot V3 插件「下载任务�
 | 插件 ID | `DownloadSiteTag` |
 | 显示名 | 下载任务分类与标签 |
 | 存储命名空间 | `DownloadSiteTag` |
-| 插件版本 | `1.1.6` |
+| 插件版本 | `1.1.7` |
 | 二进制 | `downloadsitetag`（Linux amd64，静态） |
 | 最低宿主版本 | `1.0.19+` |
 
@@ -16,6 +16,10 @@ MoviePilot Neo Go binary 插件，移植自 MoviePilot V3 插件「下载任务�
 | 上游 | `jxxghp/MoviePilot-Plugins` main `bce555afa531fb39dfa8949e0a31bc8619e69a7d`，`plugins.v3/downloadsitetag/__init__.py`，`plugin_version=3.4.0`，上游作者「叮叮当」（`https://github.com/cikezhu`） |
 
 上游插件描述：自动给下载任务分类与打站点标签、剧集名称标签。
+
+### 1.1.7 手机端小屏布局补充
+
+- 新增 `@media (max-width: 640px)` 小屏规则：收紧页面与 Vuetify 行/列负边距（`.wrap`、`.v-row`、`.v-col`）、操作按钮栏允许折行且按钮文字不换行、Toast 最大宽度限制在 92% 视口内，避免窄屏按钮挤压/提示框超宽。主题沿用宿主 CSS 令牌映射。
 
 ### 1.1.6 第三轮终极联动审查更新（宿主 main c89204b）
 

@@ -630,6 +630,14 @@ table.v-table tbody tr:hover td { background: rgba(var(--v-theme-on-surface), 0.
   .v-expansion-panel-text__wrapper { padding: 8px 16px 14px; }
   .fc-actions { flex-wrap: wrap; }
 }
+
+/* 移动端与宿主自定义主题适配补充 */
+.fc-tabs { overflow-x: auto; scrollbar-width: none; }
+.fc-tabs::-webkit-scrollbar { display: none; }
+.fc-tab { flex: 0 0 auto; white-space: nowrap; }
+@media (max-width: 600px) {
+  .fc-tab { height: 44px; padding: 0 14px; font-size: 0.8125rem; }
+}
 </style>
 </head>
 <body>
@@ -811,16 +819,40 @@ MDI_ICONS['mdi-eye-off'] = 'M11.83,9L15,12.16C15,12.11 15,12.05 15,12A3,3 0 0,0 
     return (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
   }
   function hexToRgbTriplet(value) {
-    var v = String(value || '').trim();
-    if (v.charAt(0) === '#') v = v.slice(1);
-    if (v.length === 3) v = v.charAt(0) + v.charAt(0) + v.charAt(1) + v.charAt(1) + v.charAt(2) + v.charAt(2);
-    if (!/^[0-9a-fA-F]{6}$/.test(v)) return null;
-    return parseInt(v.slice(0, 2), 16) + ', ' + parseInt(v.slice(2, 4), 16) + ', ' + parseInt(v.slice(4, 6), 16);
+    var raw = String(value || '').trim();
+    if (!raw || /[;{}<>]/.test(raw)) return null;
+    if (raw.charAt(0) === '#') {
+      var h = raw.slice(1);
+      if (h.length === 3) h = h.charAt(0)+h.charAt(0)+h.charAt(1)+h.charAt(1)+h.charAt(2)+h.charAt(2);
+      if (!/^[0-9a-fA-F]{6}$/.test(h)) return null;
+      return parseInt(h.slice(0,2),16)+', '+parseInt(h.slice(2,4),16)+', '+parseInt(h.slice(4,6),16);
+    }
+    var rm = raw.match(/rgba?\(\s*([\d.]+)\s*[, ]\s*([\d.]+)\s*[, ]\s*([\d.]+)/i);
+    if (rm) return Math.round(+rm[1])+', '+Math.round(+rm[2])+', '+Math.round(+rm[3]);
+    var cm0 = raw.match(/^(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)$/);
+    if (cm0) return Math.round(+cm0[1])+', '+Math.round(+cm0[2])+', '+Math.round(+cm0[3]);
+    // color-mix()/oklch()/命名色等通过隐藏探针解析为浏览器计算后的 rgb()，兼容宿主自定义主题令牌
+    try {
+      var host = document.body || document.documentElement;
+      if (host) {
+        var probe = document.createElement('span');
+        probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;color:' + raw;
+        host.appendChild(probe);
+        var computed = window.getComputedStyle(probe).color;
+        host.removeChild(probe);
+        var pm = computed && computed.match(/rgba?\(\s*([\d.]+)\s*[, ]\s*([\d.]+)\s*[, ]\s*([\d.]+)/i);
+        if (pm) return Math.round(+pm[1])+', '+Math.round(+pm[2])+', '+Math.round(+pm[3]);
+        var sm = computed && computed.match(/color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/i);
+        if (sm) return Math.round(+sm[1]*255)+', '+Math.round(+sm[2]*255)+', '+Math.round(+sm[3]*255);
+      }
+    } catch (e) {}
+    return null;
   }
   var HOST_THEME_TOKEN_MAP = [
     ['--v-theme-surface', '--bg-surface'],
     ['--v-theme-on-surface', '--fg-primary'],
     ['--v-theme-on-background', '--fg-primary'],
+    ['--v-theme-background', '--bg-canvas'],
     ['--v-theme-primary', '--accent-primary'],
     ['--v-theme-secondary', '--fg-secondary'],
     ['--v-theme-success', '--status-ok'],

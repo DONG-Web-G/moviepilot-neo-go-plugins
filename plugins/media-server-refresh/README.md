@@ -1,12 +1,16 @@
 # 媒体库服务器刷新（MediaServerRefresh）
 
-MoviePilot Neo binary 插件，版本 `1.0.4`。移植自 **jxxghp/MoviePilot-Plugins** 的 **MediaServerRefresh v1.3.3**（上游作者 `jxxghp`，`plugins.v2/mediaserverrefresh` 为上游最新维护分支），在 Neo 上保留上游的事件触发、指定媒体服务器选择、延迟防抖聚合与 Emby/Jellyfin/Plex 刷新语义，刷新动作改由宿主媒体服务器网关执行，API Key 等凭据始终留在宿主。
+MoviePilot Neo binary 插件，版本 `1.0.5`。移植自 **jxxghp/MoviePilot-Plugins** 的 **MediaServerRefresh v1.3.3**（上游作者 `jxxghp`，`plugins.v2/mediaserverrefresh` 为上游最新维护分支），在 Neo 上保留上游的事件触发、指定媒体服务器选择、延迟防抖聚合与 Emby/Jellyfin/Plex 刷新语义，刷新动作改由宿主媒体服务器网关执行，API Key 等凭据始终留在宿主。
 
 - 上游来源：`jxxghp/MoviePilot-Plugins` commit `f346efeefb24010af03bd1fd25f3a9eafa7203b6`，`plugins.v2/mediaserverrefresh/__init__.py`（`plugin_version = "1.3.3"`）
 - 宿主基线：仅面向最新宿主 `6549ec6` 及之后（含 #591 `ListMediaServers` 轻量清单、#611 `RefreshMediaServer` `library_id`/`server` 契约修复；`min_core_version` 由发布方统一设为 `1.0.19-0`），不再保留旧宿主能力门控与盲 `by_path` 回退
 - 作者：`DONG-Web-G`
 - 类型：Neo binary 插件（hybrid iframe 配置页）
 - 图标：上游 `icons/refresh2.png`（`jxxghp/MoviePilot-Plugins`，GPL-3.0，作者 `jxxghp`），本地化为 `icon.png`
+
+### 1.0.5 手机端小屏布局补充
+
+- 新增 `@media (max-width: 640px)` 小屏规则：收紧 `.wrap` 与 Vuetify 栅格间距，操作按钮栏折行且按钮文字保持单行（不再竖排断字），Toast 宽度不超过视口 92%。主题沿用宿主 CSS 令牌映射。
 
 ### 1.0.4 第三轮终极联动审查更新（宿主 main c89204b）
 

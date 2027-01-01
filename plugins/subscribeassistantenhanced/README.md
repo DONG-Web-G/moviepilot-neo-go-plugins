@@ -1,8 +1,12 @@
 # 订阅助手（增强版）（SubscribeAssistantEnhanced）
 
-MoviePilot Neo binary 插件，版本 `0.9.35`。
+MoviePilot Neo binary 插件，版本 `0.9.36`。
 
 Go 移植自 `InfinityPacer/MoviePilot-Plugins` V3 0.8.2（原作者 InfinityPacer），在 Neo SDK 上实现订阅全生命周期管理。
+
+### 0.9.36 主题状态规范化补充
+
+- `applyTheme` 将宿主 `d.theme` 规范为 `light`/`dark`（未知/auto 回退系统色偏），同步设置 `data-host-theme` 并置 `themeApplied = true`，避免后续系统色偏回调覆盖宿主主题；`--accent2` 缺省回退引用宿主 `--accent-hover` 使渐变/强调色跟随自定义主题。既有手机窄屏媒体查询保持不变。
 
 ### 0.9.35 第三轮终极联动审查更新（宿主 main c89204b）
 

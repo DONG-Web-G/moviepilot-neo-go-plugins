@@ -2,8 +2,15 @@
 
 > 上游目录与版本关系说明（本轮复核）：`xiangt920` 仓库无 `plugins.v3/`。`plugins/sitedailystatistic` 是 **v3.4**（MP v1 接口，10 项配置、插件 KV 历史 `PluginData`、自抓站点页面），`plugins.v2/sitedailystatistic` 是 **`plugins.v2` 演进线后续版本 v4.0**（MP v2 接口，精简为 `enabled/onlyonce/dashboard_type/notify_type` 4 项配置、读 `SiteUserData` 表最近日期与「最近日期减 1 个自然日」基线、按域名匹配、监听 `SiteRefreshed` 事件发通知，`package.v2.json` 历史链为 `3.4 → 3.5 → … → 4.0`）。本插件配置面/魔力值/未读/移除失效等能力对应 v3.4 全量功能集（宿主快照 + 插件 KV 按日快照），饼图增量指标过滤（仅 `>0` 进饼图，避免 v3.4 负值未归零导致负饼块）与 v4.0 一致，并已用 Python 对拍验证。
 
-> MoviePilot Neo Go 插件，版本 `1.0.5`。移植自 `xiangt920/MoviePilot-Plugins` 的 `SiteDailyStatistic` **v3.4**（V3 插件目录 `plugins/sitedailystatistic/__init__.py`，上游作者 **Xiang**，上游 main `9fc46e1de4ac362f85984379e062e6c6d799b24f`）。
+> MoviePilot Neo Go 插件，版本 `1.0.6`。移植自 `xiangt920/MoviePilot-Plugins` 的 `SiteDailyStatistic` **v3.4**（V3 插件目录 `plugins/sitedailystatistic/__init__.py`，上游作者 **Xiang**，上游 main `9fc46e1de4ac362f85984379e062e6c6d799b24f`）。
 > 本插件不抓取站点页面、不使用 Playwright / SiteFetch / NetFetch，只读取宿主已采集的站点用户快照，并按日保存到插件 KV 后复刻上游的展示、增量与通知逻辑。
+
+### 1.0.6 手机端数据页自然滚动与状态主题色修正
+
+- **手机端数据页（≤768px）**：取消锁定面板高度的内部滚动，改为上半部分（指标卡、今日上传/下载饼图）与明细表随页面自然滚动；饼图高度在手机端压缩为 200px，明细表横向滑动且不再被压成只剩表头，右侧内嵌自动隐藏滚动条在手机端隐藏（改由页面滚动承担）。桌面端全屏 + 上半固定 + 内嵌自动隐藏滚动条保持不变。
+- **主题色修正**：`--success`/`--error` 原引用宿主不存在的 `--status-success`/`--status-error` 导致恒用兜底值，改为回退引用宿主真实令牌 `--status-ok`/`--status-err`。
+- **仪表盘小屏**：补充 `max-width:600px` 媒体查询（边距、栅格间距、饼图高度自适应）。
+- 更新 `TestDataPageFullscreenAndEmbeddedScrollbarContract` 断言覆盖手机端与状态令牌标记。
 
 ### 1.0.5 数据页全屏铺满与内嵌自动隐藏滚动条
 

@@ -17,7 +17,7 @@ import (
 const (
 	pluginID        = "FengchaoSignin"
 	pluginName      = "蜂巢论坛签到"
-	pluginVersion   = "1.1.8"
+	pluginVersion   = "1.1.9"
 	pluginBinary    = "fengchaosignin"
 	pluginOrder     = 24
 	pluginAuthLevel = 2

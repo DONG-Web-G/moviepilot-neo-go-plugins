@@ -179,6 +179,18 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
   .f,.f.c4,.f.c6,.f.c12{grid-column:span 1!important}
   .foot{position:sticky;bottom:0;background:var(--bg)}
 }
+
+/* 手机端底部操作栏：按钮文字不换行，按组自然折行 */
+.btn { white-space: nowrap; }
+@media (min-width: 360px) and (max-width: 520px) {
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .foot { flex-wrap: wrap; gap: 8px; padding: 10px 12px 12px; }
+  .foot-left { display: flex; flex-wrap: nowrap; gap: 6px; min-width: 0; }
+  .foot .btn { flex: 0 0 auto; padding: 8px 10px; font-size: 12.5px; }
+  .foot-left #btn-run { padding: 8px 12px; }
+}
 </style>
 </head>
 <body>

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "MoviePilot Neo Go 插件",
-  "updated_at": "2027-01-01T02:37:05Z",
+  "updated_at": "2027-01-01T03:17:30Z",
   "plugins": [
     {
       "id": "LibraryScraper",
@@ -31,7 +31,7 @@
     {
       "id": "TorrentTransfer",
       "name": "自动转移做种",
-      "version": "1.0.49",
+      "version": "1.0.50",
       "api_version": 1,
       "runtime": "binary",
       "description": "将 qBittorrent 种子转移到宿主已配置的其它下载器（支持 Transmission/rTorrent 等）：读取源种子、路径映射、校验后自动开始、待跟踪队列、删除源种子与历史记录，复用宿主下载器与通知。",
@@ -40,8 +40,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz",
-          "size": 3531674,
-          "sha256": "47197195dc6e25958fe3d0ffdfb71a1c71f9a34cdb747d20d7453225498c2608"
+          "size": 3531867,
+          "sha256": "738f124b74dc18eecff171a173be54b6c8944e410198d2508535b5a5bf8bf885"
         }
       },
       "permissions": [
@@ -88,7 +88,7 @@
     {
       "id": "IYUUAutoSeed",
       "name": "IYUU自动辅种",
-      "version": "1.0.49",
+      "version": "1.0.50",
       "api_version": 1,
       "runtime": "binary",
       "description": "对接 2025.iyuu.cn API 自动辅种：批量查询可辅站点、复用宿主下载器与站点 Cookie/API Key（无需填写下载器/站点凭据）、校验重检、路径与体积过滤、M-Team 等特殊站点适配及运行通知。",
@@ -97,8 +97,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz",
-          "size": 3633876,
-          "sha256": "d2ceae423786152382da2b9654acb38a5405c20fe2e5a92ffb492090e54207a4"
+          "size": 3634107,
+          "sha256": "4f493756d55f1f085b85f1c38b7a7e9ba2221c9bce6ee8afb3061f92c38acf94"
         }
       },
       "permissions": [
@@ -119,7 +119,7 @@
     {
       "id": "SubscribeAssistantEnhanced",
       "name": "订阅助手（增强版）",
-      "version": "0.9.35",
+      "version": "0.9.36",
       "api_version": 1,
       "runtime": "binary",
       "description": "多场景管理订阅，实现订阅全生命周期管理：覆盖订阅待定、自动暂停、暂停低频补搜、无下载处理、下载超时/Tracker/手动删种与补搜、跳过近期删除、自动洗版与分集转全集、整理记录两阶段清理、完结守卫多信号引擎、站点集数探测、完成前观察、完成后增集自动纠错、识别增强及远程切换状态。",
@@ -128,8 +128,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz",
-          "size": 3894896,
-          "sha256": "38cef311e0d7f110037b3ad148b53852cf4d571ce2b091e4ff125a49cf10e443"
+          "size": 3894953,
+          "sha256": "aba5cfc68fc12f671ffbff058c59238dbdc539a708011073d5dbd43d84f21917"
         }
       },
       "permissions": [
@@ -218,7 +218,7 @@
     {
       "id": "FengchaoSignin",
       "name": "蜂巢论坛签到",
-      "version": "1.1.8",
+      "version": "1.1.9",
       "api_version": 1,
       "runtime": "binary",
       "description": "蜂巢论坛（fengchao.chat）每日签到：MP 专用 API Key 鉴权、定时签到与失败重试、PT 人生快照同步（宿主站点用户统计）、论坛站外通知（宿主公开回调路由）、身份/勋章/签到日历/记录数据页；需要宿主 ≥1.0.19-0。",
@@ -227,8 +227,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/fengchao-signin/fengchao-signin-linux-amd64.tar.gz",
-          "size": 3718836,
-          "sha256": "dd7c5968bf51b50a2d0df247944d64667e5d2692096f41a8d0552bf95305ed29"
+          "size": 3719342,
+          "sha256": "c8e96999bba33323b397d55c5d53b3c34b770c9d9040fe69b9249218f5f309f8"
         }
       },
       "permissions": [
@@ -247,7 +247,7 @@
     {
       "id": "DownloadSiteTag",
       "name": "下载任务分类与标签",
-      "version": "1.1.6",
+      "version": "1.1.7",
       "api_version": 1,
       "runtime": "binary",
       "description": "自动给下载任务分类与打站点标签、剧名标签：补齐下载历史、监听 download.added 即时打标、qBittorrent/Transmission/rTorrent 标签与分类、媒体标题识别缓存、定时/固定间隔补全与 qB 未使用标签清理（宿主标签清册/增量）；需要宿主 ≥1.0.19-0。",
@@ -256,8 +256,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/download-site-tag/download-site-tag-linux-amd64.tar.gz",
-          "size": 3487879,
-          "sha256": "e5cd88c92a5c256e58928b3457f05394bf5d2d35d5a2eab84a574ae9b7ec6ce7"
+          "size": 3488022,
+          "sha256": "3a8783a6e5d610a98d48ca5cb8c98d5910a2600401c1e2723e26dcb8b400d3df"
         }
       },
       "permissions": [
@@ -277,7 +277,7 @@
     {
       "id": "SubscribeReminder",
       "name": "订阅提醒",
-      "version": "1.1.7",
+      "version": "1.1.8",
       "api_version": 1,
       "runtime": "binary",
       "description": "推送当天订阅更新内容：按完整媒体身份查询 TMDB 季集与电影上映日期，按订阅类型和 9 类消息类型推送，每条最多 8 项、随机配图、onlyonce 与每日定时；默认消息类型为「订阅」（旧配置 Plugin/插件 一次性迁移）；支持 episode_group、IMDB 与按季/动态 MediaSource 转换；需要宿主 ≥1.0.19-0。",
@@ -286,8 +286,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/subscribe-reminder/subscribe-reminder-linux-amd64.tar.gz",
-          "size": 3433815,
-          "sha256": "1a3b789667cf07d5ea7217ec7368dfbdca241b6c273d9a5f230171da9b30d894"
+          "size": 3433964,
+          "sha256": "e80ba46e74ca1e8406cb969cd84268a45f9dfee7da3de0fbf622b6a39ff61344"
         }
       },
       "permissions": [
@@ -303,7 +303,7 @@
     {
       "id": "MediaServerRefresh",
       "name": "媒体库服务器刷新",
-      "version": "1.0.4",
+      "version": "1.0.5",
       "api_version": 1,
       "runtime": "binary",
       "description": "入库后自动刷新 Emby/Jellyfin/Plex 服务器海报墙；移植自 jxxghp/MoviePilot-Plugins 的 MediaServerRefresh v1.2（上游作者 jxxghp），刷新经宿主媒体服网关执行，API Key 留在宿主。",
@@ -312,8 +312,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/media-server-refresh/media-server-refresh-linux-amd64.tar.gz",
-          "size": 3269197,
-          "sha256": "973d434b583f9f4fd59d01ca3908acd05004d1598fbf8125fea86b1bc585353a"
+          "size": 3269331,
+          "sha256": "2799a417fbcb999b91139e285f9dc273d8c13cc068c9fa012c677240e0810efc"
         }
       },
       "permissions": [
@@ -328,7 +328,7 @@
     {
       "id": "SiteDailyStatistic",
       "name": "站点每日数据统计",
-      "version": "1.0.5",
+      "version": "1.0.6",
       "api_version": 1,
       "runtime": "binary",
       "description": "自动统计和展示当天累计站点数据；移植自 xiangt920/MoviePilot-Plugins 的 SiteDailyStatistic v3.4（上游作者 Xiang），基于宿主站点用户快照与插件 KV 历史统计。",
@@ -337,8 +337,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/site-daily-statistic/site-daily-statistic-linux-amd64.tar.gz",
-          "size": 3544112,
-          "sha256": "e8b2f2b3d4b11b929ffeaf086f5d0cb789b0b38026ce56574c52b400b1c92a6b"
+          "size": 3544516,
+          "sha256": "11905fee8051b3a22398de81d834e99e04ef1973290951d78082141afbc1804b"
         }
       },
       "permissions": [
@@ -356,7 +356,7 @@
     {
       "id": "PTDepilerMp",
       "name": "PT 站点保号状态",
-      "version": "1.0.5",
+      "version": "1.0.6",
       "api_version": 1,
       "runtime": "binary",
       "description": "展示PT站点当前等级、保号等级和保号缺口（移植自 zyt0339/MoviePilot-Plugins PTDepilerMp 1.38.18）；只读取宿主站点用户统计快照，不访问 PT 站点。",
@@ -365,8 +365,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/pt-depiler-mp/pt-depiler-mp-linux-amd64.tar.gz",
-          "size": 3605040,
-          "sha256": "f8aa5e78f3756071ee88917d53f393772782950cd10efc7295c2b9a66f800b0c"
+          "size": 3606450,
+          "sha256": "5b8dc417047d139f022a8e0c2a3bb2af1807af41f68609263f5dff78a6a7dfee"
         }
       },
       "permissions": [
@@ -383,7 +383,7 @@
     {
       "id": "MediaCoverGenerator",
       "name": "媒体库视觉封面",
-      "version": "1.0.7",
+      "version": "1.0.8",
       "api_version": 1,
       "runtime": "binary",
       "description": "为媒体库生成并上传静态/动态封面；移植自 CineCircuit media_cover_generator v1.0.10（上游作者 misthanl），通过宿主媒体库素材与主封面上传桥接工作；按受影响媒体定位媒体库（依赖 media.scraped 扩展字段与 media/exists 库定位）。",
@@ -392,8 +392,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/media-cover-generator/media-cover-generator-linux-amd64.tar.gz",
-          "size": 44758439,
-          "sha256": "6e2df170889ef560c389f92f6412f7d2961aaa70b1a4df4a3c68fd6a011dbc37"
+          "size": 44758741,
+          "sha256": "fe247d4a1c2844ea594c6f0e69c56da16ab5fd3879f32f408fedde8d63f32408"
         }
       },
       "permissions": [

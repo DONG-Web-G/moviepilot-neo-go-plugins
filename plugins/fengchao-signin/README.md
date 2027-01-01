@@ -1,6 +1,6 @@
 # 蜂巢论坛签到（FengchaoSignin）
 
-MoviePilot Neo binary 插件，版本 `1.1.8`。最低宿主：Neo `1.0.19+`（需要宿主 v1.0.17 的 `site:userdata:read`、`public:route`、`plugin.public_routes.v1` 与 NetFetch PUT / 关闭重定向 / 诊断响应头能力）。
+MoviePilot Neo binary 插件，版本 `1.1.9`。最低宿主：Neo `1.0.19+`（需要宿主 v1.0.17 的 `site:userdata:read`、`public:route`、`plugin.public_routes.v1` 与 NetFetch PUT / 关闭重定向 / 诊断响应头能力）。
 
 蜂巢论坛（<https://fengchao.chat>）每日签到插件：使用论坛「MP 专用 API Key」鉴权，支持定时签到、PT 人生快照同步、结果通知、论坛站外通知回连，以及身份卡、六维能力画像、勋章、签到日历与签到历史展示。
 
@@ -14,6 +14,11 @@ MoviePilot Neo binary 插件，版本 `1.1.8`。最低宿主：Neo `1.0.19+`（�
 > 剩余真实差异（`domain` 取值、NetFetch 单次超时、Cron 插件侧转换、消息本地化、通知默认链接/图标与同步投递、首次保存前默认值、公开授权探测时序等）见「已知差异与限制」。
 
 > **宿主下一版本（main 94a9913）兼容说明（2026-12-30）**：宿主 main 已合入 #562/#563/#568/#569/#570 等新契约，正式版本预期 v1.0.18（尚未发布/tag）。本插件消费 #563 `InitRequest.Reason`：`config_convergence` 只应用配置并返回准确 Cron，不消费一次性开关、不重排、不重复 KV/配置落盘；空 reason（v1.0.17）保持原逻辑。其余 #562/#568/#570 无引用；详见「本轮更新（宿主 main 94a9913 / 下一版本）」。
+
+### 1.1.9 宿主背景令牌同步与主题色解析增强
+
+- **主题适配**：`HOST_THEME_TOKEN_MAP` 补充 `--v-theme-background` ← `--bg-canvas`（此前背景 `--v-theme-background` 未随宿主令牌更新，固定为 Vuetify 默认色）；`hexToRgbTriplet` 扩展支持 `rgb()/rgba()`、三元组与 `color-mix()/oklch()`/命名色（隐藏探针解析），自定义主题颜色与动态浅深切换准确同步。
+- **手机端**：页签栏支持横向滚动且隐藏原生滚动条、页签按钮不换行收缩；窄屏页签高度与字号微调。
 
 ### 1.1.8 适配宿主 #615/PR #629：移除过时的本地 DNS 预解析提示
 

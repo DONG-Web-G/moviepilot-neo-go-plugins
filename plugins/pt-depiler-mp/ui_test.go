@@ -123,3 +123,25 @@ func TestDashboardHTMLStaticContract(t *testing.T) {
 		t.Log("dashboard height clamp comment not found (non-fatal)")
 	}
 }
+
+// TestMobileDataViewAndThemeTokenContract 固化移动端紧凑自然滚动布局与宿主颜色令牌映射（含 rgb()/color-mix() 解析）。
+func TestMobileDataViewAndThemeTokenContract(t *testing.T) {
+	text := readUIText(t, "ui/index.html")
+	for _, marker := range []string{
+		"@media (max-width: 768px)",
+		"var dataView = app.classList.contains('is-data-view') && !(window.matchMedia",
+		"['--v-theme-background', '--bg-canvas']",
+		"['--v-theme-primary', '--accent-primary']",
+		"color-mix()/oklch()/命名色等通过隐藏探针解析",
+	} {
+		if !strings.Contains(text, marker) {
+			t.Fatalf("index.html 缺少移动端/主题契约标记 %q", marker)
+		}
+	}
+	dash := readUIText(t, "ui/dashboard.html")
+	for _, marker := range []string{"['--v-theme-surface-variant', '--bg-elevated']", "color-mix()/oklch()/命名色等通过隐藏探针解析"} {
+		if !strings.Contains(dash, marker) {
+			t.Fatalf("dashboard.html 缺少主题契约标记 %q", marker)
+		}
+	}
+}

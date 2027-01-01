@@ -1,12 +1,18 @@
 # PT 站点保号状态（PTDepilerMp）
 
-MoviePilot Neo binary 插件，版本 `1.0.5`。移植自 **zyt0339/MoviePilot-Plugins** 的 **PTDepilerMp**（`plugins.v2/ptdepilermp`，`plugin_version = "1.38.18"`，上游作者 `zyt0339`）：完全离线地读取宿主已保存的站点用户统计快照，用内置站点等级规则计算当前等级、保号等级与保号缺口。
+MoviePilot Neo binary 插件，版本 `1.0.6`。移植自 **zyt0339/MoviePilot-Plugins** 的 **PTDepilerMp**（`plugins.v2/ptdepilermp`，`plugin_version = "1.38.18"`，上游作者 `zyt0339`）：完全离线地读取宿主已保存的站点用户统计快照，用内置站点等级规则计算当前等级、保号等级与保号缺口。
 
 - 上游来源：`zyt0339/MoviePilot-Plugins` main `e318e5b25dc32398458117d1a7ba657ee11e127c`，`plugins.v2/ptdepilermp`（`__init__.py` 1796 行、`rules.py` 533 行、`site_rules/*.json` 258 个）
 - 最低宿主：Neo `1.0.19+`（需 `site.userdata.v1`、`site:read`、`site:userdata:read`、`ui.dashboard_widgets.v1` 用于仪表盘）
 - 作者：`DONG-Web-G`
 - 类型：Neo binary 插件（hybrid iframe 配置/数据页 + 自定义 iframe 仪表盘）
 - 图标：沿用上游 `database.png`
+
+### 1.0.6 手机端数据页紧凑自适配与宿主主题令牌增强
+
+- **手机端数据页（≤768px）**：取消数据页锁定面板高度，改为上半紧凑汇总随页面自然纵向滚动、表格横向滑动；5 个指标卡紧凑排布（4 个状态筛选小卡 + 通栏保号率），筛选与排序区紧凑排列，表格各行正常展示并可整页下滑浏览，不再被压缩到只剩表头。桌面端保留内嵌仅滚动时显示的自定义滚动条。
+- **高度上报**：手机端数据页上报真实内容高度（`dataView` 判断排除窄屏），桌面端仍精确上报 `--mp-panel-available-height`。
+- **主题适配**：`hexToRgbTriplet` 扩展支持 `rgb()/rgba()`、逗号三元组以及 `color-mix()/oklch()`/命名色（隐藏探针解析为浏览器计算色值），宿主自定义强调色/背景色/文字色与动态浅深切换均能同步；仪表盘补充 `--v-theme-surface-variant`、`--v-theme-on-background` 映射。
 
 ### 1.0.5 数据页全屏铺满与内嵌自动隐藏滚动条
 

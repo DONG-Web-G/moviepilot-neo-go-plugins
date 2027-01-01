@@ -134,6 +134,17 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14
 .btn:disabled{opacity:.55;cursor:default}
 .toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:100;max-width:80%;display:none;padding:8px 14px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--text);font-size:13px;box-shadow:var(--shadow-pop)}
 .toast.err{border-color:var(--err,var(--status-err,#f87171))}
+
+/* 手机端小屏表单与操作按钮适配 */
+.btn { white-space: nowrap; }
+@media (max-width: 640px) {
+  .wrap { padding: 12px 12px 14px; }
+  .v-row { margin: -8px; }
+  .v-col { padding: 8px; }
+  .v-actions { flex-wrap: wrap; gap: 8px; padding-top: 10px; }
+  .v-actions .btn { white-space: nowrap; padding: 8px 14px; }
+  .toast { max-width: 92%; box-sizing: border-box; }
+}
 </style>
 </head>
 <body>

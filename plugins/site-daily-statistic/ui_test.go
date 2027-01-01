@@ -170,7 +170,9 @@ func TestDataPageFullscreenAndEmbeddedScrollbarContract(t *testing.T) {
 		"sdsHideScrollbarNow",
 		"is-visible",
 		"document.body.classList.toggle('is-data-view', activeTab === 'data')",
-		"var dataFull = activeTab === 'data' && avail > 0;",
+		"var dataFull = activeTab === 'data' && avail > 0 && !(window.matchMedia && window.matchMedia('(max-width: 768px)').matches);",
+		"@media (max-width: 768px)",
+		"var(--status-success,var(--status-ok,#43c97e))",
 		"pointerdown",
 		"ResizeObserver",
 	} {

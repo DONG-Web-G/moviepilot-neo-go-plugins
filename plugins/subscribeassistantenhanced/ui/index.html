@@ -17,7 +17,7 @@
   --text2:var(--fg-secondary,#c3c7d0);
   --muted:var(--fg-muted,#8a909c);
   --accent:var(--accent-primary,#e11d5a);
-  --accent2:var(--accent-2,#ff5c8a);
+  --accent2:var(--accent-2,var(--accent-hover,#ff5c8a));
   --accent-text:var(--accent-text,var(--accent-primary,#ff6b93));
   --accent-soft:var(--accent-soft,rgba(225,29,90,.14));
   --off:var(--mp-switch-off-bg,#2a2e37);
@@ -419,7 +419,7 @@ button,input,select,textarea{font-family:inherit}
   function applyTheme(d){
     if (!d) return;
     var root = document.documentElement;
-    if (d.theme){ root.setAttribute('data-theme', d.theme); root.style.colorScheme = String(d.theme).toLowerCase()==='light'?'light':'dark'; }
+    if (d.theme){ var raw=String(d.theme).toLowerCase(); var t=raw==='light'?'light':(raw==='dark'?'dark':((window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark')); root.setAttribute('data-theme', t); root.style.colorScheme = t; root.setAttribute('data-host-theme', '1'); themeApplied = true; }
     if (d.tokens && typeof d.tokens === 'object') {
       Object.keys(d.tokens).forEach(function(k){
         if (k.indexOf('--') === 0) { try { root.style.setProperty(k, String(d.tokens[k])); } catch(e){} }

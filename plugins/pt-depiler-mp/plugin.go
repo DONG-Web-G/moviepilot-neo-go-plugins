@@ -18,7 +18,7 @@ import (
 const (
 	pluginID    = "PTDepilerMp"
 	pluginName  = "PT 站点保号状态"
-	pluginVer   = "1.0.5"
+	pluginVer   = "1.0.6"
 	pluginOrder = 59
 
 	jobRecalcID      = "PTDepilerMpRecalc"

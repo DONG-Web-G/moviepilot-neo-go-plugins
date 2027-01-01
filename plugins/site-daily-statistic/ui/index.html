@@ -20,8 +20,8 @@
   --accent-hover:var(--accent-hover,var(--accent-primary,#6c5ae0));
   --accent-text:var(--accent-text,var(--accent-primary,#6c5ae0));
   --accent-soft:var(--accent-soft,rgba(108,90,224,.14));
-  --success:var(--status-success,#43c97e);
-  --error:var(--status-error,#f87171);
+  --success:var(--status-success,var(--status-ok,#43c97e));
+  --error:var(--status-error,var(--status-err,#f87171));
   --off:var(--mp-switch-off-bg,#333640);
   --hover:var(--tile-hover-bg,#232730);
   --shadow-pop:var(--menu-shadow,0 16px 40px rgba(0,0,0,.45));
@@ -45,7 +45,7 @@ html[data-theme="light"]{
   --line:var(--border-hairline,rgba(15,23,42,.12));--line-soft:var(--border-subtle,rgba(15,23,42,.07));--line-strong:var(--border-strong,rgba(15,23,42,.22));
   --text:var(--fg-primary,#16181f);--text2:var(--fg-secondary,#3d4352);--muted:var(--fg-muted,#5e6679);
   --accent:var(--accent-primary,#6450c8);--accent-hover:var(--accent-hover,#5844b8);--accent-text:var(--accent-text,#5b47c2);--accent-soft:var(--accent-soft,rgba(100,80,200,.11));
-  --success:var(--status-success,#15803d);--error:var(--status-error,#dc2626);
+  --success:var(--status-success,var(--status-ok,#15803d));--error:var(--status-error,var(--status-err,#dc2626));
   --off:var(--mp-switch-off-bg,#c9cedb);--hover:var(--tile-hover-bg,rgba(15,23,42,.06));
   --shadow-pop:var(--menu-shadow,0 14px 34px rgba(15,23,42,.16));
 }
@@ -237,6 +237,23 @@ body.is-data-view #table-row > .table-col{flex:1 1 auto;min-height:0;display:fle
   .chart-area svg{max-height:72px}
   .chart-legend{max-height:26px}
   .v-table td{height:44px}
+}
+
+/* 手机端数据页（≤768px）：上半部分随页面自然滚动，避免双饼图纵向堆叠后把明细表压到只剩表头 */
+@media (max-width: 768px) {
+  body.is-data-view .wrap { height: auto; min-height: 100vh; overflow: visible; padding: 10px 12px 14px; }
+  body.is-data-view .tabs { margin-bottom: 10px; }
+  body.is-data-view .body#page-data,
+  body.is-data-view #data-content { display: block; overflow: visible; }
+  body.is-data-view #table-row { display: block; margin-top: 10px; }
+  body.is-data-view #table-row > .table-col { display: block; padding: 0; }
+  body.is-data-view .table-card { display: block; overflow: visible; }
+  body.is-data-view .table-wrap { overflow-x: auto; overflow-y: visible; }
+  body.is-data-view .sds-scrollbar { display: none; }
+  .chart-box { height: 200px; }
+  .chart-area svg { max-height: 130px; }
+  .chart-legend { max-height: 42px; }
+  .v-field-control { min-height: 50px; }
 }
 </style>
 </head>
@@ -585,7 +602,7 @@ body.is-data-view #table-row > .table-col{flex:1 1 auto;min-height:0;display:fle
     if (!wrap) return;
     var avail = hostAvailableHeight();
     var contentH = measureContentHeight();
-    var dataFull = activeTab === 'data' && avail > 0;
+    var dataFull = activeTab === 'data' && avail > 0 && !(window.matchMedia && window.matchMedia('(max-width: 768px)').matches);
     var h = dataFull ? avail : Math.max(360, contentH, avail);
     if (h > 4096) h = 4096;
     var applied = Math.round(window.innerHeight || 0);
