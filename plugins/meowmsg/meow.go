@@ -131,6 +131,12 @@ func truncatePolicyReason(s string) string {
 	return string(r)
 }
 
+// isMeowDNSLookupFailureText 识别宿主 DNS 解析失败文案（含无可用解析记录），
+// 此类错误发生在 DNS 阶段，HTTP 请求尚未发出，结果确定可安全退避重试。
+func isMeowDNSLookupFailureText(s string) bool {
+	return strings.Contains(s, "解析外网目标域名失败") || strings.Contains(s, "无可用解析记录")
+}
+
 var meowDNSRetryBackoff = []time.Duration{1 * time.Second, 2 * time.Second}
 
 func newTaskID() string {
@@ -214,16 +220,30 @@ func (p *Plugin) deliverCardAtWithAgent(ctx context.Context, cfg Config, card *C
 				code, source = 0, ""
 				switch {
 				case errors.Is(fErr, pluginsdk.ErrPolicyBlocked):
-					// 宿主 /host/v1/net/fetch 会把 URL/DNS 前置校验失败（含 DNS 解析失败 NXDOMAIN）统一以
-					// HTTP 403 + policy header 返回，SDK 包装为 ErrPolicyBlocked。不能直接套用“内网 IP 拦截”固定文案，
-					// 需透传宿主原因；若确为 DNS 解析失败（请求尚未发出），标记可安全退避重试，避免偶发 NXDOMAIN 丢通知。
+					// 旧宿主（含 v1.0.19，宿主 Issue #649 修复前）会把 DNS 解析失败也作为 403 policy 返回。
+					// 不能直接套用“内网 IP 拦截”固定文案，需透传宿主原因；确为 DNS 解析失败（请求尚未发出）时标记可安全退避重试。
 					hostMsg := strings.TrimSpace(strings.TrimPrefix(fErr.Error(), pluginsdk.ErrPolicyBlocked.Error()+": "))
-					if strings.Contains(hostMsg, "解析外网目标域名失败") {
+					if isMeowDNSLookupFailureText(hostMsg) {
 						lastRetryableDNS = true
 						uncertain = false
 						detail = "域名解析失败（DNS 异常/NXDOMAIN）：" + truncatePolicyReason(hostMsg)
 					} else {
 						detail = "宿主安全策略拒绝访问：" + truncatePolicyReason(hostMsg)
+					}
+				case pluginsdk.IsHostStatus(fErr, http.StatusBadGateway):
+					// 宿主 Issue #649（PR #650）修复后：DNS 解析失败与普通上游传输错误均返回 HTTP 502（无 policy 头）。
+					// 仅 DNS 解析失败发生在 HTTP 请求发出之前（确定未送达），可安全退避重试；
+					// 其余传输层 502 可能已把 POST 发出但响应未回，保持 uncertain=true 且不盲目重试以防重复推送。
+					if errors.Is(fErr, pluginsdk.ErrResponseTooLarge) {
+						uncertain = true
+						detail = "宿主代理响应超过大小上限（HTTP 502 response_too_large）"
+					} else if isMeowDNSLookupFailureText(fErr.Error()) {
+						lastRetryableDNS = true
+						uncertain = false
+						detail = "域名解析失败（DNS 异常/NXDOMAIN）：" + truncatePolicyReason(fErr.Error())
+					} else {
+						uncertain = true
+						detail = "网络异常未确认（HTTP 502，请先查看 MeoW）：" + truncatePolicyReason(fErr.Error())
 					}
 				case errors.Is(fErr, pluginsdk.ErrForbidden):
 					detail = "宿主拒绝访问：请检查 net:fetch 权限授权"

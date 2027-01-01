@@ -1,12 +1,21 @@
 # MeoW消息通知（MeowMsg）— Neo binary 插件
 
-版本 `1.0.41`。参考 **XIGUA 的 MeoW 消息通知 2.13.0**（MoviePilot V3 插件）的功能清单，在 **MoviePilot Neo Plugin API v1（Go binary 插件）** 上重新设计的 MeoW 推送插件。最低宿主：Neo `1.0.19+`（`net:fetch` 权限）。
+版本 `1.0.42`。参考 **XIGUA 的 MeoW 消息通知 2.13.0**（MoviePilot V3 插件）的功能清单，在 **MoviePilot Neo Plugin API v1（Go binary 插件）** 上重新设计的 MeoW 推送插件。最低宿主：Neo `1.0.19+`（`net:fetch` 权限）。
 
 > 这不是 1:1 移植：原插件是 V3 的 Python 插件 + Vue 联邦前端，本插件是 Neo 的 Go binary 插件 + 声明式 JSON UI Schema，并受 Neo 宿主能力（`HostClient`）边界约束。相同点与降级项见下文「与 MeoW 2.13.0 的差异与降级项」。功能设计参考自 MeoW消息通知（作者 XIGUA，`wangtao6616-gif/MoviePilot-Plugins-XIGUA`），未复用其代码或资源文件。
 >
 > 通知分类与消息类型过滤以 **Neo 宿主 v1.0.17** 的 `NormalizeNotificationCategory` / `MessageType` 语义为准；XIGUA MeoW 2.13.0 源码未随本仓库分发，本轮未能逐项复核其分类选项，故不做“与 2.13.0 分类完全一致”的承诺。
 >
 > 范围说明：上游 2.13.0 没有的每日统计报告/定时任务、宿主渠道回退、工作流/MCP/跨插件导出入口、默认分类配置、TMDB 图片镜像均已移除，仅保留上游核心能力与 Neo 适配必需项。**自 1.0.35 起新增「业务事件去重 + 同批合并」**（`dedup_enabled` / `aggregate_enabled`，默认开启）：宿主按单文件广播 `transfer.complete` / `media.scraped`，4 集入库原会产生 4+4+1=9 条卡片，去重合并后为 1 张「整理入库完成（4 个文件）」+ 1 张「媒体刮削完成」+ 1 条宿主批次通知；**自 1.0.36 起** `subscribe.matched` / `download.added` 也参与合并，一次订阅命中 5 集由 10 条合并为 1 张「订阅命中并推送下载」。
+
+### 1.0.42 适配宿主 #649 修复：DNS 失败改返回 HTTP 502 后的分类与重试
+
+- **宿主变更（PR #650）**：`/host/v1/net/fetch` 的 DNS 解析失败（含无可用解析记录）及普通上游传输错误不再返回 HTTP 403 policy，改为返回脱敏 HTTP 502（`APIResponse.Message` 携带原因、无 `X-MP-Host-Reject-Reason`）；SSRF 仍严格返回 403 policy。
+- **插件适配**：
+  - 新增 `pluginsdk.IsHostStatus(fErr, 502)` 精确分类分支：仅当错误原因含 `解析外网目标域名失败` / `无可用解析记录`（DNS 阶段失败，HTTP 请求尚未发出、结果确定未送达）时判定 `uncertain=false` 并做有界退避重试（默认额外 2 次，间隔 1s/2s）。
+  - 普通传输层 502（非 DNS 原因）与 `response_too_large` 保持 `uncertain=true` **不盲目重试**（POST 可能已发出，避免重复推送），详情透传脱敏原因。
+  - **保留旧宿主兼容**：旧宿主（如 v1.0.19 镜像）403 policy 中携带 DNS 失败文案的分支继续保留同样的退避重试兜底；真实 SSRF 403 仍 1 次失败不重试。`min_core_version` 维持 `"1.0.19-0"`，SDK 无接口变化。
+- **测试**：新增 `meow_dns_502_bridge_test.go`，通过 Unix Socket 模拟宿主接口并使用真实 `pluginsdk.HostClient` 验证新版 502 DNS 重试恢复、耗尽重试准确文案、非 DNS 502 不重试（uncertain）以及真实 SSRF 403 policy 不误入 502 分支。
 
 ### 1.0.41 修复 DNS 解析失败被误报为“内网拦截”且通知不重试丢失
 
