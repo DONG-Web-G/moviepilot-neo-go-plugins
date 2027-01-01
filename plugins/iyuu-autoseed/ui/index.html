@@ -201,6 +201,28 @@ html.history-fit #hist thead th { position: sticky; top: 0; z-index: 1; backgrou
   .kpi { min-width: 0; flex: 1 1 calc(50% - 8px); padding: 8px 10px; }
   .card { padding: 13px 12px; border-radius: 10px; }
 }
+
+/* 手机端运行记录：表格转为卡片列表并随页面自然滚动，InfoHash 等长值不再逐字竖排 */
+@media (max-width: 640px) {
+  html.history-fit, html.history-fit body { overflow: visible; height: auto; }
+  html.history-fit body { display: block; }
+  html.history-fit .wrap { display: block; flex: none; }
+  html.history-fit #page-history { display: block; flex: none; min-height: 0; }
+  html.history-fit #page-history .card { display: block; flex: none; min-height: 0; margin-bottom: 10px; }
+  html.history-fit #hist { display: block; overflow: visible; scrollbar-gutter: auto; }
+  #page-history .card-h { flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  #hist table { display: block; width: 100%; border-collapse: separate; border-spacing: 0; }
+  #hist thead { display: none; }
+  #hist tbody { display: block; }
+  #hist tbody tr { display: block; border: 1px solid var(--line-mid); border-radius: 10px; background: var(--card); margin-bottom: 8px; padding: 7px 10px; }
+  #hist tbody td { display: flex; align-items: flex-start; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); word-break: normal; font-size: 12px; line-height: 1.5; background: transparent; }
+  #hist tbody tr:last-child td { border-bottom: 0; }
+  #hist td::before { content: attr(data-label); flex: 0 0 58px; color: var(--muted); font-size: 11px; line-height: 1.65; }
+  #hist .hist-val { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+  #hist .hist-col-hash .hist-val { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: var(--text-2); }
+  #hist .hist-col-status .hist-val { flex: 0 1 auto; display: inline-block; padding: 1px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-text); font-size: 11px; font-weight: 600; }
+  #page-history .empty { border: 1px solid var(--line-mid); border-radius: 10px; background: var(--card); }
+}
 </style>
 </head>
 <body>
@@ -399,7 +421,7 @@ html.history-fit #hist thead th { position: sticky; top: 0; z-index: 1; backgrou
     // 会被宿主回写高度后不断形成递增循环，导致页面下方出现无限可滚动的空白。
     var wrapEl = document.querySelector('.wrap');
     if (!wrapEl) return;
-    var fit = document.documentElement.classList.contains('history-fit');
+    var fit = document.documentElement.classList.contains('history-fit') && !(window.matchMedia && window.matchMedia('(max-width: 640px)').matches);
     // 记录页由宿主 --mp-panel-available-height 约束整页高度，仅补回 body 的上下 padding(22px)；
     // 配置页保持原有内容自适应高度。
     var h = Math.ceil(wrapEl.getBoundingClientRect().height + (fit ? 22 : 30));
@@ -810,7 +832,18 @@ html.history-fit #hist thead th { position: sticky; top: 0; z-index: 1; backgrou
     var tbody = document.createElement('tbody');
     rows.slice(0, 100).forEach(function (r) {
       var tr = document.createElement('tr');
-      cols.forEach(function (c) { var td = document.createElement('td'); td.textContent = String(r[c.key] === undefined || r[c.key] === null ? '' : r[c.key]); tr.appendChild(td); });
+      cols.forEach(function (c) {
+        var td = document.createElement('td');
+        var keyStr = String(c.key || '');
+        if (keyStr === 'status') td.className = 'hist-col-status';
+        if (keyStr === 'info_hash' || keyStr === 'hash') td.className = 'hist-col-hash';
+        td.setAttribute('data-label', c.label || c.key || '');
+        var valSpan = document.createElement('span');
+        valSpan.className = 'hist-val';
+        valSpan.textContent = String(r[c.key] === undefined || r[c.key] === null ? '' : r[c.key]);
+        td.appendChild(valSpan);
+        tr.appendChild(td);
+      });
       tbody.appendChild(tr);
     });
     tbl.appendChild(tbody);

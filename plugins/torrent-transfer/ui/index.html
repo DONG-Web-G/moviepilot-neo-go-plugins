@@ -191,6 +191,27 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
   .foot .btn { flex: 0 0 auto; padding: 8px 10px; font-size: 12.5px; }
   .foot-left #btn-run { padding: 8px 12px; }
 }
+
+/* 手机端运行记录：表格转为卡片列表并随页面自然滚动，长 Hash/说明不再逐字竖排 */
+@media (max-width: 640px) {
+  .wrap.history-fit { height: auto; }
+  .wrap.history-fit #page-history { display: block; flex: none; min-height: 0; padding-bottom: 10px; }
+  .wrap.history-fit #page-history .sec { display: block; margin-top: 0; min-height: 0; }
+  .wrap.history-fit .hist-wrap { display: block; max-height: none; overflow: visible; }
+  .hist-wrap { border: 0; background: transparent; border-radius: 0; max-height: none; overflow: visible; }
+  .hist-table { display: block; border-collapse: separate; border-spacing: 0; }
+  .hist-table thead { display: none; }
+  .hist-table tbody { display: block; }
+  .hist-table tbody tr { display: block; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); margin-bottom: 8px; padding: 7px 10px; }
+  .hist-table tbody td { display: flex; align-items: flex-start; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line-soft); word-break: normal; font-size: 12px; line-height: 1.5; }
+  .hist-table tbody tr td:last-child { border-bottom: 0; }
+  .hist-table td::before { content: attr(data-label); flex: 0 0 58px; color: var(--muted); font-size: 11px; line-height: 1.65; }
+  .hist-val { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+  .hist-col-hash .hist-val { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: var(--text2); }
+  .hist-col-status .hist-val { flex: 0 1 auto; display: inline-block; padding: 1px 8px; border-radius: 999px; background: var(--tt-accent-soft); color: var(--tt-accent-text); font-size: 11px; font-weight: 600; }
+  .hist-empty { padding: 22px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+  .foot { position: sticky; bottom: 0; background: var(--bg); z-index: 5; }
+}
 </style>
 </head>
 <body>
@@ -408,7 +429,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
     if (!readySent) return;
     var w = document.getElementById('wrap');
     if (!w) return;
-    var fit = w.classList.contains('history-fit');
+    var fit = w.classList.contains('history-fit') && !(window.matchMedia && window.matchMedia('(max-width: 640px)').matches);
     var h = Math.ceil(w.getBoundingClientRect().bottom + (fit ? 0 : 2));
     var minH = fit ? 200 : 360;
     if (h < minH) h = minH;
@@ -870,8 +891,15 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13
       var tr = document.createElement('tr');
       cols.forEach(function (c) {
         var td = document.createElement('td');
+        var keyStr = String(c.key || '');
+        if (keyStr === 'status') td.className = 'hist-col-status';
+        if (keyStr === 'hash' || keyStr === 'info_hash') td.className = 'hist-col-hash';
+        td.setAttribute('data-label', c.label || c.key || '');
+        var valSpan = document.createElement('span');
+        valSpan.className = 'hist-val';
         var v = row ? row[c.key] : '';
-        td.textContent = (v === undefined || v === null || v === '') ? '—' : String(v);
+        valSpan.textContent = (v === undefined || v === null || v === '') ? '—' : String(v);
+        td.appendChild(valSpan);
         tr.appendChild(td);
       });
       tbody.appendChild(tr);

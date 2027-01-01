@@ -1,8 +1,14 @@
 # IYUU自动辅种（IYUUAutoSeed）
 
-MoviePilot Neo binary 插件，版本 `1.0.50`。
+MoviePilot Neo binary 插件，版本 `1.0.51`。
 
 对接 `2025.iyuu.cn` API，自动查询下载器中已完成种子的可辅站点并执行跨站辅种。
+
+### 1.0.51 手机端运行记录卡片化适配
+
+- **运行记录页手机适配（≤640px）**：原先 `#hist` 在固定高度 `history-fit` 下 5 列表格（时间/目标站点/种子/InfoHash/状态）受 `word-break: break-all` 挤压逐字竖排。现改为每条记录一张卡片（`data-label` 字段名 + 值），InfoHash 等宽小字号自然折行，状态列主题色胶囊高亮，卡片标题行可折行。
+- **页面自然滚动与高度上报**：手机端取消 `html.history-fit` 整页锁定与表内滚动，运行记录随整页纵向滚动；`notifyResize` 在窄屏按内容高度上报。桌面端固定面板高度、表头吸顶、表内滚动保持不变。
+- 新增 `ui_mobile_history_test.go` 静态契约测试。
 
 ### 1.0.50 浅色主题令牌对齐与手机端顶栏自适配
 

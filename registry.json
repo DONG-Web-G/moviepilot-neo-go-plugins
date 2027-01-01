@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "MoviePilot Neo Go 插件",
-  "updated_at": "2027-01-01T03:32:19Z",
+  "updated_at": "2027-01-01T03:35:11Z",
   "plugins": [
     {
       "id": "LibraryScraper",
@@ -31,7 +31,7 @@
     {
       "id": "TorrentTransfer",
       "name": "自动转移做种",
-      "version": "1.0.50",
+      "version": "1.0.51",
       "api_version": 1,
       "runtime": "binary",
       "description": "将 qBittorrent 种子转移到宿主已配置的其它下载器（支持 Transmission/rTorrent 等）：读取源种子、路径映射、校验后自动开始、待跟踪队列、删除源种子与历史记录，复用宿主下载器与通知。",
@@ -40,8 +40,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz",
-          "size": 3531867,
-          "sha256": "738f124b74dc18eecff171a173be54b6c8944e410198d2508535b5a5bf8bf885"
+          "size": 3532540,
+          "sha256": "c2d905bee4983f618d141217704ebfe4eb264c949a5b85b2a2d7c80c6a72370a"
         }
       },
       "permissions": [
@@ -88,7 +88,7 @@
     {
       "id": "IYUUAutoSeed",
       "name": "IYUU自动辅种",
-      "version": "1.0.50",
+      "version": "1.0.51",
       "api_version": 1,
       "runtime": "binary",
       "description": "对接 2025.iyuu.cn API 自动辅种：批量查询可辅站点、复用宿主下载器与站点 Cookie/API Key（无需填写下载器/站点凭据）、校验重检、路径与体积过滤、M-Team 等特殊站点适配及运行通知。",
@@ -97,8 +97,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz",
-          "size": 3634107,
-          "sha256": "4f493756d55f1f085b85f1c38b7a7e9ba2221c9bce6ee8afb3061f92c38acf94"
+          "size": 3634557,
+          "sha256": "66bfa935c7bf41f785428afbfd075a35a8a0168bc2d64e2cc78bc5bdb2b8e478"
         }
       },
       "permissions": [
