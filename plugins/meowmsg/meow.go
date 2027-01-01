@@ -123,6 +123,16 @@ func (p *Plugin) deliverAgentCard(ctx context.Context, cfg Config, card *Card, r
 	return pushOutcome{Detail: "当前版本暂不支持 Agent 回复通道，请关闭手机可回复或等待宿主 Agent 通道适配"}
 }
 
+func truncatePolicyReason(s string) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) > 140 {
+		return string(r[:140]) + "…"
+	}
+	return string(r)
+}
+
+var meowDNSRetryBackoff = []time.Duration{1 * time.Second, 2 * time.Second}
+
 func newTaskID() string {
 	return fmt.Sprintf("meow-%d", time.Now().UnixNano())
 }
@@ -158,7 +168,9 @@ func (p *Plugin) deliverCardAtWithAgent(ctx context.Context, cfg Config, card *C
 		// 上游 _post 固定 allow_redirects=False；最新宿主原生支持 follow_redirects=false，直接禁用跟随。
 		noRedirect := false
 		followRedirects := &noRedirect
+		lastRetryableDNS := false
 		attempt := func(targetCard *Card, tierName string) bool {
+			lastRetryableDNS = false
 			tier = tierName
 			recordCard = targetCard
 			payload, params := targetCard.Payload(tierName)
@@ -202,7 +214,17 @@ func (p *Plugin) deliverCardAtWithAgent(ctx context.Context, cfg Config, card *C
 				code, source = 0, ""
 				switch {
 				case errors.Is(fErr, pluginsdk.ErrPolicyBlocked):
-					detail = "宿主安全策略拒绝访问：NetFetch 禁止访问内网 IP、本机或 .local 地址，请改用公网可达的 MeoW 地址（HTTP/HTTPS 公网地址均可）"
+					// 宿主 /host/v1/net/fetch 会把 URL/DNS 前置校验失败（含 DNS 解析失败 NXDOMAIN）统一以
+					// HTTP 403 + policy header 返回，SDK 包装为 ErrPolicyBlocked。不能直接套用“内网 IP 拦截”固定文案，
+					// 需透传宿主原因；若确为 DNS 解析失败（请求尚未发出），标记可安全退避重试，避免偶发 NXDOMAIN 丢通知。
+					hostMsg := strings.TrimSpace(strings.TrimPrefix(fErr.Error(), pluginsdk.ErrPolicyBlocked.Error()+": "))
+					if strings.Contains(hostMsg, "解析外网目标域名失败") {
+						lastRetryableDNS = true
+						uncertain = false
+						detail = "域名解析失败（DNS 异常/NXDOMAIN）：" + truncatePolicyReason(hostMsg)
+					} else {
+						detail = "宿主安全策略拒绝访问：" + truncatePolicyReason(hostMsg)
+					}
 				case errors.Is(fErr, pluginsdk.ErrForbidden):
 					detail = "宿主拒绝访问：请检查 net:fetch 权限授权"
 				case errors.Is(fErr, pluginsdk.ErrRateLimited):
@@ -293,7 +315,24 @@ func (p *Plugin) deliverCardAtWithAgent(ctx context.Context, cfg Config, card *C
 				}
 				break
 			}
-			is413 := attempt(card, t)
+			is413 := false
+			for tryIdx := 0; ; tryIdx++ {
+				lastRetryableDNS = false
+				is413 = attempt(card, t)
+				if !lastRetryableDNS || is413 || tryIdx >= len(meowDNSRetryBackoff) || ctx.Err() != nil {
+					break
+				}
+				pluginsdk.LogInfo("MeoW 域名解析失败（请求未发出），退避后重试", map[string]any{"next_attempt": tryIdx + 2})
+				timer := time.NewTimer(meowDNSRetryBackoff[tryIdx])
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+				case <-timer.C:
+				}
+				if ctx.Err() != nil {
+					break
+				}
+			}
 			if is413 && t == "full" && card.MiniHTML != "" && card.noImage != nil &&
 				card.noImage.HTML != "" && len(card.noImage.HTML) < len(card.HTML) {
 				// 上游 _deliver：完整卡片仅因带图超限时，先去掉图片按完整模板重发；

@@ -1,12 +1,20 @@
 # MeoW消息通知（MeowMsg）— Neo binary 插件
 
-版本 `1.0.40`。参考 **XIGUA 的 MeoW 消息通知 2.13.0**（MoviePilot V3 插件）的功能清单，在 **MoviePilot Neo Plugin API v1（Go binary 插件）** 上重新设计的 MeoW 推送插件。最低宿主：Neo `1.0.19+`（`net:fetch` 权限）。
+版本 `1.0.41`。参考 **XIGUA 的 MeoW 消息通知 2.13.0**（MoviePilot V3 插件）的功能清单，在 **MoviePilot Neo Plugin API v1（Go binary 插件）** 上重新设计的 MeoW 推送插件。最低宿主：Neo `1.0.19+`（`net:fetch` 权限）。
 
 > 这不是 1:1 移植：原插件是 V3 的 Python 插件 + Vue 联邦前端，本插件是 Neo 的 Go binary 插件 + 声明式 JSON UI Schema，并受 Neo 宿主能力（`HostClient`）边界约束。相同点与降级项见下文「与 MeoW 2.13.0 的差异与降级项」。功能设计参考自 MeoW消息通知（作者 XIGUA，`wangtao6616-gif/MoviePilot-Plugins-XIGUA`），未复用其代码或资源文件。
 >
 > 通知分类与消息类型过滤以 **Neo 宿主 v1.0.17** 的 `NormalizeNotificationCategory` / `MessageType` 语义为准；XIGUA MeoW 2.13.0 源码未随本仓库分发，本轮未能逐项复核其分类选项，故不做“与 2.13.0 分类完全一致”的承诺。
 >
 > 范围说明：上游 2.13.0 没有的每日统计报告/定时任务、宿主渠道回退、工作流/MCP/跨插件导出入口、默认分类配置、TMDB 图片镜像均已移除，仅保留上游核心能力与 Neo 适配必需项。**自 1.0.35 起新增「业务事件去重 + 同批合并」**（`dedup_enabled` / `aggregate_enabled`，默认开启）：宿主按单文件广播 `transfer.complete` / `media.scraped`，4 集入库原会产生 4+4+1=9 条卡片，去重合并后为 1 张「整理入库完成（4 个文件）」+ 1 张「媒体刮削完成」+ 1 条宿主批次通知；**自 1.0.36 起** `subscribe.matched` / `download.added` 也参与合并，一次订阅命中 5 集由 10 条合并为 1 张「订阅命中并推送下载」。
+
+### 1.0.41 修复 DNS 解析失败被误报为“内网拦截”且通知不重试丢失
+
+- **问题**：宿主 `/host/v1/net/fetch` 的前置校验 `validateExternalFetchURLOpts` 在域名解析失败（`解析外网目标域名失败`，如容器网关 DNS 偶发返回 NXDOMAIN）时也走 `writeBridgePolicyDenied` 返回 HTTP 403 policy，SDK 包装为 `ErrPolicyBlocked`；本插件此前对 `ErrPolicyBlocked` 统一显示固定文案「NetFetch 禁止访问内网 IP、本机…」，掩盖了真实 DNS 原因，且订阅命中合并卡片失败后不重试导致整条通知丢失（随后 DNS 恢复时入库卡片正常发出）。
+- **修复**：
+  - `ErrPolicyBlocked` 分支透传宿主真实拒绝原因并截断保护；识别 `解析外网目标域名失败` 时显示明确的「域名解析失败（DNS 异常/NXDOMAIN）」提示，不再误报内网 IP 拦截，且 `uncertain=false`（请求未发出，结果确定）。
+  - 仅对这类**请求尚未发出的 DNS 解析失败**做有界退避重试（默认额外重试 2 次，间隔 1s / 2s，受 ctx 取消/超时约束）；真实 SSRF 策略拦截（内网 IP、本机等）仍立即失败 1 次不重试，网络超时等可能已发出的“未确认”异常也不重试以防重复推送。
+- 新增 `meow_dns_retry_test.go`（DNS 重试恢复、耗尽重试准确文案、真实 SSRF 不重试），既有降级与契约测试不变。
 
 ### 1.0.40 第三轮终极联动审查更新（宿主 main c89204b）
 
