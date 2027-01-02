@@ -1042,6 +1042,8 @@ body.is-data-view #table-row > .table-col{flex:1 1 auto;min-height:0;display:fle
       if (staleNames.length) baseNote += '；快照日期仍非今日：' + staleNames.slice(0, 6).join('、') + (staleNames.length > 6 ? ' 等 ' + staleNames.length + ' 站' : '');
       var unknownSizeNames = (state.sites || []).filter(function (r) { return r.seeding_size_unknown; }).map(function (r) { return r.name; });
       if (unknownSizeNames.length) baseNote += '；做种体积暂未获取（显示“未知”，不作 0 统计）：' + unknownSizeNames.join('、');
+      var unknownBonusNames = (state.sites || []).filter(function (r) { return r.bonus_unknown; }).map(function (r) { return r.name; });
+      if (unknownBonusNames.length) baseNote += '；魔力值暂未获取（显示“未知”，沿用上次有效值）：' + unknownBonusNames.join('、');
       noteEl.textContent = baseNote + '。';
     }
     window.setTimeout(function () { sdsUpdateScrollbar(false); }, 0);

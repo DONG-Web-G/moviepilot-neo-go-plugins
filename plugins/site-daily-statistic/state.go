@@ -23,6 +23,7 @@ type SiteRow struct {
 	Download           int64   `json:"download"`
 	Ratio              float64 `json:"ratio"`
 	Bonus              float64 `json:"bonus"`
+	BonusUnknown       bool    `json:"bonus_unknown,omitempty"`
 	Seeding            int     `json:"seeding"`
 	SeedingSize        int64   `json:"seeding_size"`
 	UploadText         string  `json:"upload_text"`
@@ -91,6 +92,10 @@ func buildSiteRows(todayData map[string]SiteData) []SiteRow {
 		if d.SeedingSizeUnknown {
 			sizeText = "未知"
 		}
+		bonusText := formatBonus(d.Bonus)
+		if d.BonusUnknown {
+			bonusText = "未知"
+		}
 		rows = append(rows, SiteRow{
 			Name:               name,
 			Username:           formatSiteUsername(d.Username),
@@ -99,12 +104,13 @@ func buildSiteRows(todayData map[string]SiteData) []SiteRow {
 			Download:           d.Download,
 			Ratio:              d.Ratio,
 			Bonus:              d.Bonus,
+			BonusUnknown:       d.BonusUnknown,
 			Seeding:            d.Seeding,
 			SeedingSize:        d.SeedingSize,
 			UploadText:         formatCompactSize(d.Upload),
 			DownloadText:       formatCompactSize(d.Download),
 			RatioText:          formatPageRatio(d.Ratio),
-			BonusText:          formatBonus(d.Bonus),
+			BonusText:          bonusText,
 			SeedingText:        formatSeedingCount(d.Seeding),
 			SeedingSizeText:    sizeText,
 			SeedingSizeUnknown: d.SeedingSizeUnknown,

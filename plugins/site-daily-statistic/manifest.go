@@ -11,7 +11,7 @@ import (
 const (
 	pluginID      = "SiteDailyStatistic"
 	pluginName    = "站点每日数据统计"
-	pluginVersion = "1.0.9"
+	pluginVersion = "1.0.10"
 	pluginBinary  = "sitedailystatistic"
 	pluginDesc    = "自动统计和展示当天累计站点数据；移植自 xiangt920/MoviePilot-Plugins 的 SiteDailyStatistic v3.4（上游作者 Xiang），基于宿主站点用户快照与插件 KV 历史统计。"
 	pluginAuthor  = "DONG-Web-G"

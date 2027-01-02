@@ -39,6 +39,8 @@ type SiteData struct {
 	SeedingSizeUnknown bool    `json:"seeding_size_unknown,omitempty"`
 	Leeching           int     `json:"leeching"`
 	Bonus              float64 `json:"bonus"`
+	// BonusUnknown 标记宿主快照魔力值疑似解析失败（新值归零而历史为正值），沿用上次有效值并避免展示为真实 0。
+	BonusUnknown bool `json:"bonus_unknown,omitempty"`
 	URL                string  `json:"url"`
 	ErrMsg             string  `json:"err_msg"`
 	MessageUnread      int     `json:"message_unread"`

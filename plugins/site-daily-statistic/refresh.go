@@ -320,6 +320,10 @@ func (p *Plugin) refreshAllSiteDataOpts(ctx context.Context, save bool, allowNot
 		if strings.TrimSpace(data.Username) == "" && strings.TrimSpace(prev.Username) != "" {
 			data.Username = prev.Username
 		}
+		// 站点改版导致的字段级残缺保护：缺失/疑似归零字段沿用上次有效值并标记未知，避免把残缺快照写成真实 0/空。
+		if guarded := preserveStaleFields(&data, prev); len(guarded) > 0 {
+			pluginsdk.LogInfo(logTag+"快照字段疑似缺失，已沿用上次有效值", map[string]any{"site": name, "fields": strings.Join(guarded, ",")})
+		}
 		// 上游顺序：未读消息 → 分享率预警 → 写入 _sites_data。
 		if allowNotify {
 			p.notifyUnread(ctx, name, prev.MessageUnread, snap.MessageUnread, cfg.SItemMsg)
@@ -353,6 +357,39 @@ func (p *Plugin) refreshAllSiteDataOpts(ctx context.Context, save bool, allowNot
 		"statistic_type": cfg.StatisticType, "remove_failed": cfg.RemoveFailed,
 	})
 	return nil
+}
+
+// preserveStaleFields 对残缺快照做字段级保护，返回被保留的字段名：
+//   - 文本字段（等级/注册时间）为空时沿用上次非空值；
+//   - 上传量/下载量为单调递增累计值，新值为 0 而历史为正时必然异常，沿用旧值；
+//   - 魔力值为 0 而历史为正时可能解析失败（也可能恰好消费完，属可接受取舍），沿用旧值并标记 BonusUnknown。
+func preserveStaleFields(data *SiteData, prev SiteData) []string {
+	if data == nil {
+		return nil
+	}
+	var kept []string
+	if strings.TrimSpace(data.UserLevel) == "" && strings.TrimSpace(prev.UserLevel) != "" {
+		data.UserLevel = prev.UserLevel
+		kept = append(kept, "user_level")
+	}
+	if strings.TrimSpace(data.JoinAt) == "" && strings.TrimSpace(prev.JoinAt) != "" {
+		data.JoinAt = prev.JoinAt
+		kept = append(kept, "join_at")
+	}
+	if data.Upload <= 0 && prev.Upload > 0 {
+		data.Upload = prev.Upload
+		kept = append(kept, "upload")
+	}
+	if data.Download <= 0 && prev.Download > 0 {
+		data.Download = prev.Download
+		kept = append(kept, "download")
+	}
+	if data.Bonus <= 0 && prev.Bonus > 0 {
+		data.Bonus = prev.Bonus
+		data.BonusUnknown = true
+		kept = append(kept, "bonus")
+	}
+	return kept
 }
 
 func siteDisplayName(site pluginsdk.SiteSummary) string {

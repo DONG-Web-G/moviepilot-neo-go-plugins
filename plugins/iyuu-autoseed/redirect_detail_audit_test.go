@@ -94,3 +94,58 @@ func TestDetailPageUnavailableReason(t *testing.T) {
 		t.Fatalf("正常详情页不应判定失效，实际 %q", got)
 	}
 }
+
+func TestDetailPageCandidatesReturnsDetailUnavailableError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/details.php" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(`<html><head><title>Audiences :: 错误 - Powered by NexusPHP</title></head><body>not found</body></html>`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	r := &v247Runtime{p: NewPlugin(), in: v247BatchInput{cli: srv.Client()}}
+	site := iyuuSite{ID: 6, Site: "audiences.me", Nickname: "观众", BaseURL: srv.URL,
+		DetailsPage: "details.php?id={id}&hit=1", DownloadPage: "download.php?id={}&downhash={downHash}"}
+	hs := &hostSiteInfo{URL: srv.URL, Domain: "127.0.0.1"}
+	_, err := r.detailPageCandidates(context.Background(), hs, site, "747192", "")
+	if err == nil || !isDetailUnavailableError(err) {
+		t.Fatalf("错误详情页应返回 detailUnavailableError，实际 %v", err)
+	}
+	if !strings.Contains(err.Error(), "候选种子详情页错误") {
+		t.Fatalf("错误文案应保留可读原因: %v", err)
+	}
+	if isDetailUnavailableError(context.Canceled) {
+		t.Fatalf("普通错误不应被识别为候选失效")
+	}
+}
+
+func TestDeadCandidateCacheKeyAndTTL(t *testing.T) {
+	if got := deadCandidateKey(" ABC ", 6, " 747192 "); got != "abc|6|747192" {
+		t.Fatalf("deadCandidateKey = %q", got)
+	}
+	if got := deadCandidateKey("abc", 6, ""); got != "" {
+		t.Fatalf("空 tid 不应缓存，got %q", got)
+	}
+	if got := deadCandidateKey("abc", 6, "null"); got != "" {
+		t.Fatalf("null tid 不应缓存，got %q", got)
+	}
+	p := NewPlugin()
+	key := deadCandidateKey("abc", 6, "747192")
+	if p.isDeadCandidate(key, 1000) {
+		t.Fatalf("未标记前不应命中失效缓存")
+	}
+	p.markDeadCandidate(key, 1000, 7*86400)
+	if !p.isDeadCandidate(key, 1000+7*86400-1) {
+		t.Fatalf("冷却期内应命中失效缓存")
+	}
+	if p.isDeadCandidate(key, 1000+7*86400+1) {
+		t.Fatalf("过期后不应再命中失效缓存")
+	}
+	p.markDeadCandidate("other|6|1", 1000, 100)
+	if p.isDeadCandidate("other|6|1", 1000) != true {
+		t.Fatalf("新标记应立即生效")
+	}
+}

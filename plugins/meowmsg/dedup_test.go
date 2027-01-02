@@ -44,7 +44,7 @@ func scrapedPayload(episode int, targetPath string) map[string]any {
 
 func TestDedupAggregateConfigDefaultsAndClamp(t *testing.T) {
 	cfg := defaultConfig()
-	if !cfg.DedupEnabled || cfg.DedupWindow != 60 || !cfg.AggregateEnabled || cfg.AggregateWindow != 60 || cfg.OrganizeWindow != 300 {
+	if !cfg.DedupEnabled || cfg.DedupWindow != 60 || !cfg.AggregateEnabled || cfg.AggregateWindow != 60 || cfg.OrganizeWindow != 120 {
 		t.Fatalf("去重/合并默认配置异常: %+v", cfg)
 	}
 	m := cfg.ToMap()
@@ -64,7 +64,7 @@ func TestDedupAggregateConfigDefaultsAndClamp(t *testing.T) {
 		t.Fatalf("范围裁剪异常: dedup=%d aggregate=%d organize=%d", got.DedupWindow, got.AggregateWindow, got.OrganizeWindow)
 	}
 	got2 := mustConfig(t, map[string]any{"dedup_window": 0, "aggregate_window": 0, "organize_window": 0})
-	if got2.DedupWindow != 60 || got2.AggregateWindow != 60 || got2.OrganizeWindow != 300 {
+	if got2.DedupWindow != 60 || got2.AggregateWindow != 60 || got2.OrganizeWindow != 120 {
 		t.Fatalf("零值应回默认值: %+v", got2)
 	}
 	// 1.0.35/1.0.36 保存的旧默认 aggregate_window=3 应迁移为新的 60 秒默认值，其余显式值保留。

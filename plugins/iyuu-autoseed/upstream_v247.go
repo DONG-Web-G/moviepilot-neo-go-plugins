@@ -1042,6 +1042,8 @@ type v247URLPlan struct {
 	rateLimited   bool
 	retryAfter    time.Duration
 	status        int
+	// dead 表示详情页明确提示候选种子不存在/已删除（确定失效，非临时网络错误）。
+	dead bool
 }
 
 func placeholdersV247(text string) map[string]bool {
@@ -1682,6 +1684,16 @@ func (r *v247Runtime) detailsPageURL(hs *hostSiteInfo, site iyuuSite, tid string
 	return resolveAgainstBase(base, u)
 }
 
+// detailUnavailableError 表示详情页明确提示候选种子不存在/已删除（确定性失效）。
+type detailUnavailableError struct{ reason string }
+
+func (e *detailUnavailableError) Error() string { return e.reason }
+
+func isDetailUnavailableError(err error) bool {
+	var d *detailUnavailableError
+	return errors.As(err, &d)
+}
+
 // detailPageUnavailableReason 识别“详情页存在但页面本身是错误/种子不存在提示”的情况。
 // 典型场景：IYUU 候选 torrent_id 已失效（如观众/家园），详情页返回 200 的 NexusPHP 错误页，
 // 没有任何下载链接；返回非空原因让失败记录可读，避免笼统显示「未获取到取种链接」。
@@ -1749,7 +1761,7 @@ func (r *v247Runtime) detailPageCandidates(ctx context.Context, hs *hostSiteInfo
 	}
 	if len(candidates) == 0 {
 		if reason := detailPageUnavailableReason(html); reason != "" {
-			return nil, errors.New(reason)
+			return nil, &detailUnavailableError{reason: reason}
 		}
 	}
 	// 稳定排序：带下载凭证的链接优先，交给 info_hash 校验。
@@ -1802,7 +1814,7 @@ func (r *v247Runtime) resolveDownloadPlan(ctx context.Context, hs *hostSiteInfo,
 			if errors.Is(err, errSiteHTTP429) {
 				return v247URLPlan{rateLimited: true, err: err}
 			}
-			return v247URLPlan{err: err, useCookie: true}
+			return v247URLPlan{err: err, useCookie: true, dead: isDetailUnavailableError(err)}
 		}
 		return v247URLPlan{urls: urls, useCookie: true}
 	}
@@ -2658,6 +2670,11 @@ func (p *Plugin) runV247CandidateBatches(ctx context.Context, in v247BatchInput)
 					tid = ""
 				}
 				site, siteKnown := in.siteMap[cand.SID]
+				candKey := deadCandidateKey(nh, cand.SID, tid)
+				if r.p.isDeadCandidate(candKey, r.now().Unix()) {
+					r.bumpSkip("候选已失效", strings.TrimSpace(site.Nickname))
+					continue
+				}
 
 				for _, ref := range refs {
 					if err := ctx.Err(); err != nil {
@@ -2767,6 +2784,9 @@ func (p *Plugin) runV247CandidateBatches(ctx context.Context, in v247BatchInput)
 						continue
 					}
 					if len(plan.urls) == 0 {
+						if plan.dead && candKey != "" {
+							r.p.markDeadCandidate(candKey, r.now().Unix(), 7*86400)
+						}
 						if plan.needCookie {
 							pluginsdk.LogWarn("IYUU 候选未配置站点 Cookie，跳过登录态取种档", map[string]any{"site": siteName, "hash": nh})
 							continue

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "MoviePilot Neo Go 插件",
-  "updated_at": "2027-01-01T19:44:23Z",
+  "updated_at": "2027-01-02T03:38:17Z",
   "plugins": [
     {
       "id": "LibraryScraper",
@@ -60,7 +60,7 @@
     {
       "id": "MeowMsg",
       "name": "MeoW消息通知",
-      "version": "1.0.43",
+      "version": "1.0.44",
       "api_version": 1,
       "runtime": "binary",
       "description": "MeoW 推送、富文本卡片、HTTPS 图片、分档降级、历史统计与事件通知。",
@@ -69,8 +69,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/meowmsg/meowmsg-linux-amd64.tar.gz",
-          "size": 3583286,
-          "sha256": "3e8f160834994053e57ff79bf4b43df2dc4bb99e5e358ff49e68053d21875edd"
+          "size": 3583289,
+          "sha256": "f89171214d436692050420ad7b517942d36b32cb65d6aed0318f9bd3a5437012"
         }
       },
       "permissions": [
@@ -88,7 +88,7 @@
     {
       "id": "IYUUAutoSeed",
       "name": "IYUU自动辅种",
-      "version": "1.0.52",
+      "version": "1.0.53",
       "api_version": 1,
       "runtime": "binary",
       "description": "对接 2025.iyuu.cn API 自动辅种：批量查询可辅站点、复用宿主下载器与站点 Cookie/API Key（无需填写下载器/站点凭据）、校验重检、路径与体积过滤、M-Team 等特殊站点适配及运行通知。",
@@ -97,8 +97,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz",
-          "size": 3637425,
-          "sha256": "edffbdf01d7a3c7c50024c7a44fa392b22d4f5b5dece30ef5635e4c93eed0b4e"
+          "size": 3639704,
+          "sha256": "03cec50a7ac56767dcaf7c00fdb8810702dba4d772dbc0634abcf9da8cd734d3"
         }
       },
       "permissions": [
@@ -328,7 +328,7 @@
     {
       "id": "SiteDailyStatistic",
       "name": "站点每日数据统计",
-      "version": "1.0.9",
+      "version": "1.0.10",
       "api_version": 1,
       "runtime": "binary",
       "description": "自动统计和展示当天累计站点数据；移植自 xiangt920/MoviePilot-Plugins 的 SiteDailyStatistic v3.4（上游作者 Xiang），基于宿主站点用户快照与插件 KV 历史统计。",
@@ -337,8 +337,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/site-daily-statistic/site-daily-statistic-linux-amd64.tar.gz",
-          "size": 3548085,
-          "sha256": "f70d823f9a1ab102b8f7f8a520a477542949bb0e1bd3bdc65376c6787c7b9285"
+          "size": 3549724,
+          "sha256": "8b4f721e80f7684c7cc79326954e32189d492c42c413db95d20579dc1fdbde22"
         }
       },
       "permissions": [

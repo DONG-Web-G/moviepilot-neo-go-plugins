@@ -61,7 +61,7 @@ func configFieldSpecs() []pluginsdk.UIFormField {
 		{Key: "aggregate_window", Label: "命中下载合并等待（秒）", Type: "number", Default: d.AggregateWindow, Min: numPtr(1), Max: numPtr(600), Step: numPtr(10),
 			Help: "range 1–600 秒（默认 60 秒）；订阅命中/添加下载从首条事件到达起最多等待该时长再合并推送（同批事件在窗口到期时统一发送，最多 64 条）"},
 		{Key: "organize_window", Label: "整理合并等待（秒）", Type: "number", Default: d.OrganizeWindow, Min: numPtr(1), Max: numPtr(600), Step: numPtr(10),
-			Help: "range 1–600 秒（默认 300 秒=5 分钟）；整理入库/媒体刮削从首条事件到达起最多等待该时长再合并推送，同一部剧陆续入库的多集可合成一张卡片；等待期间宿主补发的重复入库批次通知会被抑制"},
+			Help: "range 1–600 秒（默认 120 秒）；整理入库/媒体刮削从首条事件到达起最多等待该时长再合并推送，同一部剧陆续入库的多集可合成一张卡片；等待期间宿主补发的重复入库批次通知会被抑制"},
 		{Key: "enrich_metadata", Label: "补查 TMDB 海报与简介", Type: "boolean", Default: d.EnrichMetadata,
 			Help: "事件带 TMDB ID 时调用宿主 metadata:read 能力补全海报、评分、类型与简介（10 分钟内存缓存）"},
 

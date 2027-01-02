@@ -29,7 +29,7 @@ import (
 )
 
 const (
-	pluginVersion = "1.0.52"
+	pluginVersion = "1.0.53"
 	iyuuVersion   = "8.2.0"
 	kvHistoryKey  = "history"
 	kvLastRunKey  = "last_run_stats"
@@ -37,6 +37,7 @@ const (
 	kvErrKey      = "reseed_error_hashes"      // 临时失败缓存（可重试）
 	kvPermErrKey  = "reseed_perm_error_hashes" // 永久失败缓存（重试次数耗尽或明确失效，不再重试）
 	kvRetryKey    = "reseed_retry_entries"     // 2.47 结构化退避计数缓存：hash -> {tries,max,last,expire}
+	kvDeadCandKey = "reseed_dead_candidates"   // 详情页明确失效的候选缓存：hash|sid|tid -> 过期时间(unix秒)
 	kvRateKey     = "site_rate_times"          // 单站取种限频：各站最近 24h 取种时间戳
 	kvHostRateKey = "host_site_rate_times"     // 宿主站点访问频率流控窗口：各宿主站点最近窗口内请求时间戳
 	kvRecheckKey  = "recheck_state"            // 待校验队列与已补发记录（重启后继续自动开始）
@@ -132,6 +133,7 @@ type Plugin struct {
 	errSet         map[string]bool       // 临时失败缓存（可重试）
 	permErrSet     map[string]bool       // 永久失效缓存（2.47 max=0 条目）
 	retryEntries   map[string]retryEntry // 2.47 跨轮次数退避缓存（max>0，至少间隔 6 小时）
+	deadCandidates map[string]float64    // 详情页明确报告失效的候选（hash|sid|tid -> 过期时间），冷却期内不再重复请求
 	iyuuSitesCache map[int]iyuuSite      // 最近一次成功拉取的 IYUU 站点清单（拉取失败时沿用）
 	breaker        *siteBreakerState     // 2.47 跨轮流控冷却与站点熔断计数（进程内）
 	recheckSet     map[string]bool       // V3: _recheck_torrents 待校验种子
@@ -200,6 +202,7 @@ func NewPlugin() *Plugin {
 		errSet:        map[string]bool{},
 		permErrSet:    map[string]bool{},
 		retryEntries:  map[string]retryEntry{},
+		deadCandidates: map[string]float64{},
 		recheckSet:    map[string]bool{},
 		recheckOwner:  map[string]string{},
 		autoRechecked: map[string]bool{},
@@ -528,6 +531,21 @@ func (p *Plugin) Init(ctx context.Context, host *pluginsdk.HostClient, req plugi
 			trimRetryEntries(p.retryEntries, maxDoneSet)
 			p.mu.Unlock()
 		}
+		var deadCands map[string]float64
+		if found, err := readKV(kvDeadCandKey, &deadCands); err == nil && found && deadCands != nil {
+			p.mu.Lock()
+			if p.deadCandidates == nil {
+				p.deadCandidates = map[string]float64{}
+			}
+			nowUnix := float64(time.Now().Unix())
+			for k, exp := range deadCands {
+				if exp > nowUnix {
+					p.deadCandidates[k] = exp
+				}
+			}
+			trimDeadCandidates(p.deadCandidates, maxDoneSet)
+			p.mu.Unlock()
+		}
 		var lr lastRunStats
 		if found, err := readKV(kvLastRunKey, &lr); err == nil && found {
 			p.mu.Lock()
@@ -804,6 +822,7 @@ func (p *Plugin) clearCachesNow(ctx context.Context, host *pluginsdk.HostClient)
 	p.errSet = map[string]bool{}
 	p.permErrSet = map[string]bool{}
 	p.retryEntries = map[string]retryEntry{}
+	p.deadCandidates = map[string]float64{}
 	p.mu.Unlock()
 	if host == nil {
 		return nil
@@ -817,6 +836,7 @@ func (p *Plugin) clearCachesNow(ctx context.Context, host *pluginsdk.HostClient)
 		{kvErrKey, map[string]bool{}},
 		{kvPermErrKey, map[string]bool{}},
 		{kvRetryKey, map[string]retryEntry{}},
+		{kvDeadCandKey, map[string]float64{}},
 	} {
 		if err := host.KVSet(ctx, kv.key, kv.val); err != nil && firstErr == nil {
 			firstErr = err
@@ -4057,6 +4077,59 @@ func isValidTorrent(data []byte) bool {
 	return ok
 }
 
+// deadCandidateKey 生成候选级失效缓存键；tid 为空/无效时返回空串（不缓存）。
+func deadCandidateKey(nh string, sid int, tid string) string {
+	nh = strings.ToLower(strings.TrimSpace(nh))
+	tid = strings.TrimSpace(tid)
+	if nh == "" || tid == "" || tid == "null" || sid <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s|%d|%s", nh, sid, tid)
+}
+
+func trimDeadCandidates(m map[string]float64, max int) {
+	if len(m) <= max || max <= 0 {
+		return
+	}
+	type kv struct {
+		k string
+		e float64
+	}
+	items := make([]kv, 0, len(m))
+	for k, e := range m {
+		items = append(items, kv{k, e})
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].e < items[j].e })
+	for i := 0; i < len(items) && len(m) > max; i++ {
+		delete(m, items[i].k)
+	}
+}
+
+// isDeadCandidate 判断候选是否在失效冷却期内（详情页明确提示种子不存在/已删除）。
+func (p *Plugin) isDeadCandidate(key string, nowUnix int64) bool {
+	if p == nil || key == "" {
+		return false
+	}
+	p.mu.RLock()
+	exp, ok := p.deadCandidates[key]
+	p.mu.RUnlock()
+	return ok && exp > float64(nowUnix)
+}
+
+// markDeadCandidate 记录候选失效，在 ttlSecs 秒内不再向该站点重复请求同一候选种子。
+func (p *Plugin) markDeadCandidate(key string, nowUnix, ttlSecs int64) {
+	if p == nil || key == "" || ttlSecs <= 0 {
+		return
+	}
+	p.mu.Lock()
+	if p.deadCandidates == nil {
+		p.deadCandidates = map[string]float64{}
+	}
+	p.deadCandidates[key] = float64(nowUnix + ttlSecs)
+	trimDeadCandidates(p.deadCandidates, maxDoneSet)
+	p.mu.Unlock()
+}
+
 // trimBoolSet 限制 bool 集合大小：超出上限时裁剪多余条目（Go map 无序，仅做数量控制）。
 func trimBoolSet(m map[string]bool, max int) {
 	if len(m) <= max || max <= 0 {
@@ -4201,6 +4274,10 @@ func (p *Plugin) flushCaches(ctx context.Context) error {
 	for k, v := range p.retryEntries {
 		retrySnap[k] = v
 	}
+	deadSnap := make(map[string]float64, len(p.deadCandidates))
+	for k, v := range p.deadCandidates {
+		deadSnap[k] = v
+	}
 	lastRunSnap := lastRunStats{LastRun: p.lastRun, Stats: p.runStats}
 	host := p.host
 	p.mu.RUnlock()
@@ -4218,6 +4295,7 @@ func (p *Plugin) flushCaches(ctx context.Context) error {
 		{kvErrKey, errs},
 		{kvPermErrKey, permerrs},
 		{kvRetryKey, retrySnap},
+		{kvDeadCandKey, deadSnap},
 		{kvRecheckKey, recheckSnap},
 		{kvLastRunKey, lastRunSnap},
 	} {

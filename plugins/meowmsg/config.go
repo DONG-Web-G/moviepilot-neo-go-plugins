@@ -53,7 +53,7 @@ type Config struct {
 	DedupWindow      int
 	AggregateEnabled bool
 	AggregateWindow  int
-	// OrganizeWindow 是整理入库/媒体刮削事件从首条到达起的最长合并等待（秒）；
+	// OrganizeWindow 是整理入库/媒体刮削事件从首条到达起的最长合并等待（秒，默认 120，可配置 1~600）；
 	// 同一部剧陆续入库的多集（如前一批整理完数分钟后其余集才整理）在窗口内合并为一张卡片。
 	OrganizeWindow int
 
@@ -96,7 +96,7 @@ func defaultConfig() Config {
 		DedupWindow:      60,
 		AggregateEnabled: true,
 		AggregateWindow:  60,
-		OrganizeWindow:   300,
+		OrganizeWindow:   120,
 		EnrichMetadata:   true,
 		RenderMode:       "auto",
 		LayoutMode:       "auto",
@@ -295,7 +295,7 @@ func (c Config) normalize() (Config, error) {
 		c.AggregateWindow = 60
 	}
 	c.AggregateWindow = clampInt(c.AggregateWindow, 1, 600, 60)
-	c.OrganizeWindow = clampInt(c.OrganizeWindow, 1, 600, 300)
+	c.OrganizeWindow = clampInt(c.OrganizeWindow, 1, 600, 120)
 	return c, nil
 }
 
