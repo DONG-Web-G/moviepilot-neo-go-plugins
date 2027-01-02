@@ -1,8 +1,14 @@
 # IYUU自动辅种（IYUUAutoSeed）
 
-MoviePilot Neo binary 插件，版本 `1.0.54`。
+MoviePilot Neo binary 插件，版本 `1.0.55`。
 
 对接 `2025.iyuu.cn` API，自动查询下载器中已完成种子的可辅站点并执行跨站辅种。
+
+### 1.0.55 宿主取种通用域名守卫（防止新增站点重演 M-Team 403）
+
+- 新增 `hostTorrentDownloadURLArg`：仅当 download_url 主机与站点 Web 主机一致（或无主机相对路径）时传相对路径；同站 API/CDN 子域链接保留绝对 URL 交宿主按可信 API 基址/同站规则校验；跨站绝对链接不传；M-Team 且有效 torrent_id 时固定不传 download_url。
+- API 换票（无占位符模板 `getAPIEnclosure` / `download-link` 模板 `getTokenEnclosure`）得到的链接在宿主取种时优先只传 `torrent_id`，失败再回退绝对 URL，避免新接入的 API 型站点被相对化后误拼到 Web 主域。
+- 新增主机判定矩阵与「TorrentID 优先 + 绝对 URL 回退」回归测试。
 
 ### 1.0.54 修复 M-Team 候选经由宿主取种时报 HTTP 403
 

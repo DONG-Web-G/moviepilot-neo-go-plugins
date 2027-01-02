@@ -29,7 +29,7 @@ import (
 )
 
 const (
-	pluginVersion = "1.0.54"
+	pluginVersion = "1.0.55"
 	iyuuVersion   = "8.2.0"
 	kvHistoryKey  = "history"
 	kvLastRunKey  = "last_run_stats"
@@ -3256,6 +3256,53 @@ func siteFetchRelativeURL(pageURL string) string {
 		return "/"
 	}
 	return uri
+}
+
+// urlHostOnly 返回 URL 的小写主机名（不含端口/路径）；解析失败或无主机名返回空串。
+func urlHostOnly(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u == nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(u.Hostname()))
+}
+
+// hostTorrentDownloadURLArg 决定传给宿主 FetchSiteTorrent 的 download_url 形式，避免相对路径被宿主
+// 按站点 Web 主域解析而落到错误主机（如 API/CDN 子域链接被拼成 Web主域/api/...，典型如 M-Team dlv2 403）：
+//   - 站点 Web 主机与链接主机一致（或链接为无主机相对路径）→ 传站点相对路径（沿用原行为）；
+//   - 同站但主机不同（API/CDN 子域）→ 保留绝对 URL，由宿主按可信 API 基址/同站规则校验，不相对化；
+//   - 跨站绝对链接或无法确定 → 返回空串（不传 download_url，仅传 torrent_id 或不走宿主通道）；
+//   - M-Team 且 torrent_id 有效 → 固定不传 download_url，交由宿主 MTorrent 换票分支并跟随 CDN 重定向。
+func hostTorrentDownloadURLArg(dlURL string, hs *hostSiteInfo, webBase, specialKind, tid string) string {
+	raw := strings.TrimSpace(dlURL)
+	if raw == "" || hs == nil {
+		return ""
+	}
+	if specialKind == "mteam" && validSiteTorrentID(tid) {
+		return ""
+	}
+	base := strings.TrimSpace(webBase)
+	if base == "" && strings.TrimSpace(hs.URL) != "" {
+		base = hs.URL
+	}
+	if base == "" && strings.TrimSpace(hs.Domain) != "" {
+		base = "https://" + strings.TrimSpace(hs.Domain)
+	}
+	webHost := urlHostOnly(base)
+	if webHost == "" {
+		// 缺少站点主机信息时保持旧行为（相对路径），不影响既有兼容测试。
+		return siteFetchRelativeURL(raw)
+	}
+	dlHost := urlHostOnly(raw)
+	if dlHost == "" || dlHost == webHost {
+		return siteFetchRelativeURL(raw)
+	}
+	hDom := normalizeSiteDomain(hs.Domain)
+	hURLDom := normalizeSiteDomain(hs.URL)
+	if (hDom != "" && urlHostMatchesDomain(raw, hDom)) || (hURLDom != "" && urlHostMatchesDomain(raw, hURLDom)) {
+		return raw
+	}
+	return ""
 }
 
 // pageStatusOK 对齐 V3 详情页/GPW 抓取允许的状态码 (200, 500)（站点反爬页偶尔以 500 返回带种链接的 HTML）。

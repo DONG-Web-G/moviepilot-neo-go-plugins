@@ -1044,6 +1044,9 @@ type v247URLPlan struct {
 	status        int
 	// dead 表示详情页明确提示候选种子不存在/已删除（确定失效，非临时网络错误）。
 	dead bool
+	// apiExchanged 表示下载链接由 API 换票/令牌接口返回（如 M-Team genDlToken、download-link），
+	// 宿主取种时优先只传 torrent_id 由宿主按其站点协议换票，避免相对链接被误拼到 Web 主域。
+	apiExchanged bool
 }
 
 func placeholdersV247(text string) map[string]bool {
@@ -1836,7 +1839,7 @@ func (r *v247Runtime) resolveDownloadPlan(ctx context.Context, hs *hostSiteInfo,
 			isCred := strings.Contains(err.Error(), "未配置") || strings.Contains(err.Error(), "权限不足") || strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), "403")
 			return v247URLPlan{err: err, credentialErr: isCred, useCookie: true, status: extractStatusFromAnyText(err.Error())}
 		}
-		return v247URLPlan{urls: []string{u}, useCookie: true}
+		return v247URLPlan{urls: []string{u}, useCookie: true, apiExchanged: true}
 	case len(ph) == 0:
 		if localOnly {
 			return v247URLPlan{}
@@ -1849,7 +1852,7 @@ func (r *v247Runtime) resolveDownloadPlan(ctx context.Context, hs *hostSiteInfo,
 			isCred := strings.Contains(err.Error(), "apikey") || strings.Contains(err.Error(), "权限")
 			return v247URLPlan{err: err, credentialErr: isCred, useCookie: true, status: extractStatusFromAnyText(err.Error())}
 		}
-		return v247URLPlan{urls: []string{u}, useCookie: true}
+		return v247URLPlan{urls: []string{u}, useCookie: true, apiExchanged: true}
 	case ph["rsskey"]:
 		rsskey, err := r.getRSSKey(ctx, hs, site, ck)
 		if err != nil && errors.Is(err, errSiteHTTP429) {
@@ -1922,7 +1925,7 @@ type v247FetchResult struct {
 	budgetHit bool
 }
 
-func (r *v247Runtime) fetchOneURL(ctx context.Context, dlURL string, useCookie bool, tid string, hs *hostSiteInfo, site iyuuSite, ck string, beforeHTTP func() error) ([]byte, int, error) {
+func (r *v247Runtime) fetchOneURL(ctx context.Context, dlURL string, useCookie bool, tid string, hs *hostSiteInfo, site iyuuSite, ck string, preferTorrentIDOnly bool, beforeHTTP func() error) ([]byte, int, error) {
 	hasInlineAuth := hasDownloadCredential(dlURL) || reCredParamName.MatchString(dlURL) || strings.Contains(strings.ToLower(dlURL), "rsskey=")
 	canHostTorrent := r.p.hostTorrentFetchCapable(r.in.host, hs)
 	canSiteFetch := r.in.host != nil && hs != nil && hs.HasCookie && useCookie
@@ -1976,72 +1979,79 @@ func (r *v247Runtime) fetchOneURL(ctx context.Context, dlURL string, useCookie b
 		if specialSiteKind(site) == "mteam" && hs != nil && !hs.HasAPIKey && strings.TrimSpace(site.APIKey) == "" && strings.TrimSpace(dlURL) == "" {
 			return nil, 0, false
 		}
-		req := pluginsdk.SiteFetchTorrentRequest{SiteID: hs.ID, TimeoutSeconds: 60}
+		baseReq := pluginsdk.SiteFetchTorrentRequest{SiteID: hs.ID, TimeoutSeconds: 60}
 		if validSiteTorrentID(tid) {
-			req.TorrentID = strings.TrimSpace(tid)
+			baseReq.TorrentID = strings.TrimSpace(tid)
 		}
-		if specialSiteKind(site) == "mteam" && strings.TrimSpace(req.TorrentID) != "" {
-			// M-Team：genDlToken 返回的一次性链接（/api/rss/dlv2）会 302 到独立 CDN 域名（如 fr1.halomt.com）。
-			// 若继续传 DownloadURL，宿主会因路径不是 /torrent/genDlToken 跳过 MTorrent 换票分支，
-			// 按通用站点逻辑把相对路径解析到 Web 域（kp.m-team.cc）导致 HTTP 403。
-			// 只传 TorrentID，交由宿主 MTorrent 分支换票并跟随 CDN 重定向完成下载（跨站自动剥离鉴权头）。
-			req.DownloadURL = ""
-		} else if strings.TrimSpace(dlURL) != "" {
-			// 传相对路径让宿主在可信站点地址上解析并注入 passkey/Cookie；跨站绝对 CDN 链接则仅在严格同域时传递。
-			hDom := normalizeSiteDomain(hs.Domain)
-			hURLDom := normalizeSiteDomain(hs.URL)
-			if urlHostMatchesDomain(dlURL, hDom) || (hURLDom != "" && urlHostMatchesDomain(dlURL, hURLDom)) {
-				req.DownloadURL = siteFetchRelativeURL(dlURL)
+		dlArg := hostTorrentDownloadURLArg(dlURL, hs, hostSitePageBase(hs, site), specialSiteKind(site), tid)
+		var reqs []pluginsdk.SiteFetchTorrentRequest
+		if preferTorrentIDOnly && strings.TrimSpace(baseReq.TorrentID) != "" {
+			// API 换票所得链接优先只传 torrent_id：由宿主按其站点协议（如 MTorrent/Piggo 换票）
+			// 或通用模板重新构造下载地址，避免把 API/CDN 链接相对化后误拼到 Web 主域。
+			reqs = append(reqs, baseReq)
+			if dlArg != "" {
+				fallback := baseReq
+				fallback.DownloadURL = dlArg
+				reqs = append(reqs, fallback)
 			}
-		}
-		if req.TorrentID == "" && req.DownloadURL == "" {
-			return nil, 0, false
-		}
-		if beforeHTTP != nil {
-			if berr := beforeHTTP(); berr != nil {
-				lastErr = berr
-				lastStatus = 0
-				return nil, 0, true
+		} else {
+			req := baseReq
+			if dlArg != "" {
+				req.DownloadURL = dlArg
 			}
+			if req.TorrentID == "" && req.DownloadURL == "" {
+				return nil, 0, false
+			}
+			reqs = append(reqs, req)
 		}
-		if werr := r.p.waitHostSiteRate(ctx, hs); werr != nil {
-			lastErr = werr
-			return nil, 0, false
-		}
-		fctx, cancel := hostCallDeadline(ctx, 75*time.Second)
-		res, err := r.in.host.FetchSiteTorrent(fctx, req)
-		fctxCancelDone(cancel)
-		if err != nil {
-			if pluginsdk.IsRateLimited(err) {
-				r.p.noteHostRateLimited(hs.ID, pluginsdk.RateLimitRetryAfter(err))
+		for _, req := range reqs {
+			if beforeHTTP != nil {
+				if berr := beforeHTTP(); berr != nil {
+					lastErr = berr
+					lastStatus = 0
+					return nil, 0, true
+				}
+			}
+			if werr := r.p.waitHostSiteRate(ctx, hs); werr != nil {
+				lastErr = werr
+				return nil, 0, false
+			}
+			fctx, cancel := hostCallDeadline(ctx, 75*time.Second)
+			res, err := r.in.host.FetchSiteTorrent(fctx, req)
+			fctxCancelDone(cancel)
+			if err != nil {
+				if pluginsdk.IsRateLimited(err) {
+					r.p.noteHostRateLimited(hs.ID, pluginsdk.RateLimitRetryAfter(err))
+					lastErr = errSiteHTTP429
+					return nil, 429, false
+				}
+				st := extractStatusFromAnyText(err.Error())
+				if st != 0 {
+					lastStatus = st
+				}
+				lastErr = err
+				continue
+			}
+			if res == nil {
+				lastErr = errors.New("宿主未返回种子取种响应")
+				continue
+			}
+			if res.StatusCode == 429 {
 				lastErr = errSiteHTTP429
 				return nil, 429, false
 			}
-			st := extractStatusFromAnyText(err.Error())
-			if st != 0 {
-				lastStatus = st
+			if len(res.Data) == 0 || len(res.Data) > maxTorrentBytes {
+				lastStatus = statusTorrentTooLarge
+				lastErr = errors.New("种子文件超过大小上限")
+				continue
 			}
-			lastErr = err
-			return nil, lastStatus, false
+			st := res.StatusCode
+			if st == 0 {
+				st = 200
+			}
+			return res.Data, st, true
 		}
-		if res == nil {
-			lastErr = errors.New("宿主未返回种子取种响应")
-			return nil, 0, false
-		}
-		if res.StatusCode == 429 {
-			lastErr = errSiteHTTP429
-			return nil, 429, false
-		}
-		if len(res.Data) == 0 || len(res.Data) > maxTorrentBytes {
-			lastStatus = statusTorrentTooLarge
-			lastErr = errors.New("种子文件超过大小上限")
-			return nil, lastStatus, false
-		}
-		st := res.StatusCode
-		if st == 0 {
-			st = 200
-		}
-		return res.Data, st, true
+		return nil, lastStatus, false
 	}
 	tryHostWeb := func() ([]byte, int, bool) {
 		if !canSiteFetch || strings.TrimSpace(dlURL) == "" {
@@ -2154,7 +2164,7 @@ func (r *v247Runtime) fetchCandidateTorrent(ctx context.Context, plan v247URLPla
 		return r.reserveBudget(budgetKey, rule)
 	}
 	for _, u := range plan.urls {
-		b, st, err := r.fetchOneURL(ctx, u, plan.useCookie, tid, hs, site, ck, beforeHTTP)
+		b, st, err := r.fetchOneURL(ctx, u, plan.useCookie, tid, hs, site, ck, plan.apiExchanged, beforeHTTP)
 		if errors.Is(err, errSiteBudgetReached) || errors.Is(err, errSiteBudgetReachedWrap) {
 			res.budgetHit = true
 			break
