@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "MoviePilot Neo Go 插件",
-  "updated_at": "2027-01-02T03:38:17Z",
+  "updated_at": "2027-01-02T03:52:49Z",
   "plugins": [
     {
       "id": "LibraryScraper",
@@ -88,7 +88,7 @@
     {
       "id": "IYUUAutoSeed",
       "name": "IYUU自动辅种",
-      "version": "1.0.53",
+      "version": "1.0.54",
       "api_version": 1,
       "runtime": "binary",
       "description": "对接 2025.iyuu.cn API 自动辅种：批量查询可辅站点、复用宿主下载器与站点 Cookie/API Key（无需填写下载器/站点凭据）、校验重检、路径与体积过滤、M-Team 等特殊站点适配及运行通知。",
@@ -97,8 +97,8 @@
       "artifacts": {
         "linux/amd64": {
           "url": "https://github.com/DONG-Web-G/moviepilot-neo-go-plugins/raw/main/plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz",
-          "size": 3639704,
-          "sha256": "03cec50a7ac56767dcaf7c00fdb8810702dba4d772dbc0634abcf9da8cd734d3"
+          "size": 3639774,
+          "sha256": "29bf23c192e16c87a6879cfe3e7671979633d06ee8ab64751b616ca8474c51fe"
         }
       },
       "permissions": [

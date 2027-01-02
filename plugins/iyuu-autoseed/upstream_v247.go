@@ -1980,7 +1980,13 @@ func (r *v247Runtime) fetchOneURL(ctx context.Context, dlURL string, useCookie b
 		if validSiteTorrentID(tid) {
 			req.TorrentID = strings.TrimSpace(tid)
 		}
-		if strings.TrimSpace(dlURL) != "" {
+		if specialSiteKind(site) == "mteam" && strings.TrimSpace(req.TorrentID) != "" {
+			// M-Team：genDlToken 返回的一次性链接（/api/rss/dlv2）会 302 到独立 CDN 域名（如 fr1.halomt.com）。
+			// 若继续传 DownloadURL，宿主会因路径不是 /torrent/genDlToken 跳过 MTorrent 换票分支，
+			// 按通用站点逻辑把相对路径解析到 Web 域（kp.m-team.cc）导致 HTTP 403。
+			// 只传 TorrentID，交由宿主 MTorrent 分支换票并跟随 CDN 重定向完成下载（跨站自动剥离鉴权头）。
+			req.DownloadURL = ""
+		} else if strings.TrimSpace(dlURL) != "" {
 			// 传相对路径让宿主在可信站点地址上解析并注入 passkey/Cookie；跨站绝对 CDN 链接则仅在严格同域时传递。
 			hDom := normalizeSiteDomain(hs.Domain)
 			hURLDom := normalizeSiteDomain(hs.URL)
@@ -2098,7 +2104,15 @@ func (r *v247Runtime) fetchOneURL(ctx context.Context, dlURL string, useCookie b
 		fn   func() ([]byte, int, bool)
 	}
 	var chans []channel
-	if hasInlineAuth || !useCookie {
+	if specialSiteKind(site) == "mteam" && canHostTorrent && validSiteTorrentID(tid) {
+		// M-Team 换票下载会跨站 302 到独立 CDN，直连会拒绝跨站重定向；
+		// 优先交由宿主 MTorrent 分支取种（其重定向策略允许跨站且自动剥离鉴权头）。
+		chans = []channel{
+			{"hostTorrent", tryHostTorrent},
+			{"hostWeb", tryHostWeb},
+			{"direct", func() ([]byte, int, bool) { return tryDirect(ckToUse) }},
+		}
+	} else if hasInlineAuth || !useCookie {
 		chans = []channel{
 			{"direct", func() ([]byte, int, bool) { return tryDirect(ckToUse) }},
 			{"hostTorrent", tryHostTorrent},

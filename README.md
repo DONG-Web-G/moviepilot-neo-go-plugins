@@ -21,7 +21,7 @@ https://raw.githubusercontent.com/DONG-Web-G/moviepilot-neo-go-plugins/main/regi
 | [媒体库刮削](library-scraper/README.md) | `LibraryScraper` | `3.3.3` | 定时对媒体库进行刮削，补齐元数据、NFO 与缩略图 | [tar.gz](library-scraper/LibraryScraper-3.3.3-linux-amd64.tar.gz) |
 | [自动转移做种](plugins/torrent-transfer/README.md) | `TorrentTransfer` | `1.0.51` | 将 qBittorrent 种子转移到其他下载器 | [tar.gz](plugins/torrent-transfer/torrent-transfer-linux-amd64.tar.gz) |
 | [MeoW消息通知](plugins/meowmsg/README.md) | `MeowMsg` | `1.0.44` | MeoW 推送、富文本卡片、事件通知与消息合并去重 | [tar.gz](plugins/meowmsg/meowmsg-linux-amd64.tar.gz) |
-| [IYUU自动辅种](plugins/iyuu-autoseed/README.md) | `IYUUAutoSeed` | `1.0.53` | 对接 IYUU API 自动跨站辅种 | [tar.gz](plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz) |
+| [IYUU自动辅种](plugins/iyuu-autoseed/README.md) | `IYUUAutoSeed` | `1.0.54` | 对接 IYUU API 自动跨站辅种 | [tar.gz](plugins/iyuu-autoseed/iyuu-autoseed-linux-amd64.tar.gz) |
 | [订阅助手（增强版）](plugins/subscribeassistantenhanced/README.md) | `SubscribeAssistantEnhanced` | `0.9.36` | 订阅全生命周期自动化管理（洗版、补搜、完结守卫等） | [tar.gz](plugins/subscribeassistantenhanced/subscribeassistantenhanced-linux-amd64.tar.gz) |
 | [栖影自动签到](plugins/hdhaven-signin/README.md) | `HDHavenSignIn` | `1.2.17` | 栖影 HDHaven 每日签到、会话 Cookie 自动轮换与统计 | [tar.gz](plugins/hdhaven-signin/hdhaven-signin-linux-amd64.tar.gz) |
 | [硬盘守卫](plugins/harddiskguard/README.md) | `HardDiskGuard` | `0.4.9` | 保种到期后将本地源文件受控移动到 115 上传目录 | [tar.gz](plugins/harddiskguard/harddiskguard-linux-amd64.tar.gz) |

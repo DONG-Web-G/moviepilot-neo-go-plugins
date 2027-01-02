@@ -1,8 +1,14 @@
 # IYUU自动辅种（IYUUAutoSeed）
 
-MoviePilot Neo binary 插件，版本 `1.0.53`。
+MoviePilot Neo binary 插件，版本 `1.0.54`。
 
 对接 `2025.iyuu.cn` API，自动查询下载器中已完成种子的可辅站点并执行跨站辅种。
+
+### 1.0.54 修复 M-Team 候选经由宿主取种时报 HTTP 403
+
+- 根因：M-Team `genDlToken` 返回的一次性链接（`/api/rss/dlv2`）会 302 跳转到独立 CDN 域名（如 `fr1.halomt.com`）。`fetchOneURL` 把该 dlv2 链接作为 `download_url` 与 `torrent_id` 一起传给宿主 `FetchSiteTorrent`，宿主因路径不是 `/torrent/genDlToken` 跳过 MTorrent 换票分支，按通用站点逻辑把相对路径解析到 Web 域 `kp.m-team.cc/api/...`，被 nginx 拒绝返回 403（日志显示「站点拒绝种子下载请求 (HTTP 403)」）；直连通道按安全策略拒绝跨站重定向也无法兜底。
+- 修复：M-Team 候选只传 `torrent_id`、不传 `download_url`，并优先走宿主 `FetchSiteTorrent`（宿主 MTorrent 分支负责换票并跟随 CDN 重定向，跨站自动剥离鉴权头）。
+- 新增 `TestMTeamFetchOneURLRoutesToHostWithTorrentIDOnly` 回归测试。
 
 ### 1.0.53 候选级失效缓存，避免反复请求已失效候选
 
